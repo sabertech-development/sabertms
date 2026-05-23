@@ -32,7 +32,7 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AuthUser {
     pub id: Uuid,
     pub email: String,
@@ -134,20 +134,42 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
 }
 
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(db) = &state.db else {
-        return Json(SessionResponse {
+    match current_user(&state, &headers).await {
+        Ok(Some(user)) => Json(SessionResponse {
+            authenticated: true,
+            user: Some(user),
+        })
+        .into_response(),
+        Ok(None) => Json(SessionResponse {
             authenticated: false,
             user: None,
         })
-        .into_response();
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn require_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AuthUser, Response> {
+    match current_user(state, headers).await {
+        Ok(Some(user)) => Ok(user),
+        Ok(None) => Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "authentication_required",
+        )),
+        Err(response) => Err(response),
+    }
+}
+
+async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<AuthUser>, Response> {
+    let Some(db) = &state.db else {
+        return Ok(None);
     };
 
-    let Some(token) = read_session_cookie(&headers) else {
-        return Json(SessionResponse {
-            authenticated: false,
-            user: None,
-        })
-        .into_response();
+    let Some(token) = read_session_cookie(headers) else {
+        return Ok(None);
     };
 
     let token_hash = hash_session_token(token);
@@ -168,21 +190,16 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response 
     .await;
 
     match record {
-        Ok(Some(user)) => Json(SessionResponse {
-            authenticated: true,
-            user: Some(AuthUser {
-                id: user.id,
-                email: user.email,
-                display_name: user.display_name.unwrap_or_default(),
-            }),
-        })
-        .into_response(),
-        Ok(None) => Json(SessionResponse {
-            authenticated: false,
-            user: None,
-        })
-        .into_response(),
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "session_query_failed"),
+        Ok(Some(user)) => Ok(Some(AuthUser {
+            id: user.id,
+            email: user.email,
+            display_name: user.display_name.unwrap_or_default(),
+        })),
+        Ok(None) => Ok(None),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_query_failed",
+        )),
     }
 }
 
@@ -208,7 +225,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     response
 }
 
-fn api_error(status: StatusCode, code: &'static str) -> Response {
+pub(super) fn api_error(status: StatusCode, code: &'static str) -> Response {
     (status, Json(serde_json::json!({ "error": code }))).into_response()
 }
 
