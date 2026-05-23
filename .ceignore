@@ -1,0 +1,9 @@
+target/
+frontend/dist/
+.git/
+.playwright-mcp/
+*.log
+.env
+.env.*
+!.env.example
+research documentation/
