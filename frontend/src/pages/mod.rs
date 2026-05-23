@@ -26,5 +26,6 @@ pub mod reporting;
 pub mod search;
 pub mod settings;
 pub mod shippers;
+pub mod splash;
 pub mod tasks;
 pub mod tracking;

@@ -22,9 +22,11 @@ Optional runtime variables:
 BIND_ADDR=127.0.0.1:3000
 PORT=8080
 RUST_LOG=info,broker_backend=info,tower_http=info
+DEV_ADMIN_PASSWORD=<local-only password for seeded admin user>
 ```
 
 `DATABASE_URL` points Saber TMS at the shared PostgreSQL database. `DATABASE_SCHEMA` isolates Saber-owned tables inside that database. `RUN_MIGRATIONS=true` runs the migrations at startup; use it deliberately in Code Engine so schema changes are intentional. `LOADBOARD_BASE_URL` points to the STLoads portal used for loadboard search integration.
+When `DEV_ADMIN_PASSWORD` is set, startup enables the seeded `admin` developer account with that password.
 
 Before deploying to Code Engine, confirm the bound secret or environment group contains:
 
@@ -64,6 +66,10 @@ trunk build --config Trunk.toml
 
 Repeat the operator workflow in `docs/search-verification.md` before pushing or deploying search changes.
 
+## Auth Entry
+
+`/` renders the full-screen Saber TMS splash screen and transitions to `/login` after 10 seconds. The operator dashboard is mounted at `/dashboard`.
+
 ## Search API
 
 Implemented search routes:
@@ -80,6 +86,7 @@ PUT    /api/search/alerts/:id
 DELETE /api/search/alerts/:id
 POST   /api/search/alerts/:id/test
 GET    /api/loadboard/search
+POST   /api/auth/register
 GET    /api/customers/:id
 GET    /api/carriers/:id
 GET    /api/locations/:id
@@ -112,4 +119,5 @@ Migration order:
 0006_saved_search_views.sql
 0007_search_alerts.sql
 0008_search_audit.sql
+0009_auth_registration.sql
 ```

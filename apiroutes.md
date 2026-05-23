@@ -49,6 +49,7 @@ DATABASE_SCHEMA   -> Saber-owned schema, normally saber_tms
 RUN_MIGRATIONS    -> true when this instance should apply backend/migrations at startup
 LOADBOARD_BASE_URL -> STLoads portal base URL for remote loadboard search and future handoff calls
 COOKIE_SECURE     -> true for HTTPS deployments such as Code Engine
+DEV_ADMIN_PASSWORD -> optional startup password that enables the seeded admin developer account
 ```
 
 Code Engine secret checklist:
@@ -59,6 +60,7 @@ DATABASE_SCHEMA
 RUN_MIGRATIONS
 LOADBOARD_BASE_URL
 COOKIE_SECURE
+DEV_ADMIN_PASSWORD optional for development/admin bootstrap only
 ```
 
 Migration order:
@@ -72,6 +74,7 @@ Migration order:
 0006_saved_search_views.sql
 0007_search_alerts.sql
 0008_search_audit.sql
+0009_auth_registration.sql
 ```
 
 Current local backend API prefix:
@@ -86,6 +89,7 @@ Implemented routes:
 GET  /api/health
 GET  /api/auth/session
 POST /api/auth/login
+POST /api/auth/register
 POST /api/auth/logout
 GET  /api/loadboard/loads
 GET  /api/loadboard/search?q={query}&limit={limit}
@@ -125,6 +129,32 @@ documents
 messages
 tasks
 invoices
+```
+
+Current auth registration support:
+
+```text
+POST /api/auth/register
+  body: { email, display_name, company_name, phone, password }
+  -> creates a self-service trial user
+  -> normalizes email to lowercase
+  -> requires display name, company name, email, and a password of at least 8 characters
+  -> assigns the search_admin trial role
+  -> sets users.trial_expires_at to 7 days after signup
+  -> creates sabertms_session on success
+  -> returns 409 {"error":"account_exists"} when the email is already registered
+
+users registration columns:
+company_name
+phone
+trial_expires_at
+
+Developer admin seed:
+username/email admin exists for development administration, is assigned search_admin, and is seeded disabled. Setting DEV_ADMIN_PASSWORD at startup enables that account and updates its password without storing the password in source control.
+
+GET /api/auth/session
+  -> returns authenticated, user id, email, display_name, company_name, and permissions
+  -> frontend left navigation displays user.company_name above the rail when present
 ```
 
 Current search database support:
@@ -390,7 +420,9 @@ Implemented page routes:
 
 ```text
 /login
+/signup
 /
+/dashboard
 /search
 /loads
 /tasks

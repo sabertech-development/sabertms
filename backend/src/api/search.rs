@@ -771,6 +771,7 @@ mod tests {
             id: Uuid::new_v4(),
             email: "operator@sabertechlogistics.com".to_string(),
             display_name: "Operator".to_string(),
+            company_name: Some("Saber Tech Logistics".to_string()),
             permissions: permissions.into_iter().map(str::to_string).collect(),
         }
     }
@@ -804,6 +805,7 @@ mod tests {
                 run_migrations: false,
                 cookie_secure: false,
                 loadboard_base_url: crate::config::DEFAULT_LOADBOARD_BASE_URL.to_string(),
+                dev_admin_password: None,
             },
             db: None,
             search_rate_limiter,

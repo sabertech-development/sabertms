@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use argon2::{
+    password_hash::{PasswordHasher, SaltString},
+    Argon2, PasswordHash, PasswordVerifier,
+};
 use axum::{
     extract::State,
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -23,6 +26,7 @@ pub fn auth_routes() -> Router<AppState> {
     Router::new()
         .route("/session", get(session))
         .route("/login", post(login))
+        .route("/register", post(register))
         .route("/logout", post(logout))
 }
 
@@ -32,11 +36,40 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RegisterRequest {
+    pub email: String,
+    pub display_name: String,
+    pub company_name: String,
+    pub phone: String,
+    pub password: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RegistrationValidationError {
+    MissingEmail,
+    InvalidEmail,
+    MissingDisplayName,
+    MissingCompanyName,
+    PasswordTooShort,
+}
+
+#[derive(Debug)]
+struct NormalizedRegistration {
+    email: String,
+    display_name: String,
+    company_name: String,
+    phone: Option<String>,
+    password: String,
+    trial_role: &'static str,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct AuthUser {
     pub id: Uuid,
     pub email: String,
     pub display_name: String,
+    pub company_name: Option<String>,
     pub permissions: Vec<String>,
 }
 
@@ -51,6 +84,7 @@ struct UserRecord {
     id: Uuid,
     email: String,
     display_name: Option<String>,
+    company_name: Option<String>,
     password_hash: String,
     disabled: bool,
 }
@@ -60,6 +94,7 @@ struct SessionRecord {
     id: Uuid,
     email: String,
     display_name: Option<String>,
+    company_name: Option<String>,
     permissions: Vec<String>,
 }
 
@@ -75,7 +110,7 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
 
     let user = match sqlx::query_as::<_, UserRecord>(
         r#"
-        select id, email, display_name, password_hash, disabled
+        select id, email, display_name, company_name, password_hash, disabled
         from users
         where lower(email) = $1
         limit 1
@@ -94,6 +129,128 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
         return api_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     }
 
+    let auth_user = match user_with_permissions(
+        user.id,
+        user.email,
+        user.display_name.unwrap_or_default(),
+        user.company_name,
+        db,
+    )
+    .await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    session_response(db, auth_user, state.config.cookie_secure).await
+}
+
+async fn register(State(state): State<AppState>, Json(request): Json<RegisterRequest>) -> Response {
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match normalize_register_request(request) {
+        Ok(normalized) => normalized,
+        Err(error) => return registration_error(error),
+    };
+
+    let password_hash = match hash_password(&normalized.password) {
+        Ok(hash) => hash,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "password_hash_failed"),
+    };
+
+    let user_id = Uuid::new_v4();
+    let trial_expires = trial_expires_at(Utc::now());
+
+    let mut transaction = match db.begin().await {
+        Ok(transaction) => transaction,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "registration_begin_failed",
+            )
+        }
+    };
+
+    let inserted = sqlx::query(
+        r#"
+        insert into users (
+            id, email, display_name, password_hash, company_name, phone, trial_expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7)
+        on conflict (email) do nothing
+        "#,
+    )
+    .bind(user_id)
+    .bind(&normalized.email)
+    .bind(&normalized.display_name)
+    .bind(password_hash)
+    .bind(&normalized.company_name)
+    .bind(&normalized.phone)
+    .bind(trial_expires)
+    .execute(&mut *transaction)
+    .await;
+
+    let rows_inserted = match inserted {
+        Ok(result) => result.rows_affected(),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "registration_insert_failed",
+            )
+        }
+    };
+
+    if rows_inserted == 0 {
+        return api_error(StatusCode::CONFLICT, "account_exists");
+    }
+
+    if sqlx::query(
+        r#"
+        insert into user_roles (user_id, role_id)
+        select $1, roles.id
+        from roles
+        where roles.name = $2
+        on conflict (user_id, role_id) do nothing
+        "#,
+    )
+    .bind(user_id)
+    .bind(normalized.trial_role)
+    .execute(&mut *transaction)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "trial_role_assign_failed",
+        );
+    }
+
+    if transaction.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "registration_commit_failed",
+        );
+    }
+
+    let auth_user = match user_with_permissions(
+        user_id,
+        normalized.email,
+        normalized.display_name,
+        Some(normalized.company_name),
+        db,
+    )
+    .await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    session_response(db, auth_user, state.config.cookie_secure).await
+}
+
+async fn session_response(db: &sqlx::PgPool, auth_user: AuthUser, cookie_secure: bool) -> Response {
     let session_token = Uuid::new_v4().to_string();
     let session_hash = hash_session_token(&session_token);
     let expires_at = Utc::now() + chrono::Duration::from_std(SESSION_TTL).expect("valid ttl");
@@ -105,7 +262,7 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
         "#,
     )
     .bind(Uuid::new_v4())
-    .bind(user.id)
+    .bind(auth_user.id)
     .bind(session_hash)
     .bind(expires_at)
     .execute(db)
@@ -115,18 +272,6 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "session_create_failed");
     }
 
-    let auth_user = match user_with_permissions(
-        user.id,
-        user.email,
-        user.display_name.unwrap_or_default(),
-        db,
-    )
-    .await
-    {
-        Ok(user) => user,
-        Err(response) => return response,
-    };
-
     let mut response = Json(SessionResponse {
         authenticated: true,
         user: Some(auth_user),
@@ -135,7 +280,7 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
 
     response.headers_mut().insert(
         header::SET_COOKIE,
-        session_cookie(&session_token, state.config.cookie_secure),
+        session_cookie(&session_token, cookie_secure),
     );
 
     response
@@ -183,7 +328,7 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<Au
     let token_hash = hash_session_token(token);
     let record = sqlx::query_as::<_, SessionRecord>(
         r#"
-        select users.id, users.email, users.display_name,
+        select users.id, users.email, users.display_name, users.company_name,
                coalesce(array_remove(array_agg(distinct role_permissions.permission), null), array[]::text[]) as permissions
         from user_sessions
         join users on users.id = user_sessions.user_id
@@ -193,7 +338,7 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<Au
           and user_sessions.revoked_at is null
           and user_sessions.expires_at > now()
           and users.disabled = false
-        group by users.id, users.email, users.display_name
+        group by users.id, users.email, users.display_name, users.company_name
         limit 1
         "#,
     )
@@ -206,6 +351,7 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<Au
             id: user.id,
             email: user.email,
             display_name: user.display_name.unwrap_or_default(),
+            company_name: user.company_name,
             permissions: user.permissions,
         })),
         Ok(None) => Ok(None),
@@ -220,6 +366,7 @@ async fn user_with_permissions(
     id: Uuid,
     email: String,
     display_name: String,
+    company_name: Option<String>,
     db: &sqlx::PgPool,
 ) -> Result<AuthUser, Response> {
     let permissions = sqlx::query_scalar::<_, String>(
@@ -240,6 +387,7 @@ async fn user_with_permissions(
             id,
             email,
             display_name,
+            company_name,
             permissions,
         }),
         Err(_) => Err(api_error(
@@ -283,6 +431,66 @@ fn verify_password(password: &str, password_hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed_hash)
         .is_ok()
+}
+
+fn hash_password(password: &str) -> Result<String, password_hash::Error> {
+    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+}
+
+fn normalize_register_request(
+    request: RegisterRequest,
+) -> Result<NormalizedRegistration, RegistrationValidationError> {
+    let email = request.email.trim().to_lowercase();
+    if email.is_empty() {
+        return Err(RegistrationValidationError::MissingEmail);
+    }
+    if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+        return Err(RegistrationValidationError::InvalidEmail);
+    }
+
+    let display_name = request.display_name.trim().to_string();
+    if display_name.is_empty() {
+        return Err(RegistrationValidationError::MissingDisplayName);
+    }
+
+    let company_name = request.company_name.trim().to_string();
+    if company_name.is_empty() {
+        return Err(RegistrationValidationError::MissingCompanyName);
+    }
+
+    if request.password.chars().count() < 8 {
+        return Err(RegistrationValidationError::PasswordTooShort);
+    }
+
+    let phone = request.phone.trim();
+
+    Ok(NormalizedRegistration {
+        email,
+        display_name,
+        company_name,
+        phone: (!phone.is_empty()).then(|| phone.to_string()),
+        password: request.password,
+        trial_role: "search_admin",
+    })
+}
+
+fn registration_error(error: RegistrationValidationError) -> Response {
+    let code = match error {
+        RegistrationValidationError::MissingEmail => "missing_email",
+        RegistrationValidationError::InvalidEmail => "invalid_email",
+        RegistrationValidationError::MissingDisplayName => "missing_display_name",
+        RegistrationValidationError::MissingCompanyName => "missing_company_name",
+        RegistrationValidationError::PasswordTooShort => "password_too_short",
+    };
+
+    api_error(StatusCode::BAD_REQUEST, code)
+}
+
+fn trial_expires_at(start: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+    start + chrono::Duration::days(7)
 }
 
 fn hash_session_token(token: &str) -> String {
@@ -340,5 +548,63 @@ mod tests {
         );
 
         assert_eq!(read_session_cookie(&headers), Some("abc"));
+    }
+
+    #[test]
+    fn registration_normalizes_basic_trial_identity() {
+        let request = RegisterRequest {
+            email: "  TRIAL@Example.COM  ".to_string(),
+            display_name: "  Trial Operator  ".to_string(),
+            company_name: "  Saber Test Desk  ".to_string(),
+            phone: " 555-0100 ".to_string(),
+            password: "correct-horse-battery".to_string(),
+        };
+
+        let normalized = normalize_register_request(request).unwrap();
+
+        assert_eq!(normalized.email, "trial@example.com");
+        assert_eq!(normalized.display_name, "Trial Operator");
+        assert_eq!(normalized.company_name, "Saber Test Desk");
+        assert_eq!(normalized.phone.as_deref(), Some("555-0100"));
+        assert_eq!(normalized.trial_role, "search_admin");
+    }
+
+    #[test]
+    fn registration_rejects_short_passwords() {
+        let request = RegisterRequest {
+            email: "trial@example.com".to_string(),
+            display_name: "Trial Operator".to_string(),
+            company_name: "Saber Test Desk".to_string(),
+            phone: String::new(),
+            password: "short".to_string(),
+        };
+
+        assert_eq!(
+            normalize_register_request(request).unwrap_err(),
+            RegistrationValidationError::PasswordTooShort
+        );
+    }
+
+    #[test]
+    fn trial_window_is_seven_days() {
+        let start = Utc::now();
+        let expires_at = trial_expires_at(start);
+
+        assert_eq!(expires_at - start, chrono::Duration::days(7));
+    }
+
+    #[test]
+    fn session_user_serializes_company_name() {
+        let user = AuthUser {
+            id: Uuid::nil(),
+            email: "ops@example.com".to_string(),
+            display_name: "Operator".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.read".to_string()],
+        };
+
+        let json = serde_json::to_value(user).unwrap();
+
+        assert_eq!(json["company_name"], "Saber Logistics");
     }
 }

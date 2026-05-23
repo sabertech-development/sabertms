@@ -8,6 +8,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY backend ./backend
 COPY frontend ./frontend
+COPY sabertms.png ./sabertms.png
 
 RUN trunk build --release --config frontend/Trunk.toml
 RUN cargo build --release -p broker-backend

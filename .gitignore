@@ -2,6 +2,7 @@
 /target-local-*/
 /frontend/dist/
 /.playwright-mcp/
+/.superpowers/
 
 *.log
 *.tmp

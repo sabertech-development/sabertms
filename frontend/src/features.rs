@@ -22,7 +22,7 @@ pub const FEATURES: [Feature; 29] = [
     },
     Feature {
         label: "Dashboard",
-        path: "/",
+        path: "/dashboard",
         group: FeatureGroup::Operations,
     },
     Feature {
@@ -175,6 +175,7 @@ mod tests {
     fn includes_core_paths() {
         let paths: Vec<_> = FEATURES.iter().map(|feature| feature.path).collect();
         assert!(paths.contains(&"/loads"));
+        assert!(paths.contains(&"/dashboard"));
         assert!(paths.contains(&"/edi"));
         assert!(paths.contains(&"/accounting"));
         assert!(paths.contains(&"/documents"));

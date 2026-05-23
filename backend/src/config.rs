@@ -8,6 +8,7 @@ pub struct AppConfig {
     pub run_migrations: bool,
     pub cookie_secure: bool,
     pub loadboard_base_url: String,
+    pub dev_admin_password: Option<String>,
 }
 
 impl AppConfig {
@@ -42,6 +43,9 @@ impl AppConfig {
                 .ok()
                 .and_then(optional_env_value)
                 .unwrap_or_else(|| DEFAULT_LOADBOARD_BASE_URL.to_string()),
+            dev_admin_password: env::var("DEV_ADMIN_PASSWORD")
+                .ok()
+                .and_then(optional_env_value),
         }
     }
 }
@@ -71,6 +75,7 @@ mod tests {
             run_migrations: false,
             cookie_secure: false,
             loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
+            dev_admin_password: None,
         };
 
         assert_eq!(config.bind_addr.port(), 3000);
@@ -98,5 +103,16 @@ mod tests {
         let config = AppConfig::from_env();
 
         assert_eq!(config.loadboard_base_url, DEFAULT_LOADBOARD_BASE_URL);
+    }
+
+    #[test]
+    fn reads_optional_developer_admin_password() {
+        env::set_var("DEV_ADMIN_PASSWORD", "dev-secret");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("DEV_ADMIN_PASSWORD");
+
+        assert_eq!(config.dev_admin_password.as_deref(), Some("dev-secret"));
     }
 }

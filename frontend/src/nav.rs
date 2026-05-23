@@ -1,6 +1,9 @@
 use crate::features::{FeatureGroup, FEATURES};
+use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::*;
+use serde::Deserialize;
+use wasm_bindgen_futures::spawn_local;
 
 const GROUPS: [FeatureGroup; 5] = [
     FeatureGroup::Operations,
@@ -62,14 +65,52 @@ fn has_badge(label: &str) -> bool {
     )
 }
 
+fn rail_company_label(company_name: Option<&str>) -> String {
+    company_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Workspace")
+        .to_string()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SessionResponse {
+    authenticated: bool,
+    user: Option<SessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SessionUser {
+    company_name: Option<String>,
+}
+
 #[component]
 pub fn SideNav() -> impl IntoView {
+    let company_name = create_rw_signal(None::<String>);
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            let Ok(response) = Request::get("/api/auth/session").send().await else {
+                return;
+            };
+            if !response.ok() {
+                return;
+            }
+            let Ok(session) = response.json::<SessionResponse>().await else {
+                return;
+            };
+            if session.authenticated {
+                company_name.set(session.user.and_then(|user| user.company_name));
+            }
+        });
+    });
+
     view! {
         <aside class="side-nav">
             <div class="brand">
                 <div class="brand-mark">"ST"</div>
                 <div>
-                    <strong>"Workspace"</strong>
+                    <strong>{move || rail_company_label(company_name.get().as_deref())}</strong>
                     <span><i></i>"Operations"</span>
                 </div>
             </div>
@@ -113,5 +154,15 @@ mod tests {
         assert!(has_badge("Tasks"));
         assert!(has_badge("Messages"));
         assert!(!has_badge("Loads"));
+    }
+
+    #[test]
+    fn company_label_uses_session_company_with_workspace_fallback() {
+        assert_eq!(
+            rail_company_label(Some(" Saber Logistics ")),
+            "Saber Logistics"
+        );
+        assert_eq!(rail_company_label(Some("")), "Workspace");
+        assert_eq!(rail_company_label(None), "Workspace");
     }
 }

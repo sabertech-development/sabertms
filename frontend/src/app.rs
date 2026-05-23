@@ -186,6 +186,21 @@ mod tests {
             assert!(document.contains(required), "missing {required}");
         }
     }
+
+    #[test]
+    fn public_routes_do_not_use_dashboard_shell() {
+        assert!(is_public_route("/"));
+        assert!(is_public_route("/login"));
+        assert!(is_public_route("/signup"));
+        assert!(!is_public_route("/dashboard"));
+        assert!(!is_public_route("/search"));
+        assert!(!is_public_route("/loads/123"));
+    }
+}
+
+fn is_public_route(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    matches!(path, "/" | "/login" | "/signup")
 }
 
 #[allow(dead_code)]
@@ -209,50 +224,76 @@ struct SearchAction {
 pub fn App() -> impl IntoView {
     view! {
         <Router>
-            <main class="app-shell">
-                <SideNav/>
-                <section class="app-main">
-                    <TopCommand/>
-                    <Routes>
-                        <Route path="/login" view=login::LoginPage/>
-                        <Route path="/" view=dashboard::DashboardPage/>
-                        <Route path="/search" view=search::SearchPage/>
-                        <Route path="/loads" view=loads::LoadsPage/>
-                        <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
-                        <Route path="/tasks" view=tasks::TasksPage/>
-                        <Route path="/load-boards" view=load_boards::LoadBoardsPage/>
-                        <Route path="/tracking" view=tracking::TrackingPage/>
-                        <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
-                        <Route path="/edi" view=edi::EdiPage/>
-                        <Route path="/customers" view=customers::CustomersPage/>
-                        <Route path="/customers/:customer_id" view=customers::CustomerDetailPage/>
-                        <Route path="/shippers" view=shippers::ShippersPage/>
-                        <Route path="/assets" view=assets::AssetsPage/>
-                        <Route path="/carriers" view=carriers::CarriersPage/>
-                        <Route path="/carriers/:carrier_id" view=carriers::CarrierDetailPage/>
-                        <Route path="/locations" view=locations::LocationsPage/>
-                        <Route path="/locations/:location_id" view=locations::LocationDetailPage/>
-                        <Route path="/rates" view=rates::RatesPage/>
-                        <Route path="/documents" view=documents::DocumentsPage/>
-                        <Route path="/document-templates" view=document_templates::DocumentTemplatesPage/>
-                        <Route path="/reporting" view=reporting::ReportingPage/>
-                        <Route path="/accounting" view=accounting::AccountingPage/>
-                        <Route path="/factoring" view=factoring::FactoringPage/>
-                        <Route path="/carrier-payments" view=carrier_payments::CarrierPaymentsPage/>
-                        <Route path="/ifta" view=ifta::IftaPage/>
-                        <Route path="/fuel" view=fuel::FuelPage/>
-                        <Route path="/settings" view=settings::SettingsPage/>
-                        <Route path="/integrations" view=integrations::IntegrationsPage/>
-                        <Route path="/compliance" view=compliance::CompliancePage/>
-                        <Route path="/audit" view=audit::AuditPage/>
-                        <Route path="/help" view=help::HelpPage/>
-                        <Route path="/messages" view=messages::MessagesPage/>
-                        <Route path="/contact-log" view=contact_log::ContactLogPage/>
-                        <Route path="/contact-log/:contact_id" view=contact_log::ContactDetailPage/>
-                    </Routes>
-                </section>
-            </main>
+            <ShellRoutes/>
         </Router>
+    }
+}
+
+#[component]
+fn ShellRoutes() -> impl IntoView {
+    let location = use_location();
+
+    view! {
+        {move || {
+            if is_public_route(&location.pathname.get()) {
+                view! {
+                    <main class="auth-shell">
+                        <Routes>
+                            <Route path="/" view=splash::SplashPage/>
+                            <Route path="/login" view=login::LoginPage/>
+                            <Route path="/signup" view=login::LoginPage/>
+                        </Routes>
+                    </main>
+                }
+                .into_view()
+            } else {
+                view! {
+                    <main class="app-shell">
+                        <SideNav/>
+                        <section class="app-main">
+                            <TopCommand/>
+                            <Routes>
+                                <Route path="/dashboard" view=dashboard::DashboardPage/>
+                                <Route path="/search" view=search::SearchPage/>
+                                <Route path="/loads" view=loads::LoadsPage/>
+                                <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
+                                <Route path="/tasks" view=tasks::TasksPage/>
+                                <Route path="/load-boards" view=load_boards::LoadBoardsPage/>
+                                <Route path="/tracking" view=tracking::TrackingPage/>
+                                <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
+                                <Route path="/edi" view=edi::EdiPage/>
+                                <Route path="/customers" view=customers::CustomersPage/>
+                                <Route path="/customers/:customer_id" view=customers::CustomerDetailPage/>
+                                <Route path="/shippers" view=shippers::ShippersPage/>
+                                <Route path="/assets" view=assets::AssetsPage/>
+                                <Route path="/carriers" view=carriers::CarriersPage/>
+                                <Route path="/carriers/:carrier_id" view=carriers::CarrierDetailPage/>
+                                <Route path="/locations" view=locations::LocationsPage/>
+                                <Route path="/locations/:location_id" view=locations::LocationDetailPage/>
+                                <Route path="/rates" view=rates::RatesPage/>
+                                <Route path="/documents" view=documents::DocumentsPage/>
+                                <Route path="/document-templates" view=document_templates::DocumentTemplatesPage/>
+                                <Route path="/reporting" view=reporting::ReportingPage/>
+                                <Route path="/accounting" view=accounting::AccountingPage/>
+                                <Route path="/factoring" view=factoring::FactoringPage/>
+                                <Route path="/carrier-payments" view=carrier_payments::CarrierPaymentsPage/>
+                                <Route path="/ifta" view=ifta::IftaPage/>
+                                <Route path="/fuel" view=fuel::FuelPage/>
+                                <Route path="/settings" view=settings::SettingsPage/>
+                                <Route path="/integrations" view=integrations::IntegrationsPage/>
+                                <Route path="/compliance" view=compliance::CompliancePage/>
+                                <Route path="/audit" view=audit::AuditPage/>
+                                <Route path="/help" view=help::HelpPage/>
+                                <Route path="/messages" view=messages::MessagesPage/>
+                                <Route path="/contact-log" view=contact_log::ContactLogPage/>
+                                <Route path="/contact-log/:contact_id" view=contact_log::ContactDetailPage/>
+                            </Routes>
+                        </section>
+                    </main>
+                }
+                .into_view()
+            }
+        }}
     }
 }
 

@@ -3,6 +3,12 @@ use sqlx::{
     postgres::PgPoolOptions,
     PgPool,
 };
+use uuid::Uuid;
+
+use argon2::{
+    password_hash::{PasswordHasher, SaltString},
+    Argon2,
+};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
@@ -18,6 +24,25 @@ pub async fn connect(
 
 pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
     MIGRATOR.run(pool).await
+}
+
+pub async fn activate_developer_admin(pool: &PgPool, password: &str) -> Result<(), sqlx::Error> {
+    let password_hash = hash_password(password).map_err(sqlx::Error::Decode)?;
+
+    sqlx::query(
+        r#"
+        update users
+        set password_hash = $1,
+            disabled = false,
+            updated_at = now()
+        where email = 'admin'
+        "#,
+    )
+    .bind(password_hash)
+    .execute(pool)
+    .await?;
+
+    Ok(())
 }
 
 async fn connect_with_schema(
@@ -45,6 +70,12 @@ async fn connect_with_schema(
     }
 
     options.connect(database_url).await
+}
+
+fn hash_password(password: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())?;
+    let hash = Argon2::default().hash_password(password.as_bytes(), &salt)?;
+    Ok(hash.to_string())
 }
 
 fn normalize_schema_name(schema: Option<&str>) -> Option<String> {
@@ -169,5 +200,18 @@ mod tests {
         assert!(migration.contains("duration_ms integer not null default 0"));
         assert!(migration.contains("search_audit_log_user_id_idx"));
         assert!(migration.contains("search_audit_log_created_at_idx"));
+    }
+
+    #[test]
+    fn auth_registration_migration_seeds_disabled_developer_admin() {
+        let migration =
+            include_str!("../migrations/0009_auth_registration.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("add column if not exists company_name"));
+        assert!(migration.contains("add column if not exists phone"));
+        assert!(migration.contains("add column if not exists trial_expires_at"));
+        assert!(migration.contains("'admin'"));
+        assert!(migration.contains("true"));
+        assert!(migration.contains("search_admin"));
     }
 }

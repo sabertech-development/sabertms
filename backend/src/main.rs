@@ -38,6 +38,12 @@ async fn main() {
                 .expect("run configured database migrations");
         }
     }
+    if let (Some(pool), Some(password)) = (&db, config.dev_admin_password.as_deref()) {
+        db::activate_developer_admin(pool, password)
+            .await
+            .expect("activate developer admin account");
+    }
+
     let state = AppState {
         config: config.clone(),
         db,
