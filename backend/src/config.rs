@@ -9,11 +9,19 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Self {
+        let bind_addr = env::var("BIND_ADDR")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .or_else(|| {
+                env::var("PORT")
+                    .ok()
+                    .and_then(|value| value.parse::<u16>().ok())
+                    .map(|port| SocketAddr::from(([0, 0, 0, 0], port)))
+            })
+            .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
+
         Self {
-            bind_addr: env::var("BIND_ADDR")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000))),
+            bind_addr,
             database_url: env::var("DATABASE_URL")
                 .ok()
                 .filter(|value| !value.trim().is_empty()),

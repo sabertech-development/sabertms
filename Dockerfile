@@ -1,0 +1,31 @@
+FROM rust:1-bookworm AS builder
+
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install trunk --locked
+
+WORKDIR /app
+
+COPY Cargo.toml Cargo.lock ./
+COPY backend ./backend
+COPY frontend ./frontend
+
+RUN trunk build --release --config frontend/Trunk.toml
+RUN cargo build --release -p broker-backend
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=builder /app/target/release/broker-backend /app/broker-backend
+COPY --from=builder /app/frontend/dist /app/frontend/dist
+
+ENV PORT=8080
+ENV COOKIE_SECURE=true
+
+EXPOSE 8080
+
+CMD ["/app/broker-backend"]
