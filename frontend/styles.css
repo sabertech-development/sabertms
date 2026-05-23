@@ -865,6 +865,63 @@ tr.active-row td {
   text-align: center;
 }
 
+.search-empty-state {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  padding: 20px;
+  color: #91a6b5;
+}
+
+.search-empty-state strong {
+  color: #dce8f0;
+  font-size: 0.95rem;
+  font-weight: 780;
+}
+
+.search-empty-state span {
+  max-width: 420px;
+  white-space: normal;
+}
+
+.search-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.empty-action {
+  min-height: 30px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid #2b3a45;
+  border-radius: 6px;
+  background: #101820;
+  color: #c6d8e4;
+  padding: 0 11px;
+  font-size: 0.76rem;
+  font-weight: 760;
+  text-decoration: none;
+}
+
+.empty-action.primary {
+  border-color: #36718a;
+  background: #174355;
+  color: #eef9ff;
+}
+
+.empty-action:hover {
+  background: #17232c;
+}
+
+.empty-action.primary:hover {
+  background: #20546a;
+}
+
 .inspector {
   position: sticky;
   top: 76px;

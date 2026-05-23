@@ -6,7 +6,10 @@ use tracing::{info_span, Instrument};
 use uuid::Uuid;
 
 use crate::{
-    api::search_types::{MatchedField, SearchAction, SearchResult, SearchResultType, SearchScope},
+    api::search_types::{
+        MatchedField, SearchAction, SearchActivity, SearchActivityCount, SearchResult,
+        SearchResultSource, SearchResultType, SearchScope,
+    },
     search::query::SearchQuerySpec,
 };
 
@@ -70,6 +73,29 @@ fn database_query_span(provider: &'static str, scope: SearchScope) -> tracing::S
         provider = provider,
         scope = provider_name(scope)
     )
+}
+
+fn normalized_pattern<'a>(term: &'a str, pattern: &'a str) -> Option<&'a str> {
+    (!term.trim().is_empty()).then_some(pattern)
+}
+
+fn activity(
+    last_touched_at: DateTime<Utc>,
+    last_update_source: SearchResultSource,
+    counts: impl IntoIterator<Item = (&'static str, usize)>,
+) -> SearchActivity {
+    SearchActivity {
+        last_touched_at,
+        last_update_source,
+        counts: counts
+            .into_iter()
+            .filter(|(_, value)| *value > 0)
+            .map(|(label, value)| SearchActivityCount {
+                label: label.to_string(),
+                value,
+            })
+            .collect(),
+    }
 }
 
 #[derive(Debug, FromRow)]
@@ -210,6 +236,7 @@ impl SearchProvider for LoadSearchProvider {
                 select id, load_number, status, updated_at
                 from loads
                 where (load_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
                    or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
@@ -223,6 +250,7 @@ impl SearchProvider for LoadSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -258,7 +286,8 @@ impl SearchProvider for EventSearchProvider {
                 join loads on loads.id = load_events.load_id
                 where (load_events.event_type ilike $1 escape '\'
                    or load_events.event_data::text ilike $1 escape '\'
-                   or loads.load_number ilike $1 escape '\')
+                   or loads.load_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(loads.load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or load_events.event_type ilike $2 escape '\')
                   and ($3::timestamptz is null or load_events.created_at >= $3)
                   and ($4::timestamptz is null or load_events.created_at <= $4)
@@ -271,6 +300,7 @@ impl SearchProvider for EventSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -306,7 +336,9 @@ impl SearchProvider for CustomerSearchProvider {
                    or status ilike $1 escape '\'
                    or external_ref ilike $1 escape '\'
                    or email ilike $1 escape '\'
-                   or phone ilike $1 escape '\')
+                   or lower(trim(email)) ilike lower($1) escape '\'
+                   or phone ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
@@ -319,6 +351,7 @@ impl SearchProvider for CustomerSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -353,9 +386,13 @@ impl SearchProvider for CarrierSearchProvider {
                 where (name ilike $1 escape '\'
                    or status ilike $1 escape '\'
                    or mc_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(mc_number, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
                    or dot_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(dot_number, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
                    or email ilike $1 escape '\'
-                   or phone ilike $1 escape '\')
+                   or lower(trim(email)) ilike lower($1) escape '\'
+                   or phone ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
@@ -368,6 +405,7 @@ impl SearchProvider for CarrierSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -403,7 +441,12 @@ impl SearchProvider for LocationSearchProvider {
                    or city ilike $1 escape '\'
                    or state ilike $1 escape '\'
                    or postal_code ilike $1 escape '\'
-                   or country ilike $1 escape '\')
+                   or country ilike $1 escape '\'
+                   or (
+                        $6::text is not null
+                        and city ilike $6 escape '\'
+                        and (state ilike $7 escape '\' or state ilike $8 escape '\')
+                   ))
                   and ($2::text is null or country ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
@@ -416,6 +459,24 @@ impl SearchProvider for LocationSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(
+                query
+                    .city_state
+                    .as_ref()
+                    .map(|value| value.city_pattern.as_str()),
+            )
+            .bind(
+                query
+                    .city_state
+                    .as_ref()
+                    .map(|value| value.state_abbrev_pattern.as_str()),
+            )
+            .bind(
+                query
+                    .city_state
+                    .as_ref()
+                    .map(|value| value.state_name_pattern.as_str()),
+            )
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -450,7 +511,9 @@ impl SearchProvider for ContactSearchProvider {
                 where (name ilike $1 escape '\'
                    or entity_type ilike $1 escape '\'
                    or email ilike $1 escape '\'
+                   or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
                    or role ilike $1 escape '\')
                   and ($2::text is null or role ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
@@ -464,6 +527,7 @@ impl SearchProvider for ContactSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -682,6 +746,7 @@ impl SearchProvider for LoadboardSearchProvider {
                 select id, load_number, status, updated_at
                 from loads
                 where (load_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
                    or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
@@ -695,6 +760,7 @@ impl SearchProvider for LoadboardSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -718,6 +784,12 @@ pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
         updated: load.updated_at,
         summary: "Saber load record".to_string(),
         href: format!("/loads/{}", load.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            load.updated_at,
+            SearchResultSource::SaberTms,
+            [("matches", 2)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -758,6 +830,12 @@ pub(crate) fn event_result(event: EventMatch) -> SearchResult {
         updated: event.created_at,
         summary,
         href: "/audit".to_string(),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            event.created_at,
+            SearchResultSource::SaberTms,
+            [("events", 1)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![action(
@@ -792,6 +870,18 @@ pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
         updated: customer.updated_at,
         summary,
         href: format!("/customers/{}", customer.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            customer.updated_at,
+            SearchResultSource::SaberTms,
+            [
+                (
+                    "contacts",
+                    usize::from(customer.email.is_some() || customer.phone.is_some()),
+                ),
+                ("matches", 1),
+            ],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -842,6 +932,22 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
         updated: carrier.updated_at,
         summary,
         href: format!("/carriers/{}", carrier.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            carrier.updated_at,
+            SearchResultSource::SaberTms,
+            [
+                (
+                    "identifiers",
+                    usize::from(carrier.mc_number.is_some())
+                        + usize::from(carrier.dot_number.is_some()),
+                ),
+                (
+                    "contacts",
+                    usize::from(carrier.email.is_some() || carrier.phone.is_some()),
+                ),
+            ],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -898,6 +1004,22 @@ pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
         updated: location.updated_at,
         summary: locality,
         href: format!("/locations/{}", location.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            location.updated_at,
+            SearchResultSource::SaberTms,
+            [(
+                "address fields",
+                [
+                    location.city.as_ref(),
+                    location.state.as_ref(),
+                    location.postal_code.as_ref(),
+                ]
+                .into_iter()
+                .filter(|value| value.is_some())
+                .count(),
+            )],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -943,6 +1065,15 @@ pub(crate) fn contact_result(contact: ContactMatch) -> SearchResult {
         updated: contact.updated_at,
         summary,
         href: format!("/contact-log/{}", contact.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            contact.updated_at,
+            SearchResultSource::SaberTms,
+            [(
+                "channels",
+                usize::from(contact.email.is_some()) + usize::from(contact.phone.is_some()),
+            )],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -981,6 +1112,12 @@ pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
         updated: document.updated_at,
         summary: document.entity_type,
         href: format!("/documents/{}", document.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            document.updated_at,
+            SearchResultSource::SaberTms,
+            [("documents", 1)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -1019,6 +1156,12 @@ pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
         updated: message.updated_at,
         summary: message.entity_type,
         href: format!("/messages/{}", message.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            message.updated_at,
+            SearchResultSource::SaberTms,
+            [("messages", 1)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![action(
@@ -1049,6 +1192,12 @@ pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
         updated: invoice.updated_at,
         summary,
         href: format!("/accounting/invoices/{}", invoice.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            invoice.updated_at,
+            SearchResultSource::SaberTms,
+            [("invoices", 1)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![
@@ -1091,6 +1240,12 @@ pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
         updated: task.updated_at,
         summary,
         href: format!("/tasks/{}", task.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            task.updated_at,
+            SearchResultSource::SaberTms,
+            [("tasks", 1)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![action(
@@ -1118,6 +1273,12 @@ pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
         updated: load.updated_at,
         summary: "Loadboard record".to_string(),
         href: format!("/load-boards/{}", load.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            load.updated_at,
+            SearchResultSource::SaberTms,
+            [("loadboard", 1)],
+        ),
         score: None,
         matched_fields,
         actions: Some(vec![action(

@@ -203,6 +203,21 @@ mod tests {
     }
 
     #[test]
+    fn search_quality_events_migration_defines_admin_telemetry_log() {
+        let migration =
+            include_str!("../migrations/0012_search_quality_events.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("create table if not exists search_quality_events"));
+        assert!(migration.contains("user_id uuid references users(id)"));
+        assert!(migration.contains("event_type text not null"));
+        assert!(migration.contains("provider text not null"));
+        assert!(migration.contains("details jsonb not null default '{}'::jsonb"));
+        assert!(migration.contains("duration_ms integer not null default 0"));
+        assert!(migration.contains("search_quality_events_type_created_idx"));
+        assert!(migration.contains("search_quality_events_provider_idx"));
+    }
+
+    #[test]
     fn auth_registration_migration_seeds_disabled_developer_admin() {
         let migration =
             include_str!("../migrations/0009_auth_registration.sql").to_ascii_lowercase();
@@ -213,5 +228,33 @@ mod tests {
         assert!(migration.contains("'admin'"));
         assert!(migration.contains("true"));
         assert!(migration.contains("search_admin"));
+    }
+
+    #[test]
+    fn recent_searches_migration_defines_user_owned_history() {
+        let migration = include_str!("../migrations/0010_recent_searches.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("create table if not exists recent_searches"));
+        assert!(migration.contains("user_id uuid not null references users(id)"));
+        assert!(migration.contains("filters jsonb not null default '{}'::jsonb"));
+        assert!(migration.contains("last_used_at timestamptz not null default now()"));
+        assert!(migration.contains("recent_searches_unique_user_query"));
+        assert!(migration.contains("recent_searches_user_last_used_idx"));
+    }
+
+    #[test]
+    fn saved_search_views_migration_defines_pin_and_default_state() {
+        let base_migration =
+            include_str!("../migrations/0006_saved_search_views.sql").to_ascii_lowercase();
+        let forward_migration =
+            include_str!("../migrations/0011_saved_search_view_state.sql").to_ascii_lowercase();
+        let migration = format!("{base_migration}\n{forward_migration}");
+
+        assert!(migration.contains("pinned boolean not null default false"));
+        assert!(migration.contains("is_default boolean not null default false"));
+        assert!(migration.contains("saved_search_views_default_user_idx"));
+        assert!(migration.contains("where is_default"));
+        assert!(forward_migration.contains("add column if not exists pinned"));
+        assert!(forward_migration.contains("add column if not exists is_default"));
     }
 }

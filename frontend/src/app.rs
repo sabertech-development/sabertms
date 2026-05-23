@@ -258,7 +258,9 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/loads" view=loads::LoadsPage/>
                                 <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
                                 <Route path="/tasks" view=tasks::TasksPage/>
+                                <Route path="/tasks/:task_id" view=tasks::TaskDetailPage/>
                                 <Route path="/load-boards" view=load_boards::LoadBoardsPage/>
+                                <Route path="/load-boards/:post_id" view=load_boards::LoadBoardDetailPage/>
                                 <Route path="/tracking" view=tracking::TrackingPage/>
                                 <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
                                 <Route path="/edi" view=edi::EdiPage/>
@@ -272,9 +274,11 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/locations/:location_id" view=locations::LocationDetailPage/>
                                 <Route path="/rates" view=rates::RatesPage/>
                                 <Route path="/documents" view=documents::DocumentsPage/>
+                                <Route path="/documents/:document_id" view=documents::DocumentDetailPage/>
                                 <Route path="/document-templates" view=document_templates::DocumentTemplatesPage/>
                                 <Route path="/reporting" view=reporting::ReportingPage/>
                                 <Route path="/accounting" view=accounting::AccountingPage/>
+                                <Route path="/accounting/invoices/:invoice_id" view=accounting::InvoiceDetailPage/>
                                 <Route path="/factoring" view=factoring::FactoringPage/>
                                 <Route path="/carrier-payments" view=carrier_payments::CarrierPaymentsPage/>
                                 <Route path="/ifta" view=ifta::IftaPage/>
@@ -285,6 +289,7 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/audit" view=audit::AuditPage/>
                                 <Route path="/help" view=help::HelpPage/>
                                 <Route path="/messages" view=messages::MessagesPage/>
+                                <Route path="/messages/:message_id" view=messages::MessageDetailPage/>
                                 <Route path="/contact-log" view=contact_log::ContactLogPage/>
                                 <Route path="/contact-log/:contact_id" view=contact_log::ContactDetailPage/>
                             </Routes>

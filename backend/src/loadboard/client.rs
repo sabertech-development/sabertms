@@ -3,7 +3,10 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use crate::api::search_types::{SearchAction, SearchResult, SearchResultType};
+use crate::api::search_types::{
+    SearchAction, SearchActivity, SearchActivityCount, SearchResult, SearchResultSource,
+    SearchResultType,
+};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1_500);
 
@@ -147,6 +150,15 @@ fn remote_result(result: RemoteLoadboardResult) -> SearchResult {
         updated: result.updated,
         summary: result.summary,
         href: format!("/load-boards/{}", result.id),
+        source: SearchResultSource::Stloads,
+        activity: SearchActivity {
+            last_touched_at: result.updated,
+            last_update_source: SearchResultSource::Stloads,
+            counts: vec![SearchActivityCount {
+                label: "loadboard".to_string(),
+                value: 1,
+            }],
+        },
         score: None,
         matched_fields,
         actions: Some(vec![SearchAction {

@@ -79,6 +79,14 @@ pub enum SearchResultType {
     LoadboardPost,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchResultSource {
+    SaberTms,
+    Stloads,
+    Merged,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SearchResult {
     pub id: String,
@@ -89,12 +97,27 @@ pub struct SearchResult {
     pub updated: DateTime<Utc>,
     pub summary: String,
     pub href: String,
+    pub source: SearchResultSource,
+    pub activity: SearchActivity,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_fields: Option<Vec<MatchedField>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<SearchAction>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchActivity {
+    pub last_touched_at: DateTime<Utc>,
+    pub last_update_source: SearchResultSource,
+    pub counts: Vec<SearchActivityCount>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchActivityCount {
+    pub label: String,
+    pub value: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

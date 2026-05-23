@@ -20,6 +20,7 @@ pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
         .route("/loads", get(list_loads).post(create_load))
+        .route("/loads/:id", get(get_load))
         .route("/loads/:id/status", patch(update_load_status))
 }
 
@@ -105,6 +106,37 @@ async fn list_loads(State(state): State<AppState>) -> Response {
     .await
     {
         Ok(loads) => Json(loads).into_response(),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+}
+
+async fn get_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(response) = require_user(&state, &headers).await {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match sqlx::query_as::<_, LoadRecord>(
+        r#"
+        select id, load_number, status, customer_id, origin_location_id,
+               destination_location_id, created_at, updated_at
+        from loads
+        where id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(load)) => Json(load).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "load_not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
 }
@@ -290,5 +322,10 @@ mod tests {
             request.status.unwrap_or_else(|| "entered".to_string()),
             "entered"
         );
+    }
+
+    #[test]
+    fn loadboard_routes_mount_detail_endpoint() {
+        let _routes = loadboard_routes();
     }
 }

@@ -1,6 +1,6 @@
 use axum::{
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -13,6 +13,7 @@ use crate::{
     api::{
         auth::api_error,
         auth::{require_user, AuthUser},
+        search_quality::{write_search_quality_event, SearchQualityEvent},
         search_types::{SearchResponse, SearchResult, SearchScope},
     },
     search::{
@@ -24,7 +25,9 @@ use crate::{
 };
 
 pub fn search_routes() -> Router<AppState> {
-    Router::new().route("/", get(search))
+    Router::new()
+        .route("/", get(search))
+        .route("/export", get(export_search))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -132,89 +135,14 @@ async fn search_inner(
         .into_response();
     };
 
-    let mut results = Vec::new();
-
-    for provider in registered_providers() {
-        let _provider_scope = provider.scope();
-        if !provider.includes_scope(scope) || !has_permission(&user, provider.permission()) {
-            continue;
-        }
-
-        let provider_started = Instant::now();
-        let provider_span = info_span!(
-            "search.provider",
-            provider = provider.name(),
-            scope = scope_label(scope),
-            provider_scope = scope_label(provider.scope())
-        );
-        let provider_results = provider
-            .search(db, &query_spec)
-            .instrument(provider_span)
-            .await;
-        let Ok(provider_results) = provider_results else {
-            error!(
-                provider = provider.name(),
-                scope = scope_label(scope),
-                filters = ?observable_filter_names(&query),
-                duration_ms = provider_started.elapsed().as_millis(),
-                "search provider database query failed"
-            );
-            audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "search_provider_failed");
+    let mut results =
+        match collect_search_results(db, &state, &user, scope, &query, &query_spec).await {
+            Ok(results) => results,
+            Err(response) => {
+                audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
+                return response;
+            }
         };
-        info!(
-            provider = provider.name(),
-            scope = scope_label(scope),
-            duration_ms = provider_started.elapsed().as_millis(),
-            result_count = provider_results.len(),
-            "search provider completed"
-        );
-
-        results.extend(provider_results.into_iter().map(|mut result| {
-            filter_result_actions(&user, &mut result);
-            result
-        }));
-    }
-
-    if should_search_remote_loadboard(scope, &user, &query_spec) {
-        let _highlight_terms = query_spec.highlight_terms();
-        let provider_started = Instant::now();
-        let remote_results = state
-            .loadboard_client
-            .search(&query_spec.term, query_spec.limit)
-            .instrument(info_span!(
-                "search.provider",
-                provider = "remote_loadboard",
-                scope = scope_label(scope),
-                provider_scope = "loadboard"
-            ))
-            .await;
-        match remote_results {
-            Ok(remote_results) => {
-                info!(
-                    provider = "remote_loadboard",
-                    scope = scope_label(scope),
-                    duration_ms = provider_started.elapsed().as_millis(),
-                    result_count = remote_results.len(),
-                    "search provider completed"
-                );
-                results.extend(remote_results.into_iter().map(|mut result| {
-                    filter_result_actions(&user, &mut result);
-                    result
-                }));
-            }
-            Err(error) => {
-                error!(
-                    provider = "remote_loadboard",
-                    scope = scope_label(scope),
-                    filters = ?observable_filter_names(&query),
-                    duration_ms = provider_started.elapsed().as_millis(),
-                    error = ?error,
-                    "remote loadboard search failed"
-                );
-            }
-        }
-    }
 
     sort_results(&mut results, query_spec.sort);
     let response_started = Instant::now();
@@ -243,6 +171,177 @@ async fn search_inner(
     .await;
 
     Json(response).into_response()
+}
+
+async fn export_search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let started = Instant::now();
+    let requested_scope = SearchScope::from_raw(query.scope.as_deref());
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => {
+            audit_rejected_export(&state, None, &query, requested_scope, started).await;
+            return response;
+        }
+    };
+
+    if !state.search_rate_limiter.check_user(&user.id.to_string()) {
+        audit_rejected_export(&state, Some(user.id), &query, requested_scope, started).await;
+        return rate_limited();
+    }
+
+    let scope = requested_scope;
+    if let Err(response) = authorize_search_scope(&user, scope) {
+        audit_rejected_export(&state, Some(user.id), &query, scope, started).await;
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let query_spec = SearchQuerySpec::from_input(SearchQueryInput {
+        q: query.q.as_deref(),
+        status: query.status.as_deref(),
+        date_from: query.date_from.as_deref(),
+        date_to: query.date_to.as_deref(),
+        limit: query.limit.as_deref(),
+        cursor: query.cursor.as_deref(),
+        sort: query.sort.as_deref(),
+    });
+
+    let Some(query_spec) = (match query_spec {
+        Ok(query_spec) => query_spec,
+        Err(error) => {
+            audit_rejected_export(&state, Some(user.id), &query, scope, started).await;
+            return api_error(StatusCode::BAD_REQUEST, error.code);
+        }
+    }) else {
+        audit_successful_export(&state, user.id, &query, scope, 0, started).await;
+        return csv_response(Vec::new());
+    };
+
+    let mut results =
+        match collect_search_results(db, &state, &user, scope, &query, &query_spec).await {
+            Ok(results) => results,
+            Err(response) => {
+                audit_rejected_export(&state, Some(user.id), &query, scope, started).await;
+                return response;
+            }
+        };
+
+    sort_results(&mut results, query_spec.sort);
+    let response = paginate_results(results, query_spec.cursor, query_spec.limit);
+    let result_count = response.results.len();
+    audit_successful_export(&state, user.id, &query, scope, result_count, started).await;
+
+    csv_response(response.results)
+}
+
+async fn collect_search_results(
+    db: &sqlx::PgPool,
+    state: &AppState,
+    user: &AuthUser,
+    scope: SearchScope,
+    query: &SearchQuery,
+    query_spec: &SearchQuerySpec,
+) -> Result<Vec<SearchResult>, Response> {
+    let mut results = Vec::new();
+
+    for provider in registered_providers() {
+        let _provider_scope = provider.scope();
+        if !provider.includes_scope(scope) || !has_permission(user, provider.permission()) {
+            continue;
+        }
+
+        let provider_started = Instant::now();
+        let provider_span = info_span!(
+            "search.provider",
+            provider = provider.name(),
+            scope = scope_label(scope),
+            provider_scope = scope_label(provider.scope())
+        );
+        let provider_results = provider
+            .search(db, query_spec)
+            .instrument(provider_span)
+            .await;
+        let Ok(provider_results) = provider_results else {
+            error!(
+                provider = provider.name(),
+                scope = scope_label(scope),
+                filters = ?observable_filter_names(query),
+                duration_ms = provider_started.elapsed().as_millis(),
+                "search provider database query failed"
+            );
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "search_provider_failed",
+            ));
+        };
+        info!(
+            provider = provider.name(),
+            scope = scope_label(scope),
+            duration_ms = provider_started.elapsed().as_millis(),
+            result_count = provider_results.len(),
+            "search provider completed"
+        );
+
+        results.extend(provider_results.into_iter().map(|mut result| {
+            filter_result_actions(user, &mut result);
+            result
+        }));
+    }
+
+    if should_search_remote_loadboard(scope, user, query_spec) {
+        let provider_started = Instant::now();
+        let remote_results = state
+            .loadboard_client
+            .search(&query_spec.term, query_spec.limit)
+            .instrument(info_span!(
+                "search.provider",
+                provider = "remote_loadboard",
+                scope = scope_label(scope),
+                provider_scope = "loadboard"
+            ))
+            .await;
+        match remote_results {
+            Ok(remote_results) => {
+                info!(
+                    provider = "remote_loadboard",
+                    scope = scope_label(scope),
+                    duration_ms = provider_started.elapsed().as_millis(),
+                    result_count = remote_results.len(),
+                    "search provider completed"
+                );
+                results.extend(remote_results.into_iter().map(|mut result| {
+                    filter_result_actions(user, &mut result);
+                    result
+                }));
+            }
+            Err(error) => {
+                let event = remote_loadboard_failure_event(
+                    Some(user.id),
+                    scope,
+                    &format!("{error:?}"),
+                    provider_started.elapsed().as_millis(),
+                );
+                let _ = write_search_quality_event(db, event).await;
+                error!(
+                    provider = "remote_loadboard",
+                    scope = scope_label(scope),
+                    filters = ?observable_filter_names(query),
+                    duration_ms = provider_started.elapsed().as_millis(),
+                    error = ?error,
+                    "remote loadboard search failed"
+                );
+            }
+        }
+    }
+
+    Ok(results)
 }
 
 async fn audit_successful_search(
@@ -289,6 +388,63 @@ async fn audit_rejected_search(
     );
 
     let _ = write_search_audit(db, event).await;
+}
+
+async fn audit_successful_export(
+    state: &AppState,
+    user_id: uuid::Uuid,
+    query: &SearchQuery,
+    scope: SearchScope,
+    result_count: usize,
+    started: Instant,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+
+    let event = SearchAuditEvent::new(
+        Some(user_id),
+        query.q.as_deref(),
+        &format!("export:{}", scope_label(scope)),
+        audit_filters_for_export(query),
+        result_count,
+        started.elapsed().as_millis(),
+    );
+
+    let _ = write_search_audit(db, event).await;
+}
+
+async fn audit_rejected_export(
+    state: &AppState,
+    user_id: Option<uuid::Uuid>,
+    query: &SearchQuery,
+    scope: SearchScope,
+    started: Instant,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+
+    let event = SearchAuditEvent::rejected(
+        user_id,
+        query.q.as_deref(),
+        &format!("export:{}", scope_label(scope)),
+        audit_filters_for_export(query),
+        started.elapsed().as_millis(),
+    );
+
+    let _ = write_search_audit(db, event).await;
+}
+
+fn audit_filters_for_export(query: &SearchQuery) -> serde_json::Value {
+    let mut filters = audit_filters_for_query(query);
+    if let Some(filters) = filters.as_object_mut() {
+        filters.insert(
+            "operation".to_string(),
+            serde_json::Value::String("export".to_string()),
+        );
+    }
+    filters
 }
 
 fn audit_filters_for_query(query: &SearchQuery) -> serde_json::Value {
@@ -351,6 +507,22 @@ fn should_search_remote_loadboard(
     matches!(scope, SearchScope::All | SearchScope::Loadboard)
         && !query_spec.term.trim().is_empty()
         && has_permission(user, "search.loads")
+}
+
+fn remote_loadboard_failure_event(
+    user_id: Option<uuid::Uuid>,
+    scope: SearchScope,
+    error: &str,
+    duration_ms: u128,
+) -> SearchQualityEvent {
+    SearchQualityEvent {
+        user_id,
+        event_type: "remote_provider_failed".to_string(),
+        scope: scope_label(scope).to_string(),
+        provider: "stloads".to_string(),
+        details: audit_filters(&[("error", Some(error))]),
+        duration_ms: duration_ms.min(i32::MAX as u128) as i32,
+    }
 }
 
 fn rate_limited() -> Response {
@@ -454,12 +626,80 @@ fn paginate_results(results: Vec<SearchResult>, cursor: usize, limit: usize) -> 
     }
 }
 
+fn csv_response(results: Vec<SearchResult>) -> Response {
+    let mut csv = String::from("id,type,source,title,status,reference,updated,summary,href\n");
+    for result in results {
+        csv.push_str(
+            &[
+                csv_cell(&result.id),
+                csv_cell(result_type_label(result.result_type)),
+                csv_cell(result_source_label(result.source)),
+                csv_cell(&result.title),
+                csv_cell(&result.status),
+                csv_cell(&result.reference),
+                csv_cell(&result.updated.to_rfc3339()),
+                csv_cell(&result.summary),
+                csv_cell(&result.href),
+            ]
+            .join(","),
+        );
+        csv.push('\n');
+    }
+
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"saber-search-export.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+fn result_type_label(result_type: crate::api::search_types::SearchResultType) -> &'static str {
+    match result_type {
+        crate::api::search_types::SearchResultType::Load => "load",
+        crate::api::search_types::SearchResultType::Event => "event",
+        crate::api::search_types::SearchResultType::Customer => "customer",
+        crate::api::search_types::SearchResultType::Carrier => "carrier",
+        crate::api::search_types::SearchResultType::Location => "location",
+        crate::api::search_types::SearchResultType::Contact => "contact",
+        crate::api::search_types::SearchResultType::Document => "document",
+        crate::api::search_types::SearchResultType::Message => "message",
+        crate::api::search_types::SearchResultType::Invoice => "invoice",
+        crate::api::search_types::SearchResultType::Task => "task",
+        crate::api::search_types::SearchResultType::LoadboardPost => "loadboard_post",
+    }
+}
+
+fn result_source_label(source: crate::api::search_types::SearchResultSource) -> &'static str {
+    match source {
+        crate::api::search_types::SearchResultSource::SaberTms => "saber_tms",
+        crate::api::search_types::SearchResultSource::Stloads => "stloads",
+        crate::api::search_types::SearchResultSource::Merged => "merged",
+    }
+}
+
+fn csv_cell(value: &str) -> String {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
+        format!("\"{}\"", normalized.replace('"', "\"\""))
+    } else {
+        normalized
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        api::search_types::SearchResultType, config::AppConfig,
-        middleware::rate_limit::RateLimiter, search::providers::registered_providers,
+        api::search_types::{SearchResultSource, SearchResultType},
+        config::AppConfig,
+        middleware::rate_limit::RateLimiter,
+        search::providers::registered_providers,
     };
     use axum::body::to_bytes;
     use std::net::SocketAddr;
@@ -508,6 +748,34 @@ mod tests {
             serde_json::to_string(&SearchResultType::LoadboardPost).unwrap(),
             "\"loadboard_post\""
         );
+    }
+
+    #[test]
+    fn result_sources_serialize_as_contract_values() {
+        assert_eq!(
+            serde_json::to_string(&SearchResultSource::SaberTms).unwrap(),
+            "\"saber_tms\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SearchResultSource::Stloads).unwrap(),
+            "\"stloads\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SearchResultSource::Merged).unwrap(),
+            "\"merged\""
+        );
+    }
+
+    #[test]
+    fn activity_context_serializes_last_touch_source_and_counts() {
+        let result = test_result("activity");
+
+        assert_eq!(
+            result.activity.last_update_source,
+            SearchResultSource::SaberTms
+        );
+        assert_eq!(result.activity.counts[0].label, "matches");
+        assert_eq!(result.activity.counts[0].value, 1);
     }
 
     #[test]
@@ -748,6 +1016,23 @@ mod tests {
     }
 
     #[test]
+    fn remote_loadboard_failures_create_sanitized_quality_events() {
+        let event = remote_loadboard_failure_event(
+            Some(Uuid::nil()),
+            SearchScope::Loadboard,
+            "password=super-secret",
+            42,
+        );
+
+        assert_eq!(event.user_id, Some(Uuid::nil()));
+        assert_eq!(event.event_type, "remote_provider_failed");
+        assert_eq!(event.scope, "loadboard");
+        assert_eq!(event.provider, "stloads");
+        assert_eq!(event.duration_ms, 42);
+        assert_eq!(event.details["error"], "[redacted]");
+    }
+
+    #[test]
     fn search_client_ip_prefers_forwarded_headers() {
         let mut headers = HeaderMap::new();
         headers.insert("x-real-ip", "198.51.100.9".parse().unwrap());
@@ -764,6 +1049,28 @@ mod tests {
         let response = rate_limited();
 
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn search_export_csv_escapes_operator_values() {
+        assert_eq!(csv_cell("plain"), "plain");
+        assert_eq!(csv_cell("ACME, Inc."), "\"ACME, Inc.\"");
+        assert_eq!(csv_cell("Line\r\nBreak"), "\"Line\nBreak\"");
+        assert_eq!(csv_cell("He said \"go\""), "\"He said \"\"go\"\"\"");
+    }
+
+    #[test]
+    fn export_audit_filters_mark_export_action() {
+        let filters = audit_filters_for_export(&SearchQuery {
+            scope: Some("loads".to_string()),
+            status: Some("entered".to_string()),
+            limit: Some("25".to_string()),
+            ..SearchQuery::default()
+        });
+
+        assert_eq!(filters["operation"], "export");
+        assert_eq!(filters["status"], "entered");
+        assert_eq!(filters["limit"], "25");
     }
 
     fn test_user(permissions: Vec<&str>) -> AuthUser {
@@ -786,6 +1093,15 @@ mod tests {
             updated: chrono::Utc::now(),
             summary: String::new(),
             href: format!("/loads/{id}"),
+            source: SearchResultSource::SaberTms,
+            activity: crate::api::search_types::SearchActivity {
+                last_touched_at: chrono::Utc::now(),
+                last_update_source: SearchResultSource::SaberTms,
+                counts: vec![crate::api::search_types::SearchActivityCount {
+                    label: "matches".to_string(),
+                    value: 1,
+                }],
+            },
             score: None,
             matched_fields: None,
             actions: None,

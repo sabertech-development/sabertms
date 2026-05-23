@@ -75,6 +75,9 @@ Migration order:
 0007_search_alerts.sql
 0008_search_audit.sql
 0009_auth_registration.sql
+0010_recent_searches.sql
+0011_saved_search_view_state.sql
+0012_search_quality_events.sql
 ```
 
 Current local backend API prefix:
@@ -92,6 +95,7 @@ POST /api/auth/login
 POST /api/auth/register
 POST /api/auth/logout
 GET  /api/loadboard/loads
+GET  /api/loadboard/loads/:id
 GET  /api/loadboard/search?q={query}&limit={limit}
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
@@ -99,7 +103,17 @@ GET  /api/customers/:id
 GET  /api/carriers/:id
 GET  /api/locations/:id
 GET  /api/contacts/:id
+GET  /api/documents/:id
+GET  /api/messages/:id
+GET  /api/tasks/:id
+GET  /api/accounting/invoices/:id
 GET  /api/search?q={query}&scope={scope}
+GET  /api/search/export?q={query}&scope={scope}
+GET  /api/search/quality?hours={hours}
+GET  /api/search/recent
+GET  /api/search/recent/:id
+POST /api/search/recent
+DELETE /api/search/recent/:id
 GET  /api/search/views
 POST /api/search/views
 PUT  /api/search/views/:id
@@ -129,6 +143,9 @@ documents
 messages
 tasks
 invoices
+recent_searches
+search_audit_log
+search_quality_events
 ```
 
 Current auth registration support:
@@ -169,6 +186,48 @@ Current search contract:
 
 ```text
 GET /api/search
+```
+
+Current search export contract:
+
+```text
+GET /api/search/export
+  -> requires sabertms_session cookie
+  -> uses the same q, scope, status, date_from, date_to, limit, cursor, and sort parameters as GET /api/search
+  -> enforces the same search.read and scope permissions as GET /api/search
+  -> returns text/csv with id, type, source, title, status, reference, updated, summary, and href columns
+  -> activity is included in JSON search responses but not expanded into the CSV export
+  -> writes search_audit_log with scope export:{scope}, operation=export, result_count, and duration_ms
+  -> returns 401, 403, 429, 400, 500, or 503 using the same machine-code error behavior as GET /api/search where applicable
+```
+
+Current search quality telemetry contract:
+
+```text
+GET /api/search/quality?hours={hours}
+  -> requires sabertms_session cookie
+  -> requires search.admin
+  -> defaults to a 24 hour window when hours is omitted
+  -> clamps hours to 1 through 720
+  -> returns window_hours, slow_threshold_ms, total_searches, zero_result_searches, slow_searches, high_volume_scopes, and remote_failures
+  -> high_volume_scopes are derived from search_audit_log grouped by scope
+  -> slow searches are search_audit_log rows with duration_ms >= 1500
+  -> zero-result searches are search_audit_log rows with result_count = 0
+  -> remote_failures are derived from search_quality_events where event_type = remote_provider_failed
+  -> returns 401, 403, 500, or 503 with machine-code error responses
+
+search_quality_events fields:
+id
+user_id optional
+event_type
+scope
+provider
+details sanitized JSONB
+duration_ms
+created_at
+
+STLoads remote search failures are recorded with provider=stloads and event_type=remote_provider_failed.
+Failure details are sanitized before storage and must not contain credentials, session cookies, bearer tokens, shared secrets, or raw password material.
 ```
 
 Backend provider registry:
@@ -221,6 +280,17 @@ cursor    -> optional numeric offset cursor from the previous response
 sort      -> updated_desc | updated_asc | relevance | status
 ```
 
+Search normalization:
+
+```text
+GET /api/search normalizes common logistics lookup terms before provider execution.
+Load numbers are matched by raw text and compact alphanumeric text.
+MC, DOT, and phone lookups are matched by raw text and digits-only text.
+Email lookups are matched case-insensitively with surrounding whitespace ignored.
+City/state searches accept pairs such as Dallas TX and Dallas, Texas.
+Common logistics abbreviations such as reefer/rf, van/v, fb, tl, and ltl are normalized in the shared query parser.
+```
+
 Result contract:
 
 ```text
@@ -233,6 +303,13 @@ results[]
   updated
   summary
   href
+  source -> saber_tms | stloads | merged
+  activity
+    last_touched_at
+    last_update_source -> saber_tms | stloads | merged
+    counts[]
+      label
+      value
   score optional
   matched_fields optional
     label -> Load Number | Customer | Email | MC | City | Message Body | other field label
@@ -259,6 +336,17 @@ Invoice    -> Open, Mark Review
 Message    -> Open
 Task       -> Open
 Loadboard  -> Open
+```
+
+Search result source metadata:
+
+```text
+saber_tms -> local Saber TMS data and local Saber-owned loadboard read models
+stloads   -> remote STLoads loadboard portal results merged into Saber search
+merged    -> reserved for future records assembled from both Saber TMS and STLoads
+
+Frontend /search shows source in the result table and selected-result inspector.
+Frontend /search also shows activity context in the inspector: touched time, update source, and compact related counts.
 ```
 
 Search highlighting contract:
@@ -324,7 +412,7 @@ GET /api/loadboard/search?q={query}&limit={limit}
 
 GET /api/search
   -> merges STLoads remote loadboard results when scope is all or loadboard and the authenticated user has search.loads
-  -> remote failures are ignored so local Saber search still returns available results
+  -> remote failures are recorded in search_quality_events and local Saber search still returns available results
 
 LOADBOARD_BASE_URL default:
 https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud
@@ -337,6 +425,8 @@ Current search frontend behavior:
 /search supports query, scope, status, date range, limit, sort, cursor, result count, and active filter count
 /search supports keyboard controls: / focuses search, Escape clears selection, arrows move selection, Enter opens the selected result
 /search uses a dense desktop table, compact mobile rows, and a right-collapsible inspector
+/search renders compact operational empty states for initial search, no matching records, and failed/unavailable search responses
+/search empty states provide direct actions to focus search, retry, clear filters, or broaden loadboard searches to All
 /search form and global command search expose aria-labels, result counts announce through aria-live, active rows are keyboard-focusable, and hidden inspector/views/alerts panels report aria-expanded/aria-hidden state
 /search uses visible focus outlines and higher-contrast muted text on dark backgrounds
 Top command search calls GET /api/search?q={query}&limit=9 after a 250ms debounce, shows the top 8 grouped by result type, and links View all to /search?q={query}
@@ -358,17 +448,42 @@ GET /api/search/views
   -> returns only views owned by the authenticated user
 
 POST /api/search/views
-  body: { name, query, scope, filters, sort }
+  body: { name, query, scope, filters, sort, pinned, is_default }
   -> creates a user-owned saved view
+  -> when is_default is true, clears the previous default view for that user
 
 PUT /api/search/views/:id
-  body: { name, query, scope, filters, sort }
+  body: { name, query, scope, filters, sort, pinned, is_default }
   -> updates only when :id belongs to the authenticated user
+  -> when is_default is true, clears the previous default view for that user
 
 DELETE /api/search/views/:id
   -> deletes only when :id belongs to the authenticated user
 
-Frontend /search saved views panel slides in from the right, supports Save View, Apply View, Rename View, and Delete View, and applies a view by updating the /search URL.
+Frontend /search saved views panel slides in from the right, supports Save View, Apply View, Pin/Unpin, Default/Clear Default, Rename View, and Delete View, and applies a view by updating the /search URL.
+Frontend /search applies the default saved view on a clean /search URL when no explicit q, scope, status, date_from, date_to, limit, cursor, or sort parameter is present.
+Saved views are listed with default views first, then pinned views, then name and updated time.
+```
+
+Current recent searches contract:
+
+```text
+GET /api/search/recent
+  -> returns the 10 most recent searches owned by the authenticated user
+
+GET /api/search/recent/:id
+  -> returns one recent search only when :id belongs to the authenticated user
+
+POST /api/search/recent
+  body: { query, scope, filters, sort }
+  -> upserts a user-owned recent search and updates last_used_at
+  -> normalizes scope and sort to the current search contract
+  -> stores filters as JSONB
+
+DELETE /api/search/recent/:id
+  -> deletes only when :id belongs to the authenticated user
+
+Frontend /search records successful non-pagination searches, shows a Recent panel, supports one-action Run, and supports deleting individual recent searches.
 ```
 
 Current search alerts contract:
@@ -394,7 +509,7 @@ POST /api/search/alerts/:id/test
 Frontend /search alerts panel slides in from the right, stays hidden until opened, supports Create, Apply, Rename, Enable, Disable, Test, and Delete, and applies an alert by updating the /search URL.
 ```
 
-Current network detail contract:
+Current detail contracts:
 
 ```text
 GET /api/customers/:id
@@ -409,9 +524,25 @@ GET /api/locations/:id
 GET /api/contacts/:id
   -> returns contact id, entity_type, entity_id, name, email, phone, role, created_at, updated_at
 
-All network detail routes require sabertms_session.
-Missing records return 404 {"error":"not_found"}.
-Frontend detail pages for /customers/:id, /carriers/:id, /locations/:id, and /contact-log/:id load these APIs and show compact loading, unavailable, and not-found states.
+GET /api/documents/:id
+  -> returns document id, entity_type, entity_id, file_name, document_type, status, created_at, updated_at
+
+GET /api/messages/:id
+  -> returns message id, entity_type, entity_id, subject, body, channel, status, created_at, updated_at
+
+GET /api/tasks/:id
+  -> returns task id, entity_type, entity_id, title, status, assigned_user_id, due_at, created_at, updated_at
+
+GET /api/accounting/invoices/:id
+  -> returns invoice id, invoice_number, load_id, customer_id, status, total_amount, created_at, updated_at
+
+GET /api/loadboard/loads/:id
+  -> returns local loadboard load id, load_number, status, customer_id, origin_location_id, destination_location_id, created_at, updated_at
+
+All detail routes require sabertms_session.
+Missing network/document/message/task/invoice records return 404 {"error":"not_found"}.
+Missing loadboard load records return 404 {"error":"load_not_found"}.
+Frontend detail pages for /customers/:id, /carriers/:id, /locations/:id, /contact-log/:id, /documents/:id, /messages/:id, /tasks/:id, /accounting/invoices/:id, and /load-boards/:id load these APIs and show compact loading, unavailable, and not-found states.
 ```
 
 ### Frontend Routes
@@ -425,21 +556,29 @@ Implemented page routes:
 /dashboard
 /search
 /loads
+/loads/:load_id
 /tasks
+/tasks/:task_id
 /load-boards
+/load-boards/:post_id
 /tracking
 /ltl-orders
 /edi
 /customers
+/customers/:customer_id
 /shippers
 /assets
 /carriers
+/carriers/:carrier_id
 /locations
+/locations/:location_id
 /rates
 /documents
+/documents/:document_id
 /document-templates
 /reporting
 /accounting
+/accounting/invoices/:invoice_id
 /factoring
 /carrier-payments
 /ifta
@@ -450,7 +589,9 @@ Implemented page routes:
 /audit
 /help
 /messages
+/messages/:message_id
 /contact-log
+/contact-log/:contact_id
 ```
 
 ### Current Saber Nav Groups

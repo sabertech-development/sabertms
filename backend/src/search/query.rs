@@ -8,6 +8,11 @@ const MIN_QUERY_LEN: usize = 2;
 pub struct SearchQuerySpec {
     pub term: String,
     pub pattern: String,
+    pub compact_term: String,
+    pub compact_pattern: String,
+    pub digits_term: String,
+    pub digits_pattern: String,
+    pub city_state: Option<CityStateQuery>,
     pub status: Option<String>,
     pub status_pattern: Option<String>,
     pub date_from: Option<DateTime<Utc>>,
@@ -15,6 +20,13 @@ pub struct SearchQuerySpec {
     pub limit: usize,
     pub cursor: usize,
     pub sort: SearchSort,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CityStateQuery {
+    pub city_pattern: String,
+    pub state_abbrev_pattern: String,
+    pub state_name_pattern: String,
 }
 
 impl SearchQuerySpec {
@@ -38,6 +50,11 @@ impl SearchQuerySpec {
 
         let term = term.unwrap_or_default();
         let pattern = format!("%{}%", escape_like_pattern(&term));
+        let compact_term = compact_alphanumeric(&term);
+        let compact_pattern = format!("%{}%", escape_like_pattern(&compact_term));
+        let digits_term = digits_only(&term);
+        let digits_pattern = format!("%{}%", escape_like_pattern(&digits_term));
+        let city_state = parse_city_state_query(&term);
         let status_pattern = status
             .as_ref()
             .map(|value| format!("%{}%", escape_like_pattern(value)));
@@ -45,6 +62,11 @@ impl SearchQuerySpec {
         Ok(Some(Self {
             term,
             pattern,
+            compact_term,
+            compact_pattern,
+            digits_term,
+            digits_pattern,
+            city_state,
             status,
             status_pattern,
             date_from,
@@ -69,6 +91,7 @@ impl SearchQuerySpec {
         self.cursor.saturating_add(self.limit).saturating_add(1) as i64
     }
 
+    #[allow(dead_code)]
     pub fn highlight_terms(&self) -> Vec<&str> {
         [&self.term, self.status.as_deref().unwrap_or_default()]
             .into_iter()
@@ -122,8 +145,113 @@ impl SearchQueryError {
 
 fn normalize_query(raw: Option<&str>) -> Option<String> {
     let value = raw?.trim();
-    (value.chars().count() >= MIN_QUERY_LEN).then(|| value.to_string())
+    let normalized = normalize_common_logistics_terms(value);
+    (normalized.chars().count() >= MIN_QUERY_LEN).then_some(normalized)
 }
+
+fn normalize_common_logistics_terms(value: &str) -> String {
+    value
+        .split_whitespace()
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "reefer" | "rf" => "refrigerated".to_string(),
+            "van" | "v" => "dry van".to_string(),
+            "flatbed" | "fb" => "flatbed".to_string(),
+            "tl" | "truckload" => "truckload".to_string(),
+            "ltl" => "ltl".to_string(),
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn compact_alphanumeric(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn digits_only(value: &str) -> String {
+    value.chars().filter(|ch| ch.is_ascii_digit()).collect()
+}
+
+fn parse_city_state_query(value: &str) -> Option<CityStateQuery> {
+    let value = value.trim();
+    let (city, state) = value.rsplit_once(',').or_else(|| value.rsplit_once(' '))?;
+    let city = city.trim();
+    let state = state.trim().trim_end_matches('.');
+    if city.chars().count() < 2 || state.is_empty() {
+        return None;
+    }
+
+    let (state_abbrev, state_name) = normalize_state(state)?;
+    Some(CityStateQuery {
+        city_pattern: format!("%{}%", escape_like_pattern(city)),
+        state_abbrev_pattern: format!("%{}%", escape_like_pattern(state_abbrev)),
+        state_name_pattern: format!("%{}%", escape_like_pattern(state_name)),
+    })
+}
+
+fn normalize_state(value: &str) -> Option<(&'static str, &'static str)> {
+    let value = value.trim().to_ascii_lowercase();
+    STATE_ALIASES
+        .iter()
+        .find(|(abbrev, name)| value == *abbrev || value == *name)
+        .copied()
+}
+
+const STATE_ALIASES: &[(&str, &str)] = &[
+    ("al", "alabama"),
+    ("ak", "alaska"),
+    ("az", "arizona"),
+    ("ar", "arkansas"),
+    ("ca", "california"),
+    ("co", "colorado"),
+    ("ct", "connecticut"),
+    ("de", "delaware"),
+    ("fl", "florida"),
+    ("ga", "georgia"),
+    ("ia", "iowa"),
+    ("id", "idaho"),
+    ("il", "illinois"),
+    ("in", "indiana"),
+    ("ks", "kansas"),
+    ("ky", "kentucky"),
+    ("la", "louisiana"),
+    ("ma", "massachusetts"),
+    ("md", "maryland"),
+    ("me", "maine"),
+    ("mi", "michigan"),
+    ("mn", "minnesota"),
+    ("mo", "missouri"),
+    ("ms", "mississippi"),
+    ("mt", "montana"),
+    ("nc", "north carolina"),
+    ("nd", "north dakota"),
+    ("ne", "nebraska"),
+    ("nh", "new hampshire"),
+    ("nj", "new jersey"),
+    ("nm", "new mexico"),
+    ("nv", "nevada"),
+    ("ny", "new york"),
+    ("oh", "ohio"),
+    ("ok", "oklahoma"),
+    ("or", "oregon"),
+    ("pa", "pennsylvania"),
+    ("ri", "rhode island"),
+    ("sc", "south carolina"),
+    ("sd", "south dakota"),
+    ("tn", "tennessee"),
+    ("tx", "texas"),
+    ("ut", "utah"),
+    ("va", "virginia"),
+    ("vt", "vermont"),
+    ("wa", "washington"),
+    ("wi", "wisconsin"),
+    ("wv", "west virginia"),
+    ("wy", "wyoming"),
+];
 
 fn escape_like_pattern(value: &str) -> String {
     value
@@ -192,6 +320,54 @@ mod tests {
                 .map(|query| query.pattern)
                 .as_deref(),
             Some("%SBR\\_\\%%")
+        );
+    }
+
+    #[test]
+    fn logistics_identifiers_are_normalized_for_provider_lookup() {
+        let query = SearchQuerySpec::from_raw(Some(" MC-123 456 ")).unwrap();
+
+        assert_eq!(query.term, "MC-123 456");
+        assert_eq!(query.compact_term, "mc123456");
+        assert_eq!(query.digits_term, "123456");
+        assert_eq!(query.compact_pattern, "%mc123456%");
+        assert_eq!(query.digits_pattern, "%123456%");
+    }
+
+    #[test]
+    fn phone_numbers_are_normalized_to_digits() {
+        let query = SearchQuerySpec::from_raw(Some("(214) 555-0199")).unwrap();
+
+        assert_eq!(query.digits_term, "2145550199");
+        assert_eq!(query.digits_pattern, "%2145550199%");
+    }
+
+    #[test]
+    fn city_state_pairs_accept_abbrev_and_full_state_names() {
+        let dallas_tx = SearchQuerySpec::from_raw(Some("Dallas TX"))
+            .unwrap()
+            .city_state
+            .unwrap();
+        assert_eq!(dallas_tx.city_pattern, "%Dallas%");
+        assert_eq!(dallas_tx.state_abbrev_pattern, "%tx%");
+        assert_eq!(dallas_tx.state_name_pattern, "%texas%");
+
+        let miami_florida = SearchQuerySpec::from_raw(Some("Miami, Florida"))
+            .unwrap()
+            .city_state
+            .unwrap();
+        assert_eq!(miami_florida.state_abbrev_pattern, "%fl%");
+    }
+
+    #[test]
+    fn common_equipment_abbreviations_are_normalized() {
+        assert_eq!(
+            SearchQuerySpec::from_raw(Some("reefer")).map(|query| query.term),
+            Some("refrigerated".to_string())
+        );
+        assert_eq!(
+            SearchQuerySpec::from_raw(Some("fb")).map(|query| query.term),
+            Some("flatbed".to_string())
         );
     }
 

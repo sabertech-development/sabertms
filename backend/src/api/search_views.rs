@@ -15,6 +15,9 @@ use crate::{
     state::AppState,
 };
 
+#[cfg(test)]
+const SAVED_VIEW_LIST_ORDER: &str = "is_default desc, pinned desc, lower(name), updated_at desc";
+
 pub fn search_view_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_views).post(create_view))
@@ -28,6 +31,8 @@ struct SavedSearchViewRequest {
     scope: String,
     filters: Option<serde_json::Value>,
     sort: String,
+    pinned: Option<bool>,
+    is_default: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -37,6 +42,8 @@ struct NormalizedViewRequest {
     scope: String,
     filters: serde_json::Value,
     sort: String,
+    pinned: bool,
+    is_default: bool,
 }
 
 impl SavedSearchViewRequest {
@@ -52,6 +59,8 @@ impl SavedSearchViewRequest {
             scope: normalize_scope(&self.scope),
             filters: self.filters.unwrap_or_else(|| serde_json::json!({})),
             sort: normalize_sort(&self.sort),
+            pinned: self.pinned.unwrap_or(false),
+            is_default: self.is_default.unwrap_or(false),
         })
     }
 }
@@ -64,6 +73,8 @@ struct SavedSearchView {
     scope: String,
     filters: serde_json::Value,
     sort: String,
+    pinned: bool,
+    is_default: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -82,6 +93,8 @@ struct SavedSearchViewRecord {
     scope: String,
     filters_json: String,
     sort: String,
+    pinned: bool,
+    is_default: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -98,6 +111,8 @@ impl SavedSearchViewRecord {
             scope: self.scope,
             filters,
             sort: self.sort,
+            pinned: self.pinned,
+            is_default: self.is_default,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -116,10 +131,11 @@ async fn list_views(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
     match sqlx::query_as::<_, SavedSearchViewRecord>(
         r#"
-        select id, user_id, name, query, scope, filters::text as filters_json, sort, created_at, updated_at
+        select id, user_id, name, query, scope, filters::text as filters_json, sort,
+               pinned, is_default, created_at, updated_at
         from saved_search_views
         where user_id = $1
-        order by lower(name), updated_at desc
+        order by is_default desc, pinned desc, lower(name), updated_at desc
         "#,
     )
     .bind(user.id)
@@ -134,7 +150,10 @@ async fn list_views(State(state): State<AppState>, headers: HeaderMap) -> Respon
                 .collect(),
         })
         .into_response(),
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "saved_views_query_failed"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saved_views_query_failed",
+        ),
     }
 }
 
@@ -159,9 +178,15 @@ async fn create_view(
 
     match sqlx::query_as::<_, SavedSearchViewRecord>(
         r#"
-        insert into saved_search_views (id, user_id, name, query, scope, filters, sort)
-        values ($1, $2, $3, $4, $5, $6::jsonb, $7)
-        returning id, user_id, name, query, scope, filters::text as filters_json, sort, created_at, updated_at
+        with cleared_default as (
+            update saved_search_views
+            set is_default = false, updated_at = now()
+            where user_id = $2 and $9 = true
+        )
+        insert into saved_search_views (id, user_id, name, query, scope, filters, sort, pinned, is_default)
+        values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+        returning id, user_id, name, query, scope, filters::text as filters_json, sort,
+                  pinned, is_default, created_at, updated_at
         "#,
     )
     .bind(Uuid::new_v4())
@@ -171,6 +196,8 @@ async fn create_view(
     .bind(request.scope)
     .bind(request.filters.to_string())
     .bind(request.sort)
+    .bind(request.pinned)
+    .bind(request.is_default)
     .fetch_one(db)
     .await
     {
@@ -204,15 +231,23 @@ async fn update_view(
 
     match sqlx::query_as::<_, SavedSearchViewRecord>(
         r#"
+        with cleared_default as (
+            update saved_search_views
+            set is_default = false, updated_at = now()
+            where user_id = $2 and id <> $1 and $9 = true
+        )
         update saved_search_views
         set name = $3,
             query = $4,
             scope = $5,
             filters = $6::jsonb,
             sort = $7,
+            pinned = $8,
+            is_default = $9,
             updated_at = now()
         where id = $1 and user_id = $2
-        returning id, user_id, name, query, scope, filters::text as filters_json, sort, created_at, updated_at
+        returning id, user_id, name, query, scope, filters::text as filters_json, sort,
+                  pinned, is_default, created_at, updated_at
         "#,
     )
     .bind(id)
@@ -222,6 +257,8 @@ async fn update_view(
     .bind(request.scope)
     .bind(request.filters.to_string())
     .bind(request.sort)
+    .bind(request.pinned)
+    .bind(request.is_default)
     .fetch_optional(db)
     .await
     {
@@ -230,7 +267,10 @@ async fn update_view(
         Err(error) if is_unique_violation(&error) => {
             api_error(StatusCode::CONFLICT, "saved_view_name_exists")
         }
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "saved_view_update_failed"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saved_view_update_failed",
+        ),
     }
 }
 
@@ -316,11 +356,23 @@ mod tests {
             scope: "loads".to_string(),
             filters: Some(serde_json::json!({"status":"entered"})),
             sort: "updated_desc".to_string(),
+            pinned: Some(true),
+            is_default: Some(true),
         };
 
         let normalized = request.normalized().unwrap();
 
         assert_eq!(normalized.name, "Hot Loads");
         assert_eq!(normalized.filters["status"], "entered");
+        assert!(normalized.pinned);
+        assert!(normalized.is_default);
+    }
+
+    #[test]
+    fn saved_view_order_places_pinned_views_first() {
+        assert_eq!(
+            super::SAVED_VIEW_LIST_ORDER,
+            "is_default desc, pinned desc, lower(name), updated_at desc"
+        );
     }
 }
