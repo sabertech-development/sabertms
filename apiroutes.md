@@ -99,6 +99,7 @@ GET  /api/loadboard/loads/:id
 GET  /api/loadboard/search?q={query}&limit={limit}
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
+POST /api/loadboard/stloads/push?load_id={load_id}
 GET  /api/customers/:id
 GET  /api/carriers/:id
 GET  /api/locations/:id
@@ -172,6 +173,8 @@ username/email admin exists for development administration, is assigned search_a
 GET /api/auth/session
   -> returns authenticated, user id, email, display_name, company_name, and permissions
   -> frontend left navigation displays user.company_name above the rail when present
+  -> frontend /search uses user.email only to scope the local result-density preference key per signed-in operator
+  -> frontend /search uses permissions to disable or hide scope tabs, export, saved view, alert, task, and loadboard actions before an operator can invoke routes the backend will reject
 ```
 
 Current search database support:
@@ -302,6 +305,7 @@ results[]
   reference
   updated
   summary
+  match_reason -> concise operator-facing reason, such as Matched Load Number: SBR-123 or Matched MC: 123456
   href
   source -> saber_tms | stloads | merged
   activity
@@ -338,6 +342,16 @@ Task       -> Open
 Loadboard  -> Open
 ```
 
+Selected-result sticky action behavior:
+
+```text
+/search inspector keeps selected-result actions sticky while the inspector scrolls.
+/search derives Open from the backend action payload or result href, adds local Copy ID, adds permission-aware type-aware Create Task links, adds Export using GET /api/search/export with the active filters when search.read is present, and appends backend-filtered actions such as Push to STLoads when their permission is present.
+Copy ID is a local browser clipboard action and does not call an API route.
+Create Task links to /tasks?entity_type={type}&entity_id={id}&title={title}; task creation persistence remains a future task workflow.
+POST /api/loadboard/stloads/push?load_id={load_id} queues a Saber-owned load for STLoads handoff, requires authentication and search.loads, returns 202 with { load_id, status, route }, and writes search_audit_log with scope=loadboard_push.
+```
+
 Search result source metadata:
 
 ```text
@@ -353,9 +367,10 @@ Search highlighting contract:
 
 ```text
 GET /api/search returns matched_fields on search results so operators can see why a row matched.
+GET /api/search returns match_reason on each result for compact row and inspector display.
 Providers include labeled snippets for primary lookup fields such as Load Number, Customer, Email, MC, City, and Message Body.
 Long matched field values are shortened before response.
-Frontend /search highlights the current query inside result titles, matched snippets, and the inspector summary.
+Frontend /search highlights the current query inside result titles, match reasons, matched snippets, and the inspector summary.
 Frontend highlighting renders text as escaped text nodes and does not inject raw HTML from search input or database values.
 ```
 
@@ -410,6 +425,15 @@ GET /api/loadboard/search?q={query}&limit={limit}
   -> returns 401 when not authenticated
   -> returns 503 {"error":"loadboard_search_unavailable"} when STLoads is unavailable
 
+POST /api/loadboard/stloads/push?load_id={load_id}
+  -> authenticated Saber handoff queue endpoint for selected load search results
+  -> requires search.loads
+  -> verifies the Saber load exists
+  -> returns 202 { load_id, status: "queued", route: "POST /api/loadboard/stloads/push" }
+  -> returns 403 {"error":"missing_loadboard_push_permission"} without search.loads
+  -> returns 404 {"error":"load_not_found"} for unknown loads
+  -> writes search_audit_log with operation=push_to_stloads and scope=loadboard_push
+
 GET /api/search
   -> merges STLoads remote loadboard results when scope is all or loadboard and the authenticated user has search.loads
   -> remote failures are recorded in search_quality_events and local Saber search still returns available results
@@ -423,12 +447,21 @@ Current search frontend behavior:
 ```text
 /search renders a sticky operator toolbar backed by GET /api/search
 /search supports query, scope, status, date range, limit, sort, cursor, result count, and active filter count
-/search supports keyboard controls: / focuses search, Escape clears selection, arrows move selection, Enter opens the selected result
+/search renders active filters as removable chips for query, scope, STLoads/loadboard scope, status, date range, sort, and limit
+/search filter chip removal navigates to the equivalent /search URL without cursor so query state, keyboard navigation, and history remain consistent
+/search offers Dense and Comfortable result density controls, persists the selection per authenticated operator in local browser storage, and applies the same density to table rows, mobile result cards, and inspector rows
+/search keeps Open, Copy ID, Create Task, Export, and permitted backend actions sticky in the selected-result inspector
+/search uses subtle progress bars and skeleton rows for search loads, distinguishes initial search, refresh, pagination, STLoads remote lookups, saved view loads, recent search loads, alert loads, and alert tests, and ignores stale search responses when a newer query replaces them
+/search uses tablet and narrow viewport breakpoints so the search form, result grid, inspector, saved views, recent searches, and alerts stack cleanly; slide panels fit within the viewport and mobile result rows render as labeled cards without horizontal table scrolling
+/search supports keyboard controls: / focuses search, Up/Down move selection, Enter opens the selected result, Escape closes open panels or clears selection, and ? toggles compact keyboard help; typing in form fields does not trigger navigation shortcuts
 /search uses a dense desktop table, compact mobile rows, and a right-collapsible inspector
 /search renders compact operational empty states for initial search, no matching records, and failed/unavailable search responses
 /search empty states provide direct actions to focus search, retry, clear filters, or broaden loadboard searches to All
+/search isolates recoverable panel failures: search results, saved views, recent searches, alerts, and inspector state render independently; saved views/recent/alerts failures expose panel-local Retry and Close actions without blanking the search screen
 /search form and global command search expose aria-labels, result counts announce through aria-live, active rows are keyboard-focusable, and hidden inspector/views/alerts panels report aria-expanded/aria-hidden state
 /search uses visible focus outlines and higher-contrast muted text on dark backgrounds
+/search reads GET /api/auth/session permissions and disables scope tabs that require missing permissions: search.read for base search, search.loads for loads/loadboard/STLoads push, search.network for network/customer/carrier/location/contact scopes, search.documents for document/message scopes, search.accounting for invoices, and search.admin for events/audit
+/search disables saved view and alert mutation controls when search.read is absent; backend routes still enforce authentication and permissions on every request
 Top command search calls GET /api/search?q={query}&limit=9 after a 250ms debounce, shows the top 8 grouped by result type, and links View all to /search?q={query}
 Top command search ignores stale request tokens, supports arrows, Enter, Shift+Enter, Escape, and closes on route changes
 ```
@@ -462,6 +495,7 @@ DELETE /api/search/views/:id
 
 Frontend /search saved views panel slides in from the right, supports Save View, Apply View, Pin/Unpin, Default/Clear Default, Rename View, and Delete View, and applies a view by updating the /search URL.
 Frontend /search applies the default saved view on a clean /search URL when no explicit q, scope, status, date_from, date_to, limit, cursor, or sort parameter is present.
+Frontend /search tracks the active saved view after Apply View or default-view auto-apply, shows a subtle unsaved state when query, scope, filters, or sort differ from that view, and offers Save Changes, Save As New, and Discard without changing the saved-view route contract.
 Saved views are listed with default views first, then pinned views, then name and updated time.
 ```
 
@@ -944,11 +978,16 @@ Store portal base URL, shared secret reference, environment label, timeout polic
 ### Publish Load To STLoads
 
 ```text
-POST /api/loadboard/stloads/push
 POST /api/loadboard/stloads/queue
 POST /api/loadboard/stloads/withdraw
 POST /api/loadboard/stloads/close
 POST /api/loadboard/stloads/requeue
+```
+
+Implemented scaffold:
+
+```text
+POST /api/loadboard/stloads/push?load_id={load_id}
 ```
 
 Outbound STLoads targets:

@@ -140,6 +140,11 @@ fn remote_result(result: RemoteLoadboardResult) -> SearchResult {
             value: result.summary.clone(),
         },
     ]);
+    let match_reason = matched_fields
+        .as_ref()
+        .and_then(|fields| fields.first())
+        .map(|field| format!("Matched {}: {}", field.label, field.value))
+        .unwrap_or_else(|| format!("Matched Loadboard: {}", result.reference));
 
     SearchResult {
         id: result.id.clone(),
@@ -149,6 +154,7 @@ fn remote_result(result: RemoteLoadboardResult) -> SearchResult {
         reference: result.reference,
         updated: result.updated,
         summary: result.summary,
+        match_reason,
         href: format!("/load-boards/{}", result.id),
         source: SearchResultSource::Stloads,
         activity: SearchActivity {

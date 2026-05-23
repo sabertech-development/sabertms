@@ -3,6 +3,7 @@ use leptos::*;
 use leptos_router::{use_navigate, use_query_map};
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 #[allow(dead_code)]
@@ -15,6 +16,7 @@ struct SearchResult {
     reference: String,
     updated: String,
     summary: String,
+    match_reason: String,
     href: String,
     source: SearchResultSource,
     activity: SearchActivity,
@@ -68,11 +70,82 @@ struct SearchEmptyAction {
     kind: EmptyActionKind,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveFilterChip {
+    label: String,
+    value: String,
+    href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PanelRecoveryAction {
+    label: &'static str,
+    kind: PanelRecoveryKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelRecoveryKind {
+    Retry,
+    Close,
+    Clear,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchPanelKind {
+    Results,
+    Inspector,
+    SavedViews,
+    Recent,
+    Alerts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchShortcut {
+    keys: &'static str,
+    action: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EmptyActionKind {
     FocusSearch,
     Retry,
     Navigate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchLoadingKind {
+    Initial,
+    QueryRefresh,
+    Pagination,
+    RemoteStloads,
+}
+
+impl SearchLoadingKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Initial | Self::QueryRefresh => "Searching",
+            Self::Pagination => "Loading page",
+            Self::RemoteStloads => "Checking STLoads",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Initial => "Checking Saber TMS records.",
+            Self::QueryRefresh => "Refreshing results.",
+            Self::Pagination => "Loading the next page.",
+            Self::RemoteStloads => "Checking STLoads.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchPanelLoadingKind {
+    SavedViews,
+    Recent,
+    Alerts,
+    AlertTest,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -148,6 +221,22 @@ struct SearchAction {
     method: String,
     permission: Option<String>,
     kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectedActionItem {
+    label: String,
+    href: Option<String>,
+    method: String,
+    kind: SelectedActionKind,
+    style: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedActionKind {
+    Link,
+    CopyId,
+    Post,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -242,6 +331,56 @@ struct RecentSearchRequest {
     sort: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct SearchSessionResponse {
+    authenticated: bool,
+    user: Option<SearchSessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SearchSessionUser {
+    email: String,
+    #[serde(default)]
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SearchDensity {
+    Dense,
+    Comfortable,
+}
+
+impl SearchDensity {
+    fn from_storage(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("dense") | Some("") => Self::Dense,
+            Some("comfortable") | None => Self::Comfortable,
+            _ => Self::Comfortable,
+        }
+    }
+
+    fn storage_value(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Comfortable => "comfortable",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dense => "Dense",
+            Self::Comfortable => "Comfortable",
+        }
+    }
+
+    fn layout_class(self) -> &'static str {
+        match self {
+            Self::Dense => "density-dense",
+            Self::Comfortable => "density-comfortable",
+        }
+    }
+}
+
 #[component]
 pub fn SearchPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -261,12 +400,15 @@ pub fn SearchPage() -> impl IntoView {
     let inspector_open = create_rw_signal(true);
     let saved_views_open = create_rw_signal(false);
     let saved_views = create_rw_signal(Vec::<SavedSearchView>::new());
+    let active_saved_view = create_rw_signal(None::<SavedSearchView>);
     let saved_views_loading = create_rw_signal(false);
     let saved_views_error = create_rw_signal(None::<String>);
     let saved_view_name = create_rw_signal(String::new());
     let alerts_open = create_rw_signal(false);
+    let keyboard_help_open = create_rw_signal(false);
     let search_alerts = create_rw_signal(Vec::<SearchAlert>::new());
     let alerts_loading = create_rw_signal(false);
+    let alert_test_loading = create_rw_signal(false);
     let alerts_error = create_rw_signal(None::<String>);
     let alert_name = create_rw_signal(String::new());
     let recent_open = create_rw_signal(false);
@@ -275,12 +417,48 @@ pub fn SearchPage() -> impl IntoView {
     let recent_error = create_rw_signal(None::<String>);
     let search_input = create_node_ref::<html::Input>();
     let is_loading = create_rw_signal(false);
+    let search_request_token = create_rw_signal(0_u64);
     let error = create_rw_signal(None::<String>);
+    let copy_feedback = create_rw_signal(None::<String>);
+    let permissions_loaded = create_rw_signal(false);
+    let user_permissions = create_rw_signal(Vec::<String>::new());
+    let density_key = create_rw_signal(search_density_storage_key(None));
+    let density = create_rw_signal(SearchDensity::from_storage(
+        read_search_density(&density_key.get_untracked()).as_deref(),
+    ));
     let auth_navigate = navigate.clone();
     let saved_views_auth_navigate = navigate.clone();
     let alerts_auth_navigate = navigate.clone();
     let recent_auth_navigate = navigate.clone();
     let keyboard_navigate = navigate.clone();
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            let Ok(response) = Request::get("/api/auth/session").send().await else {
+                return;
+            };
+            if !response.ok() {
+                return;
+            }
+            let Ok(session) = response.json::<SearchSessionResponse>().await else {
+                return;
+            };
+            if !session.authenticated {
+                return;
+            }
+            let Some(user) = session.user else {
+                return;
+            };
+
+            user_permissions.set(user.permissions);
+            permissions_loaded.set(true);
+            let user_key = search_density_storage_key(Some(&user.email));
+            density_key.set(user_key.clone());
+            density.set(SearchDensity::from_storage(
+                read_search_density(&user_key).as_deref(),
+            ));
+        });
+    });
 
     let load_saved_views = Rc::new(move || {
         saved_views_loading.set(true);
@@ -403,6 +581,7 @@ pub fn SearchPage() -> impl IntoView {
         };
 
         default_applied.set(true);
+        active_saved_view.set(Some(default_view.clone()));
         default_apply_navigate(
             &search_url(&params_from_saved_view(&default_view)),
             Default::default(),
@@ -416,6 +595,8 @@ pub fn SearchPage() -> impl IntoView {
             || !params.date_from.trim().is_empty()
             || !params.date_to.trim().is_empty();
         if params.query.trim().chars().count() < 2 && !has_filter {
+            search_request_token.set(search_request_token.get_untracked().saturating_add(1));
+            is_loading.set(false);
             results.set(Vec::new());
             selected.set(None);
             selected_index.set(None);
@@ -424,6 +605,8 @@ pub fn SearchPage() -> impl IntoView {
             return;
         }
 
+        let request_token = search_request_token.get_untracked().saturating_add(1);
+        search_request_token.set(request_token);
         is_loading.set(true);
         error.set(None);
         let auth_navigate = auth_navigate.clone();
@@ -436,6 +619,9 @@ pub fn SearchPage() -> impl IntoView {
             match Request::get(&url).send().await {
                 Ok(response) if response.ok() => match response.json::<SearchResponse>().await {
                     Ok(search_response) => {
+                        if search_request_token.get_untracked() != request_token {
+                            return;
+                        }
                         selected_index.set((!search_response.results.is_empty()).then_some(0));
                         selected.set(search_response.results.first().cloned());
                         next_cursor.set(search_response.next_cursor);
@@ -446,10 +632,16 @@ pub fn SearchPage() -> impl IntoView {
                     }
                     Err(parse_error) => {
                         let _ = parse_error;
+                        if search_request_token.get_untracked() != request_token {
+                            return;
+                        }
                         error.set(Some("Search unavailable".to_string()));
                     }
                 },
                 Ok(response) => {
+                    if search_request_token.get_untracked() != request_token {
+                        return;
+                    }
                     let status = response.status();
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
@@ -463,6 +655,9 @@ pub fn SearchPage() -> impl IntoView {
                 }
                 Err(request_error) => {
                     let _ = request_error;
+                    if search_request_token.get_untracked() != request_token {
+                        return;
+                    }
                     error.set(Some("Search unavailable".to_string()));
                     results.set(Vec::new());
                     selected.set(None);
@@ -554,8 +749,19 @@ pub fn SearchPage() -> impl IntoView {
     let load_alerts_for_toggle = load_search_alerts.clone();
     let recent_base_navigate = navigate.clone();
     let load_recent_for_toggle = load_recent_searches.clone();
+    let set_density = move |next: SearchDensity| {
+        density.set(next);
+        write_search_density(&density_key.get_untracked(), next);
+    };
     let save_view_reload = load_saved_views.clone();
     let save_view = move |_| {
+        if permissions_loaded.get_untracked()
+            && !can_use_saved_views(&user_permissions.get_untracked())
+        {
+            saved_views_error.set(Some("Saved views unavailable".to_string()));
+            return;
+        }
+
         let params = current_params(
             query,
             scope,
@@ -581,6 +787,10 @@ pub fn SearchPage() -> impl IntoView {
                 .await
             {
                 Ok(response) if response.ok() => {
+                    match response.json::<SavedSearchView>().await {
+                        Ok(view) => active_saved_view.set(Some(view)),
+                        Err(_) => active_saved_view.set(None),
+                    }
                     saved_view_name.set(String::new());
                     save_view_reload();
                 }
@@ -593,6 +803,13 @@ pub fn SearchPage() -> impl IntoView {
     };
     let save_alert_reload = load_search_alerts.clone();
     let save_alert = move |_| {
+        if permissions_loaded.get_untracked()
+            && !can_use_search_alerts(&user_permissions.get_untracked())
+        {
+            alerts_error.set(Some("Alerts unavailable".to_string()));
+            return;
+        }
+
         let params = current_params(
             query,
             scope,
@@ -628,13 +845,29 @@ pub fn SearchPage() -> impl IntoView {
             }
         });
     };
+    let saved_views_error_retry = load_saved_views.clone();
+    let recent_error_retry = load_recent_searches.clone();
+    let alerts_error_retry = load_search_alerts.clone();
+    let dirty_save_reload = load_saved_views.clone();
+    let dirty_save_as_reload = load_saved_views.clone();
+    let dirty_discard_navigate = navigate.clone();
 
     view! {
         <section
             class="feature-page search-page"
             tabindex="0"
             on:keydown=move |event| {
-                match event.key().as_str() {
+                let editing = event_target_is_editable(&event);
+                let key = event.key();
+                if !should_handle_search_shortcut(&key, editing) {
+                    return;
+                }
+
+                match key.as_str() {
+                    "?" => {
+                        event.prevent_default();
+                        keyboard_help_open.update(|open| *open = !*open);
+                    }
                     "/" => {
                         event.prevent_default();
                         if let Some(input) = search_input.get() {
@@ -642,8 +875,16 @@ pub fn SearchPage() -> impl IntoView {
                         }
                     }
                     "Escape" => {
-                        selected.set(None);
-                        selected_index.set(None);
+                        if keyboard_help_open.get_untracked() {
+                            keyboard_help_open.set(false);
+                        } else if saved_views_open.get_untracked() || recent_open.get_untracked() || alerts_open.get_untracked() {
+                            saved_views_open.set(false);
+                            recent_open.set(false);
+                            alerts_open.set(false);
+                        } else {
+                            selected.set(None);
+                            selected_index.set(None);
+                        }
                     }
                     "ArrowDown" => {
                         event.prevent_default();
@@ -671,7 +912,7 @@ pub fn SearchPage() -> impl IntoView {
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Search"</h1>
                 </div>
-                <button class="primary-action" type="button" on:click=move |_| {
+                <button class="primary-action" type="button" disabled=move || is_loading.get() on:click=move |_| {
                     cursor.set(String::new());
                     button_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
                 }>
@@ -679,7 +920,7 @@ pub fn SearchPage() -> impl IntoView {
                 </button>
             </header>
 
-            <form class="search-console" aria-label="Search records" on:submit=on_submit>
+            <form class="search-console search-console-narrow" aria-label="Search records" on:submit=on_submit>
                 <label>
                     <span>"Query"</span>
                     <input
@@ -747,49 +988,57 @@ pub fn SearchPage() -> impl IntoView {
                 </label>
             </form>
 
-            <section class="feature-layout" class:inspector-closed=move || !inspector_open.get()>
-                <section class="work-area">
+            <section class="feature-layout search-stack" class:inspector-closed=move || !inspector_open.get()>
+                <section class=move || format!("work-area {}", density.get().layout_class())>
                     <nav class="queue-tabs" aria-label="Search scopes">
                         <button class:active=move || scope.get() == "all" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "all") { return; }
                             scope.set("all".into());
                             cursor.set(String::new());
                             all_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"All"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "all")>"All"</button>
                         <button class:active=move || scope.get() == "loads" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "loads") { return; }
                             scope.set("loads".into());
                             cursor.set(String::new());
                             loads_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Loads"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "loads")>"Loads"</button>
                         <button class:active=move || scope.get() == "events" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "events") { return; }
                             scope.set("events".into());
                             cursor.set(String::new());
                             events_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Events"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "events")>"Events"</button>
                         <button class:active=move || scope.get() == "network" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "network") { return; }
                             scope.set("network".into());
                             cursor.set(String::new());
                             network_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Network"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "network")>"Network"</button>
                         <button class:active=move || scope.get() == "customers" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "customers") { return; }
                             scope.set("customers".into());
                             cursor.set(String::new());
                             customers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Customers"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "customers")>"Customers"</button>
                         <button class:active=move || scope.get() == "carriers" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "carriers") { return; }
                             scope.set("carriers".into());
                             cursor.set(String::new());
                             carriers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Carriers"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "carriers")>"Carriers"</button>
                         <button class:active=move || scope.get() == "locations" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "locations") { return; }
                             scope.set("locations".into());
                             cursor.set(String::new());
                             locations_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Locations"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "locations")>"Locations"</button>
                         <button class:active=move || scope.get() == "contacts" on:click=move |_| {
+                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "contacts") { return; }
                             scope.set("contacts".into());
                             cursor.set(String::new());
                             contacts_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
-                        }>"Contacts"</button>
+                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "contacts")>"Contacts"</button>
                     </nav>
                     <div class="grid-header">
                         <h2 aria-live="polite" aria-atomic="true">{move || format!("{} results", results.get().len())}</h2>
@@ -797,6 +1046,24 @@ pub fn SearchPage() -> impl IntoView {
                             <span class="filter-count">
                                 {move || format!("{} filters", active_filter_count(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)))}
                             </span>
+                            <div class="density-toggle" role="group" aria-label="Result density">
+                                <button
+                                    type="button"
+                                    class:active=move || density.get() == SearchDensity::Dense
+                                    aria-pressed=move || aria_expanded(density.get() == SearchDensity::Dense)
+                                    on:click=move |_| set_density(SearchDensity::Dense)
+                                >
+                                    {SearchDensity::Dense.label()}
+                                </button>
+                                <button
+                                    type="button"
+                                    class:active=move || density.get() == SearchDensity::Comfortable
+                                    aria-pressed=move || aria_expanded(density.get() == SearchDensity::Comfortable)
+                                    on:click=move |_| set_density(SearchDensity::Comfortable)
+                                >
+                                    {SearchDensity::Comfortable.label()}
+                                </button>
+                            </div>
                             <button
                                 type="button"
                                 aria-expanded=move || aria_expanded(inspector_open.get())
@@ -809,7 +1076,10 @@ pub fn SearchPage() -> impl IntoView {
                                 type="button"
                                 aria-expanded=move || aria_expanded(saved_views_open.get())
                                 aria-controls="saved-search-views"
+                                disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get())
+                                class:permission-disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get())
                                 on:click=move |_| {
+                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                     saved_views_open.update(|open| *open = !*open);
                                     if saved_views_open.get_untracked() {
                                         alerts_open.set(false);
@@ -824,7 +1094,10 @@ pub fn SearchPage() -> impl IntoView {
                                 type="button"
                                 aria-expanded=move || aria_expanded(recent_open.get())
                                 aria-controls="recent-searches-panel"
+                                disabled=move || permissions_loaded.get() && !can_export_search(&user_permissions.get())
+                                class:permission-disabled=move || permissions_loaded.get() && !can_export_search(&user_permissions.get())
                                 on:click=move |_| {
+                                    if permissions_loaded.get_untracked() && !can_export_search(&user_permissions.get_untracked()) { return; }
                                     recent_open.update(|open| *open = !*open);
                                     if recent_open.get_untracked() {
                                         saved_views_open.set(false);
@@ -839,7 +1112,10 @@ pub fn SearchPage() -> impl IntoView {
                                 type="button"
                                 aria-expanded=move || aria_expanded(alerts_open.get())
                                 aria-controls="search-alerts-panel"
+                                disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
+                                class:permission-disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
                                 on:click=move |_| {
+                                    if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
                                     alerts_open.update(|open| *open = !*open);
                                     if alerts_open.get_untracked() {
                                         saved_views_open.set(false);
@@ -850,9 +1126,29 @@ pub fn SearchPage() -> impl IntoView {
                             >
                                 "Alerts"
                             </button>
-                            <a class="table-link" href=move || search_export_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort))>
-                                "Export"
-                            </a>
+                            <button
+                                type="button"
+                                aria-expanded=move || aria_expanded(keyboard_help_open.get())
+                                aria-controls="search-keyboard-help"
+                                on:click=move |_| keyboard_help_open.update(|open| *open = !*open)
+                            >
+                                "Keys"
+                            </button>
+                            {move || {
+                                if permissions_loaded.get() && !can_export_search(&user_permissions.get()) {
+                                    view! {
+                                        <button type="button" class="table-link permission-disabled" disabled=true aria-disabled="true">
+                                            "Export"
+                                        </button>
+                                    }.into_view()
+                                } else {
+                                    view! {
+                                        <a class="table-link" href=search_export_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort))>
+                                            "Export"
+                                        </a>
+                                    }.into_view()
+                                }
+                            }}
                             <button type="button" on:click=move |_| {
                                 query.set(String::new());
                                 status_filter.set(String::new());
@@ -870,6 +1166,44 @@ pub fn SearchPage() -> impl IntoView {
                     </div>
                     {move || error.get().filter(|_| !results.get().is_empty()).map(|message| view! {
                         <div class="search-alert">{message}</div>
+                    })}
+                    {move || keyboard_help_open.get().then(|| view! {
+                        <section
+                            id="search-keyboard-help"
+                            class="keyboard-help"
+                            aria-label="Search keyboard shortcuts"
+                        >
+                            {search_shortcuts().into_iter().map(|shortcut| view! {
+                                <div>
+                                    <kbd>{shortcut.keys}</kbd>
+                                    <span>{shortcut.action}</span>
+                                </div>
+                            }).collect_view()}
+                        </section>
+                    })}
+                    {move || {
+                        let chips = active_filter_chips(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort));
+                        (!chips.is_empty()).then(|| view! {
+                            <div class="active-filter-row" aria-label="Active search filters">
+                                {chips.into_iter().map(|chip| view! {
+                                    <a class="filter-chip" href=chip.href aria-label=format!("Remove {} filter", chip.label)>
+                                        <span>{chip.label}</span>
+                                        <b>{chip.value}</b>
+                                        <i aria-hidden="true">"x"</i>
+                                    </a>
+                                }).collect_view()}
+                            </div>
+                        })
+                    }}
+                    {move || is_loading.get().then(|| {
+                        let current = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort);
+                        let loading = search_loading_kind(&current, results.get().len());
+                        view! {
+                            <div class="search-progress" role="status" aria-live="polite">
+                                <span></span>
+                                <b>{loading.detail()}</b>
+                            </div>
+                        }
                     })}
                     <div class="table-wrap">
                         <table>
@@ -894,7 +1228,23 @@ pub fn SearchPage() -> impl IntoView {
                                         results.get().len(),
                                     );
 
-                                    if let Some(state) = empty_state {
+                                    if is_loading.get() && results.get().is_empty() {
+                                        view! {
+                                            <>
+                                                {(0..5).map(|_| view! {
+                                                    <tr class="skeleton-row">
+                                                        <td data-label="Result"><span class="skeleton-block wide"></span><span class="skeleton-block medium"></span></td>
+                                                        <td data-label="Type"><span class="skeleton-block short"></span></td>
+                                                        <td data-label="Source"><span class="skeleton-block short"></span></td>
+                                                        <td data-label="Status"><span class="skeleton-block short"></span></td>
+                                                        <td data-label="Reference"><span class="skeleton-block medium"></span></td>
+                                                        <td data-label="Updated"><span class="skeleton-block medium"></span></td>
+                                                        <td data-label="Open"><span class="skeleton-block short"></span></td>
+                                                    </tr>
+                                                }).collect_view()}
+                                            </>
+                                        }.into_view()
+                                    } else if let Some(state) = empty_state {
                                         let focus_search = search_input;
                                         let retry_search = execute_search.clone();
                                         let retry_params = current.clone();
@@ -953,6 +1303,10 @@ pub fn SearchPage() -> impl IntoView {
                                             let focus_row_id = row_result.id.clone();
                                             let focus_result = result.clone();
                                             let click_result = result.clone();
+                                            let row_match_reason = match_reason_text(&row_result.match_reason, row_result.matched_fields.clone());
+                                            let row_match_reason_parts = row_match_reason
+                                                .split_once(": ")
+                                                .map(|(label, value)| (label.to_string(), value.to_string()));
                                             view! {
                                                 <tr
                                                     class:active-row=move || selected.get().as_ref().map(|item| item.id.as_str()) == Some(active_row_id.as_str())
@@ -971,6 +1325,9 @@ pub fn SearchPage() -> impl IntoView {
                                                             <HighlightedText text=row_result.title.clone() term=query.get()/>
                                                         </button>
                                                         <div class="matched-preview">
+                                                            {row_match_reason_parts.map(|(label, value)| view! {
+                                                                <span class="match-reason"><b>{label}</b>{": "}<HighlightedText text=value term=query.get()/></span>
+                                                            })}
                                                             {matched_field_preview(row_result.matched_fields.clone()).into_iter().take(2).map(|(label, value)| view! {
                                                                 <span><b>{label}</b>{": "}<HighlightedText text=value term=query.get()/></span>
                                                             }).collect_view()}
@@ -1005,7 +1362,7 @@ pub fn SearchPage() -> impl IntoView {
 
                 <aside
                     id="search-inspector"
-                    class="inspector"
+                    class=move || format!("inspector {}", density.get().layout_class())
                     aria-label="Search result inspector"
                     aria-hidden=move || aria_hidden(inspector_open.get())
                 >
@@ -1013,6 +1370,67 @@ pub fn SearchPage() -> impl IntoView {
                         <p class="eyebrow">"Inspector"</p>
                         <h2>{move || selected.get().map(|item| item.title).unwrap_or_else(|| "No selection".into())}</h2>
                     </div>
+                    {move || selected.get().map(|item| {
+                        let selected_id = item.id.clone();
+                        let actions = selected_result_actions(
+                            &item,
+                            &search_export_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)),
+                            &user_permissions.get(),
+                        );
+                        view! {
+                            <div class="selected-action-bar" aria-label="Selected result actions">
+                                {actions.into_iter().map(|action| {
+                                    match action.kind {
+                                        SelectedActionKind::CopyId => {
+                                            let copy_id = selected_id.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class=format!("selected-action {}", action.style)
+                                                    on:click=move |_| {
+                                                        copy_feedback.set(Some("ID copied".to_string()));
+                                                        copy_to_clipboard(copy_id.clone());
+                                                    }
+                                                >
+                                                    {action.label}
+                                                </button>
+                                            }.into_view()
+                                        }
+                                        SelectedActionKind::Post => {
+                                            let href = action.href.unwrap_or_default();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class=format!("selected-action {}", action.style)
+                                                    data-method=action.method
+                                                    on:click=move |_| {
+                                                        copy_feedback.set(Some("Action sent".to_string()));
+                                                        post_selected_action(href.clone(), copy_feedback);
+                                                    }
+                                                >
+                                                    {action.label}
+                                                </button>
+                                            }.into_view()
+                                        }
+                                        SelectedActionKind::Link => {
+                                            view! {
+                                                <a
+                                                    class=format!("selected-action {}", action.style)
+                                                    href=action.href.unwrap_or_else(|| "#".to_string())
+                                                    data-method=action.method
+                                                >
+                                                    {action.label}
+                                                </a>
+                                            }.into_view()
+                                        }
+                                    }
+                                }).collect_view()}
+                                {move || copy_feedback.get().map(|message| view! {
+                                    <span class="action-feedback" role="status">{message}</span>
+                                })}
+                            </div>
+                        }
+                    })}
                     <dl class="inspector-list">
                         <div><dt>"Type"</dt><dd>{move || selected.get().map(|item| item.result_type.label().to_string()).unwrap_or_else(|| "-".into())}</dd></div>
                         <div><dt>"Source"</dt><dd>{move || selected.get().map(|item| item.source.label().to_string()).unwrap_or_else(|| "-".into())}</dd></div>
@@ -1022,6 +1440,7 @@ pub fn SearchPage() -> impl IntoView {
                         <div><dt>"Touched"</dt><dd>{move || selected.get().map(|item| compact_date(&item.activity.last_touched_at)).unwrap_or_else(|| "-".into())}</dd></div>
                         <div><dt>"Updated By"</dt><dd>{move || selected.get().map(|item| item.activity.last_update_source.label().to_string()).unwrap_or_else(|| "-".into())}</dd></div>
                         <div><dt>"Related"</dt><dd>{move || selected.get().map(|item| activity_counts_label(&item.activity)).unwrap_or_else(|| "-".into())}</dd></div>
+                        <div><dt>"Match"</dt><dd>{move || selected.get().map(|item| view! { <HighlightedText text=match_reason_text(&item.match_reason, item.matched_fields.clone()) term=query.get()/> }.into_view()).unwrap_or_else(|| view! { "-" }.into_view())}</dd></div>
                         <div><dt>"Summary"</dt><dd>{move || selected.get().map(|item| view! { <HighlightedText text=item.summary term=query.get()/> }.into_view()).unwrap_or_else(|| view! { "-" }.into_view())}</dd></div>
                     </dl>
                     {move || selected.get().and_then(|item| item.matched_fields).map(|fields| view! {
@@ -1036,7 +1455,7 @@ pub fn SearchPage() -> impl IntoView {
                     })}
                     {move || selected.get().and_then(|item| item.actions).map(|actions| view! {
                         <div class="inspector-actions">
-                            {actions.into_iter().map(|action| view! {
+                            {actions.into_iter().filter(|action| action_allowed(action, &user_permissions.get())).map(|action| view! {
                                 <a class=format!("inspector-action {}", action.kind) href=action.href>
                                     {action.label}
                                 </a>
@@ -1047,7 +1466,7 @@ pub fn SearchPage() -> impl IntoView {
 
                 <aside
                     id="saved-search-views"
-                    class="saved-views-panel"
+                    class="saved-views-panel search-panel-tablet"
                     class:open=move || saved_views_open.get()
                     aria-label="Saved search views"
                     aria-hidden=move || aria_hidden(saved_views_open.get())
@@ -1063,15 +1482,124 @@ pub fn SearchPage() -> impl IntoView {
                             prop:value=move || saved_view_name.get()
                             on:input=move |event| saved_view_name.set(event_target_value(&event))
                         />
-                        <button type="button" class="primary-action" on:click=save_view>"Save View"</button>
+                        <button
+                            type="button"
+                            class="primary-action"
+                            class:permission-disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get())
+                            disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get())
+                            on:click=save_view
+                        >"Save View"</button>
                     </div>
+                    {move || active_saved_view.get().and_then(|view| {
+                        let params = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort);
+                        saved_view_is_dirty(&view, &params).then(|| {
+                            let save_view_record = view.clone();
+                            let discard_view = view.clone();
+                            let save_params = params.clone();
+                            let save_as_params = params.clone();
+                            let save_reload = dirty_save_reload.clone();
+                            let save_as_reload = dirty_save_as_reload.clone();
+                            let discard_navigate = dirty_discard_navigate.clone();
+                            view! {
+                                <div class="saved-view-dirty" role="status">
+                                    <strong>{format!("{} changed", view.name)}</strong>
+                                    <span>"Unsaved view changes"</span>
+                                    <div>
+                                        <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                            if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                            let request = saved_view_request_from_current(&save_view_record, &save_params);
+                                            let view_id = save_view_record.id.clone();
+                                            let reload = save_reload.clone();
+                                            saved_views_loading.set(true);
+                                            saved_views_error.set(None);
+                                            spawn_local(async move {
+                                                let body = serde_json::to_string(&request).unwrap_or_default();
+                                                match Request::put(&format!("/api/search/views/{}", view_id))
+                                                    .header("Content-Type", "application/json")
+                                                    .body(body)
+                                                    .expect("valid saved view request")
+                                                    .send()
+                                                    .await
+                                                {
+                                                    Ok(response) if response.ok() => {
+                                                        match response.json::<SavedSearchView>().await {
+                                                            Ok(updated_view) => active_saved_view.set(Some(updated_view)),
+                                                            Err(_) => active_saved_view.set(None),
+                                                        }
+                                                        reload();
+                                                    }
+                                                    Ok(_) | Err(_) => {
+                                                        saved_views_loading.set(false);
+                                                        saved_views_error.set(Some("Save failed".to_string()));
+                                                    }
+                                                }
+                                            });
+                                        }>"Save Changes"</button>
+                                        <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                            if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                            let request = saved_view_request(saved_view_name.get_untracked(), &save_as_params);
+                                            let reload = save_as_reload.clone();
+                                            saved_views_loading.set(true);
+                                            saved_views_error.set(None);
+                                            spawn_local(async move {
+                                                let body = serde_json::to_string(&request).unwrap_or_default();
+                                                match Request::post("/api/search/views")
+                                                    .header("Content-Type", "application/json")
+                                                    .body(body)
+                                                    .expect("valid saved view request")
+                                                    .send()
+                                                    .await
+                                                {
+                                                    Ok(response) if response.ok() => {
+                                                        match response.json::<SavedSearchView>().await {
+                                                            Ok(created_view) => active_saved_view.set(Some(created_view)),
+                                                            Err(_) => active_saved_view.set(None),
+                                                        }
+                                                        saved_view_name.set(String::new());
+                                                        reload();
+                                                    }
+                                                    Ok(_) | Err(_) => {
+                                                        saved_views_loading.set(false);
+                                                        saved_views_error.set(Some("Save failed".to_string()));
+                                                    }
+                                                }
+                                            });
+                                        }>"Save As New"</button>
+                                        <button type="button" on:click=move |_| {
+                                            active_saved_view.set(Some(discard_view.clone()));
+                                            discard_navigate(&search_url(&params_from_saved_view(&discard_view)), Default::default());
+                                        }>"Discard"</button>
+                                    </div>
+                                </div>
+                            }
+                        })
+                    })}
                     {move || saved_views_error.get().map(|message| view! {
-                        <div class="search-alert">{message}</div>
+                        <div class="panel-error" role="alert">
+                            <strong>{panel_error_title(SearchPanelKind::SavedViews)}</strong>
+                            <span>{message}</span>
+                            <div>
+                                {panel_recovery_actions(SearchPanelKind::SavedViews).into_iter().map(|action| {
+                                    match action.kind {
+                                        PanelRecoveryKind::Retry => {
+                                            let retry = saved_views_error_retry.clone();
+                                            view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
+                                        }
+                                        PanelRecoveryKind::Close => view! {
+                                            <button type="button" on:click=move |_| saved_views_open.set(false)>{action.label}</button>
+                                        }.into_view(),
+                                        PanelRecoveryKind::Clear => view! {
+                                            <button type="button" on:click=move |_| saved_views_error.set(None)>{action.label}</button>
+                                        }.into_view(),
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
                     })}
                     <div class="saved-view-list">
                         {move || {
                             if saved_views_loading.get() && saved_views.get().is_empty() {
-                                view! { <div class="preview-message">"Loading"</div> }.into_view()
+                                view! { <div class="preview-message loading-message">{panel_loading_label(SearchPanelLoadingKind::SavedViews)}</div> }.into_view()
                             } else if saved_views.get().is_empty() {
                                 view! { <div class="preview-message">"No saved views"</div> }.into_view()
                             } else {
@@ -1094,10 +1622,12 @@ pub fn SearchPage() -> impl IntoView {
                                             </div>
                                             <div class="saved-view-actions">
                                                 <button type="button" on:click=move |_| {
+                                                    active_saved_view.set(Some(apply_view.clone()));
                                                     apply_navigate(&search_url(&params_from_saved_view(&apply_view)), Default::default());
                                                     saved_views_open.set(false);
                                                 }>"Apply View"</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     let request = saved_view_request_for_state(&pin_view, !pin_view.pinned, pin_view.is_default);
                                                     let view_id = pin_view.id.clone();
                                                     let update_reload = pin_reload.clone();
@@ -1120,7 +1650,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>{if view_record.pinned { "Unpin" } else { "Pin" }}</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     let request = saved_view_request_for_state(&default_view, default_view.pinned, !default_view.is_default);
                                                     let view_id = default_view.id.clone();
                                                     let update_reload = default_reload.clone();
@@ -1143,7 +1674,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>{if view_record.is_default { "Clear Default" } else { "Default" }}</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     let name = saved_view_name.get_untracked();
                                                     let request = saved_view_request_for_view(&rename_view, name);
                                                     let view_id = rename_view.id.clone();
@@ -1170,7 +1702,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>"Rename View"</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     saved_views_loading.set(true);
                                                     saved_views_error.set(None);
                                                     let view_id = delete_view.id.clone();
@@ -1196,7 +1729,7 @@ pub fn SearchPage() -> impl IntoView {
 
                 <aside
                     id="recent-searches-panel"
-                    class="saved-views-panel"
+                    class="saved-views-panel search-panel-tablet"
                     class:open=move || recent_open.get()
                     aria-label="Recent searches"
                     aria-hidden=move || aria_hidden(recent_open.get())
@@ -1206,12 +1739,31 @@ pub fn SearchPage() -> impl IntoView {
                         <button type="button" on:click=move |_| recent_open.set(false)>"Hide"</button>
                     </div>
                     {move || recent_error.get().map(|message| view! {
-                        <div class="search-alert">{message}</div>
+                        <div class="panel-error" role="alert">
+                            <strong>{panel_error_title(SearchPanelKind::Recent)}</strong>
+                            <span>{message}</span>
+                            <div>
+                                {panel_recovery_actions(SearchPanelKind::Recent).into_iter().map(|action| {
+                                    match action.kind {
+                                        PanelRecoveryKind::Retry => {
+                                            let retry = recent_error_retry.clone();
+                                            view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
+                                        }
+                                        PanelRecoveryKind::Close => view! {
+                                            <button type="button" on:click=move |_| recent_open.set(false)>{action.label}</button>
+                                        }.into_view(),
+                                        PanelRecoveryKind::Clear => view! {
+                                            <button type="button" on:click=move |_| recent_error.set(None)>{action.label}</button>
+                                        }.into_view(),
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
                     })}
                     <div class="saved-view-list">
                         {move || {
                             if recent_loading.get() && recent_searches.get().is_empty() {
-                                view! { <div class="preview-message">"Loading"</div> }.into_view()
+                                view! { <div class="preview-message loading-message">{panel_loading_label(SearchPanelLoadingKind::Recent)}</div> }.into_view()
                             } else if recent_searches.get().is_empty() {
                                 view! { <div class="preview-message">"No recent searches"</div> }.into_view()
                             } else {
@@ -1257,7 +1809,7 @@ pub fn SearchPage() -> impl IntoView {
 
                 <aside
                     id="search-alerts-panel"
-                    class="saved-views-panel"
+                    class="saved-views-panel search-panel-tablet"
                     class:open=move || alerts_open.get()
                     aria-label="Search alerts"
                     aria-hidden=move || aria_hidden(alerts_open.get())
@@ -1273,15 +1825,42 @@ pub fn SearchPage() -> impl IntoView {
                             prop:value=move || alert_name.get()
                             on:input=move |event| alert_name.set(event_target_value(&event))
                         />
-                        <button type="button" class="primary-action" on:click=save_alert>"Create Alert"</button>
+                        <button
+                            type="button"
+                            class="primary-action"
+                            class:permission-disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
+                            disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
+                            on:click=save_alert
+                        >"Create Alert"</button>
                     </div>
                     {move || alerts_error.get().map(|message| view! {
-                        <div class="search-alert">{message}</div>
+                        <div class="panel-error" role="alert">
+                            <strong>{panel_error_title(SearchPanelKind::Alerts)}</strong>
+                            <span>{message}</span>
+                            <div>
+                                {panel_recovery_actions(SearchPanelKind::Alerts).into_iter().map(|action| {
+                                    match action.kind {
+                                        PanelRecoveryKind::Retry => {
+                                            let retry = alerts_error_retry.clone();
+                                            view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
+                                        }
+                                        PanelRecoveryKind::Close => view! {
+                                            <button type="button" on:click=move |_| alerts_open.set(false)>{action.label}</button>
+                                        }.into_view(),
+                                        PanelRecoveryKind::Clear => view! {
+                                            <button type="button" on:click=move |_| alerts_error.set(None)>{action.label}</button>
+                                        }.into_view(),
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
                     })}
                     <div class="saved-view-list">
                         {move || {
-                            if alerts_loading.get() && search_alerts.get().is_empty() {
-                                view! { <div class="preview-message">"Loading"</div> }.into_view()
+                            if alert_test_loading.get() {
+                                view! { <div class="preview-message loading-message">{panel_loading_label(SearchPanelLoadingKind::AlertTest)}</div> }.into_view()
+                            } else if alerts_loading.get() && search_alerts.get().is_empty() {
+                                view! { <div class="preview-message loading-message">{panel_loading_label(SearchPanelLoadingKind::Alerts)}</div> }.into_view()
                             } else if search_alerts.get().is_empty() {
                                 view! { <div class="preview-message">"No alerts"</div> }.into_view()
                             } else {
@@ -1307,7 +1886,8 @@ pub fn SearchPage() -> impl IntoView {
                                                     apply_navigate(&search_url(&params_from_search_alert(&apply_alert)), Default::default());
                                                     alerts_open.set(false);
                                                 }>"Apply"</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
                                                     let request = search_alert_request_for_alert(
                                                         &toggle_alert,
                                                         String::new(),
@@ -1334,7 +1914,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>{if alert_record.enabled { "Disable" } else { "Enable" }}</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
                                                     let name = alert_name.get_untracked();
                                                     let request = search_alert_request_for_alert(&rename_alert, name, rename_alert.enabled);
                                                     let alert_id = rename_alert.id.clone();
@@ -1361,33 +1942,36 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>"Rename"</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
                                                     let alert_id = test_alert_record.id.clone();
                                                     let test_reload = test_reload.clone();
-                                                    alerts_loading.set(true);
+                                                    alert_test_loading.set(true);
                                                     alerts_error.set(None);
                                                     spawn_local(async move {
                                                         match Request::post(&format!("/api/search/alerts/{}/test", alert_id)).send().await {
                                                             Ok(response) if response.ok() => {
                                                                 match response.json::<SearchAlertTestResponse>().await {
                                                                     Ok(test_response) => {
+                                                                        alert_test_loading.set(false);
                                                                         alerts_error.set(Some(format!("Test matched {} records", test_response.matched_count)));
                                                                         test_reload();
                                                                     }
                                                                     Err(_) => {
-                                                                        alerts_loading.set(false);
+                                                                        alert_test_loading.set(false);
                                                                         alerts_error.set(Some("Test failed".to_string()));
                                                                     }
                                                                 }
                                                             }
                                                             Ok(_) | Err(_) => {
-                                                                alerts_loading.set(false);
+                                                                alert_test_loading.set(false);
                                                                 alerts_error.set(Some("Test failed".to_string()));
                                                             }
                                                         }
                                                     });
                                                 }>"Test"</button>
-                                                <button type="button" on:click=move |_| {
+                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get()) on:click=move |_| {
+                                                    if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
                                                     let alert_id = delete_alert.id.clone();
                                                     let delete_reload = delete_reload.clone();
                                                     alerts_loading.set(true);
@@ -1444,6 +2028,19 @@ fn matched_field_preview(fields: Option<Vec<MatchedField>>) -> Vec<(String, Stri
         .collect()
 }
 
+fn match_reason_text(reason: &str, fields: Option<Vec<MatchedField>>) -> String {
+    let reason = reason.trim();
+    if !reason.is_empty() {
+        return reason.to_string();
+    }
+
+    matched_field_preview(fields)
+        .into_iter()
+        .next()
+        .map(|(label, value)| format!("Matched {label}: {value}"))
+        .unwrap_or_default()
+}
+
 fn activity_counts_label(activity: &SearchActivity) -> String {
     let values = activity
         .counts
@@ -1481,6 +2078,51 @@ fn aria_hidden(open: bool) -> &'static str {
     } else {
         "true"
     }
+}
+
+fn search_shortcuts() -> Vec<SearchShortcut> {
+    vec![
+        SearchShortcut {
+            keys: "/",
+            action: "Focus search",
+        },
+        SearchShortcut {
+            keys: "Up / Down",
+            action: "Move selection",
+        },
+        SearchShortcut {
+            keys: "Enter",
+            action: "Open selected",
+        },
+        SearchShortcut {
+            keys: "Esc",
+            action: "Close panel or clear selection",
+        },
+        SearchShortcut {
+            keys: "?",
+            action: "Show or hide keys",
+        },
+    ]
+}
+
+fn should_handle_search_shortcut(key: &str, editing: bool) -> bool {
+    match key {
+        "Escape" => true,
+        "/" | "?" | "ArrowDown" | "ArrowUp" | "Enter" => !editing,
+        _ => false,
+    }
+}
+
+fn event_target_is_editable(event: &ev::KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(|element| {
+            let tag = element.tag_name().to_ascii_lowercase();
+            matches!(tag.as_str(), "input" | "textarea" | "select")
+                || element.has_attribute("contenteditable")
+        })
+        .unwrap_or(false)
 }
 
 fn highlight_segments(text: &str, term: &str) -> Vec<HighlightSegment> {
@@ -1620,9 +2262,10 @@ fn search_empty_state(
     }
 
     if is_loading {
+        let loading = search_loading_kind(params, result_count);
         return Some(SearchEmptyState {
-            title: "Searching".to_string(),
-            detail: "Checking Saber TMS records.".to_string(),
+            title: loading.title().to_string(),
+            detail: loading.detail().to_string(),
             actions: Vec::new(),
         });
     }
@@ -1703,6 +2346,68 @@ fn search_empty_state(
             },
         ],
     })
+}
+
+fn search_loading_kind(params: &SearchParams, result_count: usize) -> SearchLoadingKind {
+    if normalize_scope(Some(&params.scope)) == "loadboard" {
+        return SearchLoadingKind::RemoteStloads;
+    }
+
+    if !params.cursor.trim().is_empty() {
+        SearchLoadingKind::Pagination
+    } else if result_count > 0 {
+        SearchLoadingKind::QueryRefresh
+    } else {
+        SearchLoadingKind::Initial
+    }
+}
+
+fn panel_loading_label(kind: SearchPanelLoadingKind) -> &'static str {
+    match kind {
+        SearchPanelLoadingKind::SavedViews => "Loading saved views",
+        SearchPanelLoadingKind::Recent => "Loading recent searches",
+        SearchPanelLoadingKind::Alerts => "Loading alerts",
+        SearchPanelLoadingKind::AlertTest => "Testing alert",
+    }
+}
+
+fn panel_recovery_actions(kind: SearchPanelKind) -> Vec<PanelRecoveryAction> {
+    match kind {
+        SearchPanelKind::Results => vec![
+            PanelRecoveryAction {
+                label: "Retry",
+                kind: PanelRecoveryKind::Retry,
+            },
+            PanelRecoveryAction {
+                label: "Clear",
+                kind: PanelRecoveryKind::Clear,
+            },
+        ],
+        SearchPanelKind::Inspector => vec![PanelRecoveryAction {
+            label: "Clear Selection",
+            kind: PanelRecoveryKind::Clear,
+        }],
+        SearchPanelKind::SavedViews | SearchPanelKind::Recent | SearchPanelKind::Alerts => vec![
+            PanelRecoveryAction {
+                label: "Retry",
+                kind: PanelRecoveryKind::Retry,
+            },
+            PanelRecoveryAction {
+                label: "Close",
+                kind: PanelRecoveryKind::Close,
+            },
+        ],
+    }
+}
+
+fn panel_error_title(kind: SearchPanelKind) -> &'static str {
+    match kind {
+        SearchPanelKind::Results => "Search unavailable",
+        SearchPanelKind::Inspector => "Inspector unavailable",
+        SearchPanelKind::SavedViews => "Saved views unavailable",
+        SearchPanelKind::Recent => "Recent searches unavailable",
+        SearchPanelKind::Alerts => "Alerts unavailable",
+    }
 }
 
 fn empty_state_clear_url(params: &SearchParams, force_all_scope: bool) -> String {
@@ -1825,6 +2530,27 @@ fn saved_view_request_for_state(
         pinned,
         is_default,
     }
+}
+
+fn saved_view_request_from_current(
+    view: &SavedSearchView,
+    params: &SearchParams,
+) -> SavedSearchViewRequest {
+    SavedSearchViewRequest {
+        name: view.name.clone(),
+        query: params.query.trim().to_string(),
+        scope: normalize_scope(Some(&params.scope)),
+        filters: filters_from_params(params),
+        sort: normalize_sort(Some(&params.sort)),
+        pinned: view.pinned,
+        is_default: view.is_default,
+    }
+}
+
+fn saved_view_is_dirty(view: &SavedSearchView, params: &SearchParams) -> bool {
+    let mut current = params.clone();
+    current.cursor.clear();
+    search_url(&current) != search_url(&params_from_saved_view(view))
 }
 
 fn search_alert_request(name: String, enabled: bool, params: &SearchParams) -> SearchAlertRequest {
@@ -2088,17 +2814,118 @@ fn default_alert_name(params: &SearchParams) -> String {
 }
 
 fn active_filter_count(params: &SearchParams) -> usize {
-    [
-        !params.status.trim().is_empty(),
-        !params.date_from.trim().is_empty(),
-        !params.date_to.trim().is_empty(),
-        normalize_scope(Some(&params.scope)) != "all",
-        normalize_sort(Some(&params.sort)) != "updated_desc",
-        params.limit.trim() != "50",
-    ]
-    .into_iter()
-    .filter(|active| *active)
-    .count()
+    active_filter_chips(params).len()
+}
+
+fn active_filter_chips(params: &SearchParams) -> Vec<ActiveFilterChip> {
+    let mut chips = Vec::new();
+    let query = params.query.trim();
+    let scope = normalize_scope(Some(&params.scope));
+    let sort = normalize_sort(Some(&params.sort));
+
+    if !query.is_empty() {
+        chips.push(filter_chip(params, "Query", query, |next| {
+            next.query.clear();
+        }));
+    }
+
+    if scope != "all" {
+        chips.push(filter_chip(params, "Scope", scope_label(&scope), |next| {
+            next.scope = "all".to_string();
+        }));
+    }
+
+    if scope == "loadboard" {
+        chips.push(filter_chip(params, "STLoads", "Included", |next| {
+            next.scope = "all".to_string();
+        }));
+    }
+
+    if !params.status.trim().is_empty() {
+        chips.push(filter_chip(
+            params,
+            "Status",
+            params.status.trim(),
+            |next| {
+                next.status.clear();
+            },
+        ));
+    }
+
+    if !params.date_from.trim().is_empty() {
+        chips.push(filter_chip(
+            params,
+            "From",
+            params.date_from.trim(),
+            |next| {
+                next.date_from.clear();
+            },
+        ));
+    }
+
+    if !params.date_to.trim().is_empty() {
+        chips.push(filter_chip(params, "To", params.date_to.trim(), |next| {
+            next.date_to.clear();
+        }));
+    }
+
+    if sort != "updated_desc" {
+        chips.push(filter_chip(params, "Sort", sort_label(&sort), |next| {
+            next.sort = "updated_desc".to_string();
+        }));
+    }
+
+    if params.limit.trim() != "50" {
+        chips.push(filter_chip(params, "Limit", params.limit.trim(), |next| {
+            next.limit = "50".to_string();
+        }));
+    }
+
+    chips
+}
+
+fn filter_chip(
+    params: &SearchParams,
+    label: &str,
+    value: &str,
+    remove: impl FnOnce(&mut SearchParams),
+) -> ActiveFilterChip {
+    let mut next = params.clone();
+    next.cursor.clear();
+    remove(&mut next);
+
+    ActiveFilterChip {
+        label: label.to_string(),
+        value: value.to_string(),
+        href: search_url(&next),
+    }
+}
+
+fn scope_label(scope: &str) -> &'static str {
+    match scope {
+        "loads" => "Loads",
+        "events" => "Events",
+        "network" => "Network",
+        "customers" => "Customers",
+        "carriers" => "Carriers",
+        "locations" => "Locations",
+        "contacts" => "Contacts",
+        "documents" => "Documents",
+        "messages" => "Messages",
+        "invoices" => "Invoices",
+        "tasks" => "Tasks",
+        "loadboard" => "Loadboard",
+        _ => "All",
+    }
+}
+
+fn sort_label(sort: &str) -> &'static str {
+    match sort {
+        "updated_asc" => "Oldest",
+        "relevance" => "Relevance",
+        "status" => "Status",
+        _ => "Newest",
+    }
 }
 
 fn next_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
@@ -2109,6 +2936,238 @@ fn next_selection(current: Option<usize>, len: usize, delta: isize) -> Option<us
     let current = current.unwrap_or(0) as isize;
     let max = (len - 1) as isize;
     Some((current + delta).clamp(0, max) as usize)
+}
+
+fn selected_result_actions(
+    result: &SearchResult,
+    export_href: &str,
+    permissions: &[String],
+) -> Vec<SelectedActionItem> {
+    let mut actions = Vec::new();
+
+    let open_action = result
+        .actions
+        .as_ref()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|action| action.label.eq_ignore_ascii_case("open"))
+        })
+        .map(|action| action_item_from_search_action(action, "primary"))
+        .unwrap_or_else(|| SelectedActionItem {
+            label: "Open".to_string(),
+            href: Some(result.href.clone()),
+            method: "GET".to_string(),
+            kind: SelectedActionKind::Link,
+            style: "primary".to_string(),
+        });
+    actions.push(open_action);
+
+    actions.push(SelectedActionItem {
+        label: "Copy ID".to_string(),
+        href: None,
+        method: "LOCAL".to_string(),
+        kind: SelectedActionKind::CopyId,
+        style: "secondary".to_string(),
+    });
+
+    if can_create_task_for(result.result_type) && can_create_task(permissions) {
+        actions.push(SelectedActionItem {
+            label: "Create Task".to_string(),
+            href: Some(create_task_href(result)),
+            method: "GET".to_string(),
+            kind: SelectedActionKind::Link,
+            style: "secondary".to_string(),
+        });
+    }
+
+    if can_export_search(permissions) {
+        actions.push(SelectedActionItem {
+            label: "Export".to_string(),
+            href: Some(export_href.to_string()),
+            method: "GET".to_string(),
+            kind: SelectedActionKind::Link,
+            style: "secondary".to_string(),
+        });
+    }
+
+    if let Some(extra_actions) = &result.actions {
+        actions.extend(
+            extra_actions
+                .iter()
+                .filter(|action| !action.label.eq_ignore_ascii_case("open"))
+                .filter(|action| action_allowed(action, permissions))
+                .map(|action| action_item_from_search_action(action, &action.kind)),
+        );
+    }
+
+    actions
+}
+
+fn has_permission(permissions: &[String], permission: &str) -> bool {
+    let permission = permission.trim();
+    !permission.is_empty()
+        && permissions
+            .iter()
+            .any(|value| value.trim().eq_ignore_ascii_case(permission))
+}
+
+fn can_export_search(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.read")
+}
+
+fn can_create_task(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.read")
+}
+
+fn can_use_saved_views(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.read")
+}
+
+fn can_use_search_alerts(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.read")
+}
+
+fn can_use_loadboard_actions(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.loads")
+}
+
+fn action_allowed(action: &SearchAction, permissions: &[String]) -> bool {
+    action
+        .permission
+        .as_deref()
+        .map(|permission| has_permission(permissions, permission))
+        .unwrap_or(true)
+}
+
+fn can_use_scope(permissions: &[String], scope: &str) -> bool {
+    if !has_permission(permissions, "search.read") {
+        return false;
+    }
+
+    match normalize_scope(Some(scope)).as_str() {
+        "all" => true,
+        "loads" | "loadboard" => can_use_loadboard_actions(permissions),
+        "events" => has_permission(permissions, "search.admin"),
+        "network" | "customers" | "carriers" | "locations" | "contacts" => {
+            has_permission(permissions, "search.network")
+        }
+        "documents" | "messages" => has_permission(permissions, "search.documents"),
+        "invoices" => has_permission(permissions, "search.accounting"),
+        "tasks" => true,
+        _ => false,
+    }
+}
+
+fn action_item_from_search_action(
+    action: &SearchAction,
+    fallback_style: &str,
+) -> SelectedActionItem {
+    SelectedActionItem {
+        label: action.label.clone(),
+        href: Some(action.href.clone()),
+        method: action.method.clone(),
+        kind: if action.method.eq_ignore_ascii_case("POST") {
+            SelectedActionKind::Post
+        } else {
+            SelectedActionKind::Link
+        },
+        style: if action.kind.trim().is_empty() {
+            fallback_style.to_string()
+        } else {
+            action.kind.clone()
+        },
+    }
+}
+
+fn can_create_task_for(result_type: SearchResultType) -> bool {
+    !matches!(
+        result_type,
+        SearchResultType::Event | SearchResultType::Task
+    )
+}
+
+fn create_task_href(result: &SearchResult) -> String {
+    format!(
+        "/tasks?entity_type={}&entity_id={}&title={}",
+        result_type_entity(result.result_type),
+        urlencoding::encode(&result.id),
+        urlencoding::encode(&format!("Follow up {}", result.title))
+    )
+}
+
+fn result_type_entity(result_type: SearchResultType) -> &'static str {
+    match result_type {
+        SearchResultType::Load => "load",
+        SearchResultType::Event => "event",
+        SearchResultType::Customer => "customer",
+        SearchResultType::Carrier => "carrier",
+        SearchResultType::Location => "location",
+        SearchResultType::Contact => "contact",
+        SearchResultType::Document => "document",
+        SearchResultType::Message => "message",
+        SearchResultType::Invoice => "invoice",
+        SearchResultType::Task => "task",
+        SearchResultType::LoadboardPost => "loadboard_post",
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn copy_to_clipboard(value: String) {
+    spawn_local(async move {
+        let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
+            return;
+        };
+        let _ = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&value)).await;
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_to_clipboard(_value: String) {}
+
+fn post_selected_action(href: String, feedback: RwSignal<Option<String>>) {
+    spawn_local(async move {
+        match Request::post(&href).send().await {
+            Ok(response) if response.ok() => feedback.set(Some("Action complete".to_string())),
+            Ok(_) | Err(_) => feedback.set(Some("Action failed".to_string())),
+        }
+    });
+}
+
+fn search_density_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.search.density.{user}")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_search_density(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_search_density(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_search_density(key: &str, density: SearchDensity) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, density.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_search_density(_key: &str, density: SearchDensity) {
+    let _ = density.storage_value();
 }
 
 #[cfg(test)]
@@ -2128,9 +3187,64 @@ mod tests {
         }
     }
 
+    fn search_result(
+        result_type: SearchResultType,
+        actions: Option<Vec<SearchAction>>,
+    ) -> SearchResult {
+        SearchResult {
+            id: "result-1".to_string(),
+            title: "SBR-100".to_string(),
+            result_type,
+            status: "entered".to_string(),
+            reference: "SBR-100".to_string(),
+            updated: "2026-05-23T01:00:00Z".to_string(),
+            summary: "Summary".to_string(),
+            match_reason: "Matched Load Number: SBR-100".to_string(),
+            href: "/loads/result-1".to_string(),
+            source: SearchResultSource::SaberTms,
+            activity: SearchActivity {
+                last_touched_at: "2026-05-23T01:00:00Z".to_string(),
+                last_update_source: SearchResultSource::SaberTms,
+                counts: Vec::new(),
+            },
+            score: None,
+            matched_fields: None,
+            actions,
+        }
+    }
+
+    fn search_action(label: &str, href: &str, method: &str, kind: &str) -> SearchAction {
+        SearchAction {
+            label: label.to_string(),
+            href: href.to_string(),
+            method: method.to_string(),
+            permission: None,
+            kind: kind.to_string(),
+        }
+    }
+
+    fn permissioned_search_action(
+        label: &str,
+        href: &str,
+        method: &str,
+        kind: &str,
+        permission: &str,
+    ) -> SearchAction {
+        SearchAction {
+            label: label.to_string(),
+            href: href.to_string(),
+            method: method.to_string(),
+            permission: Some(permission.to_string()),
+            kind: kind.to_string(),
+        }
+    }
+
     #[test]
     fn active_filter_count_ignores_defaults() {
-        assert_eq!(active_filter_count(&params()), 0);
+        let mut params = params();
+        params.query.clear();
+
+        assert_eq!(active_filter_count(&params), 0);
     }
 
     #[test]
@@ -2140,7 +3254,104 @@ mod tests {
         params.status = "entered".to_string();
         params.sort = "status".to_string();
 
-        assert_eq!(active_filter_count(&params), 3);
+        assert_eq!(active_filter_count(&params), 4);
+    }
+
+    #[test]
+    fn active_filter_chips_include_query_scope_dates_sort_limit_and_stloads_scope() {
+        let mut params = params();
+        params.query = " Dallas ".to_string();
+        params.scope = "loadboard".to_string();
+        params.status = "posted".to_string();
+        params.date_from = "2026-05-01".to_string();
+        params.date_to = "2026-05-23".to_string();
+        params.limit = "25".to_string();
+        params.sort = "relevance".to_string();
+        params.cursor = "50".to_string();
+
+        let chips = active_filter_chips(&params);
+
+        assert_eq!(
+            chips
+                .iter()
+                .map(|chip| format!("{}={}", chip.label, chip.value))
+                .collect::<Vec<_>>(),
+            vec![
+                "Query=Dallas",
+                "Scope=Loadboard",
+                "STLoads=Included",
+                "Status=posted",
+                "From=2026-05-01",
+                "To=2026-05-23",
+                "Sort=Relevance",
+                "Limit=25"
+            ]
+        );
+        assert_eq!(chips[0].href, "/search?scope=loadboard&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance");
+        assert_eq!(
+            chips[1].href,
+            "/search?q=Dallas&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance"
+        );
+        assert!(chips.iter().all(|chip| !chip.href.contains("cursor=")));
+    }
+
+    #[test]
+    fn active_filter_count_matches_chip_count() {
+        let mut params = params();
+        params.query = "SBR".to_string();
+        params.scope = "loads".to_string();
+        params.status = "entered".to_string();
+
+        assert_eq!(
+            active_filter_count(&params),
+            active_filter_chips(&params).len()
+        );
+    }
+
+    #[test]
+    fn search_density_normalizes_storage_values() {
+        assert_eq!(
+            SearchDensity::from_storage(Some("dense")),
+            SearchDensity::Dense
+        );
+        assert_eq!(
+            SearchDensity::from_storage(Some("comfortable")),
+            SearchDensity::Comfortable
+        );
+        assert_eq!(SearchDensity::from_storage(Some("")), SearchDensity::Dense);
+        assert_eq!(
+            SearchDensity::from_storage(None),
+            SearchDensity::Comfortable
+        );
+    }
+
+    #[test]
+    fn search_density_uses_stable_classes_and_labels() {
+        assert_eq!(SearchDensity::Dense.storage_value(), "dense");
+        assert_eq!(SearchDensity::Dense.layout_class(), "density-dense");
+        assert_eq!(SearchDensity::Dense.label(), "Dense");
+        assert_eq!(SearchDensity::Comfortable.storage_value(), "comfortable");
+        assert_eq!(
+            SearchDensity::Comfortable.layout_class(),
+            "density-comfortable"
+        );
+        assert_eq!(SearchDensity::Comfortable.label(), "Comfortable");
+    }
+
+    #[test]
+    fn search_density_storage_key_is_scoped_per_user() {
+        assert_eq!(
+            search_density_storage_key(Some("  Operator@SaberTechLogistics.com  ")),
+            "sabertms.search.density.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            search_density_storage_key(Some("")),
+            "sabertms.search.density.workspace"
+        );
+        assert_eq!(
+            search_density_storage_key(None),
+            "sabertms.search.density.workspace"
+        );
     }
 
     #[test]
@@ -2199,6 +3410,64 @@ mod tests {
         let params = params();
         let request = saved_view_request_with_state("Pinned".to_string(), &params, true, true);
 
+        assert!(request.pinned);
+        assert!(request.is_default);
+    }
+
+    #[test]
+    fn saved_view_dirty_state_ignores_cursor_but_tracks_query_filters_scope_and_sort() {
+        let view = SavedSearchView {
+            id: "view-1".to_string(),
+            name: "Entered Loads".to_string(),
+            query: "SBR".to_string(),
+            scope: "loads".to_string(),
+            filters: serde_json::json!({
+                "status": "entered",
+                "date_from": "2026-05-01",
+                "date_to": "",
+                "limit": "25"
+            }),
+            sort: "status".to_string(),
+            pinned: false,
+            is_default: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let mut params = params_from_saved_view(&view);
+
+        params.cursor = "50".to_string();
+        assert!(!saved_view_is_dirty(&view, &params));
+
+        params.query = "SBR changed".to_string();
+        assert!(saved_view_is_dirty(&view, &params));
+    }
+
+    #[test]
+    fn saved_view_request_from_current_preserves_view_state_with_current_params() {
+        let view = SavedSearchView {
+            id: "view-1".to_string(),
+            name: "Entered Loads".to_string(),
+            query: "SBR".to_string(),
+            scope: "loads".to_string(),
+            filters: serde_json::json!({ "limit": "25" }),
+            sort: "status".to_string(),
+            pinned: true,
+            is_default: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let mut params = params();
+        params.query = "Dallas".to_string();
+        params.scope = "customers".to_string();
+        params.status = "active".to_string();
+
+        let request = saved_view_request_from_current(&view, &params);
+
+        assert_eq!(request.name, "Entered Loads");
+        assert_eq!(request.query, "Dallas");
+        assert_eq!(request.scope, "customers");
+        assert_eq!(request.filters["status"], "active");
+        assert_eq!(request.sort, "updated_desc");
         assert!(request.pinned);
         assert!(request.is_default);
     }
@@ -2292,10 +3561,262 @@ mod tests {
     }
 
     #[test]
+    fn selected_result_actions_include_sticky_operator_actions() {
+        let result = search_result(
+            SearchResultType::Load,
+            Some(vec![
+                search_action("Open", "/loads/result-1", "GET", "primary"),
+                permissioned_search_action(
+                    "Push to STLoads",
+                    "/api/loadboard/stloads/push?load_id=result-1",
+                    "POST",
+                    "secondary",
+                    "search.loads",
+                ),
+            ]),
+        );
+
+        let permissions = vec!["search.read".to_string(), "search.loads".to_string()];
+        let actions = selected_result_actions(&result, "/api/search/export?q=SBR", &permissions);
+
+        assert_eq!(
+            actions
+                .iter()
+                .map(|action| action.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Open",
+                "Copy ID",
+                "Create Task",
+                "Export",
+                "Push to STLoads"
+            ]
+        );
+        assert_eq!(actions[0].href.as_deref(), Some("/loads/result-1"));
+        assert_eq!(actions[1].kind, SelectedActionKind::CopyId);
+        assert_eq!(actions[3].href.as_deref(), Some("/api/search/export?q=SBR"));
+        assert_eq!(actions[4].method, "POST");
+        assert_eq!(actions[4].kind, SelectedActionKind::Post);
+    }
+
+    #[test]
+    fn selected_result_actions_hide_unavailable_type_specific_actions() {
+        let task = search_result(SearchResultType::Task, None);
+        let permissions = vec!["search.read".to_string(), "search.loads".to_string()];
+        let task_actions = selected_result_actions(&task, "/api/search/export?q=SBR", &permissions);
+
+        assert!(task_actions.iter().any(|action| action.label == "Open"));
+        assert!(task_actions.iter().any(|action| action.label == "Copy ID"));
+        assert!(task_actions.iter().any(|action| action.label == "Export"));
+        assert!(!task_actions
+            .iter()
+            .any(|action| action.label == "Create Task"));
+        assert!(!task_actions
+            .iter()
+            .any(|action| action.label == "Push to STLoads"));
+    }
+
+    #[test]
+    fn permission_matching_is_case_insensitive() {
+        let permissions = vec!["Search.Read".to_string(), "SEARCH.LOADS".to_string()];
+
+        assert!(has_permission(&permissions, "search.read"));
+        assert!(has_permission(&permissions, "search.loads"));
+        assert!(!has_permission(&permissions, "search.admin"));
+    }
+
+    #[test]
+    fn selected_result_actions_hide_permission_gated_actions() {
+        let result = search_result(
+            SearchResultType::Load,
+            Some(vec![
+                search_action("Open", "/loads/result-1", "GET", "primary"),
+                permissioned_search_action(
+                    "Push to STLoads",
+                    "/api/loadboard/stloads/push?load_id=result-1",
+                    "POST",
+                    "secondary",
+                    "search.loads",
+                ),
+            ]),
+        );
+
+        let permissions = vec!["search.read".to_string()];
+        let actions = selected_result_actions(&result, "/api/search/export?q=SBR", &permissions);
+
+        assert!(actions.iter().any(|action| action.label == "Open"));
+        assert!(actions.iter().any(|action| action.label == "Copy ID"));
+        assert!(actions.iter().any(|action| action.label == "Create Task"));
+        assert!(actions.iter().any(|action| action.label == "Export"));
+        assert!(!actions
+            .iter()
+            .any(|action| action.label == "Push to STLoads"));
+    }
+
+    #[test]
+    fn search_permission_controls_gate_scopes_and_mutations() {
+        let read_only = vec!["search.read".to_string()];
+        let load_user = vec!["search.read".to_string(), "search.loads".to_string()];
+        let network_user = vec!["search.read".to_string(), "search.network".to_string()];
+
+        assert!(can_use_saved_views(&read_only));
+        assert!(can_use_search_alerts(&read_only));
+        assert!(can_export_search(&read_only));
+        assert!(!can_use_loadboard_actions(&read_only));
+        assert!(!can_use_scope(&read_only, "loadboard"));
+
+        assert!(can_use_loadboard_actions(&load_user));
+        assert!(can_use_scope(&load_user, "loads"));
+        assert!(can_use_scope(&load_user, "loadboard"));
+        assert!(!can_use_scope(&load_user, "customers"));
+
+        assert!(can_use_scope(&network_user, "customers"));
+        assert!(can_use_scope(&network_user, "network"));
+        assert!(!can_use_scope(&network_user, "invoices"));
+    }
+
+    #[test]
+    fn create_task_href_preserves_selected_entity_context() {
+        let customer = search_result(SearchResultType::Customer, None);
+
+        assert_eq!(
+            create_task_href(&customer),
+            "/tasks?entity_type=customer&entity_id=result-1&title=Follow%20up%20SBR-100"
+        );
+    }
+
+    #[test]
     fn search_error_message_names_rate_limiting() {
         assert_eq!(search_error_message(429), "Search temporarily limited");
         assert_eq!(search_error_message(503), "STLoads unavailable");
         assert_eq!(search_error_message(500), "Search unavailable");
+    }
+
+    #[test]
+    fn search_loading_kind_distinguishes_initial_refresh_pagination_and_stloads() {
+        let mut params = params();
+        params.query = "SBR".to_string();
+
+        assert_eq!(search_loading_kind(&params, 0), SearchLoadingKind::Initial);
+
+        assert_eq!(
+            search_loading_kind(&params, 4),
+            SearchLoadingKind::QueryRefresh
+        );
+
+        params.cursor = "50".to_string();
+        assert_eq!(
+            search_loading_kind(&params, 4),
+            SearchLoadingKind::Pagination
+        );
+
+        params.cursor.clear();
+        params.scope = "loadboard".to_string();
+        assert_eq!(
+            search_loading_kind(&params, 0),
+            SearchLoadingKind::RemoteStloads
+        );
+    }
+
+    #[test]
+    fn search_loading_copy_is_specific_without_being_verbose() {
+        assert_eq!(SearchLoadingKind::Initial.title(), "Searching");
+        assert_eq!(
+            SearchLoadingKind::QueryRefresh.detail(),
+            "Refreshing results."
+        );
+        assert_eq!(
+            SearchLoadingKind::Pagination.detail(),
+            "Loading the next page."
+        );
+        assert_eq!(
+            SearchLoadingKind::RemoteStloads.detail(),
+            "Checking STLoads."
+        );
+    }
+
+    #[test]
+    fn panel_loading_labels_distinguish_saved_recent_alert_and_alert_test() {
+        assert_eq!(
+            panel_loading_label(SearchPanelLoadingKind::SavedViews),
+            "Loading saved views"
+        );
+        assert_eq!(
+            panel_loading_label(SearchPanelLoadingKind::Recent),
+            "Loading recent searches"
+        );
+        assert_eq!(
+            panel_loading_label(SearchPanelLoadingKind::Alerts),
+            "Loading alerts"
+        );
+        assert_eq!(
+            panel_loading_label(SearchPanelLoadingKind::AlertTest),
+            "Testing alert"
+        );
+    }
+
+    #[test]
+    fn panel_recovery_actions_are_scoped_to_failed_panel() {
+        assert_eq!(
+            panel_recovery_actions(SearchPanelKind::SavedViews),
+            vec![
+                PanelRecoveryAction {
+                    label: "Retry",
+                    kind: PanelRecoveryKind::Retry
+                },
+                PanelRecoveryAction {
+                    label: "Close",
+                    kind: PanelRecoveryKind::Close
+                }
+            ]
+        );
+        assert_eq!(
+            panel_recovery_actions(SearchPanelKind::Results),
+            vec![
+                PanelRecoveryAction {
+                    label: "Retry",
+                    kind: PanelRecoveryKind::Retry
+                },
+                PanelRecoveryAction {
+                    label: "Clear",
+                    kind: PanelRecoveryKind::Clear
+                }
+            ]
+        );
+        assert_eq!(
+            panel_recovery_actions(SearchPanelKind::Inspector),
+            vec![PanelRecoveryAction {
+                label: "Clear Selection",
+                kind: PanelRecoveryKind::Clear
+            }]
+        );
+    }
+
+    #[test]
+    fn panel_error_titles_are_specific() {
+        assert_eq!(
+            panel_error_title(SearchPanelKind::SavedViews),
+            "Saved views unavailable"
+        );
+        assert_eq!(
+            panel_error_title(SearchPanelKind::Recent),
+            "Recent searches unavailable"
+        );
+        assert_eq!(
+            panel_error_title(SearchPanelKind::Alerts),
+            "Alerts unavailable"
+        );
+    }
+
+    #[test]
+    fn responsive_search_css_covers_tablet_and_narrow_layouts() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains("@media (max-width: 980px)"));
+        assert!(styles.contains(".feature-layout.search-stack"));
+        assert!(styles.contains(".saved-views-panel.search-panel-tablet"));
+        assert!(styles.contains("@media (max-width: 760px)"));
+        assert!(styles.contains(".search-console.search-console-narrow"));
     }
 
     #[test]
@@ -2381,6 +3902,21 @@ mod tests {
     }
 
     #[test]
+    fn match_reason_text_prefers_contract_field_and_falls_back_to_snippet() {
+        let fields = Some(vec![MatchedField {
+            label: "MC".to_string(),
+            value: "123456".to_string(),
+        }]);
+
+        assert_eq!(
+            match_reason_text("Matched Carrier: ACME", fields.clone()),
+            "Matched Carrier: ACME"
+        );
+        assert_eq!(match_reason_text("", fields), "Matched MC: 123456");
+        assert_eq!(match_reason_text("", None), String::new());
+    }
+
+    #[test]
     fn active_result_row_is_keyboard_focusable() {
         assert_eq!(result_row_tabindex(true), "0");
         assert_eq!(result_row_tabindex(false), "-1");
@@ -2419,5 +3955,39 @@ mod tests {
         assert_eq!(aria_expanded(false), "false");
         assert_eq!(aria_hidden(true), "false");
         assert_eq!(aria_hidden(false), "true");
+    }
+
+    #[test]
+    fn search_shortcuts_document_existing_keyboard_controls() {
+        let shortcuts = search_shortcuts();
+
+        assert_eq!(
+            shortcuts
+                .iter()
+                .map(|shortcut| (shortcut.keys, shortcut.action))
+                .collect::<Vec<_>>(),
+            vec![
+                ("/", "Focus search"),
+                ("Up / Down", "Move selection"),
+                ("Enter", "Open selected"),
+                ("Esc", "Close panel or clear selection"),
+                ("?", "Show or hide keys"),
+            ]
+        );
+    }
+
+    #[test]
+    fn search_shortcuts_do_not_steal_text_input_keys() {
+        assert!(should_handle_search_shortcut("/", false));
+        assert!(should_handle_search_shortcut("ArrowDown", false));
+        assert!(should_handle_search_shortcut("Enter", false));
+        assert!(should_handle_search_shortcut("?", false));
+        assert!(should_handle_search_shortcut("Escape", true));
+
+        assert!(!should_handle_search_shortcut("/", true));
+        assert!(!should_handle_search_shortcut("ArrowDown", true));
+        assert!(!should_handle_search_shortcut("Enter", true));
+        assert!(!should_handle_search_shortcut("?", true));
+        assert!(!should_handle_search_shortcut("a", false));
     }
 }

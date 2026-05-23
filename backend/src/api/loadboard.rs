@@ -2,23 +2,26 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
+use std::time::Instant;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user},
+    api::auth::{api_error, require_user, AuthUser},
     api::search_types::SearchResponse,
+    search::audit::{audit_filters, write_search_audit, SearchAuditEvent},
     state::AppState,
 };
 
 pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
+        .route("/stloads/push", post(push_stloads_load))
         .route("/loads", get(list_loads).post(create_load))
         .route("/loads/:id", get(get_load))
         .route("/loads/:id/status", patch(update_load_status))
@@ -56,6 +59,18 @@ pub struct LoadboardSearchQuery {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PushStloadsQuery {
+    pub load_id: Uuid,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct StloadsPushResponse {
+    pub load_id: Uuid,
+    pub status: &'static str,
+    pub route: &'static str,
+}
+
 async fn search_loadboard(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -86,6 +101,61 @@ async fn search_loadboard(
             "loadboard_search_unavailable",
         ),
     }
+}
+
+async fn push_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PushStloadsQuery>,
+) -> Response {
+    let started = Instant::now();
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !has_loadboard_push_permission(&user) {
+        let _ = write_search_audit(
+            db,
+            loadboard_push_audit_event(user.id, query.load_id, "rejected", started),
+        )
+        .await;
+        return api_error(StatusCode::FORBIDDEN, "missing_loadboard_push_permission");
+    }
+
+    let load_exists =
+        match sqlx::query_scalar::<_, bool>("select exists(select 1 from loads where id = $1)")
+            .bind(query.load_id)
+            .fetch_one(db)
+            .await
+        {
+            Ok(exists) => exists,
+            Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+        };
+
+    if !load_exists {
+        return api_error(StatusCode::NOT_FOUND, "load_not_found");
+    }
+
+    let _ = write_search_audit(
+        db,
+        loadboard_push_audit_event(user.id, query.load_id, "queued", started),
+    )
+    .await;
+
+    (
+        StatusCode::ACCEPTED,
+        Json(StloadsPushResponse {
+            load_id: query.load_id,
+            status: "queued",
+            route: "POST /api/loadboard/stloads/push",
+        }),
+    )
+        .into_response()
 }
 
 async fn list_loads(State(state): State<AppState>) -> Response {
@@ -280,6 +350,33 @@ async fn update_load_status(
     Json(load).into_response()
 }
 
+fn has_loadboard_push_permission(user: &AuthUser) -> bool {
+    user.permissions
+        .iter()
+        .any(|permission| permission.eq_ignore_ascii_case("search.loads"))
+}
+
+fn loadboard_push_audit_event(
+    user_id: Uuid,
+    load_id: Uuid,
+    status: &str,
+    started: Instant,
+) -> SearchAuditEvent {
+    let load_id = load_id.to_string();
+    SearchAuditEvent::new(
+        Some(user_id),
+        Some(&load_id),
+        "loadboard_push",
+        audit_filters(&[
+            ("operation", Some("push_to_stloads")),
+            ("load_id", Some(&load_id)),
+            ("status", Some(status)),
+        ]),
+        usize::from(status == "queued"),
+        started.elapsed().as_millis(),
+    )
+}
+
 async fn insert_load_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     load_id: Uuid,
@@ -308,6 +405,16 @@ async fn insert_load_event(
 mod tests {
     use super::*;
 
+    fn user(permissions: Vec<&str>) -> AuthUser {
+        AuthUser {
+            id: Uuid::from_u128(1),
+            email: "ops@example.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: permissions.into_iter().map(str::to_string).collect(),
+        }
+    }
+
     #[test]
     fn default_load_status_is_entered() {
         let request = CreateLoadRequest {
@@ -327,5 +434,24 @@ mod tests {
     #[test]
     fn loadboard_routes_mount_detail_endpoint() {
         let _routes = loadboard_routes();
+    }
+
+    #[test]
+    fn stloads_push_requires_load_permission() {
+        assert!(has_loadboard_push_permission(&user(vec!["search.loads"])));
+        assert!(!has_loadboard_push_permission(&user(vec!["search.read"])));
+    }
+
+    #[test]
+    fn stloads_push_audit_event_records_operation_and_result() {
+        let load_id = Uuid::from_u128(2);
+        let event =
+            loadboard_push_audit_event(Uuid::from_u128(1), load_id, "queued", Instant::now());
+
+        assert_eq!(event.scope, "loadboard_push");
+        assert_eq!(event.result_count, 1);
+        assert_eq!(event.filters["operation"], "push_to_stloads");
+        assert_eq!(event.filters["load_id"], load_id.to_string());
+        assert_eq!(event.filters["status"], "queued");
     }
 }

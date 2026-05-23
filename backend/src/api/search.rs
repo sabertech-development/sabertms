@@ -1092,6 +1092,7 @@ mod tests {
             reference: id.to_string(),
             updated: chrono::Utc::now(),
             summary: String::new(),
+            match_reason: "Matched Load Number: test".to_string(),
             href: format!("/loads/{id}"),
             source: SearchResultSource::SaberTms,
             activity: crate::api::search_types::SearchActivity {

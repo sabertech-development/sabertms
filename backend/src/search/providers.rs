@@ -774,6 +774,7 @@ pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
         ("Load Number", Some(load.load_number.as_str())),
         ("Status", Some(load.status.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Load", &load.load_number);
 
     SearchResult {
         id: load.id.to_string(),
@@ -783,6 +784,7 @@ pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
         reference: load.load_number,
         updated: load.updated_at,
         summary: "Saber load record".to_string(),
+        match_reason,
         href: format!("/loads/{}", load.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -803,7 +805,7 @@ pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
             action("Audit", "/audit", "GET", Some("search.admin"), "secondary"),
             action(
                 "Push to STLoads",
-                format!("/loads/{}", load.id),
+                format!("/api/loadboard/stloads/push?load_id={}", load.id),
                 "POST",
                 Some("search.loads"),
                 "secondary",
@@ -820,6 +822,7 @@ pub(crate) fn event_result(event: EventMatch) -> SearchResult {
         ("Event", Some(event_title.as_str())),
         ("Summary", Some(summary.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Event", &event.load_number);
 
     SearchResult {
         id: event.id.to_string(),
@@ -829,6 +832,7 @@ pub(crate) fn event_result(event: EventMatch) -> SearchResult {
         reference: event.load_number,
         updated: event.created_at,
         summary,
+        match_reason,
         href: "/audit".to_string(),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -858,6 +862,7 @@ pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
         ("Phone", customer.phone.as_deref()),
         ("Summary", Some(summary.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Customer", &customer.name);
 
     SearchResult {
         id: customer.id.to_string(),
@@ -869,6 +874,7 @@ pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
             .unwrap_or_else(|| "Customer".to_string()),
         updated: customer.updated_at,
         summary,
+        match_reason,
         href: format!("/customers/{}", customer.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -922,6 +928,7 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
         ("Phone", carrier.phone.as_deref()),
         ("Summary", Some(summary.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Carrier", &carrier.name);
 
     SearchResult {
         id: carrier.id.to_string(),
@@ -931,6 +938,7 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
         reference,
         updated: carrier.updated_at,
         summary,
+        match_reason,
         href: format!("/carriers/{}", carrier.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -990,6 +998,7 @@ pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
         ("Country", Some(location.country.as_str())),
         ("Summary", Some(locality.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Location", &location.name);
 
     SearchResult {
         id: location.id.to_string(),
@@ -1003,6 +1012,7 @@ pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
         },
         updated: location.updated_at,
         summary: locality,
+        match_reason,
         href: format!("/locations/{}", location.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1055,6 +1065,7 @@ pub(crate) fn contact_result(contact: ContactMatch) -> SearchResult {
         ("Role", contact.role.as_deref()),
         ("Summary", Some(summary.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Contact", &contact.name);
 
     SearchResult {
         id: contact.id.to_string(),
@@ -1064,6 +1075,7 @@ pub(crate) fn contact_result(contact: ContactMatch) -> SearchResult {
         reference: contact.entity_type,
         updated: contact.updated_at,
         summary,
+        match_reason,
         href: format!("/contact-log/{}", contact.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1102,6 +1114,7 @@ pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
         ("Status", Some(document.status.as_str())),
         ("Entity", Some(document.entity_type.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Document", &document.file_name);
 
     SearchResult {
         id: document.id.to_string(),
@@ -1111,6 +1124,7 @@ pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
         reference: document.document_type,
         updated: document.updated_at,
         summary: document.entity_type,
+        match_reason,
         href: format!("/documents/{}", document.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1146,6 +1160,7 @@ pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
         ("Channel", Some(message.channel.as_str())),
         ("Status", Some(message.status.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Message", &message.subject);
 
     SearchResult {
         id: message.id.to_string(),
@@ -1155,6 +1170,7 @@ pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
         reference: message.channel,
         updated: message.updated_at,
         summary: message.entity_type,
+        match_reason,
         href: format!("/messages/{}", message.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1182,6 +1198,7 @@ pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
         ("Total", Some(invoice.total_amount.as_str())),
         ("Summary", Some(summary.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Invoice", &invoice.invoice_number);
 
     SearchResult {
         id: invoice.id.to_string(),
@@ -1191,6 +1208,7 @@ pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
         reference: invoice.invoice_number,
         updated: invoice.updated_at,
         summary,
+        match_reason,
         href: format!("/accounting/invoices/{}", invoice.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1230,6 +1248,7 @@ pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
         ("Entity", Some(task.entity_type.as_str())),
         ("Summary", Some(summary.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Task", &task.title);
 
     SearchResult {
         id: task.id.to_string(),
@@ -1239,6 +1258,7 @@ pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
         reference: task.entity_type,
         updated: task.updated_at,
         summary,
+        match_reason,
         href: format!("/tasks/{}", task.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1263,6 +1283,7 @@ pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
         ("Load Number", Some(load.load_number.as_str())),
         ("Status", Some(load.status.as_str())),
     ]);
+    let match_reason = match_reason(&matched_fields, "Loadboard", &load.load_number);
 
     SearchResult {
         id: load.id.to_string(),
@@ -1272,6 +1293,7 @@ pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
         reference: load.load_number,
         updated: load.updated_at,
         summary: "Loadboard record".to_string(),
+        match_reason,
         href: format!("/load-boards/{}", load.id),
         source: SearchResultSource::SaberTms,
         activity: activity(
@@ -1308,6 +1330,18 @@ fn matched_field(label: &str, value: &str) -> Option<MatchedField> {
         label: label.to_string(),
         value: snippet,
     })
+}
+
+fn match_reason(
+    fields: &Option<Vec<MatchedField>>,
+    fallback_label: &str,
+    fallback_value: &str,
+) -> String {
+    fields
+        .as_ref()
+        .and_then(|fields| fields.first())
+        .map(|field| format!("Matched {}: {}", field.label, field.value))
+        .unwrap_or_else(|| format!("Matched {fallback_label}: {}", snippet(fallback_value)))
 }
 
 fn snippet(value: &str) -> String {
@@ -1434,6 +1468,7 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Load);
         assert_eq!(result.href, format!("/loads/{}", id(1)));
         assert_eq!(result.reference, "SBR-1");
+        assert_eq!(result.match_reason, "Matched Load Number: SBR-1");
         assert!(result
             .matched_fields
             .as_ref()
@@ -1449,6 +1484,10 @@ mod tests {
                 .map(|action| action.label.as_str())
                 .collect::<Vec<_>>(),
             vec!["Open", "Audit", "Push to STLoads"]
+        );
+        assert_eq!(
+            result.actions.as_ref().unwrap()[2].href,
+            format!("/api/loadboard/stloads/push?load_id={}", id(1))
         );
     }
 
@@ -1482,6 +1521,7 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Customer);
         assert_eq!(result.href, format!("/customers/{}", id(3)));
         assert_eq!(result.reference, "ACME");
+        assert_eq!(result.match_reason, "Matched Customer: Acme");
         assert!(result
             .matched_fields
             .as_ref()
@@ -1513,6 +1553,7 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Carrier);
         assert_eq!(result.href, format!("/carriers/{}", id(4)));
         assert_eq!(result.reference, "MC 123 / DOT 456");
+        assert_eq!(result.match_reason, "Matched Carrier: Carrier");
         assert!(result
             .matched_fields
             .as_ref()
@@ -1537,6 +1578,7 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Location);
         assert_eq!(result.href, format!("/locations/{}", id(5)));
         assert_eq!(result.reference, "Dallas, TX, 75001");
+        assert_eq!(result.match_reason, "Matched Location: Dock 1");
         assert!(result
             .matched_fields
             .as_ref()
@@ -1578,6 +1620,7 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Document);
         assert_eq!(result.href, format!("/documents/{}", id(7)));
         assert_eq!(result.reference, "BOL");
+        assert_eq!(result.match_reason, "Matched Document: bol.pdf");
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "Download");
     }
 
@@ -1617,6 +1660,7 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Invoice);
         assert_eq!(result.href, format!("/accounting/invoices/{}", id(9)));
         assert_eq!(result.reference, "INV-1");
+        assert_eq!(result.match_reason, "Matched Invoice: INV-1");
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "Mark Review");
     }
 

@@ -96,6 +96,7 @@ pub struct SearchResult {
     pub reference: String,
     pub updated: DateTime<Utc>,
     pub summary: String,
+    pub match_reason: String,
     pub href: String,
     pub source: SearchResultSource,
     pub activity: SearchActivity,
