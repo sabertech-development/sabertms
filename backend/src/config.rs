@@ -7,6 +7,7 @@ pub struct AppConfig {
     pub database_schema: Option<String>,
     pub run_migrations: bool,
     pub cookie_secure: bool,
+    pub loadboard_base_url: String,
 }
 
 impl AppConfig {
@@ -37,9 +38,16 @@ impl AppConfig {
             cookie_secure: env::var("COOKIE_SECURE")
                 .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes"))
                 .unwrap_or(false),
+            loadboard_base_url: env::var("LOADBOARD_BASE_URL")
+                .ok()
+                .and_then(optional_env_value)
+                .unwrap_or_else(|| DEFAULT_LOADBOARD_BASE_URL.to_string()),
         }
     }
 }
+
+pub const DEFAULT_LOADBOARD_BASE_URL: &str =
+    "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud";
 
 fn optional_env_value(value: String) -> Option<String> {
     let trimmed = value.trim().trim_matches('"').to_string();
@@ -62,6 +70,7 @@ mod tests {
             database_schema: None,
             run_migrations: false,
             cookie_secure: false,
+            loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
         };
 
         assert_eq!(config.bind_addr.port(), 3000);
@@ -80,5 +89,14 @@ mod tests {
 
         assert_eq!(config.database_schema.as_deref(), Some("saber_tms"));
         assert!(config.run_migrations);
+    }
+
+    #[test]
+    fn defaults_loadboard_base_url_to_stloads_portal() {
+        env::remove_var("LOADBOARD_BASE_URL");
+
+        let config = AppConfig::from_env();
+
+        assert_eq!(config.loadboard_base_url, DEFAULT_LOADBOARD_BASE_URL);
     }
 }

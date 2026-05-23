@@ -6,6 +6,8 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
+use std::time::Instant;
+use tracing::{error, info, info_span, Instrument};
 
 use crate::{
     api::{
@@ -14,6 +16,7 @@ use crate::{
         search_types::{SearchResponse, SearchResult, SearchScope},
     },
     search::{
+        audit::{audit_filters, write_search_audit, SearchAuditEvent},
         providers::registered_providers,
         query::{SearchQueryInput, SearchQuerySpec, SearchSort},
     },
@@ -24,7 +27,7 @@ pub fn search_routes() -> Router<AppState> {
     Router::new().route("/", get(search))
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct SearchQuery {
     pub q: Option<String>,
     pub scope: Option<String>,
@@ -41,17 +44,59 @@ async fn search(
     headers: HeaderMap,
     Query(query): Query<SearchQuery>,
 ) -> Response {
+    let requested_scope = SearchScope::from_raw(query.scope.as_deref());
+    let filter_names = observable_filter_names(&query);
+    let span = info_span!(
+        "search.request",
+        scope = scope_label(requested_scope),
+        filters = ?filter_names,
+        has_query = query.q.as_deref().is_some_and(|value| !value.trim().is_empty())
+    );
+
+    search_inner(state, headers, query, requested_scope)
+        .instrument(span)
+        .await
+}
+
+async fn search_inner(
+    state: AppState,
+    headers: HeaderMap,
+    query: SearchQuery,
+    requested_scope: SearchScope,
+) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(response) => {
+            if !state
+                .search_rate_limiter
+                .check_ip(&search_client_ip(&headers))
+            {
+                audit_rejected_search(&state, None, &query, requested_scope, started).await;
+                return rate_limited();
+            }
+            audit_rejected_search(&state, None, &query, requested_scope, started).await;
+            return response;
+        }
     };
 
-    let scope = SearchScope::from_raw(query.scope.as_deref());
+    if !state.search_rate_limiter.check_user(&user.id.to_string()) {
+        audit_rejected_search(&state, Some(user.id), &query, requested_scope, started).await;
+        return rate_limited();
+    }
+
+    let scope = requested_scope;
     if let Err(response) = authorize_search_scope(&user, scope) {
+        audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
         return response;
     }
 
     let Some(db) = &state.db else {
+        error!(
+            scope = scope_label(scope),
+            filters = ?observable_filter_names(&query),
+            "search database is not configured"
+        );
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
@@ -67,8 +112,19 @@ async fn search(
 
     let Some(query_spec) = (match query_spec {
         Ok(query_spec) => query_spec,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error.code),
+        Err(error) => {
+            audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
+            return api_error(StatusCode::BAD_REQUEST, error.code);
+        }
     }) else {
+        info!(
+            scope = scope_label(scope),
+            filters = ?observable_filter_names(&query),
+            total_result_count = 0usize,
+            duration_ms = started.elapsed().as_millis(),
+            "search response assembled"
+        );
+        audit_successful_search(&state, user.id, &query, scope, 0, started).await;
         return Json(SearchResponse {
             results: Vec::new(),
             next_cursor: None,
@@ -84,10 +140,35 @@ async fn search(
             continue;
         }
 
-        let provider_results = provider.search(db, &query_spec).await;
+        let provider_started = Instant::now();
+        let provider_span = info_span!(
+            "search.provider",
+            provider = provider.name(),
+            scope = scope_label(scope),
+            provider_scope = scope_label(provider.scope())
+        );
+        let provider_results = provider
+            .search(db, &query_spec)
+            .instrument(provider_span)
+            .await;
         let Ok(provider_results) = provider_results else {
+            error!(
+                provider = provider.name(),
+                scope = scope_label(scope),
+                filters = ?observable_filter_names(&query),
+                duration_ms = provider_started.elapsed().as_millis(),
+                "search provider database query failed"
+            );
+            audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, "search_provider_failed");
         };
+        info!(
+            provider = provider.name(),
+            scope = scope_label(scope),
+            duration_ms = provider_started.elapsed().as_millis(),
+            result_count = provider_results.len(),
+            "search provider completed"
+        );
 
         results.extend(provider_results.into_iter().map(|mut result| {
             filter_result_actions(&user, &mut result);
@@ -95,17 +176,203 @@ async fn search(
         }));
     }
 
+    if should_search_remote_loadboard(scope, &user, &query_spec) {
+        let _highlight_terms = query_spec.highlight_terms();
+        let provider_started = Instant::now();
+        let remote_results = state
+            .loadboard_client
+            .search(&query_spec.term, query_spec.limit)
+            .instrument(info_span!(
+                "search.provider",
+                provider = "remote_loadboard",
+                scope = scope_label(scope),
+                provider_scope = "loadboard"
+            ))
+            .await;
+        match remote_results {
+            Ok(remote_results) => {
+                info!(
+                    provider = "remote_loadboard",
+                    scope = scope_label(scope),
+                    duration_ms = provider_started.elapsed().as_millis(),
+                    result_count = remote_results.len(),
+                    "search provider completed"
+                );
+                results.extend(remote_results.into_iter().map(|mut result| {
+                    filter_result_actions(&user, &mut result);
+                    result
+                }));
+            }
+            Err(error) => {
+                error!(
+                    provider = "remote_loadboard",
+                    scope = scope_label(scope),
+                    filters = ?observable_filter_names(&query),
+                    duration_ms = provider_started.elapsed().as_millis(),
+                    error = ?error,
+                    "remote loadboard search failed"
+                );
+            }
+        }
+    }
+
     sort_results(&mut results, query_spec.sort);
-    Json(paginate_results(
-        results,
-        query_spec.cursor,
-        query_spec.limit,
-    ))
-    .into_response()
+    let response_started = Instant::now();
+    let response = async { paginate_results(results, query_spec.cursor, query_spec.limit) }
+        .instrument(info_span!(
+            "search.response_assembly",
+            scope = scope_label(scope)
+        ))
+        .await;
+    info!(
+        scope = scope_label(scope),
+        filters = ?observable_filter_names(&query),
+        total_result_count = response.results.len(),
+        duration_ms = started.elapsed().as_millis(),
+        response_assembly_ms = response_started.elapsed().as_millis(),
+        "search response assembled"
+    );
+    audit_successful_search(
+        &state,
+        user.id,
+        &query,
+        scope,
+        response.results.len(),
+        started,
+    )
+    .await;
+
+    Json(response).into_response()
+}
+
+async fn audit_successful_search(
+    state: &AppState,
+    user_id: uuid::Uuid,
+    query: &SearchQuery,
+    scope: SearchScope,
+    result_count: usize,
+    started: Instant,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+
+    let event = SearchAuditEvent::new(
+        Some(user_id),
+        query.q.as_deref(),
+        scope_label(scope),
+        audit_filters_for_query(query),
+        result_count,
+        started.elapsed().as_millis(),
+    );
+
+    let _ = write_search_audit(db, event).await;
+}
+
+async fn audit_rejected_search(
+    state: &AppState,
+    user_id: Option<uuid::Uuid>,
+    query: &SearchQuery,
+    scope: SearchScope,
+    started: Instant,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+
+    let event = SearchAuditEvent::rejected(
+        user_id,
+        query.q.as_deref(),
+        scope_label(scope),
+        audit_filters_for_query(query),
+        started.elapsed().as_millis(),
+    );
+
+    let _ = write_search_audit(db, event).await;
+}
+
+fn audit_filters_for_query(query: &SearchQuery) -> serde_json::Value {
+    audit_filters(&[
+        ("status", query.status.as_deref()),
+        ("date_from", query.date_from.as_deref()),
+        ("date_to", query.date_to.as_deref()),
+        ("limit", query.limit.as_deref()),
+        ("cursor", query.cursor.as_deref()),
+        ("sort", query.sort.as_deref()),
+    ])
+}
+
+fn observable_filter_names(query: &SearchQuery) -> Vec<&'static str> {
+    [
+        ("status", query.status.as_deref()),
+        ("date_from", query.date_from.as_deref()),
+        ("date_to", query.date_to.as_deref()),
+        ("limit", query.limit.as_deref()),
+        ("cursor", query.cursor.as_deref()),
+        ("sort", query.sort.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|_| name)
+    })
+    .collect()
+}
+
+fn scope_label(scope: SearchScope) -> &'static str {
+    match scope {
+        SearchScope::All => "all",
+        SearchScope::Loads => "loads",
+        SearchScope::Events => "events",
+        SearchScope::Customers => "customers",
+        SearchScope::Carriers => "carriers",
+        SearchScope::Locations => "locations",
+        SearchScope::Contacts => "contacts",
+        SearchScope::Documents => "documents",
+        SearchScope::Messages => "messages",
+        SearchScope::Invoices => "invoices",
+        SearchScope::Tasks => "tasks",
+        SearchScope::Loadboard => "loadboard",
+        SearchScope::Network => "network",
+    }
 }
 
 fn has_search_access(user: &AuthUser) -> bool {
     has_permission(user, "search.read")
+}
+
+fn should_search_remote_loadboard(
+    scope: SearchScope,
+    user: &AuthUser,
+    query_spec: &SearchQuerySpec,
+) -> bool {
+    matches!(scope, SearchScope::All | SearchScope::Loadboard)
+        && !query_spec.term.trim().is_empty()
+        && has_permission(user, "search.loads")
+}
+
+fn rate_limited() -> Response {
+    api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+}
+
+fn search_client_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 fn authorize_search_scope(user: &AuthUser, scope: SearchScope) -> Result<(), Response> {
@@ -192,10 +459,11 @@ mod tests {
     use super::*;
     use crate::{
         api::search_types::SearchResultType, config::AppConfig,
-        search::providers::registered_providers,
+        middleware::rate_limit::RateLimiter, search::providers::registered_providers,
     };
     use axum::body::to_bytes;
     use std::net::SocketAddr;
+    use std::time::Duration;
     use uuid::Uuid;
 
     #[test]
@@ -271,6 +539,24 @@ mod tests {
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error"], "authentication_required");
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_search_rate_limits_by_ip() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "203.0.113.44".parse().unwrap());
+        let state = test_state_with_limiter(RateLimiter::new(1, Duration::from_secs(60)));
+        let query = SearchQuery {
+            q: Some("SBR".to_string()),
+            scope: Some("loads".to_string()),
+            ..SearchQuery::default()
+        };
+
+        let first = search(State(state.clone()), headers.clone(), Query(query.clone())).await;
+        let second = search(State(state), headers, Query(query)).await;
+
+        assert_eq!(first.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]
@@ -382,6 +668,104 @@ mod tests {
         assert_eq!(actions[0].label, "Open");
     }
 
+    #[test]
+    fn audit_filters_exclude_query_and_scope() {
+        let filters = audit_filters_for_query(&SearchQuery {
+            q: Some("SBR".to_string()),
+            scope: Some("loads".to_string()),
+            status: Some("entered".to_string()),
+            limit: Some("25".to_string()),
+            ..SearchQuery::default()
+        });
+
+        assert_eq!(filters["status"], "entered");
+        assert_eq!(filters["limit"], "25");
+        assert!(filters.get("q").is_none());
+        assert!(filters.get("scope").is_none());
+    }
+
+    #[test]
+    fn observable_filter_names_exclude_raw_query_and_sensitive_values() {
+        let names = observable_filter_names(&SearchQuery {
+            q: Some("secret freight".to_string()),
+            scope: Some("loads".to_string()),
+            status: Some("entered".to_string()),
+            date_from: Some("2026-05-01".to_string()),
+            limit: Some("25".to_string()),
+            cursor: Some("50".to_string()),
+            ..SearchQuery::default()
+        });
+
+        assert_eq!(names, vec!["status", "date_from", "limit", "cursor"]);
+        assert!(!names.contains(&"q"));
+        assert!(!names.contains(&"scope"));
+    }
+
+    #[test]
+    fn scope_labels_match_route_contract() {
+        assert_eq!(scope_label(SearchScope::All), "all");
+        assert_eq!(scope_label(SearchScope::Loadboard), "loadboard");
+        assert_eq!(scope_label(SearchScope::Network), "network");
+    }
+
+    #[test]
+    fn remote_loadboard_search_only_runs_for_allowed_scopes_and_users() {
+        let allowed_user = test_user(vec!["search.read", "search.loads"]);
+        let network_user = test_user(vec!["search.read", "search.network"]);
+        let query_spec = SearchQuerySpec::from_raw(Some("SBR")).unwrap();
+        let empty_query = SearchQuerySpec::from_input(crate::search::query::SearchQueryInput {
+            status: Some("posted"),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+
+        assert!(should_search_remote_loadboard(
+            SearchScope::All,
+            &allowed_user,
+            &query_spec
+        ));
+        assert!(should_search_remote_loadboard(
+            SearchScope::Loadboard,
+            &allowed_user,
+            &query_spec
+        ));
+        assert!(!should_search_remote_loadboard(
+            SearchScope::Customers,
+            &allowed_user,
+            &query_spec
+        ));
+        assert!(!should_search_remote_loadboard(
+            SearchScope::All,
+            &network_user,
+            &query_spec
+        ));
+        assert!(!should_search_remote_loadboard(
+            SearchScope::Loadboard,
+            &allowed_user,
+            &empty_query
+        ));
+    }
+
+    #[test]
+    fn search_client_ip_prefers_forwarded_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", "198.51.100.9".parse().unwrap());
+        headers.insert(
+            "x-forwarded-for",
+            "203.0.113.10, 198.51.100.9".parse().unwrap(),
+        );
+
+        assert_eq!(search_client_ip(&headers), "203.0.113.10");
+    }
+
+    #[test]
+    fn rate_limited_response_uses_machine_code() {
+        let response = rate_limited();
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
     fn test_user(permissions: Vec<&str>) -> AuthUser {
         AuthUser {
             id: Uuid::new_v4(),
@@ -408,6 +792,10 @@ mod tests {
     }
 
     fn test_state_without_database() -> AppState {
+        test_state_with_limiter(Default::default())
+    }
+
+    fn test_state_with_limiter(search_rate_limiter: RateLimiter) -> AppState {
         AppState {
             config: AppConfig {
                 bind_addr: SocketAddr::from(([127, 0, 0, 1], 3000)),
@@ -415,8 +803,14 @@ mod tests {
                 database_schema: None,
                 run_migrations: false,
                 cookie_secure: false,
+                loadboard_base_url: crate::config::DEFAULT_LOADBOARD_BASE_URL.to_string(),
             },
             db: None,
+            search_rate_limiter,
+            loadboard_client: crate::loadboard::client::LoadboardClient::new(
+                crate::config::DEFAULT_LOADBOARD_BASE_URL,
+                None,
+            ),
         }
     }
 }

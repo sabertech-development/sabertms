@@ -1,28 +1,54 @@
-﻿# Saber TMS
+# Saber TMS
 
 Rust, Axum, Leptos, and PostgreSQL scaffold for a transportation management system.
 
 ## Environment
 
-Copy `.env.example` into your deployment environment and set `DATABASE_URL` to the loadboard PostgreSQL database.
+Copy `.env.example` into the local shell, container runtime, or Code Engine application secrets.
 
-Required for database-backed auth:
+Required production variables:
 
 ```text
 DATABASE_URL=postgres://user:password@host:5432/loadboard
 DATABASE_SCHEMA=saber_tms
 RUN_MIGRATIONS=true
+LOADBOARD_BASE_URL=https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud
 COOKIE_SECURE=true
+```
+
+Optional runtime variables:
+
+```text
+BIND_ADDR=127.0.0.1:3000
+PORT=8080
+RUST_LOG=info,broker_backend=info,tower_http=info
+```
+
+`DATABASE_URL` points Saber TMS at the shared PostgreSQL database. `DATABASE_SCHEMA` isolates Saber-owned tables inside that database. `RUN_MIGRATIONS=true` runs the migrations at startup; use it deliberately in Code Engine so schema changes are intentional. `LOADBOARD_BASE_URL` points to the STLoads portal used for loadboard search integration.
+
+Before deploying to Code Engine, confirm the bound secret or environment group contains:
+
+```text
+DATABASE_URL
+DATABASE_SCHEMA
+RUN_MIGRATIONS
+LOADBOARD_BASE_URL
+COOKIE_SECURE
 ```
 
 ## Run
 
 ```powershell
-trunk build --config frontend/Trunk.toml
+cd C:\broker\frontend
+trunk build --config Trunk.toml
+
+cd C:\broker
 cargo run -p broker-backend
 ```
 
 ## Verify
+
+Run from the repository root:
 
 ```powershell
 cargo fmt
@@ -30,6 +56,60 @@ cargo test --workspace
 cargo check --workspace
 ```
 
+Run from `frontend`:
+
+```powershell
+trunk build --config Trunk.toml
+```
+
+Repeat the operator workflow in `docs/search-verification.md` before pushing or deploying search changes.
+
+## Search API
+
+Implemented search routes:
+
+```text
+GET    /api/search
+GET    /api/search/views
+POST   /api/search/views
+PUT    /api/search/views/:id
+DELETE /api/search/views/:id
+GET    /api/search/alerts
+POST   /api/search/alerts
+PUT    /api/search/alerts/:id
+DELETE /api/search/alerts/:id
+POST   /api/search/alerts/:id/test
+GET    /api/loadboard/search
+GET    /api/customers/:id
+GET    /api/carriers/:id
+GET    /api/locations/:id
+GET    /api/contacts/:id
+```
+
+Search permissions:
+
+```text
+search.read       -> every search request
+search.loads      -> loads and loadboard
+search.network    -> customers, carriers, locations, contacts, network
+search.documents  -> documents and messages
+search.accounting -> invoices
+search.admin      -> events/audit
+```
+
 ## Database
 
 Migration files live in `backend/migrations`. When `DATABASE_SCHEMA` is set, the backend creates the schema if needed and uses `search_path = DATABASE_SCHEMA, public`.
+
+Migration order:
+
+```text
+0001_auth.sql
+0002_loadboard_core.sql
+0003_network_core.sql
+0004_search_permissions.sql
+0005_search_indexes.sql
+0006_saved_search_views.sql
+0007_search_alerts.sql
+0008_search_audit.sql
+```

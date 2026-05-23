@@ -80,6 +80,12 @@ struct MatchedField {
     value: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HighlightSegment {
+    text: String,
+    matched: bool,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct SearchAction {
@@ -117,6 +123,42 @@ struct SavedSearchViewRequest {
     sort: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct SearchAlertsResponse {
+    alerts: Vec<SearchAlert>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchAlert {
+    id: String,
+    name: String,
+    query: String,
+    scope: String,
+    filters: serde_json::Value,
+    enabled: bool,
+    last_checked_at: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct SearchAlertRequest {
+    name: String,
+    query: String,
+    scope: String,
+    filters: serde_json::Value,
+    enabled: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchAlertTestResponse {
+    alert_id: String,
+    matched_count: usize,
+    checked_at: String,
+}
+
 #[component]
 pub fn SearchPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -139,11 +181,17 @@ pub fn SearchPage() -> impl IntoView {
     let saved_views_loading = create_rw_signal(false);
     let saved_views_error = create_rw_signal(None::<String>);
     let saved_view_name = create_rw_signal(String::new());
+    let alerts_open = create_rw_signal(false);
+    let search_alerts = create_rw_signal(Vec::<SearchAlert>::new());
+    let alerts_loading = create_rw_signal(false);
+    let alerts_error = create_rw_signal(None::<String>);
+    let alert_name = create_rw_signal(String::new());
     let search_input = create_node_ref::<html::Input>();
     let is_loading = create_rw_signal(false);
     let error = create_rw_signal(None::<String>);
     let auth_navigate = navigate.clone();
     let saved_views_auth_navigate = navigate.clone();
+    let alerts_auth_navigate = navigate.clone();
     let keyboard_navigate = navigate.clone();
 
     let load_saved_views = Rc::new(move || {
@@ -181,6 +229,40 @@ pub fn SearchPage() -> impl IntoView {
     });
 
     load_saved_views();
+
+    let load_search_alerts = Rc::new(move || {
+        alerts_loading.set(true);
+        alerts_error.set(None);
+        let auth_navigate = alerts_auth_navigate.clone();
+
+        spawn_local(async move {
+            match Request::get("/api/search/alerts").send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<SearchAlertsResponse>().await {
+                        Ok(response) => search_alerts.set(response.alerts),
+                        Err(error) => {
+                            let _ = error;
+                            alerts_error.set(Some("Alerts unavailable".to_string()));
+                        }
+                    }
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    if status == 401 || status == 403 {
+                        auth_navigate("/login", Default::default());
+                    } else {
+                        alerts_error.set(Some("Alerts unavailable".to_string()));
+                    }
+                }
+                Err(error) => {
+                    let _ = error;
+                    alerts_error.set(Some("Alerts unavailable".to_string()));
+                }
+            }
+
+            alerts_loading.set(false);
+        });
+    });
 
     let execute_search = move |params: SearchParams| {
         let has_filter = !params.status.trim().is_empty()
@@ -220,8 +302,7 @@ pub fn SearchPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        let _ = status;
-                        error.set(Some("Search unavailable".to_string()));
+                        error.set(Some(search_error_message(status)));
                     }
                     results.set(Vec::new());
                     selected.set(None);
@@ -316,6 +397,8 @@ pub fn SearchPage() -> impl IntoView {
     let load_more_base_navigate = navigate.clone();
     let saved_views_base_navigate = navigate.clone();
     let load_saved_views_for_toggle = load_saved_views.clone();
+    let alerts_base_navigate = navigate.clone();
+    let load_alerts_for_toggle = load_search_alerts.clone();
     let save_view_reload = load_saved_views.clone();
     let save_view = move |_| {
         let params = current_params(
@@ -349,6 +432,43 @@ pub fn SearchPage() -> impl IntoView {
                 Ok(_) | Err(_) => {
                     saved_views_loading.set(false);
                     saved_views_error.set(Some("Save failed".to_string()));
+                }
+            }
+        });
+    };
+    let save_alert_reload = load_search_alerts.clone();
+    let save_alert = move |_| {
+        let params = current_params(
+            query,
+            scope,
+            status_filter,
+            date_from,
+            date_to,
+            limit,
+            cursor,
+            sort,
+        );
+        let request = search_alert_request(alert_name.get_untracked(), true, &params);
+        let save_alert_reload = save_alert_reload.clone();
+
+        alerts_loading.set(true);
+        alerts_error.set(None);
+        spawn_local(async move {
+            let body = serde_json::to_string(&request).unwrap_or_default();
+            match Request::post("/api/search/alerts")
+                .header("Content-Type", "application/json")
+                .body(body)
+                .expect("valid search alert request")
+                .send()
+                .await
+            {
+                Ok(response) if response.ok() => {
+                    alert_name.set(String::new());
+                    save_alert_reload();
+                }
+                Ok(_) | Err(_) => {
+                    alerts_loading.set(false);
+                    alerts_error.set(Some("Save failed".to_string()));
                 }
             }
         });
@@ -404,7 +524,7 @@ pub fn SearchPage() -> impl IntoView {
                 </button>
             </header>
 
-            <form class="search-console" on:submit=on_submit>
+            <form class="search-console" aria-label="Search records" on:submit=on_submit>
                 <label>
                     <span>"Query"</span>
                     <input
@@ -517,29 +637,46 @@ pub fn SearchPage() -> impl IntoView {
                         }>"Contacts"</button>
                     </nav>
                     <div class="grid-header">
-                        <h2 aria-live="polite">{move || format!("{} results", results.get().len())}</h2>
+                        <h2 aria-live="polite" aria-atomic="true">{move || format!("{} results", results.get().len())}</h2>
                         <div class="grid-tools">
                             <span class="filter-count">
                                 {move || format!("{} filters", active_filter_count(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)))}
                             </span>
                             <button
                                 type="button"
-                                aria-expanded=move || inspector_open.get().to_string()
+                                aria-expanded=move || aria_expanded(inspector_open.get())
+                                aria-controls="search-inspector"
                                 on:click=move |_| inspector_open.update(|open| *open = !*open)
                             >
                                 {move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}
                             </button>
                             <button
                                 type="button"
-                                aria-expanded=move || saved_views_open.get().to_string()
+                                aria-expanded=move || aria_expanded(saved_views_open.get())
+                                aria-controls="saved-search-views"
                                 on:click=move |_| {
                                     saved_views_open.update(|open| *open = !*open);
                                     if saved_views_open.get_untracked() {
+                                        alerts_open.set(false);
                                         load_saved_views_for_toggle();
                                     }
                                 }
                             >
                                 "Saved Views"
+                            </button>
+                            <button
+                                type="button"
+                                aria-expanded=move || aria_expanded(alerts_open.get())
+                                aria-controls="search-alerts-panel"
+                                on:click=move |_| {
+                                    alerts_open.update(|open| *open = !*open);
+                                    if alerts_open.get_untracked() {
+                                        saved_views_open.set(false);
+                                        load_alerts_for_toggle();
+                                    }
+                                }
+                            >
+                                "Alerts"
                             </button>
                             <button type="button" on:click=move |_| {
                                 query.set(String::new());
@@ -582,16 +719,33 @@ pub fn SearchPage() -> impl IntoView {
                                     } else {
                                         results.get().into_iter().enumerate().map(|(index, result)| {
                                             let row_result = result.clone();
-                                            let active_id = row_result.id.clone();
+                                            let active_row_id = row_result.id.clone();
+                                            let selected_row_id = row_result.id.clone();
+                                            let focus_row_id = row_result.id.clone();
+                                            let focus_result = result.clone();
+                                            let click_result = result.clone();
                                             view! {
-                                                <tr class:active-row=move || selected.get().as_ref().map(|item| item.id.as_str()) == Some(active_id.as_str())>
+                                                <tr
+                                                    class:active-row=move || selected.get().as_ref().map(|item| item.id.as_str()) == Some(active_row_id.as_str())
+                                                    tabindex=move || result_row_tabindex(selected.get().as_ref().map(|item| item.id.as_str()) == Some(focus_row_id.as_str()))
+                                                    aria-selected=move || aria_expanded(selected.get().as_ref().map(|item| item.id.as_str()) == Some(selected_row_id.as_str()))
+                                                    on:focus=move |_| {
+                                                        selected_index.set(Some(index));
+                                                        selected.set(Some(focus_result.clone()));
+                                                    }
+                                                >
                                                     <td data-label="Result">
                                                         <button class="link-button" type="button" on:click=move |_| {
                                                             selected_index.set(Some(index));
-                                                            selected.set(Some(result.clone()));
+                                                            selected.set(Some(click_result.clone()));
                                                         }>
-                                                            {row_result.title.clone()}
+                                                            <HighlightedText text=row_result.title.clone() term=query.get()/>
                                                         </button>
+                                                        <div class="matched-preview">
+                                                            {matched_field_preview(row_result.matched_fields.clone()).into_iter().take(2).map(|(label, value)| view! {
+                                                                <span><b>{label}</b>{": "}<HighlightedText text=value term=query.get()/></span>
+                                                            }).collect_view()}
+                                                        </div>
                                                     </td>
                                                     <td data-label="Type">{row_result.result_type.label()}</td>
                                                     <td data-label="Status"><span class="status-chip">{row_result.status.clone()}</span></td>
@@ -619,7 +773,12 @@ pub fn SearchPage() -> impl IntoView {
                     })}
                 </section>
 
-                <aside class="inspector">
+                <aside
+                    id="search-inspector"
+                    class="inspector"
+                    aria-label="Search result inspector"
+                    aria-hidden=move || aria_hidden(inspector_open.get())
+                >
                     <div class="inspector-header">
                         <p class="eyebrow">"Inspector"</p>
                         <h2>{move || selected.get().map(|item| item.title).unwrap_or_else(|| "No selection".into())}</h2>
@@ -629,8 +788,18 @@ pub fn SearchPage() -> impl IntoView {
                         <div><dt>"Status"</dt><dd>{move || selected.get().map(|item| item.status).unwrap_or_else(|| "-".into())}</dd></div>
                         <div><dt>"Reference"</dt><dd>{move || selected.get().map(|item| item.reference).unwrap_or_else(|| "-".into())}</dd></div>
                         <div><dt>"Updated"</dt><dd>{move || selected.get().map(|item| compact_date(&item.updated)).unwrap_or_else(|| "-".into())}</dd></div>
-                        <div><dt>"Summary"</dt><dd>{move || selected.get().map(|item| item.summary).unwrap_or_else(|| "-".into())}</dd></div>
+                        <div><dt>"Summary"</dt><dd>{move || selected.get().map(|item| view! { <HighlightedText text=item.summary term=query.get()/> }.into_view()).unwrap_or_else(|| view! { "-" }.into_view())}</dd></div>
                     </dl>
+                    {move || selected.get().and_then(|item| item.matched_fields).map(|fields| view! {
+                        <section class="matched-fields">
+                            {fields.into_iter().map(|field| view! {
+                                <div>
+                                    <strong>{field.label}</strong>
+                                    <span><HighlightedText text=field.value term=query.get()/></span>
+                                </div>
+                            }).collect_view()}
+                        </section>
+                    })}
                     {move || selected.get().and_then(|item| item.actions).map(|actions| view! {
                         <div class="inspector-actions">
                             {actions.into_iter().map(|action| view! {
@@ -642,7 +811,13 @@ pub fn SearchPage() -> impl IntoView {
                     })}
                 </aside>
 
-                <aside class="saved-views-panel" class:open=move || saved_views_open.get()>
+                <aside
+                    id="saved-search-views"
+                    class="saved-views-panel"
+                    class:open=move || saved_views_open.get()
+                    aria-label="Saved search views"
+                    aria-hidden=move || aria_hidden(saved_views_open.get())
+                >
                     <div class="inspector-header">
                         <p class="eyebrow">"Saved Views"</p>
                         <button type="button" on:click=move |_| saved_views_open.set(false)>"Hide"</button>
@@ -734,8 +909,175 @@ pub fn SearchPage() -> impl IntoView {
                         }}
                     </div>
                 </aside>
+
+                <aside
+                    id="search-alerts-panel"
+                    class="saved-views-panel"
+                    class:open=move || alerts_open.get()
+                    aria-label="Search alerts"
+                    aria-hidden=move || aria_hidden(alerts_open.get())
+                >
+                    <div class="inspector-header">
+                        <p class="eyebrow">"Alerts"</p>
+                        <button type="button" on:click=move |_| alerts_open.set(false)>"Hide"</button>
+                    </div>
+                    <div class="saved-view-form">
+                        <input
+                            type="text"
+                            placeholder="Alert name"
+                            prop:value=move || alert_name.get()
+                            on:input=move |event| alert_name.set(event_target_value(&event))
+                        />
+                        <button type="button" class="primary-action" on:click=save_alert>"Create Alert"</button>
+                    </div>
+                    {move || alerts_error.get().map(|message| view! {
+                        <div class="search-alert">{message}</div>
+                    })}
+                    <div class="saved-view-list">
+                        {move || {
+                            if alerts_loading.get() && search_alerts.get().is_empty() {
+                                view! { <div class="preview-message">"Loading"</div> }.into_view()
+                            } else if search_alerts.get().is_empty() {
+                                view! { <div class="preview-message">"No alerts"</div> }.into_view()
+                            } else {
+                                search_alerts.get().into_iter().map(|alert_record| {
+                                    let apply_navigate = alerts_base_navigate.clone();
+                                    let update_reload = load_search_alerts.clone();
+                                    let toggle_reload = load_search_alerts.clone();
+                                    let delete_reload = load_search_alerts.clone();
+                                    let test_reload = load_search_alerts.clone();
+                                    let apply_alert = alert_record.clone();
+                                    let rename_alert = alert_record.clone();
+                                    let toggle_alert = alert_record.clone();
+                                    let delete_alert = alert_record.clone();
+                                    let test_alert_record = alert_record.clone();
+                                    view! {
+                                        <article class="saved-view-item">
+                                            <div>
+                                                <strong>{alert_record.name.clone()}</strong>
+                                                <span>{search_alert_summary(&alert_record)}</span>
+                                            </div>
+                                            <div class="saved-view-actions">
+                                                <button type="button" on:click=move |_| {
+                                                    apply_navigate(&search_url(&params_from_search_alert(&apply_alert)), Default::default());
+                                                    alerts_open.set(false);
+                                                }>"Apply"</button>
+                                                <button type="button" on:click=move |_| {
+                                                    let request = search_alert_request_for_alert(
+                                                        &toggle_alert,
+                                                        String::new(),
+                                                        !toggle_alert.enabled,
+                                                    );
+                                                    let alert_id = toggle_alert.id.clone();
+                                                    let toggle_reload = toggle_reload.clone();
+                                                    alerts_loading.set(true);
+                                                    alerts_error.set(None);
+                                                    spawn_local(async move {
+                                                        let body = serde_json::to_string(&request).unwrap_or_default();
+                                                        match Request::put(&format!("/api/search/alerts/{}", alert_id))
+                                                            .header("Content-Type", "application/json")
+                                                            .body(body)
+                                                            .expect("valid search alert request")
+                                                            .send()
+                                                            .await
+                                                        {
+                                                            Ok(response) if response.ok() => toggle_reload(),
+                                                            Ok(_) | Err(_) => {
+                                                                alerts_loading.set(false);
+                                                                alerts_error.set(Some("Update failed".to_string()));
+                                                            }
+                                                        }
+                                                    });
+                                                }>{if alert_record.enabled { "Disable" } else { "Enable" }}</button>
+                                                <button type="button" on:click=move |_| {
+                                                    let name = alert_name.get_untracked();
+                                                    let request = search_alert_request_for_alert(&rename_alert, name, rename_alert.enabled);
+                                                    let alert_id = rename_alert.id.clone();
+                                                    let update_reload = update_reload.clone();
+                                                    alerts_loading.set(true);
+                                                    alerts_error.set(None);
+                                                    spawn_local(async move {
+                                                        let body = serde_json::to_string(&request).unwrap_or_default();
+                                                        match Request::put(&format!("/api/search/alerts/{}", alert_id))
+                                                            .header("Content-Type", "application/json")
+                                                            .body(body)
+                                                            .expect("valid search alert request")
+                                                            .send()
+                                                            .await
+                                                        {
+                                                            Ok(response) if response.ok() => {
+                                                                alert_name.set(String::new());
+                                                                update_reload();
+                                                            }
+                                                            Ok(_) | Err(_) => {
+                                                                alerts_loading.set(false);
+                                                                alerts_error.set(Some("Rename failed".to_string()));
+                                                            }
+                                                        }
+                                                    });
+                                                }>"Rename"</button>
+                                                <button type="button" on:click=move |_| {
+                                                    let alert_id = test_alert_record.id.clone();
+                                                    let test_reload = test_reload.clone();
+                                                    alerts_loading.set(true);
+                                                    alerts_error.set(None);
+                                                    spawn_local(async move {
+                                                        match Request::post(&format!("/api/search/alerts/{}/test", alert_id)).send().await {
+                                                            Ok(response) if response.ok() => {
+                                                                match response.json::<SearchAlertTestResponse>().await {
+                                                                    Ok(test_response) => {
+                                                                        alerts_error.set(Some(format!("Test matched {} records", test_response.matched_count)));
+                                                                        test_reload();
+                                                                    }
+                                                                    Err(_) => {
+                                                                        alerts_loading.set(false);
+                                                                        alerts_error.set(Some("Test failed".to_string()));
+                                                                    }
+                                                                }
+                                                            }
+                                                            Ok(_) | Err(_) => {
+                                                                alerts_loading.set(false);
+                                                                alerts_error.set(Some("Test failed".to_string()));
+                                                            }
+                                                        }
+                                                    });
+                                                }>"Test"</button>
+                                                <button type="button" on:click=move |_| {
+                                                    let alert_id = delete_alert.id.clone();
+                                                    let delete_reload = delete_reload.clone();
+                                                    alerts_loading.set(true);
+                                                    alerts_error.set(None);
+                                                    spawn_local(async move {
+                                                        match Request::delete(&format!("/api/search/alerts/{}", alert_id)).send().await {
+                                                            Ok(response) if response.ok() || response.status() == 204 => delete_reload(),
+                                                            Ok(_) | Err(_) => {
+                                                                alerts_loading.set(false);
+                                                                alerts_error.set(Some("Delete failed".to_string()));
+                                                            }
+                                                        }
+                                                    });
+                                                }>"Delete"</button>
+                                            </div>
+                                        </article>
+                                    }
+                                }).collect_view().into_view()
+                            }
+                        }}
+                    </div>
+                </aside>
             </section>
         </section>
+    }
+}
+
+#[component]
+fn HighlightedText(text: String, term: String) -> impl IntoView {
+    view! {
+        <span class="highlighted-text">
+            {highlight_segments(&text, &term).into_iter().map(|segment| view! {
+                <span class:match-hit=segment.matched>{segment.text}</span>
+            }).collect_view()}
+        </span>
     }
 }
 
@@ -746,6 +1088,95 @@ fn compact_date(value: &str) -> String {
         .unwrap_or(value)
         .replace('T', " ")
         .replace('Z', "")
+}
+
+fn matched_field_preview(fields: Option<Vec<MatchedField>>) -> Vec<(String, String)> {
+    fields
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|field| !field.label.trim().is_empty() && !field.value.trim().is_empty())
+        .map(|field| (field.label, field.value))
+        .collect()
+}
+
+fn result_row_tabindex(active: bool) -> &'static str {
+    if active {
+        "0"
+    } else {
+        "-1"
+    }
+}
+
+fn aria_expanded(open: bool) -> &'static str {
+    if open {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+fn aria_hidden(open: bool) -> &'static str {
+    if open {
+        "false"
+    } else {
+        "true"
+    }
+}
+
+fn highlight_segments(text: &str, term: &str) -> Vec<HighlightSegment> {
+    let term = term.trim();
+    if term.is_empty() {
+        return vec![HighlightSegment {
+            text: escape_text(text),
+            matched: false,
+        }];
+    }
+
+    let lower_text = text.to_ascii_lowercase();
+    let lower_term = term.to_ascii_lowercase();
+    let mut segments = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(relative_match) = lower_text[cursor..].find(&lower_term) {
+        let start = cursor + relative_match;
+        let end = start + lower_term.len();
+
+        if start > cursor {
+            segments.push(HighlightSegment {
+                text: escape_text(&text[cursor..start]),
+                matched: false,
+            });
+        }
+
+        segments.push(HighlightSegment {
+            text: escape_text(&text[start..end]),
+            matched: true,
+        });
+        cursor = end;
+    }
+
+    if cursor < text.len() {
+        segments.push(HighlightSegment {
+            text: escape_text(&text[cursor..]),
+            matched: false,
+        });
+    }
+
+    if segments.is_empty() {
+        segments.push(HighlightSegment {
+            text: escape_text(text),
+            matched: false,
+        });
+    }
+
+    segments
+}
+
+fn escape_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn normalize_scope(raw: Option<&str>) -> String {
@@ -800,6 +1231,14 @@ fn current_params(
 fn search_api_url(params: &SearchParams) -> String {
     let path = search_url(params);
     path.replacen("/search", "/api/search", 1)
+}
+
+fn search_error_message(status: u16) -> String {
+    if status == 429 {
+        "Search temporarily limited".to_string()
+    } else {
+        "Search unavailable".to_string()
+    }
 }
 
 fn search_url(params: &SearchParams) -> String {
@@ -865,6 +1304,38 @@ fn saved_view_request_for_view(
     }
 }
 
+fn search_alert_request(name: String, enabled: bool, params: &SearchParams) -> SearchAlertRequest {
+    SearchAlertRequest {
+        name: if name.trim().is_empty() {
+            default_alert_name(params)
+        } else {
+            name.trim().to_string()
+        },
+        query: params.query.trim().to_string(),
+        scope: normalize_scope(Some(&params.scope)),
+        filters: filters_from_params(params),
+        enabled,
+    }
+}
+
+fn search_alert_request_for_alert(
+    alert: &SearchAlert,
+    replacement_name: String,
+    enabled: bool,
+) -> SearchAlertRequest {
+    SearchAlertRequest {
+        name: if replacement_name.trim().is_empty() {
+            alert.name.clone()
+        } else {
+            replacement_name.trim().to_string()
+        },
+        query: alert.query.clone(),
+        scope: normalize_scope(Some(&alert.scope)),
+        filters: alert.filters.clone(),
+        enabled,
+    }
+}
+
 fn filters_from_params(params: &SearchParams) -> serde_json::Value {
     serde_json::json!({
         "status": params.status.trim(),
@@ -908,6 +1379,40 @@ fn params_from_saved_view(view: &SavedSearchView) -> SearchParams {
     }
 }
 
+fn params_from_search_alert(alert: &SearchAlert) -> SearchParams {
+    SearchParams {
+        query: alert.query.clone(),
+        scope: normalize_scope(Some(&alert.scope)),
+        status: alert
+            .filters
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        date_from: alert
+            .filters
+            .get("date_from")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        date_to: alert
+            .filters
+            .get("date_to")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        limit: alert
+            .filters
+            .get("limit")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("50")
+            .to_string(),
+        cursor: String::new(),
+        sort: "updated_desc".to_string(),
+    }
+}
+
 fn saved_view_summary(view: &SavedSearchView) -> String {
     let scope = normalize_scope(Some(&view.scope));
     let query = if view.query.trim().is_empty() {
@@ -933,6 +1438,33 @@ fn default_saved_view_name(params: &SearchParams) -> String {
     let scope = normalize_scope(Some(&params.scope));
     if params.query.trim().is_empty() {
         format!("{scope} search")
+    } else {
+        format!("{} | {}", scope, params.query.trim())
+    }
+}
+
+fn search_alert_summary(alert: &SearchAlert) -> String {
+    let scope = normalize_scope(Some(&alert.scope));
+    let query = if alert.query.trim().is_empty() {
+        "filters".to_string()
+    } else {
+        alert.query.clone()
+    };
+    let state = if alert.enabled { "enabled" } else { "disabled" };
+    let checked = alert
+        .last_checked_at
+        .as_deref()
+        .map(compact_date)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "not checked".to_string());
+
+    format!("{scope} | {query} | {state} | {checked}")
+}
+
+fn default_alert_name(params: &SearchParams) -> String {
+    let scope = normalize_scope(Some(&params.scope));
+    if params.query.trim().is_empty() {
+        format!("{scope} alert")
     } else {
         format!("{} | {}", scope, params.query.trim())
     }
@@ -1041,5 +1573,92 @@ mod tests {
             search_url(&params_from_saved_view(&view)),
             "/search?q=SBR&scope=loads&status=entered&date_from=2026-05-01&limit=25&sort=status"
         );
+    }
+
+    #[test]
+    fn search_alert_request_captures_enabled_state_and_filters() {
+        let mut params = params();
+        params.scope = "loads".to_string();
+        params.status = "entered".to_string();
+        params.limit = "25".to_string();
+
+        let request = search_alert_request("  Entered Loads  ".to_string(), false, &params);
+
+        assert_eq!(request.name, "Entered Loads");
+        assert_eq!(request.scope, "loads");
+        assert_eq!(request.filters["status"], "entered");
+        assert_eq!(request.filters["limit"], "25");
+        assert!(!request.enabled);
+    }
+
+    #[test]
+    fn search_alert_apply_rebuilds_search_url_without_cursor() {
+        let alert = SearchAlert {
+            id: "alert-1".to_string(),
+            name: "Entered Loads".to_string(),
+            query: "SBR".to_string(),
+            scope: "loads".to_string(),
+            filters: serde_json::json!({
+                "status": "entered",
+                "date_from": "2026-05-01",
+                "date_to": "",
+                "limit": "25"
+            }),
+            enabled: true,
+            last_checked_at: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        assert_eq!(
+            search_url(&params_from_search_alert(&alert)),
+            "/search?q=SBR&scope=loads&status=entered&date_from=2026-05-01&limit=25"
+        );
+    }
+
+    #[test]
+    fn search_error_message_names_rate_limiting() {
+        assert_eq!(search_error_message(429), "Search temporarily limited");
+        assert_eq!(search_error_message(500), "Search unavailable");
+    }
+
+    #[test]
+    fn highlight_segments_escape_markup_and_mark_matches() {
+        let segments = highlight_segments("<SBR>", "sbr");
+
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0].text, "&lt;");
+        assert!(!segments[0].matched);
+        assert_eq!(segments[1].text, "SBR");
+        assert!(segments[1].matched);
+        assert_eq!(segments[2].text, "&gt;");
+    }
+
+    #[test]
+    fn matched_field_preview_uses_labeled_snippets() {
+        let fields = vec![MatchedField {
+            label: "Email".to_string(),
+            value: "ops@example.test".to_string(),
+        }];
+
+        assert_eq!(
+            matched_field_preview(Some(fields)),
+            vec![("Email".to_string(), "ops@example.test".to_string())]
+        );
+        assert!(matched_field_preview(None).is_empty());
+    }
+
+    #[test]
+    fn active_result_row_is_keyboard_focusable() {
+        assert_eq!(result_row_tabindex(true), "0");
+        assert_eq!(result_row_tabindex(false), "-1");
+    }
+
+    #[test]
+    fn panel_state_attributes_track_expansion() {
+        assert_eq!(aria_expanded(true), "true");
+        assert_eq!(aria_expanded(false), "false");
+        assert_eq!(aria_hidden(true), "false");
+        assert_eq!(aria_hidden(false), "true");
     }
 }

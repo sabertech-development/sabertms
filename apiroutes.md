@@ -41,6 +41,39 @@ manage_loads
 
 ### Backend
 
+Deployment environment:
+
+```text
+DATABASE_URL      -> PostgreSQL connection string for the shared loadboard database
+DATABASE_SCHEMA   -> Saber-owned schema, normally saber_tms
+RUN_MIGRATIONS    -> true when this instance should apply backend/migrations at startup
+LOADBOARD_BASE_URL -> STLoads portal base URL for remote loadboard search and future handoff calls
+COOKIE_SECURE     -> true for HTTPS deployments such as Code Engine
+```
+
+Code Engine secret checklist:
+
+```text
+DATABASE_URL
+DATABASE_SCHEMA
+RUN_MIGRATIONS
+LOADBOARD_BASE_URL
+COOKIE_SECURE
+```
+
+Migration order:
+
+```text
+0001_auth.sql
+0002_loadboard_core.sql
+0003_network_core.sql
+0004_search_permissions.sql
+0005_search_indexes.sql
+0006_saved_search_views.sql
+0007_search_alerts.sql
+0008_search_audit.sql
+```
+
 Current local backend API prefix:
 
 ```text
@@ -55,13 +88,23 @@ GET  /api/auth/session
 POST /api/auth/login
 POST /api/auth/logout
 GET  /api/loadboard/loads
+GET  /api/loadboard/search?q={query}&limit={limit}
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
+GET  /api/customers/:id
+GET  /api/carriers/:id
+GET  /api/locations/:id
+GET  /api/contacts/:id
 GET  /api/search?q={query}&scope={scope}
 GET  /api/search/views
 POST /api/search/views
 PUT  /api/search/views/:id
 DELETE /api/search/views/:id
+GET  /api/search/alerts
+POST /api/search/alerts
+PUT  /api/search/alerts/:id
+DELETE /api/search/alerts/:id
+POST /api/search/alerts/:id/test
 ```
 
 Current database scaffold:
@@ -111,7 +154,8 @@ DocumentSearchProvider   -> documents table
 MessageSearchProvider    -> messages table
 InvoiceSearchProvider    -> invoices table
 TaskSearchProvider       -> tasks table
-LoadboardSearchProvider  -> local loadboard read model until STLoads remote search is added
+LoadboardSearchProvider  -> local loadboard read model
+STLoads remote search    -> merged through LOADBOARD_BASE_URL when scope is all or loadboard
 ```
 
 Authentication:
@@ -120,6 +164,7 @@ Authentication:
 Requires sabertms_session cookie.
 401 -> {"error":"authentication_required"} when no valid session exists.
 403 -> {"error":"forbidden"} when an authenticated user lacks base search access.
+429 -> {"error":"rate_limited"} when per-user or unauthenticated IP search limits are exceeded.
 ```
 
 Permission model:
@@ -160,6 +205,8 @@ results[]
   href
   score optional
   matched_fields optional
+    label -> Load Number | Customer | Email | MC | City | Message Body | other field label
+    value -> short escaped-safe snippet
   actions optional
     label
     href
@@ -184,6 +231,75 @@ Task       -> Open
 Loadboard  -> Open
 ```
 
+Search highlighting contract:
+
+```text
+GET /api/search returns matched_fields on search results so operators can see why a row matched.
+Providers include labeled snippets for primary lookup fields such as Load Number, Customer, Email, MC, City, and Message Body.
+Long matched field values are shortened before response.
+Frontend /search highlights the current query inside result titles, matched snippets, and the inspector summary.
+Frontend highlighting renders text as escaped text nodes and does not inject raw HTML from search input or database values.
+```
+
+Search audit side effect:
+
+```text
+GET /api/search writes search_audit_log when DATABASE_URL is configured.
+
+search_audit_log fields:
+id
+user_id optional for unauthenticated rejected requests
+query redacted when it contains credential, token, session, cookie, secret, authorization, or API key material
+scope
+filters redacted by sensitive key/value detection
+result_count, with rejected searches stored as 0
+duration_ms
+created_at
+
+No credentials, session cookies, bearer tokens, shared secrets, or raw password material should be stored in search_audit_log.
+```
+
+Search rate limiting:
+
+```text
+GET /api/search is protected by an in-memory burst limiter.
+
+Authenticated requests are limited by user id.
+Unauthenticated requests are limited by client IP from x-forwarded-for, then x-real-ip, then unknown.
+The current burst window allows top command search bursts while returning 429 for abusive clients.
+Frontend /search displays "Search temporarily limited" for 429 responses.
+```
+
+Search observability:
+
+```text
+GET /api/search emits structured tracing spans for search.request, search.provider, search.database_query, and search.response_assembly.
+Provider logs include provider name, requested scope, provider duration in milliseconds, and provider result count.
+Response logs include requested scope, active filter names, total returned result count, total duration, and response assembly duration.
+Database failure logs include provider name, requested scope, active filter names, duration, and a structured error without raw query/filter values.
+Logged filters are names only: status, date_from, date_to, limit, cursor, sort.
+Raw q values, session material, credentials, tokens, secrets, and cookie values are not logged by search observability.
+HTTP request tracing is enabled at the Axum router layer.
+```
+
+Current loadboard search integration:
+
+```text
+GET /api/loadboard/search?q={query}&limit={limit}
+  -> authenticated Saber proxy for STLoads loadboard search
+  -> calls {LOADBOARD_BASE_URL}/api/search?q={query}&limit={limit}
+  -> returns Saber SearchResponse with result_type=loadboard_post
+  -> returns 401 when not authenticated
+  -> returns 503 {"error":"loadboard_search_unavailable"} when STLoads is unavailable
+
+GET /api/search
+  -> merges STLoads remote loadboard results when scope is all or loadboard and the authenticated user has search.loads
+  -> remote failures are ignored so local Saber search still returns available results
+
+LOADBOARD_BASE_URL default:
+https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud
+```
+
 Current search frontend behavior:
 
 ```text
@@ -191,8 +307,18 @@ Current search frontend behavior:
 /search supports query, scope, status, date range, limit, sort, cursor, result count, and active filter count
 /search supports keyboard controls: / focuses search, Escape clears selection, arrows move selection, Enter opens the selected result
 /search uses a dense desktop table, compact mobile rows, and a right-collapsible inspector
+/search form and global command search expose aria-labels, result counts announce through aria-live, active rows are keyboard-focusable, and hidden inspector/views/alerts panels report aria-expanded/aria-hidden state
+/search uses visible focus outlines and higher-contrast muted text on dark backgrounds
 Top command search calls GET /api/search?q={query}&limit=9 after a 250ms debounce, shows the top 8 grouped by result type, and links View all to /search?q={query}
 Top command search ignores stale request tokens, supports arrows, Enter, Shift+Enter, Escape, and closes on route changes
+```
+
+Search end-to-end verification:
+
+```text
+docs/search-verification.md defines the repeatable pre-push operator workflow for search.
+It covers unauthenticated login redirect, authenticated load/customer/carrier/location/contact search, scope URL updates, saved views, alerts, top command search, and keyboard navigation.
+The frontend test suite includes a document coverage guard so required search verification cases cannot be removed silently.
 ```
 
 Current saved search views contract:
@@ -213,6 +339,49 @@ DELETE /api/search/views/:id
   -> deletes only when :id belongs to the authenticated user
 
 Frontend /search saved views panel slides in from the right, supports Save View, Apply View, Rename View, and Delete View, and applies a view by updating the /search URL.
+```
+
+Current search alerts contract:
+
+```text
+GET /api/search/alerts
+  -> returns only alerts owned by the authenticated user
+
+POST /api/search/alerts
+  body: { name, query, scope, filters, enabled }
+  -> creates a user-owned search alert
+
+PUT /api/search/alerts/:id
+  body: { name, query, scope, filters, enabled }
+  -> updates only when :id belongs to the authenticated user
+
+DELETE /api/search/alerts/:id
+  -> deletes only when :id belongs to the authenticated user
+
+POST /api/search/alerts/:id/test
+  -> ownership-checks the alert and updates last_checked_at
+
+Frontend /search alerts panel slides in from the right, stays hidden until opened, supports Create, Apply, Rename, Enable, Disable, Test, and Delete, and applies an alert by updating the /search URL.
+```
+
+Current network detail contract:
+
+```text
+GET /api/customers/:id
+  -> returns customer id, name, status, external_ref, email, phone, created_at, updated_at
+
+GET /api/carriers/:id
+  -> returns carrier id, name, status, mc_number, dot_number, email, phone, created_at, updated_at
+
+GET /api/locations/:id
+  -> returns location id, name, city, state, postal_code, country, created_at, updated_at
+
+GET /api/contacts/:id
+  -> returns contact id, entity_type, entity_id, name, email, phone, role, created_at, updated_at
+
+All network detail routes require sabertms_session.
+Missing records return 404 {"error":"not_found"}.
+Frontend detail pages for /customers/:id, /carriers/:id, /locations/:id, and /contact-log/:id load these APIs and show compact loading, unavailable, and not-found states.
 ```
 
 ### Frontend Routes
@@ -451,6 +620,18 @@ POST /dispatch/documents/{document_id}/verify-blockchain
 POST /dispatch/load-board/{leg_id}/book
 ```
 
+Required STLoads search route for Saber integration:
+
+```text
+GET /api/search?q={query}&limit={limit}
+```
+
+Purpose:
+
+```text
+Return posted STLoads load board records in a SearchResponse-compatible shape so Saber can merge them into /api/search and proxy them through /api/loadboard/search.
+```
+
 Execution:
 
 ```text
@@ -674,12 +855,14 @@ GET  /api/loadboard/loads/:id
 PATCH /api/loadboard/loads/:id/status
 GET  /api/loadboard/loads/:id/events
 GET  /api/loadboard/loads/:id/stloads
+GET  /api/loadboard/search
 ```
 
 Currently implemented:
 
 ```text
 GET  /api/loadboard/loads
+GET  /api/loadboard/search
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
 ```

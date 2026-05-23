@@ -2,10 +2,11 @@ use std::{future::Future, pin::Pin};
 
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
+use tracing::{info_span, Instrument};
 use uuid::Uuid;
 
 use crate::{
-    api::search_types::{SearchAction, SearchResult, SearchResultType, SearchScope},
+    api::search_types::{MatchedField, SearchAction, SearchResult, SearchResultType, SearchScope},
     search::query::SearchQuerySpec,
 };
 
@@ -13,11 +14,32 @@ pub type SearchProviderFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<SearchResult>, sqlx::Error>> + Send + 'a>>;
 
 pub trait SearchProvider: Send + Sync {
+    fn name(&self) -> &'static str {
+        provider_name(self.scope())
+    }
     fn scope(&self) -> SearchScope;
     fn permission(&self) -> &'static str;
     fn includes_scope(&self, scope: SearchScope) -> bool;
     fn search<'a>(&'a self, db: &'a PgPool, query: &'a SearchQuerySpec)
         -> SearchProviderFuture<'a>;
+}
+
+pub fn provider_name(scope: SearchScope) -> &'static str {
+    match scope {
+        SearchScope::All => "all",
+        SearchScope::Loads => "loads",
+        SearchScope::Events => "events",
+        SearchScope::Customers => "customers",
+        SearchScope::Carriers => "carriers",
+        SearchScope::Locations => "locations",
+        SearchScope::Contacts => "contacts",
+        SearchScope::Documents => "documents",
+        SearchScope::Messages => "messages",
+        SearchScope::Invoices => "invoices",
+        SearchScope::Tasks => "tasks",
+        SearchScope::Loadboard => "loadboard",
+        SearchScope::Network => "network",
+    }
 }
 
 pub fn registered_providers() -> Vec<Box<dyn SearchProvider>> {
@@ -40,6 +62,14 @@ macro_rules! boxed_query {
     ($body:expr) => {
         Box::pin(async move { $body.await })
     };
+}
+
+fn database_query_span(provider: &'static str, scope: SearchScope) -> tracing::Span {
+    info_span!(
+        "search.database_query",
+        provider = provider,
+        scope = provider_name(scope)
+    )
 }
 
 #[derive(Debug, FromRow)]
@@ -118,6 +148,7 @@ pub(crate) struct DocumentMatch {
 pub(crate) struct MessageMatch {
     pub id: Uuid,
     pub subject: String,
+    pub body_snippet: Option<String>,
     pub channel: String,
     pub status: String,
     pub entity_type: String,
@@ -193,6 +224,7 @@ impl SearchProvider for LoadSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(load_result).collect())
         })
@@ -240,6 +272,7 @@ impl SearchProvider for EventSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(event_result).collect())
         })
@@ -287,6 +320,7 @@ impl SearchProvider for CustomerSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(customer_result).collect())
         })
@@ -335,6 +369,7 @@ impl SearchProvider for CarrierSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(carrier_result).collect())
         })
@@ -382,6 +417,7 @@ impl SearchProvider for LocationSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(location_result).collect())
         })
@@ -429,6 +465,7 @@ impl SearchProvider for ContactSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(contact_result).collect())
         })
@@ -475,6 +512,7 @@ impl SearchProvider for DocumentSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(document_result).collect())
         })
@@ -502,7 +540,7 @@ impl SearchProvider for MessageSearchProvider {
         boxed_query!(async move {
             sqlx::query_as::<_, MessageMatch>(
                 r#"
-                select id, subject, channel, status, entity_type, updated_at
+                select id, subject, left(body, 160) as body_snippet, channel, status, entity_type, updated_at
                 from messages
                 where (subject ilike $1 escape '\'
                    or body ilike $1 escape '\'
@@ -522,6 +560,7 @@ impl SearchProvider for MessageSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(message_result).collect())
         })
@@ -566,6 +605,7 @@ impl SearchProvider for InvoiceSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(invoice_result).collect())
         })
@@ -611,6 +651,7 @@ impl SearchProvider for TaskSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(task_result).collect())
         })
@@ -655,6 +696,7 @@ impl SearchProvider for LoadboardSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(loadboard_result).collect())
         })
@@ -662,6 +704,11 @@ impl SearchProvider for LoadboardSearchProvider {
 }
 
 pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
+    let matched_fields = fields([
+        ("Load Number", Some(load.load_number.as_str())),
+        ("Status", Some(load.status.as_str())),
+    ]);
+
     SearchResult {
         id: load.id.to_string(),
         title: load.load_number.clone(),
@@ -672,7 +719,7 @@ pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
         summary: "Saber load record".to_string(),
         href: format!("/loads/{}", load.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -694,17 +741,25 @@ pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
 }
 
 pub(crate) fn event_result(event: EventMatch) -> SearchResult {
+    let event_title = event.event_type.replace('_', " ");
+    let summary = format!("Load event for {}", event.load_id);
+    let matched_fields = fields([
+        ("Load Number", Some(event.load_number.as_str())),
+        ("Event", Some(event_title.as_str())),
+        ("Summary", Some(summary.as_str())),
+    ]);
+
     SearchResult {
         id: event.id.to_string(),
-        title: event.event_type.replace('_', " "),
+        title: event_title,
         result_type: SearchResultType::Event,
         status: "Audit".to_string(),
         reference: event.load_number,
         updated: event.created_at,
-        summary: format!("Load event for {}", event.load_id),
+        summary,
         href: "/audit".to_string(),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![action(
             "Open",
             "/audit",
@@ -716,19 +771,29 @@ pub(crate) fn event_result(event: EventMatch) -> SearchResult {
 }
 
 pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
+    let summary = contact_summary(customer.email.clone(), customer.phone.clone());
+    let matched_fields = fields([
+        ("Customer", Some(customer.name.as_str())),
+        ("Status", Some(customer.status.as_str())),
+        ("External Ref", customer.external_ref.as_deref()),
+        ("Email", customer.email.as_deref()),
+        ("Phone", customer.phone.as_deref()),
+        ("Summary", Some(summary.as_str())),
+    ]);
+
     SearchResult {
         id: customer.id.to_string(),
-        title: customer.name,
+        title: customer.name.clone(),
         result_type: SearchResultType::Customer,
         status: customer.status,
         reference: customer
             .external_ref
             .unwrap_or_else(|| "Customer".to_string()),
         updated: customer.updated_at,
-        summary: contact_summary(customer.email, customer.phone),
+        summary,
         href: format!("/customers/{}", customer.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -756,17 +821,29 @@ pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
 }
 
 pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
+    let reference = carrier_reference(carrier.mc_number.clone(), carrier.dot_number.clone());
+    let summary = contact_summary(carrier.email.clone(), carrier.phone.clone());
+    let matched_fields = fields([
+        ("Carrier", Some(carrier.name.as_str())),
+        ("Status", Some(carrier.status.as_str())),
+        ("MC", carrier.mc_number.as_deref()),
+        ("DOT", carrier.dot_number.as_deref()),
+        ("Email", carrier.email.as_deref()),
+        ("Phone", carrier.phone.as_deref()),
+        ("Summary", Some(summary.as_str())),
+    ]);
+
     SearchResult {
         id: carrier.id.to_string(),
-        title: carrier.name,
+        title: carrier.name.clone(),
         result_type: SearchResultType::Carrier,
         status: carrier.status,
-        reference: carrier_reference(carrier.mc_number, carrier.dot_number),
+        reference,
         updated: carrier.updated_at,
-        summary: contact_summary(carrier.email, carrier.phone),
+        summary,
         href: format!("/carriers/{}", carrier.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -788,16 +865,29 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
 }
 
 pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
-    let locality = [location.city, location.state, location.postal_code]
-        .into_iter()
-        .flatten()
-        .filter(|value| !value.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let locality = [
+        location.city.clone(),
+        location.state.clone(),
+        location.postal_code.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(", ");
+
+    let matched_fields = fields([
+        ("Location", Some(location.name.as_str())),
+        ("City", location.city.as_deref()),
+        ("State", location.state.as_deref()),
+        ("Postal Code", location.postal_code.as_deref()),
+        ("Country", Some(location.country.as_str())),
+        ("Summary", Some(locality.as_str())),
+    ]);
 
     SearchResult {
         id: location.id.to_string(),
-        title: location.name,
+        title: location.name.clone(),
         result_type: SearchResultType::Location,
         status: location.country,
         reference: if locality.is_empty() {
@@ -809,7 +899,7 @@ pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
         summary: locality,
         href: format!("/locations/{}", location.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -830,17 +920,31 @@ pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
 }
 
 pub(crate) fn contact_result(contact: ContactMatch) -> SearchResult {
+    let summary = contact_summary(contact.email.clone(), contact.phone.clone());
+    let status = contact
+        .role
+        .clone()
+        .unwrap_or_else(|| "Contact".to_string());
+    let matched_fields = fields([
+        ("Contact", Some(contact.name.as_str())),
+        ("Entity", Some(contact.entity_type.as_str())),
+        ("Email", contact.email.as_deref()),
+        ("Phone", contact.phone.as_deref()),
+        ("Role", contact.role.as_deref()),
+        ("Summary", Some(summary.as_str())),
+    ]);
+
     SearchResult {
         id: contact.id.to_string(),
-        title: contact.name,
+        title: contact.name.clone(),
         result_type: SearchResultType::Contact,
-        status: contact.role.unwrap_or_else(|| "Contact".to_string()),
+        status,
         reference: contact.entity_type,
         updated: contact.updated_at,
-        summary: contact_summary(contact.email, contact.phone),
+        summary,
         href: format!("/contact-log/{}", contact.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -861,6 +965,13 @@ pub(crate) fn contact_result(contact: ContactMatch) -> SearchResult {
 }
 
 pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
+    let matched_fields = fields([
+        ("Document", Some(document.file_name.as_str())),
+        ("Document Type", Some(document.document_type.as_str())),
+        ("Status", Some(document.status.as_str())),
+        ("Entity", Some(document.entity_type.as_str())),
+    ]);
+
     SearchResult {
         id: document.id.to_string(),
         title: document.file_name,
@@ -871,7 +982,7 @@ pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
         summary: document.entity_type,
         href: format!("/documents/{}", document.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -892,6 +1003,13 @@ pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
 }
 
 pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
+    let matched_fields = fields([
+        ("Message", Some(message.subject.as_str())),
+        ("Message Body", message.body_snippet.as_deref()),
+        ("Channel", Some(message.channel.as_str())),
+        ("Status", Some(message.status.as_str())),
+    ]);
+
     SearchResult {
         id: message.id.to_string(),
         title: message.subject,
@@ -902,7 +1020,7 @@ pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
         summary: message.entity_type,
         href: format!("/messages/{}", message.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![action(
             "Open",
             format!("/messages/{}", message.id),
@@ -914,6 +1032,14 @@ pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
 }
 
 pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
+    let summary = format!("Total {}", invoice.total_amount);
+    let matched_fields = fields([
+        ("Invoice", Some(invoice.invoice_number.as_str())),
+        ("Status", Some(invoice.status.as_str())),
+        ("Total", Some(invoice.total_amount.as_str())),
+        ("Summary", Some(summary.as_str())),
+    ]);
+
     SearchResult {
         id: invoice.id.to_string(),
         title: invoice.invoice_number.clone(),
@@ -921,10 +1047,10 @@ pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
         status: invoice.status,
         reference: invoice.invoice_number,
         updated: invoice.updated_at,
-        summary: format!("Total {}", invoice.total_amount),
+        summary,
         href: format!("/accounting/invoices/{}", invoice.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![
             action(
                 "Open",
@@ -945,6 +1071,17 @@ pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
 }
 
 pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
+    let summary = task
+        .due_at
+        .map(|due_at| format!("Due {}", due_at))
+        .unwrap_or_else(|| "Task".to_string());
+    let matched_fields = fields([
+        ("Task", Some(task.title.as_str())),
+        ("Status", Some(task.status.as_str())),
+        ("Entity", Some(task.entity_type.as_str())),
+        ("Summary", Some(summary.as_str())),
+    ]);
+
     SearchResult {
         id: task.id.to_string(),
         title: task.title,
@@ -952,13 +1089,10 @@ pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
         status: task.status,
         reference: task.entity_type,
         updated: task.updated_at,
-        summary: task
-            .due_at
-            .map(|due_at| format!("Due {}", due_at))
-            .unwrap_or_else(|| "Task".to_string()),
+        summary,
         href: format!("/tasks/{}", task.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![action(
             "Open",
             format!("/tasks/{}", task.id),
@@ -970,6 +1104,11 @@ pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
 }
 
 pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
+    let matched_fields = fields([
+        ("Load Number", Some(load.load_number.as_str())),
+        ("Status", Some(load.status.as_str())),
+    ]);
+
     SearchResult {
         id: load.id.to_string(),
         title: load.load_number.clone(),
@@ -980,7 +1119,7 @@ pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
         summary: "Loadboard record".to_string(),
         href: format!("/load-boards/{}", load.id),
         score: None,
-        matched_fields: None,
+        matched_fields,
         actions: Some(vec![action(
             "Open",
             format!("/load-boards/{}", load.id),
@@ -988,6 +1127,37 @@ pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
             None,
             "primary",
         )]),
+    }
+}
+
+fn fields<'a>(
+    items: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> Option<Vec<MatchedField>> {
+    let fields = items
+        .into_iter()
+        .filter_map(|(label, value)| matched_field(label, value?))
+        .collect::<Vec<_>>();
+
+    (!fields.is_empty()).then_some(fields)
+}
+
+fn matched_field(label: &str, value: &str) -> Option<MatchedField> {
+    let snippet = snippet(value);
+    (!snippet.is_empty()).then(|| MatchedField {
+        label: label.to_string(),
+        value: snippet,
+    })
+}
+
+fn snippet(value: &str) -> String {
+    let trimmed = value.trim();
+    const MAX_CHARS: usize = 96;
+    if trimmed.chars().count() <= MAX_CHARS {
+        trimmed.to_string()
+    } else {
+        let mut snippet = trimmed.chars().take(MAX_CHARS).collect::<String>();
+        snippet.push_str("...");
+        snippet
     }
 }
 
@@ -1045,6 +1215,10 @@ mod tests {
             .iter()
             .map(|provider| provider.scope())
             .collect::<Vec<_>>();
+        let names = providers
+            .iter()
+            .map(|provider| provider.name())
+            .collect::<Vec<_>>();
         let permissions = providers
             .iter()
             .map(|provider| provider.permission())
@@ -1066,6 +1240,22 @@ mod tests {
                 SearchScope::Loadboard,
             ]
         );
+        assert_eq!(
+            names,
+            vec![
+                "loads",
+                "events",
+                "customers",
+                "carriers",
+                "locations",
+                "contacts",
+                "documents",
+                "messages",
+                "invoices",
+                "tasks",
+                "loadboard",
+            ]
+        );
         assert_eq!(permissions[0], "search.loads");
         assert_eq!(permissions[6], "search.documents");
         assert_eq!(permissions[8], "search.accounting");
@@ -1083,6 +1273,12 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Load);
         assert_eq!(result.href, format!("/loads/{}", id(1)));
         assert_eq!(result.reference, "SBR-1");
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Load Number"));
         assert_eq!(
             result
                 .actions
@@ -1125,6 +1321,18 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Customer);
         assert_eq!(result.href, format!("/customers/{}", id(3)));
         assert_eq!(result.reference, "ACME");
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Customer"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Email"));
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "New Load");
     }
 
@@ -1144,6 +1352,12 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Carrier);
         assert_eq!(result.href, format!("/carriers/{}", id(4)));
         assert_eq!(result.reference, "MC 123 / DOT 456");
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "MC"));
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "Assign");
     }
 
@@ -1162,6 +1376,12 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Location);
         assert_eq!(result.href, format!("/locations/{}", id(5)));
         assert_eq!(result.reference, "Dallas, TX, 75001");
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "City"));
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "Plan Stop");
     }
 
@@ -1205,6 +1425,7 @@ mod tests {
         let result = message_result(MessageMatch {
             id: id(8),
             subject: "ETA".to_string(),
+            body_snippet: Some("Driver ETA is 14:00".to_string()),
             channel: "email".to_string(),
             status: "open".to_string(),
             entity_type: "load".to_string(),
@@ -1214,6 +1435,12 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::Message);
         assert_eq!(result.href, format!("/messages/{}", id(8)));
         assert_eq!(result.reference, "email");
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Message Body"));
     }
 
     #[test]

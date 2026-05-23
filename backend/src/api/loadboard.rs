@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch},
@@ -12,11 +12,13 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user},
+    api::search_types::SearchResponse,
     state::AppState,
 };
 
 pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
+        .route("/search", get(search_loadboard))
         .route("/loads", get(list_loads).post(create_load))
         .route("/loads/:id/status", patch(update_load_status))
 }
@@ -45,6 +47,44 @@ pub struct CreateLoadRequest {
 #[derive(Debug, Deserialize)]
 pub struct UpdateLoadStatusRequest {
     pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadboardSearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
+async fn search_loadboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LoadboardSearchQuery>,
+) -> Response {
+    if let Err(response) = require_user(&state, &headers).await {
+        return response;
+    }
+
+    let term = query.q.unwrap_or_default();
+    let limit = query.limit.unwrap_or(25).clamp(1, 100);
+    if term.trim().chars().count() < 2 {
+        return Json(SearchResponse {
+            results: Vec::new(),
+            next_cursor: None,
+        })
+        .into_response();
+    }
+
+    match state.loadboard_client.search(&term, limit).await {
+        Ok(results) => Json(SearchResponse {
+            results,
+            next_cursor: None,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "loadboard_search_unavailable",
+        ),
+    }
 }
 
 async fn list_loads(State(state): State<AppState>) -> Response {

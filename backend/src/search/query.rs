@@ -68,6 +68,14 @@ impl SearchQuerySpec {
     pub fn provider_limit(&self) -> i64 {
         self.cursor.saturating_add(self.limit).saturating_add(1) as i64
     }
+
+    pub fn highlight_terms(&self) -> Vec<&str> {
+        [&self.term, self.status.as_deref().unwrap_or_default()]
+            .into_iter()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -215,6 +223,19 @@ mod tests {
         assert_eq!(query.limit, 100);
         assert_eq!(query.cursor, 25);
         assert_eq!(query.provider_limit(), 126);
+    }
+
+    #[test]
+    fn highlight_terms_include_query_and_status_filter() {
+        let query = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some("SBR"),
+            status: Some("entered"),
+            ..SearchQueryInput::default()
+        })
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(query.highlight_terms(), vec!["SBR", "entered"]);
     }
 
     #[test]

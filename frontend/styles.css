@@ -420,6 +420,21 @@ select:focus {
   border-color: #4d9fbd;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #8ed7ff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(77, 159, 189, 0.22);
+}
+
+tr:focus-visible td {
+  background: #172632;
+}
+
 .top-actions,
 .grid-tools {
   display: flex;
@@ -502,7 +517,7 @@ select:focus {
   border: 1px solid #26313a;
   border-radius: 4px;
   background: #0f151b;
-  color: #8fa1b0;
+  color: #a9b8c5;
   padding: 0 9px;
   font-size: 0.72rem;
   font-weight: 780;
@@ -573,7 +588,7 @@ td {
 
 th {
   background: #131a21;
-  color: #8fa1b0;
+  color: #a8b8c5;
   font-size: 0.68rem;
   font-weight: 800;
   text-transform: uppercase;
@@ -602,6 +617,37 @@ tr.active-row td {
 .link-button:hover {
   background: transparent;
   color: #b8e7f5;
+}
+
+.highlighted-text {
+  overflow-wrap: anywhere;
+}
+
+.match-hit {
+  border-radius: 3px;
+  background: #24485a;
+  color: #f4fbff;
+  padding: 0 2px;
+}
+
+.matched-preview {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+  color: #a6b6c3;
+  font-size: 0.72rem;
+}
+
+.matched-preview span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.matched-preview b {
+  color: #b8c9d6;
+  font-weight: 650;
 }
 
 .table-link {
@@ -747,7 +793,7 @@ tr.active-row td {
 }
 
 .saved-view-item span {
-  color: #8799a8;
+  color: #a3b3c0;
   font-size: 0.72rem;
 }
 
@@ -771,6 +817,27 @@ tr.active-row td {
   grid-template-columns: 104px 1fr;
   min-height: 38px;
   border-bottom: 1px solid #202a33;
+}
+
+.matched-fields {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid #202a33;
+  padding: 12px;
+}
+
+.matched-fields div {
+  display: grid;
+  gap: 4px;
+  border: 1px solid #202a33;
+  background: #0f151b;
+  padding: 8px;
+}
+
+.matched-fields strong {
+  color: #a9b8c5;
+  font-size: 0.72rem;
+  text-transform: uppercase;
 }
 
 .inspector-actions {
@@ -810,7 +877,7 @@ dd {
 }
 
 dt {
-  color: #8799a8;
+  color: #a3b3c0;
   border-right: 1px solid #202a33;
 }
 

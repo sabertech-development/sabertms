@@ -2,6 +2,8 @@ mod api;
 mod config;
 mod db;
 mod domain;
+mod loadboard;
+mod middleware;
 mod search;
 mod state;
 
@@ -13,6 +15,7 @@ use axum::{
 use config::AppConfig;
 use state::AppState;
 use std::path::{Path, PathBuf};
+use tower_http::trace::TraceLayer;
 
 #[tokio::main]
 async fn main() {
@@ -38,11 +41,14 @@ async fn main() {
     let state = AppState {
         config: config.clone(),
         db,
+        search_rate_limiter: Default::default(),
+        loadboard_client: loadboard::client::LoadboardClient::new(&config.loadboard_base_url, None),
     };
 
     let app = Router::new()
         .nest("/api", api::api_routes())
         .fallback(spa_or_asset)
+        .layer(TraceLayer::new_for_http())
         .with_state(state);
 
     let addr = config.bind_addr;

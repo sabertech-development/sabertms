@@ -142,4 +142,32 @@ mod tests {
         assert!(migration.contains("saved_search_views_user_id_idx"));
         assert!(migration.contains("saved_search_views_user_name_idx"));
     }
+
+    #[test]
+    fn search_alerts_migration_defines_user_owned_alerts() {
+        let migration = include_str!("../migrations/0007_search_alerts.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("create table if not exists search_alerts"));
+        assert!(migration.contains("user_id uuid not null references users(id)"));
+        assert!(migration.contains("filters jsonb not null default '{}'::jsonb"));
+        assert!(migration.contains("enabled boolean not null default true"));
+        assert!(migration.contains("last_checked_at timestamptz"));
+        assert!(migration.contains("search_alerts_user_id_idx"));
+        assert!(migration.contains("search_alerts_user_name_idx"));
+    }
+
+    #[test]
+    fn search_audit_migration_defines_search_activity_log() {
+        let migration = include_str!("../migrations/0008_search_audit.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("create table if not exists search_audit_log"));
+        assert!(migration.contains("user_id uuid references users(id)"));
+        assert!(migration.contains("query text not null default ''"));
+        assert!(migration.contains("scope text not null default 'all'"));
+        assert!(migration.contains("filters jsonb not null default '{}'::jsonb"));
+        assert!(migration.contains("result_count integer not null default 0"));
+        assert!(migration.contains("duration_ms integer not null default 0"));
+        assert!(migration.contains("search_audit_log_user_id_idx"));
+        assert!(migration.contains("search_audit_log_created_at_idx"));
+    }
 }

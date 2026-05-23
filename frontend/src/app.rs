@@ -165,6 +165,27 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn search_verification_document_covers_required_operator_workflows() {
+        let document = include_str!("../../docs/search-verification.md");
+
+        for required in [
+            "SV-01 Unauthenticated users are sent to login",
+            "SV-02 Authenticated user searches loads",
+            "SV-03 Authenticated user searches customers",
+            "SV-04 Authenticated user searches carriers",
+            "SV-05 Authenticated user searches locations",
+            "SV-06 Authenticated user searches contacts",
+            "SV-07 Scope tabs update the URL",
+            "SV-08 Saved views lifecycle",
+            "SV-09 Search alerts lifecycle",
+            "SV-10 Top command search opens a selected result",
+            "SV-11 Keyboard navigation works",
+        ] {
+            assert!(document.contains(required), "missing {required}");
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -356,7 +377,7 @@ fn TopCommand() -> impl IntoView {
 
     view! {
         <header class="top-command">
-            <form class="global-search" on:submit=on_submit>
+            <form class="global-search" aria-label="Global command search" on:submit=on_submit>
                 <label>
                     <span>"Search"</span>
                     <input
@@ -429,7 +450,7 @@ fn TopCommand() -> impl IntoView {
                     let preview_navigate = preview_navigate.clone();
 
                     show_preview.then(move || view! {
-                        <div class="global-search-preview">
+                        <div class="global-search-preview" aria-live="polite" aria-label="Global search results">
                             <div class="preview-header">
                                 <span>{move || if preview_loading.get() { "Searching" } else { "Top matches" }}</span>
                                 {move || {
