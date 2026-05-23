@@ -19,6 +19,10 @@ fn auth_mode_from_path(path: &str) -> AuthMode {
     }
 }
 
+fn post_auth_destination() -> &'static str {
+    "/dashboard"
+}
+
 #[derive(Serialize)]
 struct LoginPayload {
     email: String,
@@ -43,6 +47,11 @@ mod tests {
         assert_eq!(auth_mode_from_path("/login"), AuthMode::Login);
         assert_eq!(auth_mode_from_path("/signup"), AuthMode::Signup);
         assert_eq!(auth_mode_from_path("/signup?plan=trial"), AuthMode::Signup);
+    }
+
+    #[test]
+    fn successful_auth_lands_on_dashboard_not_splash() {
+        assert_eq!(post_auth_destination(), "/dashboard");
     }
 }
 
@@ -112,7 +121,9 @@ pub fn LoginPage() -> impl IntoView {
             };
 
             match request.send().await {
-                Ok(response) if response.ok() => navigate("/", Default::default()),
+                Ok(response) if response.ok() => {
+                    navigate(post_auth_destination(), Default::default())
+                }
                 Ok(response) if response.status() == 409 => {
                     error.set(Some("Account already exists".to_string()))
                 }
