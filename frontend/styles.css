@@ -358,6 +358,16 @@ select:focus {
   min-height: 54px;
 }
 
+.search-console {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) 220px;
+  gap: 10px;
+  margin-bottom: 12px;
+  border: 1px solid #26313a;
+  background: #0f151b;
+  padding: 12px;
+}
+
 .feature-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -440,6 +450,52 @@ td {
   font-size: 0.82rem;
 }
 
+tr.active-row td {
+  background: #16212a;
+}
+
+.link-button {
+  height: auto;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: #dce5ec;
+  padding: 0;
+  text-align: left;
+  font-weight: 720;
+}
+
+.link-button:hover {
+  background: transparent;
+  color: #b8e7f5;
+}
+
+.table-link {
+  color: #94d4f0;
+  text-decoration: none;
+}
+
+.status-chip {
+  display: inline-grid;
+  min-height: 22px;
+  align-items: center;
+  border: 1px solid #31576a;
+  border-radius: 999px;
+  background: #102331;
+  color: #b8e7f5;
+  padding: 0 8px;
+  font-size: 0.72rem;
+  font-weight: 760;
+}
+
+.search-alert {
+  border-bottom: 1px solid #563136;
+  background: #241317;
+  color: #ffc9cf;
+  padding: 10px 12px;
+  font-size: 0.82rem;
+}
+
 .empty-row {
   height: 180px;
   color: #718493;
@@ -486,6 +542,7 @@ dd {
 @media (max-width: 1120px) {
   .app-shell,
   .feature-layout,
+  .search-console,
   .top-command {
     grid-template-columns: 1fr;
   }
