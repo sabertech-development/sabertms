@@ -10,6 +10,8 @@ Required for database-backed auth:
 
 ```text
 DATABASE_URL=postgres://user:password@host:5432/loadboard
+DATABASE_SCHEMA=saber_tms
+RUN_MIGRATIONS=true
 COOKIE_SECURE=true
 ```
 
@@ -30,4 +32,4 @@ cargo check --workspace
 
 ## Database
 
-Migration files live in `backend/migrations`.
+Migration files live in `backend/migrations`. When `DATABASE_SCHEMA` is set, the backend creates the schema if needed and uses `search_path = DATABASE_SCHEMA, public`.

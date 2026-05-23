@@ -20,9 +20,20 @@ async fn main() {
         .init();
 
     let config = AppConfig::from_env();
-    let db = db::connect(config.database_url.as_deref())
-        .await
-        .expect("connect to configured database");
+    let db = db::connect(
+        config.database_url.as_deref(),
+        config.database_schema.as_deref(),
+    )
+    .await
+    .expect("connect to configured database");
+
+    if config.run_migrations {
+        if let Some(pool) = &db {
+            db::run_migrations(pool)
+                .await
+                .expect("run configured database migrations");
+        }
+    }
     let state = AppState {
         config: config.clone(),
         db,
