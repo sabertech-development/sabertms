@@ -18,6 +18,7 @@ pub mod integrations;
 pub mod load_boards;
 pub mod loads;
 pub mod locations;
+pub mod login;
 pub mod ltl_orders;
 pub mod messages;
 pub mod rates;

@@ -335,6 +335,21 @@ select:focus {
   padding-top: 12px;
 }
 
+.login-shell {
+  display: grid;
+  min-height: calc(100vh - 72px);
+  place-items: center;
+}
+
+.login-panel {
+  display: grid;
+  gap: 14px;
+  width: min(380px, 100%);
+  border: 1px solid #26313a;
+  background: #11171d;
+  padding: 18px;
+}
+
 .feature-header {
   display: flex;
   align-items: center;

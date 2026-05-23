@@ -1,15 +1,17 @@
+mod api;
+mod config;
+mod db;
 mod domain;
+mod state;
 
 use axum::{
     body::Body,
     http::{header, HeaderValue, Response, StatusCode, Uri},
-    routing::get,
-    Json, Router,
+    Router,
 };
-use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
-};
+use config::AppConfig;
+use state::AppState;
+use std::path::{Path, PathBuf};
 
 #[tokio::main]
 async fn main() {
@@ -17,24 +19,27 @@ async fn main() {
         .with_env_filter("info,tower_http=info")
         .init();
 
-    let app = Router::new()
-        .route("/api/health", get(health))
-        .fallback(spa_or_asset);
+    let config = AppConfig::from_env();
+    let db = db::connect(config.database_url.as_deref())
+        .await
+        .expect("connect to configured database");
+    let state = AppState {
+        config: config.clone(),
+        db,
+    };
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
+    let app = Router::new()
+        .nest("/api", api::api_routes())
+        .fallback(spa_or_asset)
+        .with_state(state);
+
+    let addr = config.bind_addr;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind local server");
 
     println!("Broker dashboard running at http://{addr}");
     axum::serve(listener, app).await.expect("run server");
-}
-
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "status": "ok",
-        "service": "broker-dashboard"
-    }))
 }
 
 async fn spa_or_asset(uri: Uri) -> Response<Body> {

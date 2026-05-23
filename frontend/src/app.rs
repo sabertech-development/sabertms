@@ -12,6 +12,7 @@ pub fn App() -> impl IntoView {
                 <section class="app-main">
                     <TopCommand/>
                     <Routes>
+                        <Route path="/login" view=login::LoginPage/>
                         <Route path="/" view=dashboard::DashboardPage/>
                         <Route path="/search" view=search::SearchPage/>
                         <Route path="/loads" view=loads::LoadsPage/>
