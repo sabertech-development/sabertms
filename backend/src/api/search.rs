@@ -28,6 +28,7 @@ use crate::{
 
 const SEARCH_PROVIDER_TIMEOUT: Duration = Duration::from_millis(2_500);
 const SLOW_PROVIDER_THRESHOLD_MS: u128 = 1_500;
+const EXPORT_MAX_ROWS: usize = 1_000;
 
 pub fn search_routes() -> Router<AppState> {
     Router::new()
@@ -97,6 +98,16 @@ async fn search_inner(
                 .search_rate_limiter
                 .check_ip(&search_client_ip(&headers))
             {
+                record_rate_limit_quality_event(
+                    &state,
+                    None,
+                    None,
+                    requested_scope,
+                    "search",
+                    "ip_search",
+                    started,
+                )
+                .await;
                 audit_rejected_search(
                     &state,
                     None,
@@ -122,6 +133,16 @@ async fn search_inner(
     };
 
     if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::Search) {
+        record_rate_limit_quality_event(
+            &state,
+            Some(user.id),
+            user.company_name.as_deref(),
+            requested_scope,
+            "search",
+            "search",
+            started,
+        )
+        .await;
         audit_rejected_search(
             &state,
             Some(&user),
@@ -172,7 +193,7 @@ async fn search_inner(
         audit_successful_search(&state, &user, &query, scope, 0, started, &correlation_id).await;
         return Json(SearchResponse::empty()).into_response();
     };
-    let query_spec = query_spec.for_company(user.company_name.as_deref());
+    let mut query_spec = query_spec.for_company(user.company_name.as_deref());
 
     if let Err(error_code) = validate_search_performance_guards(scope, &query_spec) {
         audit_rejected_search(&state, Some(&user), &query, scope, started, &correlation_id).await;
@@ -196,6 +217,9 @@ async fn search_inner(
             Some(&correlation_id),
         );
     };
+
+    query_spec.cursor = 0;
+    query_spec.limit = EXPORT_MAX_ROWS;
 
     let collection = match collect_search_results(
         db,
@@ -277,6 +301,16 @@ async fn export_search(
     };
 
     if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::Export) {
+        record_rate_limit_quality_event(
+            &state,
+            Some(user.id),
+            user.company_name.as_deref(),
+            requested_scope,
+            "search_export",
+            "export",
+            started,
+        )
+        .await;
         audit_rejected_export(
             &state,
             Some(&user),
@@ -318,7 +352,7 @@ async fn export_search(
         }
     }) else {
         audit_successful_export(&state, &user, &query, scope, 0, started, &correlation_id).await;
-        return csv_response(Vec::new());
+        return csv_response(Vec::new(), &export_filename(scope, &query));
     };
     let query_spec = query_spec.for_company(user.company_name.as_deref());
 
@@ -360,7 +394,7 @@ async fn export_search(
     let mut results = collection.results;
 
     sort_results(&mut results, query_spec.sort);
-    let response = paginate_results(results, query_spec.cursor, query_spec.limit);
+    let response = paginate_results(results, 0, EXPORT_MAX_ROWS);
     let result_count = response.results.len();
     audit_successful_export(
         &state,
@@ -373,7 +407,7 @@ async fn export_search(
     )
     .await;
 
-    csv_response(response.results)
+    csv_response(response.results, &export_filename(scope, &query))
 }
 
 async fn record_open_result(
@@ -449,6 +483,16 @@ async fn collect_search_results(
         let provider_results = match provider_results {
             Ok(Ok(provider_results)) => provider_results,
             Ok(Err(_)) => {
+                let event = provider_failure_event(
+                    Some(user.id),
+                    user.company_name.as_deref(),
+                    scope,
+                    provider.name(),
+                    "search_provider_failed",
+                    provider_started.elapsed().as_millis(),
+                    "provider_failed",
+                );
+                let _ = write_search_quality_event(db, event).await;
                 error!(
                     correlation_id,
                     provider = provider.name(),
@@ -518,6 +562,16 @@ async fn collect_search_results(
 
     if should_search_remote_loadboard(scope, user, query_spec) {
         if !check_user_and_company_rate_limit(state, user, RateLimitTier::RemoteStloads) {
+            record_rate_limit_quality_event(
+                state,
+                Some(user.id),
+                user.company_name.as_deref(),
+                scope,
+                "stloads",
+                "remote_stloads",
+                Instant::now(),
+            )
+            .await;
             warnings.push(remote_loadboard_warning("rate_limited", 0));
             return Ok(SearchCollection { results, warnings });
         }
@@ -708,6 +762,10 @@ fn audit_filters_for_export(query: &SearchQuery) -> serde_json::Value {
             "operation".to_string(),
             serde_json::Value::String("export".to_string()),
         );
+        filters.insert(
+            "max_rows".to_string(),
+            serde_json::Value::Number(serde_json::Number::from(EXPORT_MAX_ROWS)),
+        );
     }
     filters
 }
@@ -849,6 +907,51 @@ fn slow_provider_event(
     }
 }
 
+fn provider_failure_event(
+    user_id: Option<uuid::Uuid>,
+    company_name: Option<&str>,
+    scope: SearchScope,
+    provider: &str,
+    error: &str,
+    duration_ms: u128,
+    event_type: &str,
+) -> SearchQualityEvent {
+    SearchQualityEvent {
+        user_id,
+        company_name: normalize_company_name(company_name),
+        event_type: event_type.to_string(),
+        scope: scope_label(scope).to_string(),
+        provider: provider.to_string(),
+        details: audit_filters(&[("error", Some(error))]),
+        duration_ms: duration_ms.min(i32::MAX as u128) as i32,
+    }
+}
+
+async fn record_rate_limit_quality_event(
+    state: &AppState,
+    user_id: Option<uuid::Uuid>,
+    company_name: Option<&str>,
+    scope: SearchScope,
+    provider: &str,
+    tier: &str,
+    started: Instant,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+
+    let event = SearchQualityEvent {
+        user_id,
+        company_name: normalize_company_name(company_name),
+        event_type: "rate_limited".to_string(),
+        scope: scope_label(scope).to_string(),
+        provider: provider.to_string(),
+        details: audit_filters(&[("tier", Some(tier))]),
+        duration_ms: started.elapsed().as_millis().min(i32::MAX as u128) as i32,
+    };
+    let _ = write_search_quality_event(db, event).await;
+}
+
 fn normalize_company_name(company_name: Option<&str>) -> Option<String> {
     company_name
         .map(str::trim)
@@ -979,7 +1082,7 @@ fn paginate_results(results: Vec<SearchResult>, cursor: usize, limit: usize) -> 
     SearchResponse::new(page, has_more.then(|| next_offset.to_string()))
 }
 
-fn csv_response(results: Vec<SearchResult>) -> Response {
+fn csv_response(results: Vec<SearchResult>, filename: &str) -> Response {
     let mut csv = String::from("id,type,source,title,status,reference,updated,summary,href\n");
     for result in results {
         csv.push_str(
@@ -999,17 +1102,76 @@ fn csv_response(results: Vec<SearchResult>) -> Response {
         csv.push('\n');
     }
 
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        safe_export_filename(filename)
+    );
+
     (
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"saber-search-export.csv\"",
-            ),
+            (header::CONTENT_DISPOSITION, disposition.as_str()),
         ],
         csv,
     )
         .into_response()
+}
+
+fn export_filename(scope: SearchScope, query: &SearchQuery) -> String {
+    let mut parts = vec!["saber-search".to_string(), scope_label(scope).to_string()];
+
+    if let Some(status) = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(status.to_string());
+    }
+
+    match (
+        query
+            .date_from
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+        query
+            .date_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+    ) {
+        (Some(from), Some(to)) => parts.push(format!("{from}-to-{to}")),
+        (Some(from), None) => parts.push(format!("from-{from}")),
+        (None, Some(to)) => parts.push(format!("to-{to}")),
+        (None, None) => {}
+    }
+
+    format!("{}.csv", parts.join("-"))
+}
+
+fn safe_export_filename(filename: &str) -> String {
+    let mut safe = filename
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+
+    while safe.contains("--") {
+        safe = safe.replace("--", "-");
+    }
+
+    let safe = safe.trim_matches('-').to_string();
+    if safe.ends_with(".csv") && safe.len() > ".csv".len() {
+        safe
+    } else {
+        "saber-search-export.csv".to_string()
+    }
 }
 
 fn result_type_label(result_type: crate::api::search_types::SearchResultType) -> &'static str {
@@ -1424,6 +1586,33 @@ mod tests {
     }
 
     #[test]
+    fn provider_failures_create_admin_quality_events() {
+        let event = provider_failure_event(
+            Some(Uuid::nil()),
+            Some("Saber Logistics"),
+            SearchScope::Loads,
+            "loads",
+            "database password leaked",
+            27,
+            "provider_failed",
+        );
+
+        assert_eq!(event.event_type, "provider_failed");
+        assert_eq!(event.provider, "loads");
+        assert_eq!(event.company_name.as_deref(), Some("Saber Logistics"));
+        assert_eq!(event.details["error"], "[redacted]");
+    }
+
+    #[test]
+    fn rate_limit_quality_event_writer_is_present_for_admin_telemetry() {
+        let source = include_str!("search.rs");
+
+        assert!(source.contains("event_type: \"rate_limited\""));
+        assert!(source.contains("\"search_export\""));
+        assert!(source.contains("\"remote_stloads\""));
+    }
+
+    #[test]
     fn remote_loadboard_warnings_are_operator_safe() {
         let warning = remote_loadboard_warning("partial", 2);
 
@@ -1471,6 +1660,29 @@ mod tests {
     }
 
     #[test]
+    fn export_filename_includes_safe_scope_status_and_dates() {
+        let filename = export_filename(
+            SearchScope::Loads,
+            &SearchQuery {
+                status: Some("Entered / Covered".to_string()),
+                date_from: Some("2026-05-01".to_string()),
+                date_to: Some("2026-05-23".to_string()),
+                ..SearchQuery::default()
+            },
+        );
+
+        assert_eq!(
+            safe_export_filename(&filename),
+            "saber-search-loads-entered-covered-2026-05-01-to-2026-05-23.csv"
+        );
+    }
+
+    #[test]
+    fn safe_export_filename_falls_back_for_empty_names() {
+        assert_eq!(safe_export_filename("../../"), "saber-search-export.csv");
+    }
+
+    #[test]
     fn export_audit_filters_mark_export_action() {
         let filters = audit_filters_for_export(&SearchQuery {
             scope: Some("loads".to_string()),
@@ -1480,6 +1692,7 @@ mod tests {
         });
 
         assert_eq!(filters["operation"], "export");
+        assert_eq!(filters["max_rows"], EXPORT_MAX_ROWS);
         assert_eq!(filters["status"], "entered");
         assert_eq!(filters["limit"], "25");
     }

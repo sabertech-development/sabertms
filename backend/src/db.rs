@@ -181,6 +181,88 @@ mod tests {
     }
 
     #[test]
+    fn search_volume_fixture_covers_all_search_domains() {
+        let fixture = include_str!("../fixtures/search_volume_seed.sql").to_ascii_lowercase();
+
+        for table in [
+            "loads",
+            "load_events",
+            "customers",
+            "carriers",
+            "locations",
+            "contacts",
+            "documents",
+            "messages",
+            "invoices",
+            "tasks",
+        ] {
+            assert!(
+                fixture.contains(&format!("insert into {table}")),
+                "missing volume seed for {table}"
+            );
+        }
+
+        assert!(fixture.contains("stlb-vol-"));
+        assert!(fixture.contains("saber volume test"));
+        assert!(fixture.contains("on conflict (id) do update"));
+        assert!(fixture.contains("analyze loads"));
+    }
+
+    #[test]
+    fn search_volume_verification_docs_cover_required_checks() {
+        let document =
+            include_str!("../../docs/search-volume-verification.md").to_ascii_lowercase();
+
+        for required in [
+            "backend/fixtures/search_volume_seed.sql",
+            "broad_query_requires_scope",
+            "cursor=500000",
+            "sbrvol000250",
+            "explain (analyze, buffers)",
+            "next_cursor=50",
+        ] {
+            assert!(document.contains(required), "missing {required}");
+        }
+    }
+
+    #[test]
+    fn migration_discipline_docs_cover_required_guardrails() {
+        let document = include_str!("../../docs/migration-discipline.md").to_ascii_lowercase();
+        let manifest = include_str!("../../docs/migration-manifest.sha256").to_ascii_lowercase();
+        let script =
+            include_str!("../../scripts/check-migration-manifest.ps1").to_ascii_lowercase();
+
+        for required in [
+            "applied migrations must never be edited",
+            "new numbered migration",
+            "idempotency",
+            "create extension if not exists",
+            "database_schema",
+            "search_path",
+            "rollback notes",
+            "migration-manifest.sha256",
+        ] {
+            assert!(document.contains(required), "missing {required}");
+        }
+
+        assert!(script.contains("get-filehash"));
+        assert!(script.contains("sha256"));
+        assert!(script.contains("hash mismatch"));
+
+        for migration in [
+            "0001_auth.sql",
+            "0005_search_indexes.sql",
+            "0013_tenant_isolation.sql",
+            "0017_search_alert_execution.sql",
+        ] {
+            assert!(
+                manifest.contains(migration),
+                "missing manifest entry for {migration}"
+            );
+        }
+    }
+
+    #[test]
     fn saved_search_views_migration_defines_user_owned_views() {
         let migration =
             include_str!("../migrations/0006_saved_search_views.sql").to_ascii_lowercase();

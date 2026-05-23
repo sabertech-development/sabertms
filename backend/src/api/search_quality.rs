@@ -38,7 +38,9 @@ struct SearchQualityResponse {
     zero_result_searches: i64,
     slow_searches: i64,
     high_volume_scopes: Vec<ScopeVolume>,
+    provider_failures: Vec<ProviderFailure>,
     remote_failures: Vec<RemoteFailure>,
+    rate_limit_events: Vec<RateLimitEvent>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -51,6 +53,21 @@ struct ScopeVolume {
 struct RemoteFailure {
     provider: String,
     failure_count: i64,
+    last_seen_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct ProviderFailure {
+    provider: String,
+    event_type: String,
+    failure_count: i64,
+    last_seen_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct RateLimitEvent {
+    provider: String,
+    event_count: i64,
     last_seen_at: Option<DateTime<Utc>>,
 }
 
@@ -145,6 +162,26 @@ async fn search_quality(
                 )
             }
         };
+    let provider_failures =
+        match provider_failures(db, window_hours, user.company_name.as_deref()).await {
+            Ok(failures) => failures,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "search_quality_query_failed",
+                )
+            }
+        };
+    let rate_limit_events =
+        match rate_limit_events(db, window_hours, user.company_name.as_deref()).await {
+            Ok(events) => events,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "search_quality_query_failed",
+                )
+            }
+        };
 
     Json(SearchQualityResponse {
         window_hours,
@@ -153,7 +190,9 @@ async fn search_quality(
         zero_result_searches: counts.zero_result_searches,
         slow_searches: counts.slow_searches,
         high_volume_scopes,
+        provider_failures,
         remote_failures,
+        rate_limit_events,
     })
     .into_response()
 }
@@ -237,6 +276,50 @@ async fn remote_failures(
     .await
 }
 
+async fn provider_failures(
+    db: &sqlx::PgPool,
+    window_hours: i32,
+    company_name: Option<&str>,
+) -> Result<Vec<ProviderFailure>, sqlx::Error> {
+    sqlx::query_as::<_, ProviderFailure>(
+        r#"
+        select provider, event_type, count(*) as failure_count, max(created_at) as last_seen_at
+        from search_quality_events
+        where event_type in ('provider_failed', 'provider_timeout')
+          and created_at >= now() - make_interval(hours => $1)
+          and ($2::text is null or company_name = $2)
+        group by provider, event_type
+        order by failure_count desc, provider asc, event_type asc
+        "#,
+    )
+    .bind(window_hours)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn rate_limit_events(
+    db: &sqlx::PgPool,
+    window_hours: i32,
+    company_name: Option<&str>,
+) -> Result<Vec<RateLimitEvent>, sqlx::Error> {
+    sqlx::query_as::<_, RateLimitEvent>(
+        r#"
+        select provider, count(*) as event_count, max(created_at) as last_seen_at
+        from search_quality_events
+        where event_type = 'rate_limited'
+          and created_at >= now() - make_interval(hours => $1)
+          and ($2::text is null or company_name = $2)
+        group by provider
+        order by event_count desc, provider asc
+        "#,
+    )
+    .bind(window_hours)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +368,16 @@ mod tests {
         assert!(source.contains("company_name = $3"));
         assert!(source.contains("company_name = $2"));
         assert!(source.contains("user.company_name.as_deref()"));
+    }
+
+    #[test]
+    fn search_quality_response_exposes_operator_risk_categories() {
+        let source = include_str!("search_quality.rs");
+
+        assert!(source.contains("provider_failures"));
+        assert!(source.contains("remote_failures"));
+        assert!(source.contains("rate_limit_events"));
+        assert!(source.contains("provider_failed"));
+        assert!(source.contains("rate_limited"));
     }
 }

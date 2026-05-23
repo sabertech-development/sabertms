@@ -21,6 +21,7 @@ pub mod invoices;
 pub mod loadboard;
 pub mod locations;
 pub mod messages;
+pub mod permissions;
 pub mod recent_searches;
 pub mod search;
 pub mod search_alerts;
@@ -57,4 +58,200 @@ async fn health(
         "service": "broker-dashboard",
         "database": state.db.is_some()
     }))
+}
+
+#[cfg(test)]
+mod route_integration_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{header, Method, Request, StatusCode},
+    };
+    use std::{net::SocketAddr, time::Duration};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    use crate::{
+        config::{AppConfig, DEFAULT_LOADBOARD_BASE_URL},
+        loadboard::client::LoadboardClient,
+        middleware::rate_limit::RateLimiter,
+    };
+
+    #[tokio::test]
+    async fn search_api_routes_require_authentication_before_data_access() {
+        let id = Uuid::from_u128(1);
+        let routes = [
+            (Method::GET, "/api/search?q=SBR".to_string(), None),
+            (Method::GET, "/api/search/export?q=SBR".to_string(), None),
+            (
+                Method::POST,
+                "/api/search/open".to_string(),
+                Some(r#"{"result_type":"load","record_id":"1"}"#),
+            ),
+            (Method::GET, "/api/search/views".to_string(), None),
+            (
+                Method::POST,
+                "/api/search/views".to_string(),
+                Some(view_body()),
+            ),
+            (
+                Method::PUT,
+                format!("/api/search/views/{id}"),
+                Some(view_body()),
+            ),
+            (Method::POST, format!("/api/search/views/{id}/apply"), None),
+            (Method::DELETE, format!("/api/search/views/{id}"), None),
+            (Method::GET, "/api/search/recent".to_string(), None),
+            (Method::GET, format!("/api/search/recent/{id}"), None),
+            (
+                Method::POST,
+                "/api/search/recent".to_string(),
+                Some(recent_body()),
+            ),
+            (Method::DELETE, format!("/api/search/recent/{id}"), None),
+            (Method::GET, "/api/search/alerts".to_string(), None),
+            (
+                Method::POST,
+                "/api/search/alerts".to_string(),
+                Some(alert_body()),
+            ),
+            (
+                Method::PUT,
+                format!("/api/search/alerts/{id}"),
+                Some(alert_body()),
+            ),
+            (Method::POST, format!("/api/search/alerts/{id}/test"), None),
+            (Method::POST, "/api/search/alerts/run-due".to_string(), None),
+            (Method::DELETE, format!("/api/search/alerts/{id}"), None),
+            (Method::GET, "/api/search/quality".to_string(), None),
+            (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
+            (
+                Method::POST,
+                format!("/api/loadboard/stloads/push?load_id={id}"),
+                None,
+            ),
+            (Method::GET, format!("/api/customers/{id}"), None),
+            (Method::GET, format!("/api/carriers/{id}"), None),
+            (Method::GET, format!("/api/locations/{id}"), None),
+            (Method::GET, format!("/api/contacts/{id}"), None),
+            (Method::GET, format!("/api/documents/{id}"), None),
+            (Method::GET, format!("/api/messages/{id}"), None),
+            (Method::GET, format!("/api/tasks/{id}"), None),
+            (Method::GET, format!("/api/accounting/invoices/{id}"), None),
+            (Method::GET, format!("/api/loadboard/loads/{id}"), None),
+        ];
+
+        for (method, uri, body) in routes {
+            let status = response_status(method, &uri, body, 120).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_route_parameters_are_rejected_at_the_route_boundary() {
+        let cases = [
+            (Method::GET, "/api/search/quality?hours=bad"),
+            (Method::GET, "/api/loadboard/search?q=SBR&limit=bad"),
+            (Method::POST, "/api/loadboard/stloads/push?load_id=bad"),
+            (Method::GET, "/api/customers/not-a-uuid"),
+            (Method::PUT, "/api/search/views/not-a-uuid"),
+            (Method::PUT, "/api/search/alerts/not-a-uuid"),
+        ];
+
+        for (method, uri) in cases {
+            let body = uri
+                .contains("/views/")
+                .then(view_body)
+                .or_else(|| uri.contains("/alerts/").then(alert_body));
+            let status = response_status(method, uri, body, 120).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_search_is_rate_limited_before_provider_work() {
+        let app = test_api_app(1);
+        let first = app
+            .clone()
+            .oneshot(route_request(Method::GET, "/api/search?q=SBR", None))
+            .await
+            .expect("first search response")
+            .status();
+        let second = app
+            .oneshot(route_request(Method::GET, "/api/search?q=SBR", None))
+            .await
+            .expect("second search response")
+            .status();
+
+        assert_eq!(first, StatusCode::UNAUTHORIZED);
+        assert_eq!(second, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    async fn response_status(
+        method: Method,
+        uri: &str,
+        body: Option<&'static str>,
+        rate_limit: u32,
+    ) -> StatusCode {
+        let builder = Request::builder().method(method).uri(uri);
+
+        test_api_app(rate_limit)
+            .oneshot(route_request_from_builder(builder, body))
+            .await
+            .expect("route response")
+            .status()
+    }
+
+    fn test_api_app(rate_limit: u32) -> Router {
+        Router::new()
+            .nest("/api", api_routes())
+            .with_state(test_state(rate_limit))
+    }
+
+    fn route_request(method: Method, uri: &str, body: Option<&'static str>) -> Request<Body> {
+        let builder = Request::builder().method(method).uri(uri);
+        route_request_from_builder(builder, body)
+    }
+
+    fn route_request_from_builder(
+        mut builder: axum::http::request::Builder,
+        body: Option<&'static str>,
+    ) -> Request<Body> {
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+
+        builder
+            .body(Body::from(body.unwrap_or_default()))
+            .expect("valid route integration request")
+    }
+
+    fn test_state(rate_limit: u32) -> AppState {
+        AppState {
+            config: AppConfig {
+                bind_addr: SocketAddr::from(([127, 0, 0, 1], 3000)),
+                database_url: None,
+                database_schema: None,
+                run_migrations: false,
+                cookie_secure: false,
+                loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
+                dev_admin_password: None,
+            },
+            db: None,
+            search_rate_limiter: RateLimiter::new(rate_limit, Duration::from_secs(60)),
+            loadboard_client: LoadboardClient::new(DEFAULT_LOADBOARD_BASE_URL, None),
+        }
+    }
+
+    fn view_body() -> &'static str {
+        r#"{"name":"Dispatch","query":"SBR","scope":"loads","filters":{},"sort":"updated_desc","pinned":false,"is_default":false}"#
+    }
+
+    fn recent_body() -> &'static str {
+        r#"{"query":"SBR","scope":"loads","filters":{},"sort":"updated_desc"}"#
+    }
+
+    fn alert_body() -> &'static str {
+        r#"{"name":"Entered","query":"SBR","scope":"loads","filters":{},"enabled":true}"#
+    }
 }

@@ -111,6 +111,10 @@ async fn list_recent_searches(State(state): State<AppState>, headers: HeaderMap)
         Err(response) => return response,
     };
 
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -153,6 +157,10 @@ async fn get_recent_search(
         Err(response) => return response,
     };
 
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -188,6 +196,10 @@ async fn record_recent_search(
         Ok(user) => user,
         Err(response) => return response,
     };
+
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -277,6 +289,10 @@ async fn delete_recent_search(
         Err(response) => return response,
     };
 
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -303,6 +319,12 @@ async fn delete_recent_search(
 
 fn is_recent_search_owner(record_user_id: Uuid, user_id: Uuid) -> bool {
     record_user_id == user_id
+}
+
+fn has_search_read_permission(user: &AuthUser) -> bool {
+    user.permissions
+        .iter()
+        .any(|permission| permission.eq_ignore_ascii_case("search.read"))
 }
 
 fn normalize_scope(raw: &str) -> String {
@@ -352,6 +374,20 @@ mod tests {
     }
 
     #[test]
+    fn recent_searches_require_search_read_permission() {
+        assert!(super::has_search_read_permission(&user(vec![
+            "search.read"
+        ])));
+        assert!(super::has_search_read_permission(&user(vec![
+            "Search.Read"
+        ])));
+        assert!(!super::has_search_read_permission(&user(vec![
+            "search.loads",
+            "search.admin"
+        ])));
+    }
+
+    #[test]
     fn write_request_normalizes_scope_sort_and_filters() {
         let request = super::RecentSearchRequest {
             query: "  Dallas  ".to_string(),
@@ -384,5 +420,15 @@ mod tests {
         );
 
         assert_ne!(first, second);
+    }
+
+    fn user(permissions: Vec<&str>) -> crate::api::auth::AuthUser {
+        crate::api::auth::AuthUser {
+            id: Uuid::new_v4(),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: permissions.into_iter().map(str::to_string).collect(),
+        }
     }
 }

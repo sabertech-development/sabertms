@@ -1,8 +1,19 @@
 # Search End-To-End Verification
 
-Use this checklist before pushing Saber TMS search changes to Code Engine. It is the repeatable operator workflow until a repo-native Playwright harness is added.
+Use this checklist before pushing Saber TMS search changes to Code Engine. The automated Playwright gate covers the core operator path; the manual checklist remains for database-backed and exploratory verification.
 
 ## Prerequisites
+
+For the mocked browser regression path:
+
+```powershell
+cd C:\broker
+npm install
+npx playwright install chromium
+npm run test:e2e:search
+```
+
+The Playwright flow serves the Leptos frontend with `trunk serve`, mocks the authenticated backend API contracts, and verifies login, `/search`, query execution, scope filtering, row selection, detail navigation, saved view create/apply, export link generation, panel open/close behavior, and the STLoads warning state without requiring live STLoads downtime.
 
 1. Build the frontend locally.
 

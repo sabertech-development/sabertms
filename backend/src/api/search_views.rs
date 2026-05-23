@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{get, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -21,11 +21,13 @@ use crate::{
 use std::time::Instant;
 
 #[cfg(test)]
-const SAVED_VIEW_LIST_ORDER: &str = "is_default desc, pinned desc, lower(name), updated_at desc";
+const SAVED_VIEW_LIST_ORDER: &str =
+    "is_default desc, pinned desc, last_used_at desc nulls last, lower(name), updated_at desc";
 
 pub fn search_view_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_views).post(create_view))
+        .route("/:id/apply", post(apply_view))
         .route("/:id", put(update_view).delete(delete_view))
 }
 
@@ -80,6 +82,7 @@ struct SavedSearchView {
     sort: String,
     pinned: bool,
     is_default: bool,
+    last_used_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -100,6 +103,7 @@ struct SavedSearchViewRecord {
     sort: String,
     pinned: bool,
     is_default: bool,
+    last_used_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -118,6 +122,7 @@ impl SavedSearchViewRecord {
             sort: self.sort,
             pinned: self.pinned,
             is_default: self.is_default,
+            last_used_at: self.last_used_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -130,6 +135,10 @@ async fn list_views(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Err(response) => return response,
     };
 
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -137,10 +146,10 @@ async fn list_views(State(state): State<AppState>, headers: HeaderMap) -> Respon
     match sqlx::query_as::<_, SavedSearchViewRecord>(
         r#"
         select id, user_id, name, query, scope, filters::text as filters_json, sort,
-               pinned, is_default, created_at, updated_at
+               pinned, is_default, last_used_at, created_at, updated_at
         from saved_search_views
         where user_id = $1
-        order by is_default desc, pinned desc, lower(name), updated_at desc
+        order by is_default desc, pinned desc, last_used_at desc nulls last, lower(name), updated_at desc
         "#,
     )
     .bind(user.id)
@@ -173,6 +182,10 @@ async fn create_view(
         Err(response) => return response,
     };
 
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -196,7 +209,7 @@ async fn create_view(
         insert into saved_search_views (id, user_id, name, query, scope, filters, sort, pinned, is_default)
         values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
         returning id, user_id, name, query, scope, filters::text as filters_json, sort,
-                  pinned, is_default, created_at, updated_at
+                  pinned, is_default, last_used_at, created_at, updated_at
         "#,
     )
     .bind(Uuid::new_v4())
@@ -243,6 +256,10 @@ async fn update_view(
         Err(response) => return response,
     };
 
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -274,7 +291,7 @@ async fn update_view(
             updated_at = now()
         where id = $1 and user_id = $2
         returning id, user_id, name, query, scope, filters::text as filters_json, sort,
-                  pinned, is_default, created_at, updated_at
+                  pinned, is_default, last_used_at, created_at, updated_at
         "#,
     )
     .bind(id)
@@ -313,6 +330,57 @@ async fn update_view(
     }
 }
 
+async fn apply_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match sqlx::query_as::<_, SavedSearchViewRecord>(
+        r#"
+        update saved_search_views
+        set last_used_at = now()
+        where id = $1 and user_id = $2
+        returning id, user_id, name, query, scope, filters::text as filters_json, sort,
+                  pinned, is_default, last_used_at, created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => {
+            write_view_audit(
+                db,
+                &user,
+                &headers,
+                "saved_view_apply",
+                Some(record.id),
+                true,
+                started,
+            )
+            .await;
+            Json(record.into_response()).into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "saved_view_not_found"),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "saved_view_apply_failed"),
+    }
+}
+
 async fn delete_view(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -323,6 +391,10 @@ async fn delete_view(
         Ok(user) => user,
         Err(response) => return response,
     };
+
+    if !has_search_read_permission(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -396,6 +468,7 @@ async fn write_view_audit(
         .with_route(match operation {
             "saved_view_create" => "POST /api/search/views",
             "saved_view_update" => "PUT /api/search/views/:id",
+            "saved_view_apply" => "POST /api/search/views/:id/apply",
             "saved_view_delete" => "DELETE /api/search/views/:id",
             _ => "/api/search/views",
         })
@@ -412,6 +485,12 @@ async fn write_view_audit(
 
 fn is_view_owner(record_user_id: Uuid, user_id: Uuid) -> bool {
     record_user_id == user_id
+}
+
+fn has_search_read_permission(user: &AuthUser) -> bool {
+    user.permissions
+        .iter()
+        .any(|permission| permission.eq_ignore_ascii_case("search.read"))
 }
 
 fn check_saved_view_mutation_rate_limit(state: &AppState, user: &AuthUser) -> bool {
@@ -469,6 +548,20 @@ mod tests {
     }
 
     #[test]
+    fn saved_views_require_search_read_permission() {
+        assert!(super::has_search_read_permission(&user(vec![
+            "search.read"
+        ])));
+        assert!(super::has_search_read_permission(&user(vec![
+            "Search.Read"
+        ])));
+        assert!(!super::has_search_read_permission(&user(vec![
+            "search.loads",
+            "search.admin"
+        ])));
+    }
+
+    #[test]
     fn write_request_trims_name_and_preserves_filters() {
         let request = super::SavedSearchViewRequest {
             name: "  Hot Loads  ".to_string(),
@@ -492,7 +585,36 @@ mod tests {
     fn saved_view_order_places_pinned_views_first() {
         assert_eq!(
             super::SAVED_VIEW_LIST_ORDER,
-            "is_default desc, pinned desc, lower(name), updated_at desc"
+            "is_default desc, pinned desc, last_used_at desc nulls last, lower(name), updated_at desc"
         );
+    }
+
+    #[test]
+    fn saved_view_last_used_migration_adds_metadata_without_rewriting_history() {
+        let migration = include_str!("../../migrations/0016_saved_search_view_last_used.sql")
+            .to_ascii_lowercase();
+
+        assert!(migration.contains("add column if not exists last_used_at"));
+        assert!(migration.contains("saved_search_views_user_last_used_idx"));
+        assert!(migration.contains("saved_search_views_unique_user_lower_name_idx"));
+    }
+
+    #[test]
+    fn saved_view_apply_route_updates_last_used_metadata() {
+        let source = include_str!("search_views.rs");
+
+        assert!(source.contains(".route(\"/:id/apply\", post(apply_view))"));
+        assert!(source.contains("set last_used_at = now()"));
+        assert!(source.contains("saved_view_apply"));
+    }
+
+    fn user(permissions: Vec<&str>) -> crate::api::auth::AuthUser {
+        crate::api::auth::AuthUser {
+            id: Uuid::new_v4(),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: permissions.into_iter().map(str::to_string).collect(),
+        }
     }
 }

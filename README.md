@@ -26,6 +26,8 @@ DEV_ADMIN_PASSWORD=<local-only password for seeded admin user>
 ```
 
 `DATABASE_URL` points Saber TMS at the shared PostgreSQL database. `DATABASE_SCHEMA` isolates Saber-owned tables inside that database. `RUN_MIGRATIONS=true` runs the migrations at startup; use it deliberately in Code Engine so schema changes are intentional. `LOADBOARD_BASE_URL` points to the STLoads portal used for loadboard search integration.
+
+Migration discipline lives in `docs/migration-discipline.md`. Applied migrations must not be edited; add a new numbered migration and run `scripts/check-migration-manifest.ps1` before shipping schema work.
 When `DEV_ADMIN_PASSWORD` is set, startup enables the seeded `admin` developer account with that password.
 
 Before deploying to Code Engine, confirm the bound secret or environment group contains:

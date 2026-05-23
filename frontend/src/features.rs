@@ -14,7 +14,7 @@ pub enum FeatureGroup {
     Support,
 }
 
-pub const FEATURES: [Feature; 29] = [
+pub const FEATURES: [Feature; 30] = [
     Feature {
         label: "Search",
         path: "/search",
@@ -146,6 +146,11 @@ pub const FEATURES: [Feature; 29] = [
         group: FeatureGroup::Admin,
     },
     Feature {
+        label: "Search Quality",
+        path: "/search-quality",
+        group: FeatureGroup::Admin,
+    },
+    Feature {
         label: "Help",
         path: "/help",
         group: FeatureGroup::Support,
@@ -168,7 +173,7 @@ mod tests {
 
     #[test]
     fn includes_ascend_level_feature_count() {
-        assert_eq!(FEATURES.len(), 29);
+        assert_eq!(FEATURES.len(), 30);
     }
 
     #[test]
@@ -182,6 +187,7 @@ mod tests {
         assert!(paths.contains(&"/contact-log"));
         assert!(paths.contains(&"/factoring"));
         assert!(paths.contains(&"/audit"));
+        assert!(paths.contains(&"/search-quality"));
         assert!(paths.contains(&"/load-boards"));
     }
 }

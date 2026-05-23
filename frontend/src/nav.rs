@@ -51,6 +51,7 @@ fn module_code(label: &str) -> &'static str {
         "Integrations" => "IN",
         "Compliance" => "CO",
         "Audit" => "AU",
+        "Search Quality" => "SQ",
         "Help" => "HE",
         "Messages" => "MS",
         "Contact Log" => "CL",
@@ -147,6 +148,7 @@ mod tests {
         assert_eq!(module_code("Loads"), "LD");
         assert_eq!(module_code("Accounting"), "AR");
         assert_eq!(module_code("Contact Log"), "CL");
+        assert_eq!(module_code("Search Quality"), "SQ");
     }
 
     #[test]

@@ -23,7 +23,7 @@
 
 ## Numbered Completion Tasks
 
-All search completion tasks are currently complete.
+No remaining search completion tasks.
 
 ## Required API Routes
 
@@ -32,28 +32,30 @@ All search completion tasks are currently complete.
 3. `GET /api/search/views`
 4. `POST /api/search/views`
 5. `PUT /api/search/views/:id`
-6. `DELETE /api/search/views/:id`
-7. `GET /api/search/alerts`
-8. `POST /api/search/alerts`
-9. `PUT /api/search/alerts/:id`
-10. `DELETE /api/search/alerts/:id`
-11. `POST /api/search/alerts/:id/test`
-12. `GET /api/customers/:id`
-13. `GET /api/carriers/:id`
-14. `GET /api/locations/:id`
-15. `GET /api/contacts/:id`
-16. `GET /api/documents/:id`
-17. `GET /api/messages/:id`
-18. `GET /api/tasks/:id`
-19. `GET /api/accounting/invoices/:id`
-20. `GET /api/loadboard/loads/:id`
-21. `GET /api/search/quality`
-22. `GET /api/search/recent`
-23. `GET /api/search/recent/:id`
-24. `POST /api/search/recent`
-25. `DELETE /api/search/recent/:id`
-26. `GET /api/loadboard/search`
-27. `POST /api/loadboard/stloads/push`
+6. `POST /api/search/views/:id/apply`
+7. `DELETE /api/search/views/:id`
+8. `GET /api/search/alerts`
+9. `POST /api/search/alerts`
+10. `PUT /api/search/alerts/:id`
+11. `DELETE /api/search/alerts/:id`
+12. `POST /api/search/alerts/:id/test`
+13. `POST /api/search/alerts/run-due`
+14. `GET /api/customers/:id`
+15. `GET /api/carriers/:id`
+16. `GET /api/locations/:id`
+17. `GET /api/contacts/:id`
+18. `GET /api/documents/:id`
+19. `GET /api/messages/:id`
+20. `GET /api/tasks/:id`
+21. `GET /api/accounting/invoices/:id`
+22. `GET /api/loadboard/loads/:id`
+23. `GET /api/search/quality`
+24. `GET /api/search/recent`
+25. `GET /api/search/recent/:id`
+26. `POST /api/search/recent`
+27. `DELETE /api/search/recent/:id`
+28. `GET /api/loadboard/search`
+29. `POST /api/loadboard/stloads/push`
 
 ---
 
@@ -70,6 +72,7 @@ All search completion tasks are currently complete.
 9. `/tasks/:task_id`
 10. `/accounting/invoices/:invoice_id`
 11. `/load-boards/:post_id`
+12. `/search-quality`
 
 ---
 

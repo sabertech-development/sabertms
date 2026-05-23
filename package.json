@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "test:e2e": "playwright test",
+    "test:e2e:search": "playwright test e2e/search.spec.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1"
+  }
+}

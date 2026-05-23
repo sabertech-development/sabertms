@@ -24,6 +24,7 @@ pub mod messages;
 pub mod rates;
 pub mod reporting;
 pub mod search;
+pub mod search_quality;
 pub mod settings;
 pub mod shippers;
 pub mod splash;

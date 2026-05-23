@@ -69,6 +69,27 @@ struct SearchWarning {
     message: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct ApiErrorResponse {
+    error: Option<String>,
+    correlation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OperationalError {
+    code: String,
+    correlation_id: Option<String>,
+}
+
+impl OperationalError {
+    fn new(code: impl Into<String>, correlation_id: Option<String>) -> Self {
+        Self {
+            code: code.into(),
+            correlation_id,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SearchParams {
     query: String,
@@ -314,6 +335,7 @@ struct SavedSearchView {
     sort: String,
     pinned: bool,
     is_default: bool,
+    last_used_at: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -344,6 +366,10 @@ struct SearchAlert {
     filters: serde_json::Value,
     enabled: bool,
     last_checked_at: Option<String>,
+    last_run_at: Option<String>,
+    next_run_at: Option<String>,
+    last_matched_count: Option<i32>,
+    last_failure: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -363,6 +389,7 @@ struct SearchAlertTestResponse {
     alert_id: String,
     matched_count: usize,
     checked_at: String,
+    alert: SearchAlert,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -478,6 +505,8 @@ pub fn SearchPage() -> impl IntoView {
     let is_loading = create_rw_signal(false);
     let search_request_token = create_rw_signal(0_u64);
     let error = create_rw_signal(None::<String>);
+    let export_loading = create_rw_signal(false);
+    let export_error = create_rw_signal(None::<String>);
     let copy_feedback = create_rw_signal(None::<String>);
     let permissions_loaded = create_rw_signal(false);
     let user_permissions = create_rw_signal(Vec::<String>::new());
@@ -540,7 +569,17 @@ pub fn SearchPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        saved_views_error.set(Some("Saved views unavailable".to_string()));
+                        let operational_error = response
+                            .json::<ApiErrorResponse>()
+                            .await
+                            .ok()
+                            .map(OperationalError::from)
+                            .unwrap_or_else(|| OperationalError::from_status(status));
+                        saved_views_error.set(Some(panel_error_message(
+                            status,
+                            "Saved views unavailable",
+                            Some(&operational_error),
+                        )));
                     }
                 }
                 Err(error) => {
@@ -574,7 +613,17 @@ pub fn SearchPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        alerts_error.set(Some("Alerts unavailable".to_string()));
+                        let operational_error = response
+                            .json::<ApiErrorResponse>()
+                            .await
+                            .ok()
+                            .map(OperationalError::from)
+                            .unwrap_or_else(|| OperationalError::from_status(status));
+                        alerts_error.set(Some(panel_error_message(
+                            status,
+                            "Alerts unavailable",
+                            Some(&operational_error),
+                        )));
                     }
                 }
                 Err(error) => {
@@ -605,7 +654,17 @@ pub fn SearchPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        recent_error.set(Some("Recent searches unavailable".to_string()));
+                        let operational_error = response
+                            .json::<ApiErrorResponse>()
+                            .await
+                            .ok()
+                            .map(OperationalError::from)
+                            .unwrap_or_else(|| OperationalError::from_status(status));
+                        recent_error.set(Some(panel_error_message(
+                            status,
+                            "Recent searches unavailable",
+                            Some(&operational_error),
+                        )));
                     }
                 }
                 Err(_) => recent_error.set(Some("Recent searches unavailable".to_string())),
@@ -619,6 +678,7 @@ pub fn SearchPage() -> impl IntoView {
 
     let load_recent_after_search = load_recent_searches.clone();
     let default_apply_navigate = navigate.clone();
+    let default_apply_reload = load_saved_views.clone();
     let default_applied = create_rw_signal(false);
     create_effect(move |_| {
         if default_applied.get_untracked() {
@@ -641,6 +701,24 @@ pub fn SearchPage() -> impl IntoView {
 
         default_applied.set(true);
         active_saved_view.set(Some(default_view.clone()));
+        let default_view_for_apply = default_view.clone();
+        let reload = default_apply_reload.clone();
+        spawn_local(async move {
+            if let Ok(response) = Request::post(&format!(
+                "/api/search/views/{}/apply",
+                default_view_for_apply.id
+            ))
+            .send()
+            .await
+            {
+                if response.ok() {
+                    if let Ok(updated_view) = response.json::<SavedSearchView>().await {
+                        active_saved_view.set(Some(updated_view));
+                    }
+                    reload();
+                }
+            }
+        });
         default_apply_navigate(
             &search_url(&params_from_saved_view(&default_view)),
             Default::default(),
@@ -711,7 +789,13 @@ pub fn SearchPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some(search_error_message(status)));
+                        let operational_error = response
+                            .json::<ApiErrorResponse>()
+                            .await
+                            .ok()
+                            .map(OperationalError::from)
+                            .unwrap_or_else(|| OperationalError::from_status(status));
+                        error.set(Some(search_error_message(status, Some(&operational_error))));
                     }
                     results.set(Vec::new());
                     selected.set(None);
@@ -859,7 +943,14 @@ pub fn SearchPage() -> impl IntoView {
                     saved_view_name.set(String::new());
                     save_view_reload();
                 }
-                Ok(_) | Err(_) => {
+                Ok(response) => {
+                    saved_views_loading.set(false);
+                    saved_views_error.set(Some(saved_view_error_message(
+                        response.status(),
+                        "Save failed",
+                    )));
+                }
+                Err(_) => {
                     saved_views_loading.set(false);
                     saved_views_error.set(Some("Save failed".to_string()));
                 }
@@ -916,6 +1007,81 @@ pub fn SearchPage() -> impl IntoView {
     let dirty_save_reload = load_saved_views.clone();
     let dirty_save_as_reload = load_saved_views.clone();
     let dirty_discard_navigate = navigate.clone();
+    let run_export = move |_| {
+        if permissions_loaded.get_untracked()
+            && !can_export_search(&user_permissions.get_untracked())
+        {
+            export_error.set(Some("Export unavailable".to_string()));
+            return;
+        }
+        if export_loading.get_untracked() {
+            return;
+        }
+
+        let url = search_export_url(&current_params(
+            query,
+            scope,
+            status_filter,
+            date_from,
+            date_to,
+            limit,
+            cursor,
+            sort,
+        ));
+        export_loading.set(true);
+        export_error.set(None);
+
+        spawn_local(async move {
+            match Request::get(&url).send().await {
+                Ok(response) if response.ok() => {
+                    let filename = response
+                        .headers()
+                        .get("content-disposition")
+                        .and_then(|value| export_filename_from_disposition(&value))
+                        .unwrap_or_else(|| "saber-search-export.csv".to_string());
+                    match response.text().await {
+                        Ok(csv) => {
+                            if !download_text_file(&filename, &csv) {
+                                export_error.set(Some("Export download unavailable".to_string()));
+                            }
+                        }
+                        Err(_) => export_error.set(Some("Export unavailable".to_string())),
+                    }
+                }
+                Ok(response) if response.status() == 429 => {
+                    let operational_error = response
+                        .json::<ApiErrorResponse>()
+                        .await
+                        .ok()
+                        .map(OperationalError::from)
+                        .unwrap_or_else(|| OperationalError::from_status(429));
+                    export_error.set(Some(export_error_message(429, Some(&operational_error))));
+                }
+                Ok(response) if response.status() == 503 => {
+                    let operational_error = response
+                        .json::<ApiErrorResponse>()
+                        .await
+                        .ok()
+                        .map(OperationalError::from)
+                        .unwrap_or_else(|| OperationalError::from_status(503));
+                    export_error.set(Some(export_error_message(503, Some(&operational_error))));
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let operational_error = response
+                        .json::<ApiErrorResponse>()
+                        .await
+                        .ok()
+                        .map(OperationalError::from)
+                        .unwrap_or_else(|| OperationalError::from_status(status));
+                    export_error.set(Some(export_error_message(status, Some(&operational_error))));
+                }
+                Err(_) => export_error.set(Some("Export unavailable".to_string())),
+            }
+
+            export_loading.set(false);
+        });
+    };
 
     view! {
         <section
@@ -1230,9 +1396,14 @@ pub fn SearchPage() -> impl IntoView {
                                     }.into_view()
                                 } else {
                                     view! {
-                                        <a class="table-link" href=search_export_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort))>
-                                            "Export"
-                                        </a>
+                                        <button
+                                            type="button"
+                                            class="table-link"
+                                            disabled=move || export_loading.get()
+                                            on:click=run_export
+                                        >
+                                            {move || if export_loading.get() { "Exporting" } else { "Export" }}
+                                        </button>
                                     }.into_view()
                                 }
                             }}
@@ -1253,6 +1424,9 @@ pub fn SearchPage() -> impl IntoView {
                     </div>
                     {move || error.get().filter(|_| !results.get().is_empty()).map(|message| view! {
                         <div class="search-alert">{message}</div>
+                    })}
+                    {move || export_error.get().map(|message| view! {
+                        <div class="search-alert" role="alert">{message}</div>
                     })}
                     {move || keyboard_help_open.get().then(|| view! {
                         <section
@@ -1631,7 +1805,11 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                         reload();
                                                     }
-                                                    Ok(_) | Err(_) => {
+                                                    Ok(response) => {
+                                                        saved_views_loading.set(false);
+                                                        saved_views_error.set(Some(saved_view_error_message(response.status(), "Save failed")));
+                                                    }
+                                                    Err(_) => {
                                                         saved_views_loading.set(false);
                                                         saved_views_error.set(Some("Save failed".to_string()));
                                                     }
@@ -1661,7 +1839,11 @@ pub fn SearchPage() -> impl IntoView {
                                                         saved_view_name.set(String::new());
                                                         reload();
                                                     }
-                                                    Ok(_) | Err(_) => {
+                                                    Ok(response) => {
+                                                        saved_views_loading.set(false);
+                                                        saved_views_error.set(Some(saved_view_error_message(response.status(), "Save failed")));
+                                                    }
+                                                    Err(_) => {
                                                         saved_views_loading.set(false);
                                                         saved_views_error.set(Some("Save failed".to_string()));
                                                     }
@@ -1720,11 +1902,18 @@ pub fn SearchPage() -> impl IntoView {
                                     let pin_view = view_record.clone();
                                     let default_view = view_record.clone();
                                     let delete_view = view_record.clone();
+                                    let apply_reload = load_saved_views.clone();
                                     view! {
                                         <article class="saved-view-item">
                                             <div>
                                                 <strong>{view_record.name.clone()}</strong>
                                                 <span>{saved_view_summary(&view_record)}</span>
+                                                <div class="saved-view-badges">
+                                                    {view_record.is_default.then(|| view! { <em>"Default"</em> })}
+                                                    {view_record.pinned.then(|| view! { <em>"Pinned"</em> })}
+                                                    {active_saved_view.get().as_ref().is_some_and(|active| active.id == view_record.id).then(|| view! { <em>"Active"</em> })}
+                                                    {saved_view_last_used_label(&view_record).map(|label| view! { <em>{label}</em> })}
+                                                </div>
                                             </div>
                                             <div class="saved-view-actions">
                                                 <button type="button" on:click=move |_| {
@@ -1732,6 +1921,18 @@ pub fn SearchPage() -> impl IntoView {
                                                     apply_navigate(&search_url(&params_from_saved_view(&apply_view)), Default::default());
                                                     saved_views_open.set(false);
                                                     focus_element_by_id(SearchPanelTrigger::SavedViews.control_id());
+                                                    let applied_view = apply_view.clone();
+                                                    let reload = apply_reload.clone();
+                                                    spawn_local(async move {
+                                                        if let Ok(response) = Request::post(&format!("/api/search/views/{}/apply", applied_view.id)).send().await {
+                                                            if response.ok() {
+                                                                if let Ok(updated_view) = response.json::<SavedSearchView>().await {
+                                                                    active_saved_view.set(Some(updated_view));
+                                                                }
+                                                                reload();
+                                                            }
+                                                        }
+                                                    });
                                                 }>"Apply View"</button>
                                                 <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
                                                     if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
@@ -1750,7 +1951,11 @@ pub fn SearchPage() -> impl IntoView {
                                                             .await
                                                         {
                                                             Ok(response) if response.ok() => update_reload(),
-                                                            Ok(_) | Err(_) => {
+                                                            Ok(response) => {
+                                                                saved_views_loading.set(false);
+                                                                saved_views_error.set(Some(saved_view_error_message(response.status(), "Update failed")));
+                                                            }
+                                                            Err(_) => {
                                                                 saved_views_loading.set(false);
                                                                 saved_views_error.set(Some("Update failed".to_string()));
                                                             }
@@ -1774,7 +1979,11 @@ pub fn SearchPage() -> impl IntoView {
                                                             .await
                                                         {
                                                             Ok(response) if response.ok() => update_reload(),
-                                                            Ok(_) | Err(_) => {
+                                                            Ok(response) => {
+                                                                saved_views_loading.set(false);
+                                                                saved_views_error.set(Some(saved_view_error_message(response.status(), "Update failed")));
+                                                            }
+                                                            Err(_) => {
                                                                 saved_views_loading.set(false);
                                                                 saved_views_error.set(Some("Update failed".to_string()));
                                                             }
@@ -1802,7 +2011,11 @@ pub fn SearchPage() -> impl IntoView {
                                                                 saved_view_name.set(String::new());
                                                                 update_reload();
                                                             }
-                                                            Ok(_) | Err(_) => {
+                                                            Ok(response) => {
+                                                                saved_views_loading.set(false);
+                                                                saved_views_error.set(Some(saved_view_error_message(response.status(), "Rename failed")));
+                                                            }
+                                                            Err(_) => {
                                                                 saved_views_loading.set(false);
                                                                 saved_views_error.set(Some("Rename failed".to_string()));
                                                             }
@@ -2008,6 +2221,14 @@ pub fn SearchPage() -> impl IntoView {
                                             <div>
                                                 <strong>{alert_record.name.clone()}</strong>
                                                 <span>{search_alert_summary(&alert_record)}</span>
+                                                <div class="saved-view-badges">
+                                                    {alert_record.enabled.then(|| view! { <em>"Enabled"</em> })}
+                                                    {(!alert_record.enabled).then(|| view! { <em>"Disabled"</em> })}
+                                                    {search_alert_match_label(&alert_record).map(|label| view! { <em>{label}</em> })}
+                                                    {search_alert_last_run_label(&alert_record).map(|label| view! { <em>{label}</em> })}
+                                                    {search_alert_next_run_label(&alert_record).map(|label| view! { <em>{label}</em> })}
+                                                    {alert_record.last_failure.as_ref().filter(|value| !value.trim().is_empty()).map(|_| view! { <em>"Failure"</em> })}
+                                                </div>
                                             </div>
                                             <div class="saved-view-actions">
                                                 <button type="button" on:click=move |_| {
@@ -2382,13 +2603,192 @@ fn search_export_url(params: &SearchParams) -> String {
     search_url(&params).replacen("/search", "/api/search/export", 1)
 }
 
-fn search_error_message(status: u16) -> String {
-    if status == 429 {
-        "Search temporarily limited".to_string()
-    } else if status == 503 {
-        "STLoads unavailable".to_string()
+fn export_filename_from_disposition(disposition: &str) -> Option<String> {
+    disposition
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("filename="))
+        .map(|value| value.trim_matches('"').trim())
+        .filter(|value| !value.is_empty())
+        .map(safe_download_filename)
+}
+
+fn safe_download_filename(filename: &str) -> String {
+    let safe = filename
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        .collect::<String>();
+
+    if safe.ends_with(".csv") && safe.len() > ".csv".len() {
+        safe
     } else {
-        "Search unavailable".to_string()
+        "saber-search-export.csv".to_string()
+    }
+}
+
+fn download_text_file(filename: &str, text: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(document) = window.document() else {
+        return false;
+    };
+    let Ok(anchor) = document.create_element("a") else {
+        return false;
+    };
+
+    let href = format!(
+        "data:text/csv;charset=utf-8,{}",
+        percent_encode_download_text(text)
+    );
+    if anchor.set_attribute("href", &href).is_err()
+        || anchor
+            .set_attribute("download", &safe_download_filename(filename))
+            .is_err()
+    {
+        return false;
+    }
+
+    let Some(body) = document.body() else {
+        return false;
+    };
+    if body.append_child(&anchor).is_err() {
+        return false;
+    }
+
+    if let Ok(element) = anchor.clone().dyn_into::<web_sys::HtmlElement>() {
+        element.click();
+    }
+    let _ = body.remove_child(&anchor);
+    true
+}
+
+fn percent_encode_download_text(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+impl From<ApiErrorResponse> for OperationalError {
+    fn from(response: ApiErrorResponse) -> Self {
+        Self::new(
+            response
+                .error
+                .unwrap_or_else(|| "unknown_error".to_string()),
+            response.correlation_id,
+        )
+    }
+}
+
+impl OperationalError {
+    fn from_status(status: u16) -> Self {
+        let code = match status {
+            400 => "bad_request",
+            401 => "authentication_required",
+            403 => "forbidden",
+            429 => "rate_limited",
+            503 => "database_unconfigured",
+            504 => "search_provider_timeout",
+            _ => "search_unavailable",
+        };
+
+        Self::new(code, None)
+    }
+}
+
+fn search_error_message(status: u16, error: Option<&OperationalError>) -> String {
+    let base = match error.map(|error| error.code.as_str()) {
+        Some("database_unconfigured") => "Database unavailable",
+        Some("migration_failed") => "Database migration unavailable",
+        Some("loadboard_search_unavailable") => "STLoads unavailable",
+        Some("search_provider_timeout") => "Search provider timed out",
+        Some("search_provider_failed") => "Search provider unavailable",
+        Some("rate_limited") => "Search temporarily limited",
+        Some("invalid_query") => "Search query unavailable",
+        Some("invalid_limit")
+        | Some("invalid_cursor")
+        | Some("invalid_date_from")
+        | Some("invalid_date_to")
+        | Some("invalid_sort") => "Search filters unavailable",
+        Some("broad_query_requires_scope") => "Choose a narrower scope",
+        _ if status == 429 => "Search temporarily limited",
+        _ if status == 503 => "Search unavailable",
+        _ if status == 504 => "Search provider timed out",
+        _ => "Search unavailable",
+    };
+
+    with_correlation_id(
+        base,
+        error.and_then(|error| error.correlation_id.as_deref()),
+    )
+}
+
+fn export_error_message(status: u16, error: Option<&OperationalError>) -> String {
+    let base = match error.map(|error| error.code.as_str()) {
+        Some("database_unconfigured") => "Database unavailable",
+        Some("migration_failed") => "Database migration unavailable",
+        Some("search_provider_timeout") => "Export provider timed out",
+        Some("search_provider_failed") => "Export provider unavailable",
+        Some("rate_limited") => "Export temporarily limited",
+        _ if status == 429 => "Export temporarily limited",
+        _ if status == 503 => "Database unavailable",
+        _ if status == 504 => "Export provider timed out",
+        _ => "Export unavailable",
+    };
+
+    with_correlation_id(
+        base,
+        error.and_then(|error| error.correlation_id.as_deref()),
+    )
+}
+
+fn panel_error_message(status: u16, fallback: &str, error: Option<&OperationalError>) -> String {
+    let base = match error.map(|error| error.code.as_str()) {
+        Some("database_unconfigured") => "Database unavailable",
+        Some("migration_failed") => "Database migration unavailable",
+        Some("rate_limited") => "Panel temporarily limited",
+        _ if status == 429 => "Panel temporarily limited",
+        _ if status == 503 => "Database unavailable",
+        _ => fallback,
+    };
+
+    with_correlation_id(
+        base,
+        error.and_then(|error| error.correlation_id.as_deref()),
+    )
+}
+
+fn with_correlation_id(message: &str, correlation_id: Option<&str>) -> String {
+    correlation_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("{message} | Ref {value}"))
+        .unwrap_or_else(|| message.to_string())
+}
+
+fn search_error_recovery_detail(error: &str, is_remote: bool) -> String {
+    if error.starts_with("Database migration unavailable") {
+        "Database migration state needs operator review.".to_string()
+    } else if error.starts_with("Database unavailable") {
+        "Database connection needs operator review.".to_string()
+    } else if error.starts_with("Search provider timed out") {
+        "Retry the search or narrow the scope.".to_string()
+    } else if error.starts_with("Search provider unavailable") {
+        "Retry the search or narrow the scope.".to_string()
+    } else if error.starts_with("Search temporarily limited") {
+        "Wait briefly before retrying.".to_string()
+    } else if error.starts_with("Choose a narrower scope") {
+        "Select a specific scope before running a filter-only search.".to_string()
+    } else if is_remote {
+        "Retry STLoads or broaden the scope.".to_string()
+    } else {
+        "Retry the search or clear filters.".to_string()
     }
 }
 
@@ -2425,11 +2825,7 @@ fn search_empty_state(
             || normalize_scope(Some(&params.scope)) == "loadboard";
         return Some(SearchEmptyState {
             title: error.to_string(),
-            detail: if is_remote {
-                "Retry STLoads or broaden the scope.".to_string()
-            } else {
-                "Retry the search or clear filters.".to_string()
-            },
+            detail: search_error_recovery_detail(error, is_remote),
             actions: vec![
                 SearchEmptyAction {
                     label: "Retry".to_string(),
@@ -2885,11 +3281,13 @@ fn saved_view_summary(view: &SavedSearchView) -> String {
         view.query.clone()
     };
 
-    let timestamp = compact_date(if view.updated_at.is_empty() {
+    let fallback_timestamp = compact_date(if view.updated_at.is_empty() {
         &view.created_at
     } else {
         &view.updated_at
     });
+    let timestamp =
+        saved_view_last_used_label(view).unwrap_or_else(|| format!("Updated {fallback_timestamp}"));
 
     let prefix = saved_view_flags(view);
     if timestamp.is_empty() {
@@ -2899,12 +3297,30 @@ fn saved_view_summary(view: &SavedSearchView) -> String {
     }
 }
 
+fn saved_view_last_used_label(view: &SavedSearchView) -> Option<String> {
+    view.last_used_at
+        .as_deref()
+        .map(compact_date)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("Used {value}"))
+}
+
 fn saved_view_flags(view: &SavedSearchView) -> String {
     match (view.is_default, view.pinned) {
         (true, true) => "default | pinned | ".to_string(),
         (true, false) => "default | ".to_string(),
         (false, true) => "pinned | ".to_string(),
         (false, false) => String::new(),
+    }
+}
+
+fn saved_view_error_message(status: u16, fallback: &str) -> String {
+    if status == 409 {
+        "Saved view name already exists".to_string()
+    } else if status == 429 {
+        "Saved views temporarily limited".to_string()
+    } else {
+        fallback.to_string()
     }
 }
 
@@ -2945,13 +3361,38 @@ fn search_alert_summary(alert: &SearchAlert) -> String {
     };
     let state = if alert.enabled { "enabled" } else { "disabled" };
     let checked = alert
-        .last_checked_at
+        .last_run_at
+        .as_deref()
+        .or(alert.last_checked_at.as_deref())
+        .map(compact_date)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "not run".to_string());
+
+    format!("{scope} | {query} | {state} | {checked}")
+}
+
+fn search_alert_match_label(alert: &SearchAlert) -> Option<String> {
+    alert
+        .last_matched_count
+        .map(|count| format!("{} matched", count.max(0)))
+}
+
+fn search_alert_last_run_label(alert: &SearchAlert) -> Option<String> {
+    alert
+        .last_run_at
         .as_deref()
         .map(compact_date)
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "not checked".to_string());
+        .map(|value| format!("Run {value}"))
+}
 
-    format!("{scope} | {query} | {state} | {checked}")
+fn search_alert_next_run_label(alert: &SearchAlert) -> Option<String> {
+    alert
+        .next_run_at
+        .as_deref()
+        .map(compact_date)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("Next {value}"))
 }
 
 fn default_alert_name(params: &SearchParams) -> String {
@@ -3602,6 +4043,7 @@ mod tests {
             sort: "status".to_string(),
             pinned: false,
             is_default: false,
+            last_used_at: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -3637,6 +4079,7 @@ mod tests {
             sort: "status".to_string(),
             pinned: false,
             is_default: false,
+            last_used_at: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -3660,6 +4103,7 @@ mod tests {
             sort: "status".to_string(),
             pinned: true,
             is_default: true,
+            last_used_at: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -3677,6 +4121,42 @@ mod tests {
         assert_eq!(request.sort, "updated_desc");
         assert!(request.pinned);
         assert!(request.is_default);
+    }
+
+    #[test]
+    fn saved_view_summary_surfaces_last_used_state() {
+        let view = SavedSearchView {
+            id: "view-1".to_string(),
+            name: "Entered Loads".to_string(),
+            query: "SBR".to_string(),
+            scope: "loads".to_string(),
+            filters: serde_json::json!({}),
+            sort: "updated_desc".to_string(),
+            pinned: true,
+            is_default: true,
+            last_used_at: Some("2026-05-23T15:00:00Z".to_string()),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        assert_eq!(
+            saved_view_last_used_label(&view).as_deref(),
+            Some("Used 2026-05-23 15:00:00")
+        );
+        assert!(saved_view_summary(&view).contains("default | pinned"));
+        assert!(saved_view_summary(&view).contains("Used 2026-05-23"));
+    }
+
+    #[test]
+    fn saved_view_conflict_errors_are_operator_facing() {
+        assert_eq!(
+            saved_view_error_message(409, "Save failed"),
+            "Saved view name already exists"
+        );
+        assert_eq!(
+            saved_view_error_message(429, "Save failed"),
+            "Saved views temporarily limited"
+        );
     }
 
     #[test]
@@ -3717,6 +4197,10 @@ mod tests {
             }),
             enabled: true,
             last_checked_at: None,
+            last_run_at: None,
+            next_run_at: None,
+            last_matched_count: None,
+            last_failure: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -3765,6 +4249,27 @@ mod tests {
             search_export_url(&params),
             "/api/search/export?q=SBR&scope=loads&status=entered"
         );
+    }
+
+    #[test]
+    fn export_filename_from_disposition_uses_safe_csv_name() {
+        assert_eq!(
+            export_filename_from_disposition(
+                "attachment; filename=\"saber-search-loads-2026-05-01.csv\""
+            )
+            .as_deref(),
+            Some("saber-search-loads-2026-05-01.csv")
+        );
+        assert_eq!(
+            export_filename_from_disposition("attachment; filename=\"../../bad.csv\"").as_deref(),
+            Some("....bad.csv")
+        );
+        assert_eq!(export_filename_from_disposition("attachment"), None);
+    }
+
+    #[test]
+    fn download_text_encoding_is_data_url_safe() {
+        assert_eq!(percent_encode_download_text("a,b\nc"), "a%2Cb%0Ac");
     }
 
     #[test]
@@ -3924,6 +4429,19 @@ mod tests {
     }
 
     #[test]
+    fn search_console_css_protects_field_visibility_and_focus() {
+        let css = include_str!("../../styles.css");
+
+        assert!(css.contains(".search-console label"));
+        assert!(css.contains(".search-console input,"));
+        assert!(css.contains(".search-console select"));
+        assert!(css.contains("border-color: #506475"));
+        assert!(css.contains(".search-console input:focus-visible"));
+        assert!(css.contains("outline: 2px solid #6cbbe2"));
+        assert!(css.contains("rgba(108, 187, 226, 0.18)"));
+    }
+
+    #[test]
     fn create_task_href_preserves_selected_entity_context() {
         let customer = search_result(SearchResultType::Customer, None);
 
@@ -3935,9 +4453,60 @@ mod tests {
 
     #[test]
     fn search_error_message_names_rate_limiting() {
-        assert_eq!(search_error_message(429), "Search temporarily limited");
-        assert_eq!(search_error_message(503), "STLoads unavailable");
-        assert_eq!(search_error_message(500), "Search unavailable");
+        assert_eq!(
+            search_error_message(429, Some(&OperationalError::new("rate_limited", None))),
+            "Search temporarily limited"
+        );
+        assert_eq!(
+            search_error_message(
+                503,
+                Some(&OperationalError::new("database_unconfigured", None))
+            ),
+            "Database unavailable"
+        );
+        assert_eq!(
+            search_error_message(
+                504,
+                Some(&OperationalError::new(
+                    "search_provider_timeout",
+                    Some("sabertms-query-9".to_string())
+                ))
+            ),
+            "Search provider timed out | Ref sabertms-query-9"
+        );
+        assert_eq!(
+            search_error_message(
+                500,
+                Some(&OperationalError::new("search_provider_failed", None))
+            ),
+            "Search provider unavailable"
+        );
+    }
+
+    #[test]
+    fn operational_error_helpers_keep_messages_safe_and_actionable() {
+        assert_eq!(
+            export_error_message(
+                503,
+                Some(&OperationalError::new(
+                    "database_unconfigured",
+                    Some("export-1".to_string())
+                ))
+            ),
+            "Database unavailable | Ref export-1"
+        );
+        assert_eq!(
+            panel_error_message(
+                429,
+                "Saved views unavailable",
+                Some(&OperationalError::new("rate_limited", None))
+            ),
+            "Panel temporarily limited"
+        );
+        assert_eq!(
+            search_error_recovery_detail("Search temporarily limited", false),
+            "Wait briefly before retrying."
+        );
     }
 
     #[test]

@@ -255,6 +255,7 @@ fn ShellRoutes() -> impl IntoView {
                             <Routes>
                                 <Route path="/dashboard" view=dashboard::DashboardPage/>
                                 <Route path="/search" view=search::SearchPage/>
+                                <Route path="/search-quality" view=search_quality::SearchQualityPage/>
                                 <Route path="/loads" view=loads::LoadsPage/>
                                 <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
                                 <Route path="/tasks" view=tasks::TasksPage/>

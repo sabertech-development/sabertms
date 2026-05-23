@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
+    api::permissions::{has_permission, require_permission, SEARCH_LOADS},
     api::search_types::SearchResponse,
     middleware::rate_limit::RateLimitTier,
     search::audit::{
@@ -119,13 +120,13 @@ async fn push_stloads_load(
     Query(query): Query<PushStloadsQuery>,
 ) -> Response {
     let started = Instant::now();
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
-
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
     if !has_loadboard_push_permission(&user) {
@@ -172,7 +173,16 @@ async fn push_stloads_load(
         .into_response()
 }
 
-async fn list_loads(State(state): State<AppState>) -> Response {
+async fn list_loads(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+        return response;
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -199,7 +209,12 @@ async fn get_load(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    if let Err(response) = require_user(&state, &headers).await {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
     }
 
@@ -230,13 +245,17 @@ async fn create_load(
     headers: HeaderMap,
     Json(request): Json<CreateLoadRequest>,
 ) -> Response {
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
-
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
     let load_number = request.load_number.trim();
@@ -303,13 +322,17 @@ async fn update_load_status(
     Path(id): Path<Uuid>,
     Json(request): Json<UpdateLoadStatusRequest>,
 ) -> Response {
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
-
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
     let status = request.status.trim();
@@ -365,9 +388,7 @@ async fn update_load_status(
 }
 
 fn has_loadboard_push_permission(user: &AuthUser) -> bool {
-    user.permissions
-        .iter()
-        .any(|permission| permission.eq_ignore_ascii_case("search.loads"))
+    has_permission(user, SEARCH_LOADS)
 }
 
 fn check_user_and_company_rate_limit(

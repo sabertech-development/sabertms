@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user},
+    api::permissions::{require_permission, SEARCH_NETWORK},
     state::AppState,
 };
 
@@ -37,7 +38,12 @@ async fn get_contact(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    if let Err(response) = require_user(&state, &headers).await {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
         return response;
     }
 

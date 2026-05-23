@@ -122,6 +122,7 @@ DELETE /api/search/recent/:id
 GET  /api/search/views
 POST /api/search/views
 PUT  /api/search/views/:id
+POST /api/search/views/:id/apply
 DELETE /api/search/views/:id
 GET  /api/search/alerts
 POST /api/search/alerts
@@ -206,9 +207,12 @@ GET /api/search/export
   -> requires sabertms_session cookie
   -> uses the same q, scope, status, date_from, date_to, limit, cursor, and sort parameters as GET /api/search
   -> enforces the same search.read and scope permissions as GET /api/search
+  -> ignores cursor for export generation and exports the first 1000 sorted matching rows at most
   -> returns text/csv with id, type, source, title, status, reference, updated, summary, and href columns
+  -> returns Content-Disposition attachment filenames shaped as saber-search-{scope}[-status][-date-context].csv
+  -> filename values are lowercased and restricted to ASCII letters, digits, dash, underscore, and dot
   -> activity is included in JSON search responses but not expanded into the CSV export
-  -> writes search_audit_log with scope export:{scope}, operation=export, result_count, and duration_ms
+  -> writes search_audit_log with route=GET /api/search/export, scope export:{scope}, operation=export, result_count, duration_ms, correlation_id, company_name, and filters.operation=export plus filters.max_rows=1000
   -> returns 401, 403, 429, 400, 500, or 503 using the same machine-code error behavior as GET /api/search where applicable
 ```
 
@@ -220,12 +224,21 @@ GET /api/search/quality?hours={hours}
   -> requires search.admin
   -> defaults to a 24 hour window when hours is omitted
   -> clamps hours to 1 through 720
-  -> returns window_hours, slow_threshold_ms, total_searches, zero_result_searches, slow_searches, high_volume_scopes, and remote_failures
+  -> returns window_hours, slow_threshold_ms, total_searches, zero_result_searches, slow_searches, high_volume_scopes, provider_failures, remote_failures, and rate_limit_events
   -> high_volume_scopes are derived from search_audit_log grouped by scope
   -> slow searches are search_audit_log rows with duration_ms >= 1500
   -> zero-result searches are search_audit_log rows with result_count = 0
+  -> provider_failures are derived from search_quality_events where event_type in provider_failed or provider_timeout
   -> remote_failures are derived from search_quality_events where event_type = remote_provider_failed
+  -> rate_limit_events are derived from search_quality_events where event_type = rate_limited
   -> returns 401, 403, 500, or 503 with machine-code error responses
+
+Frontend /search-quality:
+  -> authenticated Admin navigation page labelled Search Quality
+  -> calls GET /api/search/quality?hours={hours}
+  -> supports 24h, 72h, 7d, and 30d windows
+  -> shows total searches, zero-result rate, slow searches, slow threshold, high-volume scopes, provider failures, STLoads failures, and rate-limit events
+  -> surfaces 403 as Admin permission required and 503 as Database unavailable
 
 search_quality_events fields:
 id
@@ -238,6 +251,8 @@ duration_ms
 created_at
 
 STLoads remote search failures are recorded with provider=stloads and event_type=remote_provider_failed.
+Search/export/STLoads throttling writes event_type=rate_limited for admin review when the database is configured.
+Local provider database failures write event_type=provider_failed and provider timeouts write event_type=provider_timeout.
 Failure details are sanitized before storage and must not contain credentials, session cookies, bearer tokens, shared secrets, or raw password material.
 ```
 
@@ -266,6 +281,16 @@ backend::loadboard::client tests assert STLoads search URL construction, remote 
 Provider test failures include the provider name in assertion messages so regressions point at the provider contract that changed.
 ```
 
+Production-volume search verification:
+
+```text
+backend/fixtures/search_volume_seed.sql is the repeatable local fixture path for large search datasets.
+Run with psql $DATABASE_URL -f backend/fixtures/search_volume_seed.sql after migrations against a local/development database only.
+The fixture is idempotent, scoped to company_name=Saber Volume Test, and covers loads, load_events, customers, carriers, locations, contacts, documents, messages, invoices, tasks, and local loadboard rows represented by loads with STLB-VOL load numbers.
+docs/search-volume-verification.md documents the local server setup, expected GET /api/search checks, pagination checks, broad-query rejection check, cursor-bound check, normalized load number lookup check, and EXPLAIN (ANALYZE, BUFFERS) index diagnostics.
+No new HTTP diagnostic route is introduced for production-volume verification.
+```
+
 Authentication:
 
 ```text
@@ -279,11 +304,12 @@ Permission model:
 
 ```text
 search.read       -> required for every search request
-search.loads      -> loads and loadboard scopes
-search.network    -> customers, carriers, locations, contacts, and network scopes
-search.documents  -> documents and messages scopes
-search.accounting -> invoices scope
-search.admin      -> events/audit scope
+search.read       -> saved views, recent searches, alert CRUD/test, tasks detail, export, create-task UI action, and base /search access
+search.loads      -> loads and loadboard scopes, /api/loadboard/loads routes, remote STLoads merge, and POST /api/loadboard/stloads/push
+search.network    -> customers, carriers, locations, contacts, and network scopes plus their detail routes
+search.documents  -> documents and messages scopes plus their detail routes
+search.accounting -> invoices scope plus invoice detail routes
+search.admin      -> events/audit scope, GET /api/search/quality, and POST /api/search/alerts/run-due
 ```
 
 Tenant and company isolation:
@@ -294,6 +320,8 @@ GET /api/search and GET /api/search/export constrain local provider SQL by compa
 Remote STLoads results remain permission-gated by search.loads and are merged only for scope=all or scope=loadboard.
 Search audit events and search quality events store company_name and admin quality queries filter telemetry by the requesting admin's company_name.
 Saved views, recent searches, and alerts remain user-owned with user_id predicates on list/get/update/delete/test routes; admin-like permissions do not bypass those ownership checks.
+Saved views, recent searches, and alert CRUD/test routes also require search.read before database access.
+Search-linked detail routes require the same permission family as the provider that emitted the action: network for customer/carrier/location/contact, documents for document/message, accounting for invoice, loads for loadboard loads, and read for tasks.
 Migration 0013_tenant_isolation.sql adds company_name columns and indexes for search tables, saved views, alerts, recent searches, search_audit_log, and search_quality_events.
 ```
 
@@ -397,6 +425,7 @@ Selected-result sticky action behavior:
 ```text
 /search inspector keeps selected-result actions sticky while the inspector scrolls.
 /search derives Open from the backend action payload or result href, adds local Copy ID, adds permission-aware type-aware Create Task links, adds Export using GET /api/search/export with the active filters when search.read is present, and appends backend-filtered actions such as Push to STLoads when their permission is present.
+/search toolbar Export fetches GET /api/search/export, shows Exporting while the request is active, uses the backend Content-Disposition filename when available, and surfaces operator-facing errors for rate limits, database unavailable, and failed downloads.
 Copy ID is a local browser clipboard action and does not call an API route.
 Create Task links to /tasks?entity_type={type}&entity_id={id}&title={title}; task creation persistence remains a future task workflow.
 POST /api/loadboard/stloads/push?load_id={load_id} queues a Saber-owned load for STLoads handoff, requires authentication and search.loads, returns 202 with { load_id, status, route }, and writes search_audit_log with scope=loadboard_push.
@@ -513,6 +542,49 @@ Raw q values, session material, credentials, tokens, secrets, and cookie values 
 HTTP request tracing is enabled at the Axum router layer.
 ```
 
+Operational fallback contracts:
+
+```text
+GET /api/search and GET /api/search/export
+  database_unconfigured -> frontend shows "Database unavailable"
+  migration_failed -> frontend shows "Database migration unavailable"
+  loadboard_search_unavailable -> frontend shows "STLoads unavailable"
+  search_provider_timeout -> frontend shows "Search provider timed out" or "Export provider timed out"
+  search_provider_failed -> frontend shows "Search provider unavailable" or "Export provider unavailable"
+  rate_limited -> frontend shows "Search temporarily limited" or "Export temporarily limited"
+  invalid_query / invalid_limit / invalid_cursor / invalid_date_from / invalid_date_to / invalid_sort -> frontend shows filter/query recovery copy
+  broad_query_requires_scope -> frontend asks the operator to choose a narrower scope
+  correlation_id -> frontend appends "Ref <correlation_id>" for support-visible search/export errors
+
+GET /api/search/views, GET /api/search/recent, GET /api/search/alerts
+  database_unconfigured -> the affected slide-in panel shows "Database unavailable" without blanking /search
+  migration_failed -> the affected slide-in panel shows "Database migration unavailable" without blanking /search
+  rate_limited -> the affected slide-in panel shows "Panel temporarily limited" without blanking /search
+  correlation_id -> the affected panel appends "Ref <correlation_id>" when provided
+
+GET /api/search warnings[]
+  stloads_unavailable -> frontend shows a non-blocking "STLoads unavailable" banner when local Saber results are still available
+  stloads_partial_results -> frontend shows a non-blocking "STLoads returned partial results" banner
+  stloads_rate_limited -> frontend shows a non-blocking "STLoads temporarily limited" banner
+
+Recoverability:
+  main search failures render retry/clear or retry/scope-broaden actions in the empty state
+  panel failures keep saved views, recent searches, and alerts isolated so one failed panel does not blank the search page
+```
+
+Migration discipline:
+
+```text
+Schema migrations live in backend/migrations and are applied by SQLx when RUN_MIGRATIONS=true.
+Applied migrations must never be edited; production schema changes require a new numbered migration.
+Checklist guidance lives in docs/migration-discipline.md and covers naming, idempotency, extension creation, DATABASE_SCHEMA/search_path behavior, tenant safety, and rollback notes.
+Historical migration edit guard:
+  powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1
+  -> compares docs/migration-manifest.sha256 against backend/migrations/*.sql
+  -> fails if a manifest-recorded migration was edited or removed
+No HTTP route is introduced for migration discipline; this is a repository/deployment guardrail.
+```
+
 Current loadboard search integration:
 
 ```text
@@ -571,8 +643,9 @@ Current search frontend behavior:
 /search isolates recoverable panel failures: search results, saved views, recent searches, alerts, and inspector state render independently; saved views/recent/alerts failures expose panel-local Retry and Close actions without blanking the search screen
 /search form and global command search expose aria-labels, result counts announce through aria-live, active rows are keyboard-focusable, and hidden inspector/views/alerts panels report aria-expanded/aria-hidden state
 /search uses visible focus outlines and higher-contrast muted text on dark backgrounds
+/search search-console fields use stronger dark-background borders, grouped field shells, and a blue/silver focus ring for query, scope, status, date, limit, and sort controls
 /search reads GET /api/auth/session permissions and disables scope tabs that require missing permissions: search.read for base search, search.loads for loads/loadboard/STLoads push, search.network for network/customer/carrier/location/contact scopes, search.documents for document/message scopes, search.accounting for invoices, and search.admin for events/audit
-/search disables saved view and alert mutation controls when search.read is absent; backend routes still enforce authentication and permissions on every request
+/search disables saved view, alert, export, create-task, and permission-tagged backend action controls when the session lacks the required permission; backend routes still enforce authentication and permissions on every request
 /search returns focus to the launching toolbar control when Saved Views, Recent, Alerts, or keyboard help are closed with Escape, Hide, Apply, Run, or panel-local Close actions
 /search gives filter chips, selected-result actions, and inspector actions explicit focus styling so keyboard focus remains visible on dark backgrounds
 Top command search calls GET /api/search?q={query}&limit=9 after a 250ms debounce, shows the top 8 grouped by result type, and links View all to /search?q={query}
@@ -582,8 +655,13 @@ Top command search ignores stale request tokens, supports arrows, Enter, Shift+E
 Search end-to-end verification:
 
 ```text
-docs/search-verification.md defines the repeatable pre-push operator workflow for search.
-It covers unauthenticated login redirect, authenticated load/customer/carrier/location/contact search, scope URL updates, saved views, alerts, top command search, and keyboard navigation.
+e2e/search.spec.ts defines the automated browser gate for the core search operator workflow.
+Run locally with npm run test:e2e:search from C:\broker.
+The Playwright config starts trunk serve for the Leptos frontend and uses mocked backend routes so the test is repeatable in local and CI environments.
+The automated flow covers login, /search, query execution, scope filtering, row selection, detail navigation, saved view create/apply, export link generation, Alerts and Keys panel open/close behavior, and the STLoads warning path without live STLoads downtime.
+The mocked browser routes are POST /api/auth/login, GET /api/auth/session, GET /api/search, GET /api/search/export, POST /api/search/open, GET /api/search/views, POST /api/search/views, PUT /api/search/views/:id, DELETE /api/search/views/:id, GET /api/search/alerts, POST /api/search/alerts, PUT /api/search/alerts/:id, DELETE /api/search/alerts/:id, POST /api/search/alerts/:id/test, GET /api/search/recent, POST /api/search/recent, DELETE /api/search/recent/:id, and POST /api/loadboard/stloads/push.
+docs/search-verification.md defines the repeatable pre-push operator workflow for database-backed search.
+It covers unauthenticated login redirect, authenticated load/customer/carrier/location/contact search, scope URL updates, saved views, alerts, top command search, keyboard navigation, and the automated browser command.
 The frontend test suite includes a document coverage guard so required search verification cases cannot be removed silently.
 ```
 
@@ -602,14 +680,20 @@ PUT /api/search/views/:id
   body: { name, query, scope, filters, sort, pinned, is_default }
   -> updates only when :id belongs to the authenticated user
   -> when is_default is true, clears the previous default view for that user
+  -> returns 409 saved_view_name_exists when the requested name conflicts with another saved view owned by the user
+
+POST /api/search/views/:id/apply
+  -> updates last_used_at only when :id belongs to the authenticated user
+  -> returns the updated saved view
 
 DELETE /api/search/views/:id
   -> deletes only when :id belongs to the authenticated user
 
 Frontend /search saved views panel slides in from the right, supports Save View, Apply View, Pin/Unpin, Default/Clear Default, Rename View, and Delete View, and applies a view by updating the /search URL.
 Frontend /search applies the default saved view on a clean /search URL when no explicit q, scope, status, date_from, date_to, limit, cursor, or sort parameter is present.
-Frontend /search tracks the active saved view after Apply View or default-view auto-apply, shows a subtle unsaved state when query, scope, filters, or sort differ from that view, and offers Save Changes, Save As New, and Discard without changing the saved-view route contract.
-Saved views are listed with default views first, then pinned views, then name and updated time.
+Frontend /search tracks the active saved view after Apply View or default-view auto-apply, calls POST /api/search/views/:id/apply to refresh last_used_at, shows a subtle unsaved state when query, scope, filters, or sort differ from that view, and offers Save Changes, Save As New, and Discard without changing the saved-view mutation contract.
+Frontend /search shows duplicate-name conflicts as "Saved view name already exists" and distinguishes Default, Pinned, Active, and Last Used states with compact badges.
+Saved views are listed with default views first, then pinned views, then last_used_at desc, then name and updated time.
 ```
 
 Current recent searches contract:
@@ -638,10 +722,11 @@ Current search alerts contract:
 ```text
 GET /api/search/alerts
   -> returns only alerts owned by the authenticated user
+  -> includes last_checked_at, last_run_at, next_run_at, last_matched_count, and last_failure
 
 POST /api/search/alerts
   body: { name, query, scope, filters, enabled }
-  -> creates a user-owned search alert
+  -> creates a user-owned, company-scoped search alert
 
 PUT /api/search/alerts/:id
   body: { name, query, scope, filters, enabled }
@@ -651,9 +736,35 @@ DELETE /api/search/alerts/:id
   -> deletes only when :id belongs to the authenticated user
 
 POST /api/search/alerts/:id/test
-  -> ownership-checks the alert and updates last_checked_at
+  -> ownership-checks the alert, evaluates it against the same PostgreSQL search providers used by GET /api/search, persists a search_alert_executions row, and updates last_checked_at, last_run_at, next_run_at, last_matched_count, and last_failure
+  -> rate-limited by the alert-test tier
+  -> response: { alert_id, matched_count, checked_at, alert }
 
-Frontend /search alerts panel slides in from the right, stays hidden until opened, supports Create, Apply, Rename, Enable, Disable, Test, and Delete, and applies an alert by updating the /search URL.
+POST /api/search/alerts/run-due
+  -> scheduler/worker route for enabled, company-scoped alerts where next_run_at is null or due
+  -> requires search.admin and the alert-test rate-limit tier
+  -> evaluates up to 25 due alerts, writes execution history, updates alert run state, and returns checked_count, succeeded_count, failed_count, and per-alert results
+
+Middleware behavior:
+  -> all alert routes require an authenticated Saber TMS session
+  -> alert list/create/update/delete/test routes require search.read
+  -> test and run-due paths are rate-limited to protect providers
+  -> run-due is company-scoped and admin-only so Code Engine scheduled jobs can invoke it without crossing tenants
+  -> all alert mutations/tests/write paths write search audit rows with route and operation metadata
+
+Frontend /search alerts panel slides in from the right, stays hidden until opened, supports Create, Apply, Rename, Enable, Disable, Test, and Delete, shows last run, next run, matched count, and failure state, and applies an alert by updating the /search URL.
+```
+
+Route-level search integration test harness:
+
+```text
+backend/src/api/mod.rs::route_integration_tests
+  -> builds the full /api router with AppState.db = None and a bounded in-memory rate limiter
+  -> verifies every search-family route and related detail route rejects unauthenticated access before provider/database work
+  -> covers GET /api/search, GET /api/search/export, POST /api/search/open, saved views, recent searches, alerts, quality telemetry, GET /api/loadboard/search, POST /api/loadboard/stloads/push, and search-linked detail routes
+  -> verifies malformed UUID/query parameters return 400 at the Axum route boundary
+  -> verifies unauthenticated GET /api/search is rate-limited before provider work
+  -> uses no persisted fixture rows; future authenticated/tenant tests should seed only minimal company-scoped records
 ```
 
 Current detail contracts:
@@ -734,6 +845,7 @@ Implemented page routes:
 /integrations
 /compliance
 /audit
+/search-quality
 /help
 /messages
 /messages/:message_id
@@ -787,6 +899,7 @@ Settings
 Integrations
 Compliance
 Audit
+Search Quality
 ```
 
 Support:
