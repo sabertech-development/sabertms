@@ -1,206 +1,422 @@
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
-use uuid::Uuid;
+use serde::Deserialize;
 
-use crate::{api::auth::api_error, state::AppState};
-
-const MIN_QUERY_LEN: usize = 2;
+use crate::{
+    api::{
+        auth::api_error,
+        auth::{require_user, AuthUser},
+        search_types::{SearchResponse, SearchResult, SearchScope},
+    },
+    search::{
+        providers::registered_providers,
+        query::{SearchQueryInput, SearchQuerySpec, SearchSort},
+    },
+    state::AppState,
+};
 
 pub fn search_routes() -> Router<AppState> {
     Router::new().route("/", get(search))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct SearchQuery {
     pub q: Option<String>,
     pub scope: Option<String>,
+    pub status: Option<String>,
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
+    pub limit: Option<String>,
+    pub cursor: Option<String>,
+    pub sort: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct SearchResult {
-    pub id: String,
-    pub title: String,
-    pub result_type: String,
-    pub status: String,
-    pub reference: String,
-    pub updated: DateTime<Utc>,
-    pub summary: String,
-    pub href: String,
-}
+async fn search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
 
-#[derive(Debug, FromRow)]
-struct LoadMatch {
-    id: Uuid,
-    load_number: String,
-    status: String,
-    updated_at: DateTime<Utc>,
-}
+    let scope = SearchScope::from_raw(query.scope.as_deref());
+    if let Err(response) = authorize_search_scope(&user, scope) {
+        return response;
+    }
 
-#[derive(Debug, FromRow)]
-struct EventMatch {
-    id: Uuid,
-    load_id: Uuid,
-    load_number: String,
-    event_type: String,
-    created_at: DateTime<Utc>,
-}
-
-async fn search(State(state): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let Some(term) = normalize_query(query.q.as_deref()) else {
-        return Json(Vec::<SearchResult>::new()).into_response();
+    let query_spec = SearchQuerySpec::from_input(SearchQueryInput {
+        q: query.q.as_deref(),
+        status: query.status.as_deref(),
+        date_from: query.date_from.as_deref(),
+        date_to: query.date_to.as_deref(),
+        limit: query.limit.as_deref(),
+        cursor: query.cursor.as_deref(),
+        sort: query.sort.as_deref(),
+    });
+
+    let Some(query_spec) = (match query_spec {
+        Ok(query_spec) => query_spec,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error.code),
+    }) else {
+        return Json(SearchResponse {
+            results: Vec::new(),
+            next_cursor: None,
+        })
+        .into_response();
     };
 
-    let scope = SearchScope::from_raw(query.scope.as_deref());
-    let pattern = format!("%{}%", escape_like_pattern(&term));
     let mut results = Vec::new();
 
-    if scope.includes_loads() {
-        let loads = sqlx::query_as::<_, LoadMatch>(
-            r#"
-            select id, load_number, status, updated_at
-            from loads
-            where load_number ilike $1 escape '\'
-               or status ilike $1 escape '\'
-            order by updated_at desc
-            limit 25
-            "#,
-        )
-        .bind(&pattern)
-        .fetch_all(db)
-        .await;
+    for provider in registered_providers() {
+        let _provider_scope = provider.scope();
+        if !provider.includes_scope(scope) || !has_permission(&user, provider.permission()) {
+            continue;
+        }
 
-        let Ok(loads) = loads else {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "search_loads_failed");
+        let provider_results = provider.search(db, &query_spec).await;
+        let Ok(provider_results) = provider_results else {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "search_provider_failed");
         };
 
-        results.extend(loads.into_iter().map(load_result));
+        results.extend(provider_results.into_iter().map(|mut result| {
+            filter_result_actions(&user, &mut result);
+            result
+        }));
     }
 
-    if scope.includes_events() {
-        let events = sqlx::query_as::<_, EventMatch>(
-            r#"
-            select load_events.id, load_events.load_id, loads.load_number,
-                   load_events.event_type, load_events.created_at
-            from load_events
-            join loads on loads.id = load_events.load_id
-            where load_events.event_type ilike $1 escape '\'
-               or load_events.event_data::text ilike $1 escape '\'
-               or loads.load_number ilike $1 escape '\'
-            order by load_events.created_at desc
-            limit 25
-            "#,
-        )
-        .bind(&pattern)
-        .fetch_all(db)
-        .await;
+    sort_results(&mut results, query_spec.sort);
+    Json(paginate_results(
+        results,
+        query_spec.cursor,
+        query_spec.limit,
+    ))
+    .into_response()
+}
 
-        let Ok(events) = events else {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "search_events_failed");
-        };
+fn has_search_access(user: &AuthUser) -> bool {
+    has_permission(user, "search.read")
+}
 
-        results.extend(events.into_iter().map(event_result));
+fn authorize_search_scope(user: &AuthUser, scope: SearchScope) -> Result<(), Response> {
+    if !has_search_access(user) {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden"));
     }
 
-    results.sort_by(|left, right| right.updated.cmp(&left.updated));
-    results.truncate(50);
-    Json(results).into_response()
+    let allowed = match scope {
+        SearchScope::All => true,
+        SearchScope::Loads => has_permission(user, "search.loads"),
+        SearchScope::Events => has_permission(user, "search.admin"),
+        SearchScope::Customers
+        | SearchScope::Carriers
+        | SearchScope::Locations
+        | SearchScope::Contacts
+        | SearchScope::Network => has_permission(user, "search.network"),
+        SearchScope::Documents | SearchScope::Messages => has_permission(user, "search.documents"),
+        SearchScope::Invoices => has_permission(user, "search.accounting"),
+        SearchScope::Tasks => true,
+        SearchScope::Loadboard => has_permission(user, "search.loads"),
+    };
+
+    allowed
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden"))
 }
 
-fn load_result(load: LoadMatch) -> SearchResult {
-    SearchResult {
-        id: load.id.to_string(),
-        title: load.load_number.clone(),
-        result_type: "Load".to_string(),
-        status: load.status.clone(),
-        reference: load.load_number,
-        updated: load.updated_at,
-        summary: "Saber load record".to_string(),
-        href: "/loads".to_string(),
-    }
+fn has_permission(user: &AuthUser, permission: &str) -> bool {
+    user.permissions
+        .iter()
+        .any(|value| value.eq_ignore_ascii_case(permission))
 }
 
-fn event_result(event: EventMatch) -> SearchResult {
-    SearchResult {
-        id: event.id.to_string(),
-        title: event.event_type.replace('_', " "),
-        result_type: "Event".to_string(),
-        status: "Audit".to_string(),
-        reference: event.load_number,
-        updated: event.created_at,
-        summary: format!("Load event for {}", event.load_id),
-        href: "/audit".to_string(),
-    }
-}
+fn filter_result_actions(user: &AuthUser, result: &mut SearchResult) {
+    if let Some(actions) = result.actions.take() {
+        let filtered = actions
+            .into_iter()
+            .filter(|action| {
+                action
+                    .permission
+                    .as_deref()
+                    .map(|permission| has_permission(user, permission))
+                    .unwrap_or(true)
+            })
+            .collect::<Vec<_>>();
 
-fn normalize_query(raw: Option<&str>) -> Option<String> {
-    let value = raw?.trim();
-    (value.chars().count() >= MIN_QUERY_LEN).then(|| value.to_string())
-}
-
-fn escape_like_pattern(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SearchScope {
-    All,
-    Loads,
-    Events,
-}
-
-impl SearchScope {
-    fn from_raw(raw: Option<&str>) -> Self {
-        match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-            "loads" => Self::Loads,
-            "events" | "audit" => Self::Events,
-            _ => Self::All,
+        if !filtered.is_empty() {
+            result.actions = Some(filtered);
         }
     }
+}
 
-    fn includes_loads(self) -> bool {
-        matches!(self, Self::All | Self::Loads)
+fn sort_results(results: &mut [SearchResult], sort: SearchSort) {
+    match sort {
+        SearchSort::UpdatedDesc | SearchSort::Relevance => {
+            results.sort_by(|left, right| right.updated.cmp(&left.updated));
+        }
+        SearchSort::UpdatedAsc => {
+            results.sort_by(|left, right| left.updated.cmp(&right.updated));
+        }
+        SearchSort::Status => {
+            results.sort_by(|left, right| {
+                left.status
+                    .cmp(&right.status)
+                    .then_with(|| right.updated.cmp(&left.updated))
+            });
+        }
     }
+}
 
-    fn includes_events(self) -> bool {
-        matches!(self, Self::All | Self::Events)
+fn paginate_results(results: Vec<SearchResult>, cursor: usize, limit: usize) -> SearchResponse {
+    let next_offset = cursor.saturating_add(limit);
+    let has_more = results.len() > next_offset;
+    let page = results.into_iter().skip(cursor).take(limit).collect();
+
+    SearchResponse {
+        results: page,
+        next_cursor: has_more.then(|| next_offset.to_string()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn short_or_blank_queries_do_not_hit_database() {
-        assert_eq!(normalize_query(Some("  ")), None);
-        assert_eq!(normalize_query(Some("a")), None);
-        assert_eq!(normalize_query(Some("ab")).as_deref(), Some("ab"));
-    }
-
-    #[test]
-    fn like_patterns_escape_wildcards() {
-        assert_eq!(escape_like_pattern("SBR_%"), "SBR\\_\\%");
-    }
+    use crate::{
+        api::search_types::SearchResultType, config::AppConfig,
+        search::providers::registered_providers,
+    };
+    use axum::body::to_bytes;
+    use std::net::SocketAddr;
+    use uuid::Uuid;
 
     #[test]
     fn scopes_define_searched_domains() {
         assert!(SearchScope::from_raw(Some("all")).includes_loads());
         assert!(SearchScope::from_raw(Some("audit")).includes_events());
         assert!(!SearchScope::from_raw(Some("loads")).includes_events());
+    }
+
+    #[test]
+    fn all_planned_scopes_parse_to_stable_contract_values() {
+        let scopes = [
+            ("all", SearchScope::All),
+            ("loads", SearchScope::Loads),
+            ("events", SearchScope::Events),
+            ("customers", SearchScope::Customers),
+            ("carriers", SearchScope::Carriers),
+            ("locations", SearchScope::Locations),
+            ("contacts", SearchScope::Contacts),
+            ("documents", SearchScope::Documents),
+            ("messages", SearchScope::Messages),
+            ("invoices", SearchScope::Invoices),
+            ("tasks", SearchScope::Tasks),
+            ("loadboard", SearchScope::Loadboard),
+            ("network", SearchScope::Network),
+        ];
+
+        for (raw, expected) in scopes {
+            assert_eq!(SearchScope::from_raw(Some(raw)), expected);
+        }
+    }
+
+    #[test]
+    fn invalid_scope_falls_back_to_all() {
+        assert_eq!(SearchScope::from_raw(Some("bananas")), SearchScope::All);
+        assert_eq!(SearchScope::from_raw(None), SearchScope::All);
+    }
+
+    #[test]
+    fn result_types_serialize_as_contract_values() {
+        assert_eq!(
+            serde_json::to_string(&SearchResultType::LoadboardPost).unwrap(),
+            "\"loadboard_post\""
+        );
+    }
+
+    #[test]
+    fn network_scope_includes_core_network_records() {
+        let scope = SearchScope::from_raw(Some("network"));
+
+        assert!(scope.includes_customers());
+        assert!(scope.includes_carriers());
+        assert!(scope.includes_locations());
+        assert!(scope.includes_contacts());
+        assert!(!scope.includes_loads());
+        assert!(!scope.includes_events());
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_search_is_rejected_before_database_access() {
+        let response = search(
+            State(test_state_without_database()),
+            HeaderMap::new(),
+            Query(SearchQuery {
+                q: Some("SBR".to_string()),
+                scope: Some("loads".to_string()),
+                ..SearchQuery::default()
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "authentication_required");
+    }
+
+    #[test]
+    fn authenticated_user_has_base_search_access() {
+        let user = test_user(vec!["search.read"]);
+
+        assert!(has_search_access(&user));
+    }
+
+    #[test]
+    fn authenticated_user_without_search_access_is_forbidden() {
+        let user = test_user(Vec::new());
+
+        assert!(!has_search_access(&user));
+    }
+
+    #[test]
+    fn network_scopes_require_network_permission() {
+        let user = test_user(vec!["search.read", "search.loads"]);
+
+        assert!(authorize_search_scope(&user, SearchScope::Loads).is_ok());
+        assert!(authorize_search_scope(&user, SearchScope::Customers).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Network).is_err());
+    }
+
+    #[test]
+    fn accounting_scopes_require_accounting_permission() {
+        let user = test_user(vec!["search.read", "search.loads"]);
+
+        assert!(authorize_search_scope(&user, SearchScope::Invoices).is_err());
+    }
+
+    #[test]
+    fn admin_audit_scope_requires_admin_permission() {
+        let user = test_user(vec!["search.read", "search.loads"]);
+
+        assert!(authorize_search_scope(&user, SearchScope::Events).is_err());
+    }
+
+    #[test]
+    fn all_search_providers_are_registered() {
+        let providers = registered_providers();
+        let scopes = providers
+            .iter()
+            .map(|provider| provider.scope())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            scopes,
+            vec![
+                SearchScope::Loads,
+                SearchScope::Events,
+                SearchScope::Customers,
+                SearchScope::Carriers,
+                SearchScope::Locations,
+                SearchScope::Contacts,
+                SearchScope::Documents,
+                SearchScope::Messages,
+                SearchScope::Invoices,
+                SearchScope::Tasks,
+                SearchScope::Loadboard,
+            ]
+        );
+    }
+
+    #[test]
+    fn pagination_returns_next_cursor_when_more_rows_exist() {
+        let response = paginate_results(
+            vec![
+                test_result("1"),
+                test_result("2"),
+                test_result("3"),
+                test_result("4"),
+            ],
+            1,
+            2,
+        );
+
+        assert_eq!(response.results.len(), 2);
+        assert_eq!(response.results[0].id, "2");
+        assert_eq!(response.next_cursor.as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn result_actions_are_filtered_by_user_permissions() {
+        let user = test_user(vec!["search.read"]);
+        let mut result = test_result("1");
+        result.actions = Some(vec![
+            crate::api::search_types::SearchAction {
+                label: "Open".to_string(),
+                href: "/loads/1".to_string(),
+                method: "GET".to_string(),
+                permission: None,
+                kind: "primary".to_string(),
+            },
+            crate::api::search_types::SearchAction {
+                label: "Audit".to_string(),
+                href: "/audit".to_string(),
+                method: "GET".to_string(),
+                permission: Some("search.admin".to_string()),
+                kind: "secondary".to_string(),
+            },
+        ]);
+
+        filter_result_actions(&user, &mut result);
+
+        let actions = result.actions.unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].label, "Open");
+    }
+
+    fn test_user(permissions: Vec<&str>) -> AuthUser {
+        AuthUser {
+            id: Uuid::new_v4(),
+            email: "operator@sabertechlogistics.com".to_string(),
+            display_name: "Operator".to_string(),
+            permissions: permissions.into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    fn test_result(id: &str) -> SearchResult {
+        SearchResult {
+            id: id.to_string(),
+            title: format!("Result {id}"),
+            result_type: SearchResultType::Load,
+            status: "entered".to_string(),
+            reference: id.to_string(),
+            updated: chrono::Utc::now(),
+            summary: String::new(),
+            href: format!("/loads/{id}"),
+            score: None,
+            matched_fields: None,
+            actions: None,
+        }
+    }
+
+    fn test_state_without_database() -> AppState {
+        AppState {
+            config: AppConfig {
+                bind_addr: SocketAddr::from(([127, 0, 0, 1], 3000)),
+                database_url: None,
+                database_schema: None,
+                run_migrations: false,
+                cookie_secure: false,
+            },
+            db: None,
+        }
     }
 }

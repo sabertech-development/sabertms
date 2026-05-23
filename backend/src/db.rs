@@ -74,4 +74,72 @@ mod tests {
         );
         assert_eq!(normalize_schema_name(None), None);
     }
+
+    #[test]
+    fn search_indexes_migration_defines_required_search_tables() {
+        let migration = include_str!("../migrations/0005_search_indexes.sql").to_ascii_lowercase();
+
+        for table in ["documents", "messages", "tasks", "invoices"] {
+            assert!(
+                migration.contains(&format!("create table if not exists {table}")),
+                "missing table {table}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_indexes_migration_is_idempotent_and_enables_trigram_search() {
+        let migration = include_str!("../migrations/0005_search_indexes.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("create extension if not exists pg_trgm"));
+        assert!(migration.contains("create index if not exists"));
+
+        for line in migration.lines().map(str::trim) {
+            if line.starts_with("create index") {
+                assert!(
+                    line.starts_with("create index if not exists"),
+                    "index statement is not idempotent: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_indexes_migration_covers_planned_lookup_fields() {
+        let migration = include_str!("../migrations/0005_search_indexes.sql").to_ascii_lowercase();
+
+        for expected in [
+            "loads_load_number_trgm_idx",
+            "customers_name_trgm_idx",
+            "carriers_name_trgm_idx",
+            "locations_name_trgm_idx",
+            "contacts_name_trgm_idx",
+            "customers_email_trgm_idx",
+            "carriers_email_trgm_idx",
+            "contacts_email_trgm_idx",
+            "carriers_mc_number_trgm_idx",
+            "carriers_dot_number_trgm_idx",
+            "locations_city_trgm_idx",
+            "locations_state_trgm_idx",
+            "locations_postal_code_trgm_idx",
+            "documents_file_name_trgm_idx",
+            "messages_subject_trgm_idx",
+            "tasks_title_trgm_idx",
+            "invoices_invoice_number_trgm_idx",
+        ] {
+            assert!(migration.contains(expected), "missing index {expected}");
+        }
+    }
+
+    #[test]
+    fn saved_search_views_migration_defines_user_owned_views() {
+        let migration =
+            include_str!("../migrations/0006_saved_search_views.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("create table if not exists saved_search_views"));
+        assert!(migration.contains("user_id uuid not null references users(id)"));
+        assert!(migration.contains("filters jsonb not null default '{}'::jsonb"));
+        assert!(migration.contains("saved_search_views_user_id_idx"));
+        assert!(migration.contains("saved_search_views_user_name_idx"));
+    }
 }

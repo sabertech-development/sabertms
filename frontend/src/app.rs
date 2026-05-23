@@ -1,7 +1,188 @@
 use crate::nav::SideNav;
 use crate::pages::*;
+use gloo_net::http::Request;
+use gloo_timers::callback::Timeout;
 use leptos::*;
 use leptos_router::*;
+use serde::Deserialize;
+use std::{cell::RefCell, rc::Rc};
+use wasm_bindgen_futures::spawn_local;
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct TopSearchResult {
+    title: String,
+    result_type: SearchResultType,
+    status: String,
+    reference: String,
+    href: String,
+    score: Option<f32>,
+    matched_fields: Option<Vec<MatchedField>>,
+    actions: Option<Vec<SearchAction>>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct TopSearchResponse {
+    results: Vec<TopSearchResult>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SearchResultType {
+    Load,
+    Event,
+    Customer,
+    Carrier,
+    Location,
+    Contact,
+    Document,
+    Message,
+    Invoice,
+    Task,
+    LoadboardPost,
+}
+
+impl SearchResultType {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Load => "Load",
+            Self::Event => "Event",
+            Self::Customer => "Customer",
+            Self::Carrier => "Carrier",
+            Self::Location => "Location",
+            Self::Contact => "Contact",
+            Self::Document => "Document",
+            Self::Message => "Message",
+            Self::Invoice => "Invoice",
+            Self::Task => "Task",
+            Self::LoadboardPost => "Loadboard",
+        }
+    }
+}
+
+fn preview_result_limit() -> usize {
+    8
+}
+
+fn preview_visible_count(total: usize) -> usize {
+    total.min(preview_result_limit())
+}
+
+fn preview_has_more(total: usize, has_next_cursor: bool) -> bool {
+    total > preview_result_limit() || has_next_cursor
+}
+
+fn next_preview_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+
+    let current = current.unwrap_or(0) as isize;
+    let max = (len - 1) as isize;
+    Some((current + delta).clamp(0, max) as usize)
+}
+
+#[cfg(test)]
+fn grouped_preview_types(types: &[SearchResultType]) -> Vec<(SearchResultType, usize)> {
+    let mut grouped = Vec::<(SearchResultType, usize)>::new();
+
+    for result_type in types {
+        if let Some((_, count)) = grouped
+            .iter_mut()
+            .find(|(group_type, _)| group_type == result_type)
+        {
+            *count += 1;
+        } else {
+            grouped.push((*result_type, 1));
+        }
+    }
+
+    grouped
+}
+
+fn group_preview_results(
+    results: Vec<TopSearchResult>,
+) -> Vec<(SearchResultType, Vec<TopSearchResult>)> {
+    let mut grouped = Vec::<(SearchResultType, Vec<TopSearchResult>)>::new();
+
+    for result in results {
+        if let Some((_, group_results)) = grouped
+            .iter_mut()
+            .find(|(result_type, _)| result_type == &result.result_type)
+        {
+            group_results.push(result);
+        } else {
+            grouped.push((result.result_type, vec![result]));
+        }
+    }
+
+    grouped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_caps_visible_results_at_eight() {
+        assert_eq!(preview_visible_count(0), 0);
+        assert_eq!(preview_visible_count(8), 8);
+        assert_eq!(preview_visible_count(12), 8);
+    }
+
+    #[test]
+    fn preview_reports_more_results_from_extra_rows_or_cursor() {
+        assert!(!preview_has_more(8, false));
+        assert!(preview_has_more(9, false));
+        assert!(preview_has_more(2, true));
+    }
+
+    #[test]
+    fn preview_selection_stays_inside_results() {
+        assert_eq!(next_preview_selection(None, 0, 1), None);
+        assert_eq!(next_preview_selection(None, 4, 1), Some(1));
+        assert_eq!(next_preview_selection(Some(3), 4, 1), Some(3));
+        assert_eq!(next_preview_selection(Some(0), 4, -1), Some(0));
+    }
+
+    #[test]
+    fn preview_groups_result_types_in_first_seen_order() {
+        let grouped = grouped_preview_types(&[
+            SearchResultType::Load,
+            SearchResultType::Carrier,
+            SearchResultType::Load,
+            SearchResultType::Customer,
+        ]);
+
+        assert_eq!(
+            grouped,
+            vec![
+                (SearchResultType::Load, 2),
+                (SearchResultType::Carrier, 1),
+                (SearchResultType::Customer, 1),
+            ]
+        );
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct MatchedField {
+    label: String,
+    value: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchAction {
+    label: String,
+    href: String,
+    method: String,
+    permission: Option<String>,
+    kind: String,
+}
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -16,16 +197,20 @@ pub fn App() -> impl IntoView {
                         <Route path="/" view=dashboard::DashboardPage/>
                         <Route path="/search" view=search::SearchPage/>
                         <Route path="/loads" view=loads::LoadsPage/>
+                        <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
                         <Route path="/tasks" view=tasks::TasksPage/>
                         <Route path="/load-boards" view=load_boards::LoadBoardsPage/>
                         <Route path="/tracking" view=tracking::TrackingPage/>
                         <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
                         <Route path="/edi" view=edi::EdiPage/>
                         <Route path="/customers" view=customers::CustomersPage/>
+                        <Route path="/customers/:customer_id" view=customers::CustomerDetailPage/>
                         <Route path="/shippers" view=shippers::ShippersPage/>
                         <Route path="/assets" view=assets::AssetsPage/>
                         <Route path="/carriers" view=carriers::CarriersPage/>
+                        <Route path="/carriers/:carrier_id" view=carriers::CarrierDetailPage/>
                         <Route path="/locations" view=locations::LocationsPage/>
+                        <Route path="/locations/:location_id" view=locations::LocationDetailPage/>
                         <Route path="/rates" view=rates::RatesPage/>
                         <Route path="/documents" view=documents::DocumentsPage/>
                         <Route path="/document-templates" view=document_templates::DocumentTemplatesPage/>
@@ -42,6 +227,7 @@ pub fn App() -> impl IntoView {
                         <Route path="/help" view=help::HelpPage/>
                         <Route path="/messages" view=messages::MessagesPage/>
                         <Route path="/contact-log" view=contact_log::ContactLogPage/>
+                        <Route path="/contact-log/:contact_id" view=contact_log::ContactDetailPage/>
                     </Routes>
                 </section>
             </main>
@@ -51,12 +237,262 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn TopCommand() -> impl IntoView {
+    let navigate = use_navigate();
+    let location = use_location();
+    let global_query = create_rw_signal(String::new());
+    let preview_results = create_rw_signal(Vec::<TopSearchResult>::new());
+    let preview_loading = create_rw_signal(false);
+    let preview_error = create_rw_signal(None::<String>);
+    let preview_open = create_rw_signal(false);
+    let preview_has_more_results = create_rw_signal(false);
+    let preview_request_token = create_rw_signal(0_u64);
+    let selected_index = create_rw_signal(None::<usize>);
+    let debounce_handle = Rc::new(RefCell::new(None::<Timeout>));
+    let auth_navigate = navigate.clone();
+
+    create_effect(move |_| {
+        let _ = location.pathname.get();
+        preview_open.set(false);
+        selected_index.set(None);
+    });
+
+    let fetch_preview = Rc::new(move |term: String, request_token: u64| {
+        let trimmed = term.trim().to_string();
+
+        if trimmed.chars().count() < 2 {
+            preview_results.set(Vec::new());
+            preview_loading.set(false);
+            preview_error.set(None);
+            preview_has_more_results.set(false);
+            selected_index.set(None);
+            return;
+        }
+
+        preview_loading.set(true);
+        preview_error.set(None);
+        let auth_navigate = auth_navigate.clone();
+
+        spawn_local(async move {
+            let url = format!(
+                "/api/search?q={}&limit={}",
+                urlencoding::encode(&trimmed),
+                preview_result_limit() + 1
+            );
+            let response = Request::get(&url).send().await;
+
+            if preview_request_token.get_untracked() != request_token
+                || global_query.get_untracked().trim() != trimmed
+            {
+                return;
+            }
+
+            match response {
+                Ok(response) if response.ok() => match response.json::<TopSearchResponse>().await {
+                    Ok(search_response) => {
+                        let mut results = search_response.results;
+                        preview_has_more_results.set(preview_has_more(
+                            results.len(),
+                            search_response.next_cursor.is_some(),
+                        ));
+                        results.truncate(preview_visible_count(results.len()));
+                        selected_index.set((!results.is_empty()).then_some(0));
+                        preview_results.set(results);
+                    }
+                    Err(error) => {
+                        let _ = error;
+                        preview_results.set(Vec::new());
+                        preview_has_more_results.set(false);
+                        selected_index.set(None);
+                        preview_error.set(Some("Search unavailable".to_string()));
+                    }
+                },
+                Ok(response) => {
+                    let status = response.status();
+                    preview_results.set(Vec::new());
+                    preview_has_more_results.set(false);
+                    selected_index.set(None);
+                    if status == 401 || status == 403 {
+                        preview_open.set(false);
+                        auth_navigate("/login", Default::default());
+                    } else {
+                        let _ = status;
+                        preview_error.set(Some("Search unavailable".to_string()));
+                    }
+                }
+                Err(error) => {
+                    let _ = error;
+                    preview_results.set(Vec::new());
+                    preview_has_more_results.set(false);
+                    selected_index.set(None);
+                    preview_error.set(Some("Search unavailable".to_string()));
+                }
+            }
+
+            preview_loading.set(false);
+        });
+    });
+
+    let submit_navigate = navigate.clone();
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        let selected = selected_index.get_untracked();
+        let results = preview_results.get_untracked();
+
+        if let Some(result) = selected.and_then(|index| results.get(index).cloned()) {
+            preview_open.set(false);
+            submit_navigate(&result.href, Default::default());
+        } else {
+            let query = global_query.get_untracked();
+            let trimmed = query.trim();
+            if !trimmed.is_empty() {
+                preview_open.set(false);
+                let destination = format!("/search?q={}", urlencoding::encode(trimmed));
+                submit_navigate(&destination, Default::default());
+            }
+        }
+    };
+
+    let preview_navigate = navigate.clone();
+
     view! {
         <header class="top-command">
-            <label class="global-search">
-                <span>"Search"</span>
-                <input type="search" placeholder="Load, carrier, customer, location"/>
-            </label>
+            <form class="global-search" on:submit=on_submit>
+                <label>
+                    <span>"Search"</span>
+                    <input
+                        type="search"
+                        placeholder="Load, carrier, customer, location"
+                        prop:value=move || global_query.get()
+                        on:focus=move |_| {
+                            if global_query.get_untracked().trim().chars().count() >= 2 {
+                                preview_open.set(true);
+                            }
+                        }
+                        on:input=move |event| {
+                            let value = event_target_value(&event);
+                            let trimmed_len = value.trim().chars().count();
+                            global_query.set(value.clone());
+                            preview_open.set(trimmed_len >= 2);
+                            preview_request_token.update(|token| *token += 1);
+                            let request_token = preview_request_token.get_untracked();
+
+                            if let Some(handle) = debounce_handle.borrow_mut().take() {
+                                handle.cancel();
+                            }
+
+                            if trimmed_len < 2 {
+                                preview_results.set(Vec::new());
+                                preview_loading.set(false);
+                                preview_error.set(None);
+                                preview_has_more_results.set(false);
+                                selected_index.set(None);
+                                return;
+                            }
+
+                            let fetch_preview = fetch_preview.clone();
+                            *debounce_handle.borrow_mut() = Some(Timeout::new(250, move || {
+                                fetch_preview(value, request_token);
+                            }));
+                        }
+                        on:keydown=move |event| {
+                            let results_len = preview_results.get_untracked().len();
+                            match event.key().as_str() {
+                                "ArrowDown" if results_len > 0 => {
+                                    event.prevent_default();
+                                    selected_index.set(next_preview_selection(selected_index.get_untracked(), results_len, 1));
+                                }
+                                "ArrowUp" if results_len > 0 => {
+                                    event.prevent_default();
+                                    selected_index.set(next_preview_selection(selected_index.get_untracked(), results_len, -1));
+                                }
+                                "Enter" if event.shift_key() => {
+                                    event.prevent_default();
+                                    let query = global_query.get_untracked();
+                                    let trimmed = query.trim();
+                                    if !trimmed.is_empty() {
+                                        preview_open.set(false);
+                                        let destination = format!("/search?q={}", urlencoding::encode(trimmed));
+                                        navigate(&destination, Default::default());
+                                    }
+                                }
+                                "Escape" => {
+                                    preview_open.set(false);
+                                    selected_index.set(None);
+                                }
+                                _ => {}
+                            }
+                        }
+                    />
+                </label>
+                {move || {
+                    let show_preview = preview_open.get() && global_query.get().trim().chars().count() >= 2;
+                    let preview_navigate = preview_navigate.clone();
+
+                    show_preview.then(move || view! {
+                        <div class="global-search-preview">
+                            <div class="preview-header">
+                                <span>{move || if preview_loading.get() { "Searching" } else { "Top matches" }}</span>
+                                {move || {
+                                    let preview_navigate = preview_navigate.clone();
+                                    preview_has_more_results.get().then(move || view! {
+                                        <button type="button" on:click=move |_| {
+                                            let query = global_query.get_untracked();
+                                            let trimmed = query.trim();
+                                            if !trimmed.is_empty() {
+                                                preview_open.set(false);
+                                                let destination = format!("/search?q={}", urlencoding::encode(trimmed));
+                                                preview_navigate(&destination, Default::default());
+                                            }
+                                        }>"View all"</button>
+                                    })
+                                }}
+                            </div>
+                            {move || preview_error.get().map(|message| view! {
+                                <div class="preview-message">{message}</div>
+                            })}
+                            {move || {
+                                if preview_loading.get() && preview_results.get().is_empty() {
+                                    view! { <div class="preview-message">"Searching"</div> }.into_view()
+                                } else if preview_results.get().is_empty() && preview_error.get().is_none() {
+                                    view! { <div class="preview-message">"No matching records"</div> }.into_view()
+                                } else {
+                                    group_preview_results(preview_results.get())
+                                        .into_iter()
+                                        .map(|(result_type, group_results)| {
+                                            view! {
+                                                <section class="preview-group">
+                                                    <p>{result_type.label()}</p>
+                                                    {group_results.into_iter().map(|result| {
+                                                        let result_href = result.href.clone();
+                                                        let result_title = result.title.clone();
+                                                        let flat_index = preview_results
+                                                            .get_untracked()
+                                                            .iter()
+                                                            .position(|item| item.href == result_href && item.title == result_title)
+                                                            .unwrap_or(0);
+                                                        view! {
+                                                            <a
+                                                                class:active-preview=move || selected_index.get() == Some(flat_index)
+                                                                href=result_href
+                                                                on:mouseenter=move |_| selected_index.set(Some(flat_index))
+                                                                on:click=move |_| preview_open.set(false)
+                                                            >
+                                                                <strong>{result.title}</strong>
+                                                                <span>{format!("{} | {}", result.status, result.reference)}</span>
+                                                            </a>
+                                                        }
+                                                    }).collect_view()}
+                                                </section>
+                                            }
+                                        })
+                                        .collect_view()
+                                        .into_view()
+                                }
+                            }}
+                        </div>
+                    })
+                }}
+            </form>
             <div class="top-brand-banner" aria-label="Saber TMS">
                 <span>"SABER TMS"</span>
             </div>

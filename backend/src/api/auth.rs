@@ -37,6 +37,7 @@ pub struct AuthUser {
     pub id: Uuid,
     pub email: String,
     pub display_name: String,
+    pub permissions: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,6 +60,7 @@ struct SessionRecord {
     id: Uuid,
     email: String,
     display_name: Option<String>,
+    permissions: Vec<String>,
 }
 
 async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>) -> Response {
@@ -113,10 +115,16 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "session_create_failed");
     }
 
-    let auth_user = AuthUser {
-        id: user.id,
-        email: user.email,
-        display_name: user.display_name.unwrap_or_default(),
+    let auth_user = match user_with_permissions(
+        user.id,
+        user.email,
+        user.display_name.unwrap_or_default(),
+        db,
+    )
+    .await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
     };
 
     let mut response = Json(SessionResponse {
@@ -175,13 +183,17 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<Au
     let token_hash = hash_session_token(token);
     let record = sqlx::query_as::<_, SessionRecord>(
         r#"
-        select users.id, users.email, users.display_name
+        select users.id, users.email, users.display_name,
+               coalesce(array_remove(array_agg(distinct role_permissions.permission), null), array[]::text[]) as permissions
         from user_sessions
         join users on users.id = user_sessions.user_id
+        left join user_roles on user_roles.user_id = users.id
+        left join role_permissions on role_permissions.role_id = user_roles.role_id
         where user_sessions.token_hash = $1
           and user_sessions.revoked_at is null
           and user_sessions.expires_at > now()
           and users.disabled = false
+        group by users.id, users.email, users.display_name
         limit 1
         "#,
     )
@@ -194,11 +206,45 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<Option<Au
             id: user.id,
             email: user.email,
             display_name: user.display_name.unwrap_or_default(),
+            permissions: user.permissions,
         })),
         Ok(None) => Ok(None),
         Err(_) => Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session_query_failed",
+        )),
+    }
+}
+
+async fn user_with_permissions(
+    id: Uuid,
+    email: String,
+    display_name: String,
+    db: &sqlx::PgPool,
+) -> Result<AuthUser, Response> {
+    let permissions = sqlx::query_scalar::<_, String>(
+        r#"
+        select distinct role_permissions.permission
+        from user_roles
+        join role_permissions on role_permissions.role_id = user_roles.role_id
+        where user_roles.user_id = $1
+        order by role_permissions.permission
+        "#,
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await;
+
+    match permissions {
+        Ok(permissions) => Ok(AuthUser {
+            id,
+            email,
+            display_name,
+            permissions,
+        }),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "permission_query_failed",
         )),
     }
 }

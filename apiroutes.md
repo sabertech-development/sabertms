@@ -57,6 +57,11 @@ POST /api/auth/logout
 GET  /api/loadboard/loads
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
+GET  /api/search?q={query}&scope={scope}
+GET  /api/search/views
+POST /api/search/views
+PUT  /api/search/views/:id
+DELETE /api/search/views/:id
 ```
 
 Current database scaffold:
@@ -66,6 +71,148 @@ users
 user_sessions
 loads
 load_events
+customers
+carriers
+locations
+contacts
+roles
+user_roles
+role_permissions
+documents
+messages
+tasks
+invoices
+```
+
+Current search database support:
+
+```text
+pg_trgm enabled for fuzzy lookup indexes
+trigram indexes on load numbers, names, emails, MC/DOT numbers, location fields, document names, message text, task titles, and invoice numbers
+btree indexes on status, updated timestamps, foreign keys, ownership keys, and due dates
+```
+
+Current search contract:
+
+```text
+GET /api/search
+```
+
+Backend provider registry:
+
+```text
+LoadSearchProvider       -> loads table
+EventSearchProvider      -> load_events joined to loads
+CustomerSearchProvider   -> customers table
+CarrierSearchProvider    -> carriers table
+LocationSearchProvider   -> locations table
+ContactSearchProvider    -> contacts table
+DocumentSearchProvider   -> documents table
+MessageSearchProvider    -> messages table
+InvoiceSearchProvider    -> invoices table
+TaskSearchProvider       -> tasks table
+LoadboardSearchProvider  -> local loadboard read model until STLoads remote search is added
+```
+
+Authentication:
+
+```text
+Requires sabertms_session cookie.
+401 -> {"error":"authentication_required"} when no valid session exists.
+403 -> {"error":"forbidden"} when an authenticated user lacks base search access.
+```
+
+Permission model:
+
+```text
+search.read       -> required for every search request
+search.loads      -> loads and loadboard scopes
+search.network    -> customers, carriers, locations, contacts, and network scopes
+search.documents  -> documents and messages scopes
+search.accounting -> invoices scope
+search.admin      -> events/audit scope
+```
+
+Query parameters:
+
+```text
+q         -> search term, minimum 2 characters unless a filter is present
+scope     -> all | loads | events | customers | carriers | locations | contacts | documents | messages | invoices | tasks | loadboard | network
+status    -> optional status filter
+date_from -> optional YYYY-MM-DD or RFC3339 lower bound
+date_to   -> optional YYYY-MM-DD or RFC3339 upper bound
+limit     -> optional page size, capped at 100
+cursor    -> optional numeric offset cursor from the previous response
+sort      -> updated_desc | updated_asc | relevance | status
+```
+
+Result contract:
+
+```text
+results[]
+  id
+  title
+  result_type -> load | event | customer | carrier | location | contact | document | message | invoice | task | loadboard_post
+  status
+  reference
+  updated
+  summary
+  href
+  score optional
+  matched_fields optional
+  actions optional
+    label
+    href
+    method -> GET | POST
+    permission optional
+    kind -> primary | secondary
+next_cursor optional
+```
+
+Search result actions:
+
+```text
+Load       -> Open, Audit, Push to STLoads
+Customer   -> Open, New Load, Contact
+Carrier    -> Open, Assign, Compliance
+Location   -> Open, Plan Stop
+Contact    -> Open, Log Contact
+Document   -> Open, Download
+Invoice    -> Open, Mark Review
+Message    -> Open
+Task       -> Open
+Loadboard  -> Open
+```
+
+Current search frontend behavior:
+
+```text
+/search renders a sticky operator toolbar backed by GET /api/search
+/search supports query, scope, status, date range, limit, sort, cursor, result count, and active filter count
+/search supports keyboard controls: / focuses search, Escape clears selection, arrows move selection, Enter opens the selected result
+/search uses a dense desktop table, compact mobile rows, and a right-collapsible inspector
+Top command search calls GET /api/search?q={query}&limit=9 after a 250ms debounce, shows the top 8 grouped by result type, and links View all to /search?q={query}
+Top command search ignores stale request tokens, supports arrows, Enter, Shift+Enter, Escape, and closes on route changes
+```
+
+Current saved search views contract:
+
+```text
+GET /api/search/views
+  -> returns only views owned by the authenticated user
+
+POST /api/search/views
+  body: { name, query, scope, filters, sort }
+  -> creates a user-owned saved view
+
+PUT /api/search/views/:id
+  body: { name, query, scope, filters, sort }
+  -> updates only when :id belongs to the authenticated user
+
+DELETE /api/search/views/:id
+  -> deletes only when :id belongs to the authenticated user
+
+Frontend /search saved views panel slides in from the right, supports Save View, Apply View, Rename View, and Delete View, and applies a view by updating the /search URL.
 ```
 
 ### Frontend Routes

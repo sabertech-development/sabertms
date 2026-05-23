@@ -2,6 +2,7 @@ mod api;
 mod config;
 mod db;
 mod domain;
+mod search;
 mod state;
 
 use axum::{

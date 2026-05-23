@@ -1,0 +1,1264 @@
+use std::{future::Future, pin::Pin};
+
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+use crate::{
+    api::search_types::{SearchAction, SearchResult, SearchResultType, SearchScope},
+    search::query::SearchQuerySpec,
+};
+
+pub type SearchProviderFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<SearchResult>, sqlx::Error>> + Send + 'a>>;
+
+pub trait SearchProvider: Send + Sync {
+    fn scope(&self) -> SearchScope;
+    fn permission(&self) -> &'static str;
+    fn includes_scope(&self, scope: SearchScope) -> bool;
+    fn search<'a>(&'a self, db: &'a PgPool, query: &'a SearchQuerySpec)
+        -> SearchProviderFuture<'a>;
+}
+
+pub fn registered_providers() -> Vec<Box<dyn SearchProvider>> {
+    vec![
+        Box::new(LoadSearchProvider),
+        Box::new(EventSearchProvider),
+        Box::new(CustomerSearchProvider),
+        Box::new(CarrierSearchProvider),
+        Box::new(LocationSearchProvider),
+        Box::new(ContactSearchProvider),
+        Box::new(DocumentSearchProvider),
+        Box::new(MessageSearchProvider),
+        Box::new(InvoiceSearchProvider),
+        Box::new(TaskSearchProvider),
+        Box::new(LoadboardSearchProvider),
+    ]
+}
+
+macro_rules! boxed_query {
+    ($body:expr) => {
+        Box::pin(async move { $body.await })
+    };
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct LoadMatch {
+    pub id: Uuid,
+    pub load_number: String,
+    pub status: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct EventMatch {
+    pub id: Uuid,
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub event_type: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct CustomerMatch {
+    pub id: Uuid,
+    pub name: String,
+    pub status: String,
+    pub external_ref: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct CarrierMatch {
+    pub id: Uuid,
+    pub name: String,
+    pub status: String,
+    pub mc_number: Option<String>,
+    pub dot_number: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct LocationMatch {
+    pub id: Uuid,
+    pub name: String,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct ContactMatch {
+    pub id: Uuid,
+    pub entity_type: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub role: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct DocumentMatch {
+    pub id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub status: String,
+    pub entity_type: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct MessageMatch {
+    pub id: Uuid,
+    pub subject: String,
+    pub channel: String,
+    pub status: String,
+    pub entity_type: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct InvoiceMatch {
+    pub id: Uuid,
+    pub invoice_number: String,
+    pub status: String,
+    pub total_amount: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct TaskMatch {
+    pub id: Uuid,
+    pub title: String,
+    pub status: String,
+    pub entity_type: String,
+    pub due_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+pub struct LoadSearchProvider;
+pub struct EventSearchProvider;
+pub struct CustomerSearchProvider;
+pub struct CarrierSearchProvider;
+pub struct LocationSearchProvider;
+pub struct ContactSearchProvider;
+pub struct DocumentSearchProvider;
+pub struct MessageSearchProvider;
+pub struct InvoiceSearchProvider;
+pub struct TaskSearchProvider;
+pub struct LoadboardSearchProvider;
+
+impl SearchProvider for LoadSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Loads
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.loads"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_loads()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, LoadMatch>(
+                r#"
+                select id, load_number, status, updated_at
+                from loads
+                where (load_number ilike $1 escape '\'
+                   or status ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(load_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for EventSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Events
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.admin"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_events()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, EventMatch>(
+                r#"
+                select load_events.id, load_events.load_id, loads.load_number,
+                       load_events.event_type, load_events.created_at
+                from load_events
+                join loads on loads.id = load_events.load_id
+                where (load_events.event_type ilike $1 escape '\'
+                   or load_events.event_data::text ilike $1 escape '\'
+                   or loads.load_number ilike $1 escape '\')
+                  and ($2::text is null or load_events.event_type ilike $2 escape '\')
+                  and ($3::timestamptz is null or load_events.created_at >= $3)
+                  and ($4::timestamptz is null or load_events.created_at <= $4)
+                order by load_events.created_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(event_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for CustomerSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Customers
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.network"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_customers()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, CustomerMatch>(
+                r#"
+                select id, name, status, external_ref, email, phone, updated_at
+                from customers
+                where (name ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or external_ref ilike $1 escape '\'
+                   or email ilike $1 escape '\'
+                   or phone ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(customer_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for CarrierSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Carriers
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.network"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_carriers()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, CarrierMatch>(
+                r#"
+                select id, name, status, mc_number, dot_number, email, phone, updated_at
+                from carriers
+                where (name ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or mc_number ilike $1 escape '\'
+                   or dot_number ilike $1 escape '\'
+                   or email ilike $1 escape '\'
+                   or phone ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(carrier_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for LocationSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Locations
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.network"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_locations()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, LocationMatch>(
+                r#"
+                select id, name, city, state, postal_code, country, updated_at
+                from locations
+                where (name ilike $1 escape '\'
+                   or city ilike $1 escape '\'
+                   or state ilike $1 escape '\'
+                   or postal_code ilike $1 escape '\'
+                   or country ilike $1 escape '\')
+                  and ($2::text is null or country ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(location_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for ContactSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Contacts
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.network"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_contacts()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, ContactMatch>(
+                r#"
+                select id, entity_type, name, email, phone, role, updated_at
+                from contacts
+                where (name ilike $1 escape '\'
+                   or entity_type ilike $1 escape '\'
+                   or email ilike $1 escape '\'
+                   or phone ilike $1 escape '\'
+                   or role ilike $1 escape '\')
+                  and ($2::text is null or role ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(contact_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for DocumentSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Documents
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.documents"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        matches!(scope, SearchScope::All | SearchScope::Documents)
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, DocumentMatch>(
+                r#"
+                select id, file_name, document_type, status, entity_type, updated_at
+                from documents
+                where (file_name ilike $1 escape '\'
+                   or document_type ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or entity_type ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(document_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for MessageSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Messages
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.documents"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        matches!(scope, SearchScope::All | SearchScope::Messages)
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, MessageMatch>(
+                r#"
+                select id, subject, channel, status, entity_type, updated_at
+                from messages
+                where (subject ilike $1 escape '\'
+                   or body ilike $1 escape '\'
+                   or channel ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or entity_type ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(message_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for InvoiceSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Invoices
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.accounting"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        matches!(scope, SearchScope::All | SearchScope::Invoices)
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, InvoiceMatch>(
+                r#"
+                select id, invoice_number, status, total_amount::text as total_amount, updated_at
+                from invoices
+                where (invoice_number ilike $1 escape '\'
+                   or status ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(invoice_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for TaskSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Tasks
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.read"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        matches!(scope, SearchScope::All | SearchScope::Tasks)
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, TaskMatch>(
+                r#"
+                select id, title, status, entity_type, due_at, updated_at
+                from tasks
+                where (title ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or entity_type ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(task_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for LoadboardSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Loadboard
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.loads"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        matches!(scope, SearchScope::All | SearchScope::Loadboard)
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, LoadMatch>(
+                r#"
+                select id, load_number, status, updated_at
+                from loads
+                where (load_number ilike $1 escape '\'
+                   or status ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .fetch_all(db)
+            .await
+            .map(|rows| rows.into_iter().map(loadboard_result).collect())
+        })
+    }
+}
+
+pub(crate) fn load_result(load: LoadMatch) -> SearchResult {
+    SearchResult {
+        id: load.id.to_string(),
+        title: load.load_number.clone(),
+        result_type: SearchResultType::Load,
+        status: load.status.clone(),
+        reference: load.load_number,
+        updated: load.updated_at,
+        summary: "Saber load record".to_string(),
+        href: format!("/loads/{}", load.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/loads/{}", load.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action("Audit", "/audit", "GET", Some("search.admin"), "secondary"),
+            action(
+                "Push to STLoads",
+                format!("/loads/{}", load.id),
+                "POST",
+                Some("search.loads"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn event_result(event: EventMatch) -> SearchResult {
+    SearchResult {
+        id: event.id.to_string(),
+        title: event.event_type.replace('_', " "),
+        result_type: SearchResultType::Event,
+        status: "Audit".to_string(),
+        reference: event.load_number,
+        updated: event.created_at,
+        summary: format!("Load event for {}", event.load_id),
+        href: "/audit".to_string(),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![action(
+            "Open",
+            "/audit",
+            "GET",
+            Some("search.admin"),
+            "primary",
+        )]),
+    }
+}
+
+pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
+    SearchResult {
+        id: customer.id.to_string(),
+        title: customer.name,
+        result_type: SearchResultType::Customer,
+        status: customer.status,
+        reference: customer
+            .external_ref
+            .unwrap_or_else(|| "Customer".to_string()),
+        updated: customer.updated_at,
+        summary: contact_summary(customer.email, customer.phone),
+        href: format!("/customers/{}", customer.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/customers/{}", customer.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "New Load",
+                "/loads",
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
+            action(
+                "Contact",
+                format!("/contact-log?entity=customer&id={}", customer.id),
+                "GET",
+                Some("search.network"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
+    SearchResult {
+        id: carrier.id.to_string(),
+        title: carrier.name,
+        result_type: SearchResultType::Carrier,
+        status: carrier.status,
+        reference: carrier_reference(carrier.mc_number, carrier.dot_number),
+        updated: carrier.updated_at,
+        summary: contact_summary(carrier.email, carrier.phone),
+        href: format!("/carriers/{}", carrier.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/carriers/{}", carrier.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action("Assign", "/loads", "GET", Some("search.loads"), "secondary"),
+            action(
+                "Compliance",
+                "/compliance",
+                "GET",
+                Some("search.network"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
+    let locality = [location.city, location.state, location.postal_code]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    SearchResult {
+        id: location.id.to_string(),
+        title: location.name,
+        result_type: SearchResultType::Location,
+        status: location.country,
+        reference: if locality.is_empty() {
+            "Location".to_string()
+        } else {
+            locality.clone()
+        },
+        updated: location.updated_at,
+        summary: locality,
+        href: format!("/locations/{}", location.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/locations/{}", location.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Plan Stop",
+                "/loads",
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn contact_result(contact: ContactMatch) -> SearchResult {
+    SearchResult {
+        id: contact.id.to_string(),
+        title: contact.name,
+        result_type: SearchResultType::Contact,
+        status: contact.role.unwrap_or_else(|| "Contact".to_string()),
+        reference: contact.entity_type,
+        updated: contact.updated_at,
+        summary: contact_summary(contact.email, contact.phone),
+        href: format!("/contact-log/{}", contact.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/contact-log/{}", contact.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Log Contact",
+                "/contact-log",
+                "GET",
+                Some("search.network"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn document_result(document: DocumentMatch) -> SearchResult {
+    SearchResult {
+        id: document.id.to_string(),
+        title: document.file_name,
+        result_type: SearchResultType::Document,
+        status: document.status,
+        reference: document.document_type,
+        updated: document.updated_at,
+        summary: document.entity_type,
+        href: format!("/documents/{}", document.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/documents/{}", document.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Download",
+                format!("/documents/{}", document.id),
+                "GET",
+                Some("search.documents"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn message_result(message: MessageMatch) -> SearchResult {
+    SearchResult {
+        id: message.id.to_string(),
+        title: message.subject,
+        result_type: SearchResultType::Message,
+        status: message.status,
+        reference: message.channel,
+        updated: message.updated_at,
+        summary: message.entity_type,
+        href: format!("/messages/{}", message.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![action(
+            "Open",
+            format!("/messages/{}", message.id),
+            "GET",
+            None,
+            "primary",
+        )]),
+    }
+}
+
+pub(crate) fn invoice_result(invoice: InvoiceMatch) -> SearchResult {
+    SearchResult {
+        id: invoice.id.to_string(),
+        title: invoice.invoice_number.clone(),
+        result_type: SearchResultType::Invoice,
+        status: invoice.status,
+        reference: invoice.invoice_number,
+        updated: invoice.updated_at,
+        summary: format!("Total {}", invoice.total_amount),
+        href: format!("/accounting/invoices/{}", invoice.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/accounting/invoices/{}", invoice.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Mark Review",
+                format!("/accounting/invoices/{}", invoice.id),
+                "POST",
+                Some("search.accounting"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn task_result(task: TaskMatch) -> SearchResult {
+    SearchResult {
+        id: task.id.to_string(),
+        title: task.title,
+        result_type: SearchResultType::Task,
+        status: task.status,
+        reference: task.entity_type,
+        updated: task.updated_at,
+        summary: task
+            .due_at
+            .map(|due_at| format!("Due {}", due_at))
+            .unwrap_or_else(|| "Task".to_string()),
+        href: format!("/tasks/{}", task.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![action(
+            "Open",
+            format!("/tasks/{}", task.id),
+            "GET",
+            None,
+            "primary",
+        )]),
+    }
+}
+
+pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
+    SearchResult {
+        id: load.id.to_string(),
+        title: load.load_number.clone(),
+        result_type: SearchResultType::LoadboardPost,
+        status: load.status,
+        reference: load.load_number,
+        updated: load.updated_at,
+        summary: "Loadboard record".to_string(),
+        href: format!("/load-boards/{}", load.id),
+        score: None,
+        matched_fields: None,
+        actions: Some(vec![action(
+            "Open",
+            format!("/load-boards/{}", load.id),
+            "GET",
+            None,
+            "primary",
+        )]),
+    }
+}
+
+fn carrier_reference(mc_number: Option<String>, dot_number: Option<String>) -> String {
+    match (mc_number, dot_number) {
+        (Some(mc), Some(dot)) => format!("MC {mc} / DOT {dot}"),
+        (Some(mc), None) => format!("MC {mc}"),
+        (None, Some(dot)) => format!("DOT {dot}"),
+        (None, None) => "Carrier".to_string(),
+    }
+}
+
+fn contact_summary(email: Option<String>, phone: Option<String>) -> String {
+    [email, phone]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn action(
+    label: &str,
+    href: impl Into<String>,
+    method: &str,
+    permission: Option<&str>,
+    kind: &str,
+) -> SearchAction {
+    SearchAction {
+        label: label.to_string(),
+        href: href.into(),
+        method: method.to_string(),
+        permission: permission.map(str::to_string),
+        kind: kind.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn id(value: u128) -> Uuid {
+        Uuid::from_u128(value)
+    }
+
+    fn ts() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn registered_provider_contract_is_stable() {
+        let providers = registered_providers();
+        let scopes = providers
+            .iter()
+            .map(|provider| provider.scope())
+            .collect::<Vec<_>>();
+        let permissions = providers
+            .iter()
+            .map(|provider| provider.permission())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            scopes,
+            vec![
+                SearchScope::Loads,
+                SearchScope::Events,
+                SearchScope::Customers,
+                SearchScope::Carriers,
+                SearchScope::Locations,
+                SearchScope::Contacts,
+                SearchScope::Documents,
+                SearchScope::Messages,
+                SearchScope::Invoices,
+                SearchScope::Tasks,
+                SearchScope::Loadboard,
+            ]
+        );
+        assert_eq!(permissions[0], "search.loads");
+        assert_eq!(permissions[6], "search.documents");
+        assert_eq!(permissions[8], "search.accounting");
+    }
+
+    #[test]
+    fn load_provider_maps_result() {
+        let result = load_result(LoadMatch {
+            id: id(1),
+            load_number: "SBR-1".to_string(),
+            status: "entered".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Load);
+        assert_eq!(result.href, format!("/loads/{}", id(1)));
+        assert_eq!(result.reference, "SBR-1");
+        assert_eq!(
+            result
+                .actions
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|action| action.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Open", "Audit", "Push to STLoads"]
+        );
+    }
+
+    #[test]
+    fn event_provider_maps_result() {
+        let result = event_result(EventMatch {
+            id: id(2),
+            load_id: id(1),
+            load_number: "SBR-1".to_string(),
+            event_type: "status_changed".to_string(),
+            created_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Event);
+        assert_eq!(result.href, "/audit");
+        assert_eq!(result.title, "status changed");
+    }
+
+    #[test]
+    fn customer_provider_maps_result() {
+        let result = customer_result(CustomerMatch {
+            id: id(3),
+            name: "Acme".to_string(),
+            status: "active".to_string(),
+            external_ref: Some("ACME".to_string()),
+            email: Some("ops@acme.test".to_string()),
+            phone: None,
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Customer);
+        assert_eq!(result.href, format!("/customers/{}", id(3)));
+        assert_eq!(result.reference, "ACME");
+        assert_eq!(result.actions.as_ref().unwrap()[1].label, "New Load");
+    }
+
+    #[test]
+    fn carrier_provider_maps_result() {
+        let result = carrier_result(CarrierMatch {
+            id: id(4),
+            name: "Carrier".to_string(),
+            status: "active".to_string(),
+            mc_number: Some("123".to_string()),
+            dot_number: Some("456".to_string()),
+            email: None,
+            phone: None,
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Carrier);
+        assert_eq!(result.href, format!("/carriers/{}", id(4)));
+        assert_eq!(result.reference, "MC 123 / DOT 456");
+        assert_eq!(result.actions.as_ref().unwrap()[1].label, "Assign");
+    }
+
+    #[test]
+    fn location_provider_maps_result() {
+        let result = location_result(LocationMatch {
+            id: id(5),
+            name: "Dock 1".to_string(),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75001".to_string()),
+            country: "US".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Location);
+        assert_eq!(result.href, format!("/locations/{}", id(5)));
+        assert_eq!(result.reference, "Dallas, TX, 75001");
+        assert_eq!(result.actions.as_ref().unwrap()[1].label, "Plan Stop");
+    }
+
+    #[test]
+    fn contact_provider_maps_result() {
+        let result = contact_result(ContactMatch {
+            id: id(6),
+            entity_type: "customer".to_string(),
+            name: "Jane".to_string(),
+            email: None,
+            phone: Some("555".to_string()),
+            role: Some("dispatch".to_string()),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Contact);
+        assert_eq!(result.href, format!("/contact-log/{}", id(6)));
+        assert_eq!(result.status, "dispatch");
+        assert_eq!(result.actions.as_ref().unwrap()[1].label, "Log Contact");
+    }
+
+    #[test]
+    fn document_provider_maps_result() {
+        let result = document_result(DocumentMatch {
+            id: id(7),
+            file_name: "bol.pdf".to_string(),
+            document_type: "BOL".to_string(),
+            status: "active".to_string(),
+            entity_type: "load".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Document);
+        assert_eq!(result.href, format!("/documents/{}", id(7)));
+        assert_eq!(result.reference, "BOL");
+        assert_eq!(result.actions.as_ref().unwrap()[1].label, "Download");
+    }
+
+    #[test]
+    fn message_provider_maps_result() {
+        let result = message_result(MessageMatch {
+            id: id(8),
+            subject: "ETA".to_string(),
+            channel: "email".to_string(),
+            status: "open".to_string(),
+            entity_type: "load".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Message);
+        assert_eq!(result.href, format!("/messages/{}", id(8)));
+        assert_eq!(result.reference, "email");
+    }
+
+    #[test]
+    fn invoice_provider_maps_result() {
+        let result = invoice_result(InvoiceMatch {
+            id: id(9),
+            invoice_number: "INV-1".to_string(),
+            status: "draft".to_string(),
+            total_amount: "125.00".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Invoice);
+        assert_eq!(result.href, format!("/accounting/invoices/{}", id(9)));
+        assert_eq!(result.reference, "INV-1");
+        assert_eq!(result.actions.as_ref().unwrap()[1].label, "Mark Review");
+    }
+
+    #[test]
+    fn task_provider_maps_result() {
+        let result = task_result(TaskMatch {
+            id: id(10),
+            title: "Call shipper".to_string(),
+            status: "open".to_string(),
+            entity_type: "load".to_string(),
+            due_at: None,
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Task);
+        assert_eq!(result.href, format!("/tasks/{}", id(10)));
+        assert_eq!(result.reference, "load");
+    }
+
+    #[test]
+    fn loadboard_provider_maps_result() {
+        let result = loadboard_result(LoadMatch {
+            id: id(11),
+            load_number: "SBR-11".to_string(),
+            status: "posted".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::LoadboardPost);
+        assert_eq!(result.href, format!("/load-boards/{}", id(11)));
+        assert_eq!(result.summary, "Loadboard record");
+    }
+}
