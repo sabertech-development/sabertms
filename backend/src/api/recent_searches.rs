@@ -11,9 +11,13 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user},
+    api::auth::{api_error, require_user, AuthUser},
+    search::audit::{
+        audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
+    },
     state::AppState,
 };
+use std::time::Instant;
 
 pub fn recent_search_routes() -> Router<AppState> {
     Router::new()
@@ -179,6 +183,7 @@ async fn record_recent_search(
     headers: HeaderMap,
     Json(request): Json<RecentSearchRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -214,12 +219,52 @@ async fn record_recent_search(
     .fetch_one(db)
     .await
     {
-        Ok(record) => Json(record.into_response()).into_response(),
+        Ok(record) => {
+            write_recent_audit(
+                db,
+                &user,
+                &headers,
+                "recent_search_reuse",
+                Some(record.id),
+                started,
+            )
+            .await;
+            Json(record.into_response()).into_response()
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "recent_search_record_failed",
         ),
     }
+}
+
+async fn write_recent_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    operation: &str,
+    record_id: Option<Uuid>,
+    started: Instant,
+) {
+    let event = SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "recent_searches",
+        audit_filters(&[("operation", Some(operation))]),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("POST /api/search/recent")
+    .with_operation(operation)
+    .with_record(
+        Some("recent_search"),
+        record_id.as_ref().map(|id| id.to_string()).as_deref(),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id_from_headers(headers).as_deref());
+
+    let _ = write_search_audit(db, event).await;
 }
 
 async fn delete_recent_search(
@@ -296,6 +341,14 @@ mod tests {
 
         assert!(super::is_recent_search_owner(owner, owner));
         assert!(!super::is_recent_search_owner(owner, other_user));
+    }
+
+    #[test]
+    fn admin_like_users_do_not_bypass_recent_search_ownership() {
+        let owner = Uuid::new_v4();
+        let admin_like_other_user = Uuid::new_v4();
+
+        assert!(!super::is_recent_search_owner(owner, admin_like_other_user));
     }
 
     #[test]

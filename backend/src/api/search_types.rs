@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub const SEARCH_CONTRACT_VERSION: &str = "search.v1";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchScope {
@@ -123,8 +125,90 @@ pub struct SearchActivityCount {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SearchResponse {
+    pub contract_version: String,
+    pub meta: SearchResponseMeta,
     pub results: Vec<SearchResult>,
     pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<SearchWarning>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchResponseMeta {
+    pub result_types: Vec<String>,
+    pub sources: Vec<String>,
+    pub action_methods: Vec<String>,
+    pub action_kinds: Vec<String>,
+    pub error_codes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchWarning {
+    pub code: String,
+    pub source: String,
+    pub message: String,
+}
+
+impl SearchResponse {
+    pub fn new(results: Vec<SearchResult>, next_cursor: Option<String>) -> Self {
+        Self {
+            contract_version: SEARCH_CONTRACT_VERSION.to_string(),
+            meta: SearchResponseMeta::stable(),
+            results,
+            next_cursor,
+            warnings: Vec::new(),
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::new(Vec::new(), None)
+    }
+
+    pub fn with_warnings(mut self, warnings: Vec<SearchWarning>) -> Self {
+        self.warnings = warnings;
+        self
+    }
+}
+
+impl SearchResponseMeta {
+    pub fn stable() -> Self {
+        Self {
+            result_types: strings(&[
+                "load",
+                "event",
+                "customer",
+                "carrier",
+                "location",
+                "contact",
+                "document",
+                "message",
+                "invoice",
+                "task",
+                "loadboard_post",
+            ]),
+            sources: strings(&["saber_tms", "stloads", "merged"]),
+            action_methods: strings(&["GET", "POST"]),
+            action_kinds: strings(&["primary", "secondary"]),
+            error_codes: strings(&[
+                "authentication_required",
+                "forbidden",
+                "rate_limited",
+                "invalid_query",
+                "invalid_limit",
+                "invalid_cursor",
+                "invalid_date",
+                "broad_query_requires_scope",
+                "database_unconfigured",
+                "search_provider_failed",
+                "search_provider_timeout",
+                "loadboard_search_unavailable",
+            ]),
+        }
+    }
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_string()).collect()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -140,4 +224,61 @@ pub struct SearchAction {
     pub method: String,
     pub permission: Option<String>,
     pub kind: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn search_response_contract_envelope_is_versioned() {
+        let response = SearchResponse::new(Vec::new(), Some("50".to_string()));
+        let value = serde_json::to_value(response).unwrap();
+
+        assert_eq!(value["contract_version"], "search.v1");
+        assert_eq!(value["next_cursor"], "50");
+        assert_eq!(
+            value["meta"]["result_types"],
+            json!([
+                "load",
+                "event",
+                "customer",
+                "carrier",
+                "location",
+                "contact",
+                "document",
+                "message",
+                "invoice",
+                "task",
+                "loadboard_post"
+            ])
+        );
+        assert_eq!(
+            value["meta"]["sources"],
+            json!(["saber_tms", "stloads", "merged"])
+        );
+        assert_eq!(value["meta"]["action_methods"], json!(["GET", "POST"]));
+        assert_eq!(
+            value["meta"]["action_kinds"],
+            json!(["primary", "secondary"])
+        );
+        assert!(value["meta"]["error_codes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("search_provider_failed")));
+    }
+
+    #[test]
+    fn search_response_can_surface_non_blocking_warnings() {
+        let response = SearchResponse::new(Vec::new(), None).with_warnings(vec![SearchWarning {
+            code: "stloads_unavailable".to_string(),
+            source: "stloads".to_string(),
+            message: "STLoads is unavailable; showing Saber TMS results only.".to_string(),
+        }]);
+        let value = serde_json::to_value(response).unwrap();
+
+        assert_eq!(value["warnings"][0]["code"], "stloads_unavailable");
+        assert_eq!(value["warnings"][0]["source"], "stloads");
+    }
 }

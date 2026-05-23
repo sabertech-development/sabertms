@@ -14,13 +14,19 @@ pub type LoadboardTransportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<String, LoadboardClientError>> + Send + 'a>>;
 
 pub trait LoadboardTransport: Send + Sync {
-    fn get<'a>(&'a self, url: &'a str, timeout: Duration) -> LoadboardTransportFuture<'a>;
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        timeout: Duration,
+        correlation_id: Option<&'a str>,
+    ) -> LoadboardTransportFuture<'a>;
 }
 
 #[derive(Clone)]
 pub struct LoadboardClient {
     base_url: String,
     timeout: Duration,
+    retry_delay: Duration,
     transport: Arc<dyn LoadboardTransport>,
 }
 
@@ -41,6 +47,22 @@ impl LoadboardClient {
         Self {
             base_url: normalize_base_url(base_url.into()),
             timeout: timeout.unwrap_or(DEFAULT_TIMEOUT),
+            retry_delay: Duration::from_millis(75),
+            transport,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_transport_and_retry(
+        base_url: impl Into<String>,
+        timeout: Option<Duration>,
+        retry_delay: Duration,
+        transport: Arc<dyn LoadboardTransport>,
+    ) -> Self {
+        Self {
+            base_url: normalize_base_url(base_url.into()),
+            timeout: timeout.unwrap_or(DEFAULT_TIMEOUT),
+            retry_delay,
             transport,
         }
     }
@@ -54,17 +76,39 @@ impl LoadboardClient {
         )
     }
 
-    pub async fn search(
+    pub async fn search_with_correlation(
         &self,
         query: &str,
         limit: usize,
-    ) -> Result<Vec<SearchResult>, LoadboardClientError> {
-        let body = self
-            .transport
-            .get(&self.search_url(query, limit), self.timeout)
-            .await?;
+        correlation_id: Option<&str>,
+    ) -> Result<LoadboardSearchOutcome, LoadboardClientError> {
+        let url = self.search_url(query, limit);
+        let body = match self.transport.get(&url, self.timeout, correlation_id).await {
+            Ok(body) => body,
+            Err(LoadboardClientError::Unavailable) => {
+                if !self.retry_delay.is_zero() {
+                    tokio::time::sleep(self.retry_delay).await;
+                }
+                let body = self
+                    .transport
+                    .get(&url, self.timeout, correlation_id)
+                    .await?;
+                let mut outcome = parse_search_results(&body)?;
+                outcome.retries = 1;
+                return Ok(outcome);
+            }
+            Err(error) => return Err(error),
+        };
+
         parse_search_results(&body)
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadboardSearchOutcome {
+    pub results: Vec<SearchResult>,
+    pub skipped_results: usize,
+    pub retries: usize,
 }
 
 #[derive(Default)]
@@ -73,12 +117,22 @@ struct ReqwestLoadboardTransport {
 }
 
 impl LoadboardTransport for ReqwestLoadboardTransport {
-    fn get<'a>(&'a self, url: &'a str, timeout: Duration) -> LoadboardTransportFuture<'a> {
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        timeout: Duration,
+        correlation_id: Option<&'a str>,
+    ) -> LoadboardTransportFuture<'a> {
         Box::pin(async move {
-            let response = self
-                .client
-                .get(url)
-                .timeout(timeout)
+            let mut request = self.client.get(url).timeout(timeout);
+            if let Some(correlation_id) = correlation_id
+                .map(str::trim)
+                .filter(|correlation_id| !correlation_id.is_empty())
+            {
+                request = request.header("x-correlation-id", correlation_id);
+            }
+
+            let response = request
                 .send()
                 .await
                 .map_err(|_| LoadboardClientError::Unavailable)?;
@@ -103,7 +157,7 @@ pub enum LoadboardClientError {
 
 #[derive(Debug, Deserialize)]
 struct RemoteSearchResponse {
-    results: Vec<RemoteLoadboardResult>,
+    results: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,16 +171,28 @@ struct RemoteLoadboardResult {
     href: String,
 }
 
-fn parse_search_results(body: &str) -> Result<Vec<SearchResult>, LoadboardClientError> {
-    serde_json::from_str::<RemoteSearchResponse>(body)
-        .map(|response| {
-            response
-                .results
-                .into_iter()
-                .map(remote_result)
-                .collect::<Vec<_>>()
-        })
-        .map_err(|_| LoadboardClientError::InvalidResponse)
+fn parse_search_results(body: &str) -> Result<LoadboardSearchOutcome, LoadboardClientError> {
+    let response = serde_json::from_str::<RemoteSearchResponse>(body)
+        .map_err(|_| LoadboardClientError::InvalidResponse)?;
+    let mut skipped_results = 0;
+    let mut results = Vec::new();
+
+    for value in response.results {
+        match serde_json::from_value::<RemoteLoadboardResult>(value) {
+            Ok(result) => results.push(remote_result(result)),
+            Err(_) => skipped_results += 1,
+        }
+    }
+
+    if results.is_empty() && skipped_results > 0 {
+        return Err(LoadboardClientError::InvalidResponse);
+    }
+
+    Ok(LoadboardSearchOutcome {
+        results,
+        skipped_results,
+        retries: 0,
+    })
 }
 
 fn remote_result(result: RemoteLoadboardResult) -> SearchResult {
@@ -209,12 +275,16 @@ mod tests {
         let client =
             LoadboardClient::with_transport("https://stloads.example", None, transport.clone());
 
-        let results = client.search("STL", 10).await.unwrap();
+        let outcome = client
+            .search_with_correlation("STL", 10, None)
+            .await
+            .unwrap();
 
         assert_eq!(
             transport.last_url(),
             "https://stloads.example/api/search?q=STL&limit=10"
         );
+        let results = outcome.results;
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].result_type, SearchResultType::LoadboardPost);
         assert_eq!(results[0].href, "/load-boards/remote-1");
@@ -226,21 +296,134 @@ mod tests {
             .any(|field| field.label == "Loadboard"));
     }
 
+    #[tokio::test]
+    async fn search_maps_empty_stloads_payload_without_local_fixtures() {
+        let transport = Arc::new(MockTransport::new(r#"{"results":[]}"#));
+        let client =
+            LoadboardClient::with_transport("https://stloads.example", None, transport.clone());
+
+        let outcome = client
+            .search_with_correlation("empty lane", 10, None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            transport.last_url(),
+            "https://stloads.example/api/search?q=empty%20lane&limit=10"
+        );
+        assert!(
+            outcome.results.is_empty(),
+            "STLoads provider should return empty results for an empty remote payload"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_returns_partial_results_and_counts_bad_remote_rows() {
+        let transport = Arc::new(MockTransport::new(
+            r#"{"results":[{"id":"remote-1","title":"STL-1","status":"posted","reference":"STL-1","updated":"2026-05-23T01:00:00Z","summary":"Dallas to Miami","href":"/loads/remote-1"},{"id":"bad-row"}]}"#,
+        ));
+        let client = LoadboardClient::with_transport("https://stloads.example", None, transport);
+
+        let outcome = client
+            .search_with_correlation("STL", 10, None)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.results.len(), 1);
+        assert_eq!(outcome.skipped_results, 1);
+    }
+
+    #[tokio::test]
+    async fn search_retries_once_after_unavailable_transport() {
+        let transport = Arc::new(MockTransport::sequence(vec![
+            Err(LoadboardClientError::Unavailable),
+            Ok(r#"{"results":[]}"#),
+        ]));
+        let client = LoadboardClient::with_transport_and_retry(
+            "https://stloads.example",
+            None,
+            std::time::Duration::ZERO,
+            transport.clone(),
+        );
+
+        let outcome = client
+            .search_with_correlation("STL", 10, None)
+            .await
+            .unwrap();
+
+        assert!(outcome.results.is_empty());
+        assert_eq!(outcome.retries, 1);
+        assert_eq!(transport.call_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn search_forwards_correlation_id_to_transport() {
+        let transport = Arc::new(MockTransport::new(r#"{"results":[]}"#));
+        let client =
+            LoadboardClient::with_transport("https://stloads.example", None, transport.clone());
+
+        let outcome = client
+            .search_with_correlation("STL", 10, Some("search-123"))
+            .await
+            .unwrap();
+
+        assert!(outcome.results.is_empty());
+        assert_eq!(
+            transport.last_correlation_id().as_deref(),
+            Some("search-123")
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_remote_response_remains_unavailable_to_search_route() {
+        let transport = Arc::new(MockTransport::new(r#"{"not_results":[]}"#));
+        let client =
+            LoadboardClient::with_transport("https://stloads.example", None, transport.clone());
+
+        let error = client
+            .search_with_correlation("STL", 10, None)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, LoadboardClientError::InvalidResponse);
+    }
+
     struct MockTransport {
-        body: String,
+        responses: Mutex<Vec<Result<String, LoadboardClientError>>>,
         last_url: Mutex<String>,
+        last_correlation_id: Mutex<Option<String>>,
+        call_count: Mutex<usize>,
     }
 
     impl MockTransport {
         fn new(body: &str) -> Self {
+            Self::sequence(vec![Ok(body)])
+        }
+
+        fn sequence(responses: Vec<Result<&str, LoadboardClientError>>) -> Self {
             Self {
-                body: body.to_string(),
+                responses: Mutex::new(
+                    responses
+                        .into_iter()
+                        .map(|response| response.map(str::to_string))
+                        .collect(),
+                ),
                 last_url: Mutex::new(String::new()),
+                last_correlation_id: Mutex::new(None),
+                call_count: Mutex::new(0),
             }
         }
 
         fn last_url(&self) -> String {
             self.last_url.lock().unwrap().clone()
+        }
+
+        fn call_count(&self) -> usize {
+            *self.call_count.lock().unwrap()
+        }
+
+        fn last_correlation_id(&self) -> Option<String> {
+            self.last_correlation_id.lock().unwrap().clone()
         }
     }
 
@@ -249,10 +432,13 @@ mod tests {
             &'a self,
             url: &'a str,
             _timeout: std::time::Duration,
+            correlation_id: Option<&'a str>,
         ) -> LoadboardTransportFuture<'a> {
             Box::pin(async move {
                 *self.last_url.lock().unwrap() = url.to_string();
-                Ok(self.body.clone())
+                *self.last_correlation_id.lock().unwrap() = correlation_id.map(str::to_string);
+                *self.call_count.lock().unwrap() += 1;
+                self.responses.lock().unwrap().remove(0)
             })
         }
     }

@@ -423,6 +423,22 @@ pub(super) fn api_error(status: StatusCode, code: &'static str) -> Response {
     (status, Json(serde_json::json!({ "error": code }))).into_response()
 }
 
+pub(super) fn api_error_with_correlation(
+    status: StatusCode,
+    code: &'static str,
+    correlation_id: Option<&str>,
+) -> Response {
+    let mut body = serde_json::json!({ "error": code });
+    if let Some(correlation_id) = correlation_id
+        .map(str::trim)
+        .filter(|correlation_id| !correlation_id.is_empty())
+    {
+        body["correlation_id"] = serde_json::json!(correlation_id);
+    }
+
+    (status, Json(body)).into_response()
+}
+
 fn verify_password(password: &str, password_hash: &str) -> bool {
     let Ok(parsed_hash) = PasswordHash::new(password_hash) else {
         return false;

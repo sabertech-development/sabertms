@@ -38,10 +38,35 @@ struct SearchActivityCount {
     value: usize,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct SearchResponse {
+    #[serde(default = "default_search_contract_version")]
+    contract_version: String,
+    #[serde(default)]
+    meta: Option<SearchResponseMeta>,
     results: Vec<SearchResult>,
     next_cursor: Option<String>,
+    #[serde(default)]
+    warnings: Vec<SearchWarning>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchResponseMeta {
+    result_types: Vec<String>,
+    sources: Vec<String>,
+    action_methods: Vec<String>,
+    action_kinds: Vec<String>,
+    error_codes: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchWarning {
+    code: String,
+    source: String,
+    message: String,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +132,34 @@ struct SearchShortcut {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchPanelTrigger {
+    SavedViews,
+    Recent,
+    Alerts,
+    KeyboardHelp,
+}
+
+impl SearchPanelTrigger {
+    fn control_id(self) -> &'static str {
+        match self {
+            Self::SavedViews => "saved-views-toggle",
+            Self::Recent => "recent-searches-toggle",
+            Self::Alerts => "search-alerts-toggle",
+            Self::KeyboardHelp => "search-keyboard-help-toggle",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SavedViews => "Saved Views",
+            Self::Recent => "Recent",
+            Self::Alerts => "Alerts",
+            Self::KeyboardHelp => "Keys",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EmptyActionKind {
     FocusSearch,
     Retry,
@@ -162,6 +215,8 @@ enum SearchResultType {
     Invoice,
     Task,
     LoadboardPost,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -170,6 +225,8 @@ enum SearchResultSource {
     SaberTms,
     Stloads,
     Merged,
+    #[serde(other)]
+    Unknown,
 }
 
 impl SearchResultSource {
@@ -178,6 +235,7 @@ impl SearchResultSource {
             Self::SaberTms => "Saber TMS",
             Self::Stloads => "STLoads",
             Self::Merged => "Merged",
+            Self::Unknown => "External",
         }
     }
 }
@@ -196,6 +254,7 @@ impl SearchResultType {
             Self::Invoice => "Invoice",
             Self::Task => "Task",
             Self::LoadboardPost => "Loadboard",
+            Self::Unknown => "Record",
         }
     }
 }
@@ -615,8 +674,13 @@ pub fn SearchPage() -> impl IntoView {
         spawn_local(async move {
             let url = search_api_url(&params);
             let should_record_recent = params.cursor.trim().is_empty();
+            let correlation_id = search_correlation_id("query", request_token);
 
-            match Request::get(&url).send().await {
+            match Request::get(&url)
+                .header("x-correlation-id", &correlation_id)
+                .send()
+                .await
+            {
                 Ok(response) if response.ok() => match response.json::<SearchResponse>().await {
                     Ok(search_response) => {
                         if search_request_token.get_untracked() != request_token {
@@ -625,6 +689,7 @@ pub fn SearchPage() -> impl IntoView {
                         selected_index.set((!search_response.results.is_empty()).then_some(0));
                         selected.set(search_response.results.first().cloned());
                         next_cursor.set(search_response.next_cursor);
+                        error.set(search_response.warnings.first().map(search_warning_message));
                         results.set(search_response.results);
                         if should_record_recent {
                             record_recent_search(params.clone(), recent_reload.clone());
@@ -867,6 +932,9 @@ pub fn SearchPage() -> impl IntoView {
                     "?" => {
                         event.prevent_default();
                         keyboard_help_open.update(|open| *open = !*open);
+                        if !keyboard_help_open.get_untracked() {
+                            focus_element_by_id(SearchPanelTrigger::KeyboardHelp.control_id());
+                        }
                     }
                     "/" => {
                         event.prevent_default();
@@ -877,10 +945,16 @@ pub fn SearchPage() -> impl IntoView {
                     "Escape" => {
                         if keyboard_help_open.get_untracked() {
                             keyboard_help_open.set(false);
-                        } else if saved_views_open.get_untracked() || recent_open.get_untracked() || alerts_open.get_untracked() {
+                            focus_element_by_id(SearchPanelTrigger::KeyboardHelp.control_id());
+                        } else if saved_views_open.get_untracked() {
                             saved_views_open.set(false);
+                            focus_element_by_id(SearchPanelTrigger::SavedViews.control_id());
+                        } else if recent_open.get_untracked() {
                             recent_open.set(false);
+                            focus_element_by_id(SearchPanelTrigger::Recent.control_id());
+                        } else if alerts_open.get_untracked() {
                             alerts_open.set(false);
+                            focus_element_by_id(SearchPanelTrigger::Alerts.control_id());
                         } else {
                             selected.set(None);
                             selected_index.set(None);
@@ -1073,9 +1147,11 @@ pub fn SearchPage() -> impl IntoView {
                                 {move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}
                             </button>
                             <button
+                                id=SearchPanelTrigger::SavedViews.control_id()
                                 type="button"
                                 aria-expanded=move || aria_expanded(saved_views_open.get())
                                 aria-controls="saved-search-views"
+                                aria-label=move || panel_toggle_label(SearchPanelTrigger::SavedViews, saved_views_open.get())
                                 disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get())
                                 class:permission-disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get())
                                 on:click=move |_| {
@@ -1091,9 +1167,11 @@ pub fn SearchPage() -> impl IntoView {
                                 "Saved Views"
                             </button>
                             <button
+                                id=SearchPanelTrigger::Recent.control_id()
                                 type="button"
                                 aria-expanded=move || aria_expanded(recent_open.get())
                                 aria-controls="recent-searches-panel"
+                                aria-label=move || panel_toggle_label(SearchPanelTrigger::Recent, recent_open.get())
                                 disabled=move || permissions_loaded.get() && !can_export_search(&user_permissions.get())
                                 class:permission-disabled=move || permissions_loaded.get() && !can_export_search(&user_permissions.get())
                                 on:click=move |_| {
@@ -1109,9 +1187,11 @@ pub fn SearchPage() -> impl IntoView {
                                 "Recent"
                             </button>
                             <button
+                                id=SearchPanelTrigger::Alerts.control_id()
                                 type="button"
                                 aria-expanded=move || aria_expanded(alerts_open.get())
                                 aria-controls="search-alerts-panel"
+                                aria-label=move || panel_toggle_label(SearchPanelTrigger::Alerts, alerts_open.get())
                                 disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
                                 class:permission-disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
                                 on:click=move |_| {
@@ -1127,10 +1207,17 @@ pub fn SearchPage() -> impl IntoView {
                                 "Alerts"
                             </button>
                             <button
+                                id=SearchPanelTrigger::KeyboardHelp.control_id()
                                 type="button"
                                 aria-expanded=move || aria_expanded(keyboard_help_open.get())
                                 aria-controls="search-keyboard-help"
-                                on:click=move |_| keyboard_help_open.update(|open| *open = !*open)
+                                aria-label=move || panel_toggle_label(SearchPanelTrigger::KeyboardHelp, keyboard_help_open.get())
+                                on:click=move |_| {
+                                    keyboard_help_open.update(|open| *open = !*open);
+                                    if !keyboard_help_open.get_untracked() {
+                                        focus_element_by_id(SearchPanelTrigger::KeyboardHelp.control_id());
+                                    }
+                                }
                             >
                                 "Keys"
                             </button>
@@ -1172,6 +1259,7 @@ pub fn SearchPage() -> impl IntoView {
                             id="search-keyboard-help"
                             class="keyboard-help"
                             aria-label="Search keyboard shortcuts"
+                            tabindex="-1"
                         >
                             {search_shortcuts().into_iter().map(|shortcut| view! {
                                 <div>
@@ -1312,9 +1400,17 @@ pub fn SearchPage() -> impl IntoView {
                                                     class:active-row=move || selected.get().as_ref().map(|item| item.id.as_str()) == Some(active_row_id.as_str())
                                                     tabindex=move || result_row_tabindex(selected.get().as_ref().map(|item| item.id.as_str()) == Some(focus_row_id.as_str()))
                                                     aria-selected=move || aria_expanded(selected.get().as_ref().map(|item| item.id.as_str()) == Some(selected_row_id.as_str()))
+                                                    aria-label=format!("Select {} result {}", row_result.result_type.label(), row_result.title)
                                                     on:focus=move |_| {
                                                         selected_index.set(Some(index));
                                                         selected.set(Some(focus_result.clone()));
+                                                    }
+                                                    on:keydown=move |event| {
+                                                        if should_activate_result_row(&event.key()) {
+                                                            event.prevent_default();
+                                                            selected_index.set(Some(index));
+                                                            selected.set(Some(result.clone()));
+                                                        }
                                                     }
                                                 >
                                                     <td data-label="Result">
@@ -1473,7 +1569,14 @@ pub fn SearchPage() -> impl IntoView {
                 >
                     <div class="inspector-header">
                         <p class="eyebrow">"Saved Views"</p>
-                        <button type="button" on:click=move |_| saved_views_open.set(false)>"Hide"</button>
+                        <button
+                            type="button"
+                            aria-label="Hide saved views and return to Saved Views"
+                            on:click=move |_| {
+                                saved_views_open.set(false);
+                                focus_element_by_id(SearchPanelTrigger::SavedViews.control_id());
+                            }
+                        >"Hide"</button>
                     </div>
                     <div class="saved-view-form">
                         <input
@@ -1586,7 +1689,10 @@ pub fn SearchPage() -> impl IntoView {
                                             view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
                                         }
                                         PanelRecoveryKind::Close => view! {
-                                            <button type="button" on:click=move |_| saved_views_open.set(false)>{action.label}</button>
+                                            <button type="button" on:click=move |_| {
+                                                saved_views_open.set(false);
+                                                focus_element_by_id(SearchPanelTrigger::SavedViews.control_id());
+                                            }>{action.label}</button>
                                         }.into_view(),
                                         PanelRecoveryKind::Clear => view! {
                                             <button type="button" on:click=move |_| saved_views_error.set(None)>{action.label}</button>
@@ -1625,6 +1731,7 @@ pub fn SearchPage() -> impl IntoView {
                                                     active_saved_view.set(Some(apply_view.clone()));
                                                     apply_navigate(&search_url(&params_from_saved_view(&apply_view)), Default::default());
                                                     saved_views_open.set(false);
+                                                    focus_element_by_id(SearchPanelTrigger::SavedViews.control_id());
                                                 }>"Apply View"</button>
                                                 <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
                                                     if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
@@ -1736,7 +1843,14 @@ pub fn SearchPage() -> impl IntoView {
                 >
                     <div class="inspector-header">
                         <p class="eyebrow">"Recent"</p>
-                        <button type="button" on:click=move |_| recent_open.set(false)>"Hide"</button>
+                        <button
+                            type="button"
+                            aria-label="Hide recent searches and return to Recent"
+                            on:click=move |_| {
+                                recent_open.set(false);
+                                focus_element_by_id(SearchPanelTrigger::Recent.control_id());
+                            }
+                        >"Hide"</button>
                     </div>
                     {move || recent_error.get().map(|message| view! {
                         <div class="panel-error" role="alert">
@@ -1750,7 +1864,10 @@ pub fn SearchPage() -> impl IntoView {
                                             view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
                                         }
                                         PanelRecoveryKind::Close => view! {
-                                            <button type="button" on:click=move |_| recent_open.set(false)>{action.label}</button>
+                                            <button type="button" on:click=move |_| {
+                                                recent_open.set(false);
+                                                focus_element_by_id(SearchPanelTrigger::Recent.control_id());
+                                            }>{action.label}</button>
                                         }.into_view(),
                                         PanelRecoveryKind::Clear => view! {
                                             <button type="button" on:click=move |_| recent_error.set(None)>{action.label}</button>
@@ -1782,6 +1899,7 @@ pub fn SearchPage() -> impl IntoView {
                                                 <button type="button" on:click=move |_| {
                                                     apply_navigate(&search_url(&params_from_recent_search(&apply_recent)), Default::default());
                                                     recent_open.set(false);
+                                                    focus_element_by_id(SearchPanelTrigger::Recent.control_id());
                                                 }>"Run"</button>
                                                 <button type="button" on:click=move |_| {
                                                     let recent_id = delete_recent.id.clone();
@@ -1816,7 +1934,14 @@ pub fn SearchPage() -> impl IntoView {
                 >
                     <div class="inspector-header">
                         <p class="eyebrow">"Alerts"</p>
-                        <button type="button" on:click=move |_| alerts_open.set(false)>"Hide"</button>
+                        <button
+                            type="button"
+                            aria-label="Hide search alerts and return to Alerts"
+                            on:click=move |_| {
+                                alerts_open.set(false);
+                                focus_element_by_id(SearchPanelTrigger::Alerts.control_id());
+                            }
+                        >"Hide"</button>
                     </div>
                     <div class="saved-view-form">
                         <input
@@ -1845,7 +1970,10 @@ pub fn SearchPage() -> impl IntoView {
                                             view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
                                         }
                                         PanelRecoveryKind::Close => view! {
-                                            <button type="button" on:click=move |_| alerts_open.set(false)>{action.label}</button>
+                                            <button type="button" on:click=move |_| {
+                                                alerts_open.set(false);
+                                                focus_element_by_id(SearchPanelTrigger::Alerts.control_id());
+                                            }>{action.label}</button>
                                         }.into_view(),
                                         PanelRecoveryKind::Clear => view! {
                                             <button type="button" on:click=move |_| alerts_error.set(None)>{action.label}</button>
@@ -1885,6 +2013,7 @@ pub fn SearchPage() -> impl IntoView {
                                                 <button type="button" on:click=move |_| {
                                                     apply_navigate(&search_url(&params_from_search_alert(&apply_alert)), Default::default());
                                                     alerts_open.set(false);
+                                                    focus_element_by_id(SearchPanelTrigger::Alerts.control_id());
                                                 }>"Apply"</button>
                                                 <button type="button" disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get()) on:click=move |_| {
                                                     if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
@@ -2064,6 +2193,10 @@ fn result_row_tabindex(active: bool) -> &'static str {
     }
 }
 
+fn should_activate_result_row(key: &str) -> bool {
+    matches!(key, "Enter" | " ")
+}
+
 fn aria_expanded(open: bool) -> &'static str {
     if open {
         "true"
@@ -2077,6 +2210,14 @@ fn aria_hidden(open: bool) -> &'static str {
         "false"
     } else {
         "true"
+    }
+}
+
+fn panel_toggle_label(trigger: SearchPanelTrigger, open: bool) -> String {
+    if open {
+        format!("Hide {}", trigger.label())
+    } else {
+        format!("Show {}", trigger.label())
     }
 }
 
@@ -2248,6 +2389,15 @@ fn search_error_message(status: u16) -> String {
         "STLoads unavailable".to_string()
     } else {
         "Search unavailable".to_string()
+    }
+}
+
+fn search_warning_message(warning: &SearchWarning) -> String {
+    match warning.code.as_str() {
+        "stloads_partial_results" => "STLoads returned partial results".to_string(),
+        "stloads_unavailable" => "STLoads unavailable".to_string(),
+        "stloads_rate_limited" => "STLoads temporarily limited".to_string(),
+        _ => warning.message.clone(),
     }
 }
 
@@ -3109,7 +3259,35 @@ fn result_type_entity(result_type: SearchResultType) -> &'static str {
         SearchResultType::Invoice => "invoice",
         SearchResultType::Task => "task",
         SearchResultType::LoadboardPost => "loadboard_post",
+        SearchResultType::Unknown => "record",
     }
+}
+
+fn default_search_contract_version() -> String {
+    "search.v1".to_string()
+}
+
+fn search_correlation_id(operation: &str, request_token: u64) -> String {
+    let operation = operation
+        .trim()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' {
+                character.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let operation = if operation.is_empty() {
+        "search"
+    } else {
+        operation.as_str()
+    };
+
+    format!("sabertms-{operation}-{request_token}")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3127,7 +3305,12 @@ fn copy_to_clipboard(_value: String) {}
 
 fn post_selected_action(href: String, feedback: RwSignal<Option<String>>) {
     spawn_local(async move {
-        match Request::post(&href).send().await {
+        let correlation_id = search_correlation_id("action", href.len() as u64);
+        match Request::post(&href)
+            .header("x-correlation-id", &correlation_id)
+            .send()
+            .await
+        {
             Ok(response) if response.ok() => feedback.set(Some("Action complete".to_string())),
             Ok(_) | Err(_) => feedback.set(Some("Action failed".to_string())),
         }
@@ -3169,6 +3352,20 @@ fn write_search_density(key: &str, density: SearchDensity) {
 fn write_search_density(_key: &str, density: SearchDensity) {
     let _ = density.storage_value();
 }
+
+#[cfg(target_arch = "wasm32")]
+fn focus_element_by_id(id: &str) {
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(id))
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = element.focus();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_element_by_id(_id: &str) {}
 
 #[cfg(test)]
 mod tests {
@@ -3336,6 +3533,16 @@ mod tests {
             "density-comfortable"
         );
         assert_eq!(SearchDensity::Comfortable.label(), "Comfortable");
+    }
+
+    #[test]
+    fn search_correlation_ids_are_stable_and_sanitized() {
+        assert_eq!(search_correlation_id("Query", 42), "sabertms-query-42");
+        assert_eq!(
+            search_correlation_id("Loadboard Push", 7),
+            "sabertms-loadboard-push-7"
+        );
+        assert_eq!(search_correlation_id("   ", 1), "sabertms-search-1");
     }
 
     #[test]
@@ -3676,6 +3883,47 @@ mod tests {
     }
 
     #[test]
+    fn panel_triggers_have_stable_focus_targets_and_labels() {
+        assert_eq!(
+            SearchPanelTrigger::SavedViews.control_id(),
+            "saved-views-toggle"
+        );
+        assert_eq!(
+            SearchPanelTrigger::Recent.control_id(),
+            "recent-searches-toggle"
+        );
+        assert_eq!(
+            SearchPanelTrigger::Alerts.control_id(),
+            "search-alerts-toggle"
+        );
+        assert_eq!(
+            SearchPanelTrigger::KeyboardHelp.control_id(),
+            "search-keyboard-help-toggle"
+        );
+        assert_eq!(SearchPanelTrigger::SavedViews.label(), "Saved Views");
+        assert_eq!(SearchPanelTrigger::KeyboardHelp.label(), "Keys");
+    }
+
+    #[test]
+    fn result_row_keyboard_activation_uses_enter_and_space_only() {
+        assert!(should_activate_result_row("Enter"));
+        assert!(should_activate_result_row(" "));
+        assert!(!should_activate_result_row("ArrowDown"));
+        assert!(!should_activate_result_row("Escape"));
+    }
+
+    #[test]
+    fn search_accessibility_css_covers_focus_contrast_and_text_fit() {
+        let css = include_str!("../../styles.css");
+
+        assert!(css.contains("button:focus-visible"));
+        assert!(css.contains(".filter-chip:focus-visible"));
+        assert!(css.contains(".selected-action"));
+        assert!(css.contains("text-overflow: ellipsis"));
+        assert!(css.contains(".saved-views-panel"));
+    }
+
+    #[test]
     fn create_task_href_preserves_selected_entity_context() {
         let customer = search_result(SearchResultType::Customer, None);
 
@@ -3690,6 +3938,36 @@ mod tests {
         assert_eq!(search_error_message(429), "Search temporarily limited");
         assert_eq!(search_error_message(503), "STLoads unavailable");
         assert_eq!(search_error_message(500), "Search unavailable");
+    }
+
+    #[test]
+    fn search_warning_message_surfaces_remote_status_without_blocking_results() {
+        let unavailable = SearchWarning {
+            code: "stloads_unavailable".to_string(),
+            source: "stloads".to_string(),
+            message: "STLoads is unavailable; showing Saber TMS results only.".to_string(),
+        };
+        let partial = SearchWarning {
+            code: "stloads_partial_results".to_string(),
+            source: "stloads".to_string(),
+            message: "STLoads returned partial results; 2 remote records were skipped.".to_string(),
+        };
+
+        assert_eq!(search_warning_message(&unavailable), "STLoads unavailable");
+        assert_eq!(
+            search_warning_message(&partial),
+            "STLoads returned partial results"
+        );
+        let limited = SearchWarning {
+            code: "stloads_rate_limited".to_string(),
+            source: "stloads".to_string(),
+            message: "STLoads lookup is temporarily limited; showing Saber TMS results only."
+                .to_string(),
+        };
+        assert_eq!(
+            search_warning_message(&limited),
+            "STLoads temporarily limited"
+        );
     }
 
     #[test]
@@ -3927,6 +4205,51 @@ mod tests {
         assert_eq!(SearchResultSource::SaberTms.label(), "Saber TMS");
         assert_eq!(SearchResultSource::Stloads.label(), "STLoads");
         assert_eq!(SearchResultSource::Merged.label(), "Merged");
+    }
+
+    #[test]
+    fn search_response_deserializes_older_contract_without_meta() {
+        let body = r#"{"results":[],"next_cursor":null}"#;
+        let response = serde_json::from_str::<SearchResponse>(body).unwrap();
+
+        assert_eq!(response.contract_version, "search.v1");
+        assert!(response.meta.is_none());
+        assert!(response.results.is_empty());
+    }
+
+    #[test]
+    fn future_result_types_and_sources_deserialize_as_unknown() {
+        let body = r#"{
+            "results":[{
+                "id":"future-1",
+                "title":"Future Record",
+                "result_type":"warehouse",
+                "status":"active",
+                "reference":"WH-1",
+                "updated":"2026-05-23T01:00:00Z",
+                "summary":"Future provider",
+                "match_reason":"Matched Future Provider: WH-1",
+                "href":"/future/1",
+                "source":"future_provider",
+                "activity":{
+                    "last_touched_at":"2026-05-23T01:00:00Z",
+                    "last_update_source":"future_provider",
+                    "counts":[]
+                }
+            }],
+            "next_cursor":null
+        }"#;
+
+        let response = serde_json::from_str::<SearchResponse>(body).unwrap();
+
+        assert_eq!(response.results[0].result_type, SearchResultType::Unknown);
+        assert_eq!(response.results[0].source, SearchResultSource::Unknown);
+        assert_eq!(
+            response.results[0].activity.last_update_source,
+            SearchResultSource::Unknown
+        );
+        assert_eq!(response.results[0].result_type.label(), "Record");
+        assert_eq!(response.results[0].source.label(), "External");
     }
 
     #[test]

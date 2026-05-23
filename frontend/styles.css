@@ -795,6 +795,13 @@ tr:focus-visible td {
   background: #152734;
 }
 
+.filter-chip:focus-visible,
+.selected-action:focus-visible,
+.inspector-action:focus-visible {
+  border-color: #8ed7ff;
+  background: #172734;
+}
+
 .search-progress {
   position: relative;
   min-height: 30px;

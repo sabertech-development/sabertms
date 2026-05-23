@@ -12,9 +12,12 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user, AuthUser},
+    api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
     api::search_types::SearchResponse,
-    search::audit::{audit_filters, write_search_audit, SearchAuditEvent},
+    middleware::rate_limit::RateLimitTier,
+    search::audit::{
+        audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
+    },
     state::AppState,
 };
 
@@ -76,29 +79,36 @@ async fn search_loadboard(
     headers: HeaderMap,
     Query(query): Query<LoadboardSearchQuery>,
 ) -> Response {
-    if let Err(response) = require_user(&state, &headers).await {
-        return response;
+    let correlation_id = correlation_id_from_headers(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::RemoteStloads) {
+        return api_error_with_correlation(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            correlation_id.as_deref(),
+        );
     }
 
     let term = query.q.unwrap_or_default();
     let limit = query.limit.unwrap_or(25).clamp(1, 100);
     if term.trim().chars().count() < 2 {
-        return Json(SearchResponse {
-            results: Vec::new(),
-            next_cursor: None,
-        })
-        .into_response();
+        return Json(SearchResponse::empty()).into_response();
     }
 
-    match state.loadboard_client.search(&term, limit).await {
-        Ok(results) => Json(SearchResponse {
-            results,
-            next_cursor: None,
-        })
-        .into_response(),
-        Err(_) => api_error(
+    match state
+        .loadboard_client
+        .search_with_correlation(&term, limit, correlation_id.as_deref())
+        .await
+    {
+        Ok(outcome) => Json(SearchResponse::new(outcome.results, None)).into_response(),
+        Err(_) => api_error_with_correlation(
             StatusCode::SERVICE_UNAVAILABLE,
             "loadboard_search_unavailable",
+            correlation_id.as_deref(),
         ),
     }
 }
@@ -121,10 +131,14 @@ async fn push_stloads_load(
     if !has_loadboard_push_permission(&user) {
         let _ = write_search_audit(
             db,
-            loadboard_push_audit_event(user.id, query.load_id, "rejected", started),
+            loadboard_push_audit_event(&user, &headers, query.load_id, "rejected", started),
         )
         .await;
         return api_error(StatusCode::FORBIDDEN, "missing_loadboard_push_permission");
+    }
+
+    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::RemoteStloads) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
 
     let load_exists =
@@ -143,7 +157,7 @@ async fn push_stloads_load(
 
     let _ = write_search_audit(
         db,
-        loadboard_push_audit_event(user.id, query.load_id, "queued", started),
+        loadboard_push_audit_event(&user, &headers, query.load_id, "queued", started),
     )
     .await;
 
@@ -356,15 +370,29 @@ fn has_loadboard_push_permission(user: &AuthUser) -> bool {
         .any(|permission| permission.eq_ignore_ascii_case("search.loads"))
 }
 
+fn check_user_and_company_rate_limit(
+    state: &AppState,
+    user: &AuthUser,
+    tier: RateLimitTier,
+) -> bool {
+    state
+        .search_rate_limiter
+        .check_user_tier(tier, &user.id.to_string())
+        && state
+            .search_rate_limiter
+            .check_company_tier(tier, user.company_name.as_deref())
+}
+
 fn loadboard_push_audit_event(
-    user_id: Uuid,
+    user: &AuthUser,
+    headers: &HeaderMap,
     load_id: Uuid,
     status: &str,
     started: Instant,
 ) -> SearchAuditEvent {
     let load_id = load_id.to_string();
     SearchAuditEvent::new(
-        Some(user_id),
+        Some(user.id),
         Some(&load_id),
         "loadboard_push",
         audit_filters(&[
@@ -375,6 +403,12 @@ fn loadboard_push_audit_event(
         usize::from(status == "queued"),
         started.elapsed().as_millis(),
     )
+    .for_company(user.company_name.as_deref())
+    .with_route("POST /api/loadboard/stloads/push")
+    .with_operation("push_to_stloads")
+    .with_record(Some("load"), Some(&load_id))
+    .with_source("stloads")
+    .with_correlation_id(correlation_id_from_headers(headers).as_deref())
 }
 
 async fn insert_load_event(
@@ -445,10 +479,18 @@ mod tests {
     #[test]
     fn stloads_push_audit_event_records_operation_and_result() {
         let load_id = Uuid::from_u128(2);
-        let event =
-            loadboard_push_audit_event(Uuid::from_u128(1), load_id, "queued", Instant::now());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-correlation-id", "push-1".parse().unwrap());
+        let actor = user(vec!["search.loads"]);
+        let event = loadboard_push_audit_event(&actor, &headers, load_id, "queued", Instant::now());
 
         assert_eq!(event.scope, "loadboard_push");
+        assert_eq!(event.operation, "push_to_stloads");
+        assert_eq!(event.route, "POST /api/loadboard/stloads/push");
+        assert_eq!(event.result_type.as_deref(), Some("load"));
+        assert_eq!(event.record_id.as_deref(), Some(&*load_id.to_string()));
+        assert_eq!(event.source, "stloads");
+        assert_eq!(event.correlation_id.as_deref(), Some("push-1"));
         assert_eq!(event.result_count, 1);
         assert_eq!(event.filters["operation"], "push_to_stloads");
         assert_eq!(event.filters["load_id"], load_id.to_string());

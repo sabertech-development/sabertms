@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
+const MAX_CURSOR: usize = 5_000;
 const MIN_QUERY_LEN: usize = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,6 +21,7 @@ pub struct SearchQuerySpec {
     pub limit: usize,
     pub cursor: usize,
     pub sort: SearchSort,
+    pub company_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,7 +33,7 @@ pub struct CityStateQuery {
 
 impl SearchQuerySpec {
     pub fn from_input(input: SearchQueryInput<'_>) -> Result<Option<Self>, SearchQueryError> {
-        let term = normalize_query(input.q);
+        let term = normalize_query(input.q)?;
         let status = input
             .status
             .map(str::trim)
@@ -74,6 +76,7 @@ impl SearchQuerySpec {
             limit,
             cursor,
             sort,
+            company_name: None,
         }))
     }
 
@@ -98,6 +101,14 @@ impl SearchQuerySpec {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .collect()
+    }
+
+    pub fn for_company(mut self, company_name: Option<&str>) -> Self {
+        self.company_name = company_name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        self
     }
 }
 
@@ -143,10 +154,25 @@ impl SearchQueryError {
     }
 }
 
-fn normalize_query(raw: Option<&str>) -> Option<String> {
-    let value = raw?.trim();
+fn normalize_query(raw: Option<&str>) -> Result<Option<String>, SearchQueryError> {
+    let Some(value) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    if is_wildcard_only_query(value) {
+        return Err(SearchQueryError::new("invalid_query"));
+    }
     let normalized = normalize_common_logistics_terms(value);
-    (normalized.chars().count() >= MIN_QUERY_LEN).then_some(normalized)
+    Ok((normalized.chars().count() >= MIN_QUERY_LEN).then_some(normalized))
+}
+
+fn is_wildcard_only_query(value: &str) -> bool {
+    let has_wildcard = value.chars().any(|ch| matches!(ch, '%' | '_' | '*' | '?'));
+    has_wildcard
+        && value
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '%' | '_' | '*' | '?'))
+            .count()
+            < MIN_QUERY_LEN
 }
 
 fn normalize_common_logistics_terms(value: &str) -> String {
@@ -274,6 +300,7 @@ fn parse_cursor(raw: Option<&str>) -> Result<usize, SearchQueryError> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => value
             .parse::<usize>()
+            .map(|cursor| cursor.min(MAX_CURSOR))
             .map_err(|_| SearchQueryError::new("invalid_cursor")),
         None => Ok(0),
     }
@@ -399,6 +426,32 @@ mod tests {
         assert_eq!(query.limit, 100);
         assert_eq!(query.cursor, 25);
         assert_eq!(query.provider_limit(), 126);
+    }
+
+    #[test]
+    fn cursor_is_capped_to_bounded_window() {
+        let query = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some("SBR"),
+            limit: Some("100"),
+            cursor: Some("500000"),
+            ..SearchQueryInput::default()
+        })
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(query.cursor, 5_000);
+        assert_eq!(query.provider_limit(), 5_101);
+    }
+
+    #[test]
+    fn wildcard_only_queries_are_rejected_before_provider_execution() {
+        let error = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some("% _ *"),
+            ..SearchQueryInput::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code, "invalid_query");
     }
 
     #[test]

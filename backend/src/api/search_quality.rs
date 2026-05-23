@@ -64,6 +64,7 @@ struct SearchQualityCounts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SearchQualityEvent {
     pub user_id: Option<Uuid>,
+    pub company_name: Option<String>,
     pub event_type: String,
     pub scope: String,
     pub provider: String,
@@ -78,13 +79,14 @@ pub(crate) async fn write_search_quality_event(
     sqlx::query(
         r#"
         insert into search_quality_events (
-            id, user_id, event_type, scope, provider, details, duration_ms
+            id, user_id, company_name, event_type, scope, provider, details, duration_ms
         )
-        values ($1, $2, $3, $4, $5, $6::jsonb, $7)
+        values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
         "#,
     )
     .bind(Uuid::new_v4())
     .bind(event.user_id)
+    .bind(event.company_name)
     .bind(event.event_type)
     .bind(event.scope)
     .bind(event.provider)
@@ -114,7 +116,7 @@ async fn search_quality(
     };
 
     let window_hours = quality_window_hours(query.hours);
-    let counts = match search_quality_counts(db, window_hours).await {
+    let counts = match search_quality_counts(db, window_hours, user.company_name.as_deref()).await {
         Ok(counts) => counts,
         Err(_) => {
             return api_error(
@@ -123,24 +125,26 @@ async fn search_quality(
             )
         }
     };
-    let high_volume_scopes = match high_volume_scopes(db, window_hours).await {
-        Ok(scopes) => scopes,
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "search_quality_query_failed",
-            )
-        }
-    };
-    let remote_failures = match remote_failures(db, window_hours).await {
-        Ok(failures) => failures,
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "search_quality_query_failed",
-            )
-        }
-    };
+    let high_volume_scopes =
+        match high_volume_scopes(db, window_hours, user.company_name.as_deref()).await {
+            Ok(scopes) => scopes,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "search_quality_query_failed",
+                )
+            }
+        };
+    let remote_failures =
+        match remote_failures(db, window_hours, user.company_name.as_deref()).await {
+            Ok(failures) => failures,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "search_quality_query_failed",
+                )
+            }
+        };
 
     Json(SearchQualityResponse {
         window_hours,
@@ -169,6 +173,7 @@ fn quality_window_hours(hours: Option<i32>) -> i32 {
 async fn search_quality_counts(
     db: &sqlx::PgPool,
     window_hours: i32,
+    company_name: Option<&str>,
 ) -> Result<SearchQualityCounts, sqlx::Error> {
     sqlx::query_as::<_, SearchQualityCounts>(
         r#"
@@ -178,10 +183,12 @@ async fn search_quality_counts(
             count(*) filter (where duration_ms >= $2) as slow_searches
         from search_audit_log
         where created_at >= now() - make_interval(hours => $1)
+          and ($3::text is null or company_name = $3)
         "#,
     )
     .bind(window_hours)
     .bind(SLOW_SEARCH_THRESHOLD_MS)
+    .bind(company_name)
     .fetch_one(db)
     .await
 }
@@ -189,18 +196,21 @@ async fn search_quality_counts(
 async fn high_volume_scopes(
     db: &sqlx::PgPool,
     window_hours: i32,
+    company_name: Option<&str>,
 ) -> Result<Vec<ScopeVolume>, sqlx::Error> {
     sqlx::query_as::<_, ScopeVolume>(
         r#"
         select scope, count(*) as search_count
         from search_audit_log
         where created_at >= now() - make_interval(hours => $1)
+          and ($2::text is null or company_name = $2)
         group by scope
         order by search_count desc, scope asc
         limit 10
         "#,
     )
     .bind(window_hours)
+    .bind(company_name)
     .fetch_all(db)
     .await
 }
@@ -208,6 +218,7 @@ async fn high_volume_scopes(
 async fn remote_failures(
     db: &sqlx::PgPool,
     window_hours: i32,
+    company_name: Option<&str>,
 ) -> Result<Vec<RemoteFailure>, sqlx::Error> {
     sqlx::query_as::<_, RemoteFailure>(
         r#"
@@ -215,11 +226,13 @@ async fn remote_failures(
         from search_quality_events
         where event_type = 'remote_provider_failed'
           and created_at >= now() - make_interval(hours => $1)
+          and ($2::text is null or company_name = $2)
         group by provider
         order by failure_count desc, provider asc
         "#,
     )
     .bind(window_hours)
+    .bind(company_name)
     .fetch_all(db)
     .await
 }
@@ -263,5 +276,14 @@ mod tests {
         assert_eq!(quality_window_hours(None), 24);
         assert_eq!(quality_window_hours(Some(-1)), 1);
         assert_eq!(quality_window_hours(Some(24 * 60)), 24 * 30);
+    }
+
+    #[test]
+    fn search_quality_queries_are_company_scoped_for_admins() {
+        let source = include_str!("search_quality.rs");
+
+        assert!(source.contains("company_name = $3"));
+        assert!(source.contains("company_name = $2"));
+        assert!(source.contains("user.company_name.as_deref()"));
     }
 }

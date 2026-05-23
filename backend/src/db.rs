@@ -163,6 +163,24 @@ mod tests {
     }
 
     #[test]
+    fn search_indexes_cover_normalized_provider_predicates() {
+        let migration =
+            include_str!("../migrations/0015_normalized_search_indexes.sql").to_ascii_lowercase();
+
+        for expected in [
+            "loads_load_number_compact_trgm_idx",
+            "customers_phone_digits_trgm_idx",
+            "carriers_phone_digits_trgm_idx",
+            "contacts_phone_digits_trgm_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing normalized predicate index {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn saved_search_views_migration_defines_user_owned_views() {
         let migration =
             include_str!("../migrations/0006_saved_search_views.sql").to_ascii_lowercase();
@@ -215,6 +233,56 @@ mod tests {
         assert!(migration.contains("duration_ms integer not null default 0"));
         assert!(migration.contains("search_quality_events_type_created_idx"));
         assert!(migration.contains("search_quality_events_provider_idx"));
+    }
+
+    #[test]
+    fn tenant_isolation_migration_adds_company_boundaries() {
+        let migration =
+            include_str!("../migrations/0013_tenant_isolation.sql").to_ascii_lowercase();
+
+        for table in [
+            "loads",
+            "customers",
+            "carriers",
+            "locations",
+            "contacts",
+            "documents",
+            "messages",
+            "invoices",
+            "tasks",
+            "saved_search_views",
+            "search_alerts",
+            "recent_searches",
+            "search_audit_log",
+            "search_quality_events",
+        ] {
+            assert!(
+                migration.contains(&format!(
+                    "alter table {table} add column if not exists company_name text"
+                )),
+                "missing tenant column for {table}"
+            );
+        }
+    }
+
+    #[test]
+    fn standardized_search_audit_migration_adds_event_envelope() {
+        let migration =
+            include_str!("../migrations/0014_standardized_search_audit.sql").to_ascii_lowercase();
+
+        for column in [
+            "route text",
+            "operation text",
+            "result_type text",
+            "record_id text",
+            "source text",
+            "success boolean",
+            "correlation_id text",
+        ] {
+            assert!(migration.contains(column), "missing audit column {column}");
+        }
+        assert!(migration.contains("search_audit_log_operation_created_idx"));
+        assert!(migration.contains("search_audit_log_correlation_id_idx"));
     }
 
     #[test]

@@ -78,6 +78,9 @@ Migration order:
 0010_recent_searches.sql
 0011_saved_search_view_state.sql
 0012_search_quality_events.sql
+0013_tenant_isolation.sql
+0014_standardized_search_audit.sql
+0015_normalized_search_indexes.sql
 ```
 
 Current local backend API prefix:
@@ -110,6 +113,7 @@ GET  /api/tasks/:id
 GET  /api/accounting/invoices/:id
 GET  /api/search?q={query}&scope={scope}
 GET  /api/search/export?q={query}&scope={scope}
+POST /api/search/open
 GET  /api/search/quality?hours={hours}
 GET  /api/search/recent
 GET  /api/search/recent/:id
@@ -189,6 +193,10 @@ Current search contract:
 
 ```text
 GET /api/search
+  -> response contract_version is search.v1
+  -> response envelope contains meta, results, and next_cursor
+  -> frontend accepts older search responses that omit contract_version and meta by defaulting to search.v1
+  -> frontend renders unknown future result_type values as Record and unknown future source values as External instead of failing the page
 ```
 
 Current search export contract:
@@ -250,6 +258,14 @@ LoadboardSearchProvider  -> local loadboard read model
 STLoads remote search    -> merged through LOADBOARD_BASE_URL when scope is all or loadboard
 ```
 
+Provider verification coverage:
+
+```text
+backend::search::providers tests assert each registered provider name, scope, permission, scope inclusion, normalized query input, bounded pagination window, blank-query skip behavior, and minimal result mapping fixtures.
+backend::loadboard::client tests assert STLoads search URL construction, remote result mapping, and empty remote payload handling.
+Provider test failures include the provider name in assertion messages so regressions point at the provider contract that changed.
+```
+
 Authentication:
 
 ```text
@@ -270,6 +286,17 @@ search.accounting -> invoices scope
 search.admin      -> events/audit scope
 ```
 
+Tenant and company isolation:
+
+```text
+Authenticated search requests carry the session user's company_name into the backend SearchQuerySpec.
+GET /api/search and GET /api/search/export constrain local provider SQL by company_name for loads, load events, customers, carriers, locations, contacts, documents, messages, invoices, tasks, and local loadboard rows.
+Remote STLoads results remain permission-gated by search.loads and are merged only for scope=all or scope=loadboard.
+Search audit events and search quality events store company_name and admin quality queries filter telemetry by the requesting admin's company_name.
+Saved views, recent searches, and alerts remain user-owned with user_id predicates on list/get/update/delete/test routes; admin-like permissions do not bypass those ownership checks.
+Migration 0013_tenant_isolation.sql adds company_name columns and indexes for search tables, saved views, alerts, recent searches, search_audit_log, and search_quality_events.
+```
+
 Query parameters:
 
 ```text
@@ -279,7 +306,7 @@ status    -> optional status filter
 date_from -> optional YYYY-MM-DD or RFC3339 lower bound
 date_to   -> optional YYYY-MM-DD or RFC3339 upper bound
 limit     -> optional page size, capped at 100
-cursor    -> optional numeric offset cursor from the previous response
+cursor    -> optional numeric offset cursor from the previous response, capped at 5000
 sort      -> updated_desc | updated_asc | relevance | status
 ```
 
@@ -292,11 +319,20 @@ MC, DOT, and phone lookups are matched by raw text and digits-only text.
 Email lookups are matched case-insensitively with surrounding whitespace ignored.
 City/state searches accept pairs such as Dallas TX and Dallas, Texas.
 Common logistics abbreviations such as reefer/rf, van/v, fb, tl, and ltl are normalized in the shared query parser.
+Wildcard-only searches such as % _ * are rejected with {"error":"invalid_query"} before provider execution.
+Filter-only searches with scope=all are rejected with {"error":"broad_query_requires_scope"}; operators must choose a narrower scope for broad filtered lookups.
 ```
 
-Result contract:
+Versioned result contract:
 
 ```text
+contract_version -> search.v1
+meta
+  result_types[] -> load | event | customer | carrier | location | contact | document | message | invoice | task | loadboard_post
+  sources[] -> saber_tms | stloads | merged
+  action_methods[] -> GET | POST
+  action_kinds[] -> primary | secondary
+  error_codes[] -> authentication_required | forbidden | rate_limited | invalid_query | invalid_limit | invalid_cursor | invalid_date | broad_query_requires_scope | database_unconfigured | search_provider_failed | search_provider_timeout | loadboard_search_unavailable
 results[]
   id
   title
@@ -325,6 +361,20 @@ results[]
     permission optional
     kind -> primary | secondary
 next_cursor optional
+warnings[] optional
+  code -> stloads_unavailable | stloads_partial_results
+  source -> stloads
+  message -> operator-safe status text
+```
+
+Contract compatibility:
+
+```text
+search.v1 preserves results[] and next_cursor at the response root for existing consumers.
+Clients should ignore unknown meta values and unknown result object fields.
+Clients should treat new result_type values as generic records until first-class UI support is added.
+Clients should treat new source values as external records until first-class UI support is added.
+Search errors remain machine-code JSON errors, for example {"error":"forbidden"}, and stable codes are advertised in meta.error_codes.
 ```
 
 Search result actions:
@@ -378,10 +428,29 @@ Search audit side effect:
 
 ```text
 GET /api/search writes search_audit_log when DATABASE_URL is configured.
+GET /api/search/export writes search_audit_log with operation=export.
+POST /api/search/open writes search_audit_log with operation=open_result for selected result navigation.
+POST /api/search/views writes operation=saved_view_create.
+PUT /api/search/views/:id writes operation=saved_view_update.
+DELETE /api/search/views/:id writes operation=saved_view_delete.
+POST /api/search/alerts writes operation=alert_create.
+PUT /api/search/alerts/:id writes operation=alert_update.
+DELETE /api/search/alerts/:id writes operation=alert_delete.
+POST /api/search/alerts/:id/test writes operation=alert_test.
+POST /api/search/recent writes operation=recent_search_reuse.
+POST /api/loadboard/stloads/push writes operation=push_to_stloads.
 
 search_audit_log fields:
 id
 user_id optional for unauthenticated rejected requests
+company_name
+route
+operation
+result_type optional
+record_id optional
+source -> saber_tms | stloads | merged
+success
+correlation_id from x-correlation-id; GET /api/search and GET /api/search/export generate one when the client omits it
 query redacted when it contains credential, token, session, cookie, secret, authorization, or API key material
 scope
 filters redacted by sensitive key/value detection
@@ -390,26 +459,55 @@ duration_ms
 created_at
 
 No credentials, session cookies, bearer tokens, shared secrets, or raw password material should be stored in search_audit_log.
+Migration 0014_standardized_search_audit.sql adds route, operation, result_type, record_id, source, success, and correlation_id columns plus lookup indexes.
 ```
 
 Search rate limiting:
 
 ```text
-GET /api/search is protected by an in-memory burst limiter.
+Search operations are protected by an in-memory tiered burst limiter.
 
-Authenticated requests are limited by user id.
+Authenticated requests are limited by user id and company_name.
 Unauthenticated requests are limited by client IP from x-forwarded-for, then x-real-ip, then unknown.
-The current burst window allows top command search bursts while returning 429 for abusive clients.
-Frontend /search displays "Search temporarily limited" for 429 responses.
+Normal search tier:
+  GET /api/search
+  default limit 120 requests per 60 seconds
+Export tier:
+  GET /api/search/export
+  default limit 12 requests per 60 seconds
+Saved view mutation tier:
+  POST /api/search/views
+  PUT /api/search/views/:id
+  DELETE /api/search/views/:id
+  default limit 30 requests per 60 seconds
+Alert test tier:
+  POST /api/search/alerts/:id/test
+  default limit 20 requests per 60 seconds
+Remote STLoads tier:
+  GET /api/loadboard/search
+  POST /api/loadboard/stloads/push
+  remote STLoads merge inside GET /api/search when scope is all or loadboard
+  default limit 40 requests per 60 seconds
+Hard-limited search routes return 429 {"error":"rate_limited","correlation_id":"<id>"} when a request correlation ID is available.
+When only the remote STLoads merge inside GET /api/search is limited, Saber TMS still returns local results with warnings[] code stloads_rate_limited.
+Frontend /search displays "Search temporarily limited" for 429 responses and "STLoads temporarily limited" for remote-only STLoads warnings.
 ```
 
 Search observability:
 
 ```text
 GET /api/search emits structured tracing spans for search.request, search.provider, search.database_query, and search.response_assembly.
-Provider logs include provider name, requested scope, provider duration in milliseconds, and provider result count.
-Response logs include requested scope, active filter names, total returned result count, total duration, and response assembly duration.
-Database failure logs include provider name, requested scope, active filter names, duration, and a structured error without raw query/filter values.
+GET /api/search accepts x-correlation-id from the frontend; if omitted, the backend creates a UUID correlation ID for search logs, audit rows, provider spans, and search-owned error responses.
+Frontend /search sends x-correlation-id values shaped as sabertms-query-{request_token} on GET /api/search so stale-request handling and backend provider activity can be connected.
+Provider logs include correlation_id, provider name, requested scope, provider duration in milliseconds, and provider result count.
+Response logs include correlation_id, requested scope, active filter names, total returned result count, total duration, and response assembly duration.
+Database failure logs include correlation_id, provider name, requested scope, active filter names, duration, and a structured error without raw query/filter values.
+Remote STLoads search calls receive the same x-correlation-id header used by the Saber search request.
+Search-owned JSON errors include correlation_id for support/debugging when the backend has one, for example {"error":"search_provider_timeout","correlation_id":"sabertms-query-12"}.
+Local provider database calls are wrapped in a 2500ms timeout and return 504 {"error":"search_provider_timeout"} when a provider exceeds the guard.
+Providers taking 1500ms or longer write search_quality_events with event_type=slow_provider, provider, scope, duration_ms, and details.guard=query_performance.
+Provider timeouts write search_quality_events with event_type=provider_timeout using the same sanitized guard payload.
+Migration 0015_normalized_search_indexes.sql adds trigram indexes for normalized load number and phone predicates used by provider lookup SQL.
 Logged filters are names only: status, date_from, date_to, limit, cursor, sort.
 Raw q values, session material, credentials, tokens, secrets, and cookie values are not logged by search observability.
 HTTP request tracing is enabled at the Axum router layer.
@@ -421,7 +519,9 @@ Current loadboard search integration:
 GET /api/loadboard/search?q={query}&limit={limit}
   -> authenticated Saber proxy for STLoads loadboard search
   -> calls {LOADBOARD_BASE_URL}/api/search?q={query}&limit={limit}
-  -> returns Saber SearchResponse with result_type=loadboard_post
+  -> returns Saber search.v1 SearchResponse with result_type=loadboard_post
+  -> retries once after timeout or unavailable transport before returning failure
+  -> skips malformed remote result rows when at least one valid STLoads result remains
   -> returns 401 when not authenticated
   -> returns 503 {"error":"loadboard_search_unavailable"} when STLoads is unavailable
 
@@ -437,6 +537,16 @@ POST /api/loadboard/stloads/push?load_id={load_id}
 GET /api/search
   -> merges STLoads remote loadboard results when scope is all or loadboard and the authenticated user has search.loads
   -> remote failures are recorded in search_quality_events and local Saber search still returns available results
+  -> returns warnings[] with stloads_unavailable when STLoads fails after retry
+  -> returns warnings[] with stloads_partial_results when malformed STLoads rows are skipped
+  -> frontend /search shows the warning as a non-blocking status banner while preserving local results
+
+POST /api/search/open
+  -> authenticated audit-only endpoint for selected result navigation
+  -> body { result_type, record_id, source?, href? }
+  -> reads x-correlation-id when present
+  -> writes search_audit_log with operation=open_result, route=POST /api/search/open, result_type, record_id, source, success=true
+  -> returns 200 { status: "recorded" }
 
 LOADBOARD_BASE_URL default:
 https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud
@@ -454,6 +564,7 @@ Current search frontend behavior:
 /search uses subtle progress bars and skeleton rows for search loads, distinguishes initial search, refresh, pagination, STLoads remote lookups, saved view loads, recent search loads, alert loads, and alert tests, and ignores stale search responses when a newer query replaces them
 /search uses tablet and narrow viewport breakpoints so the search form, result grid, inspector, saved views, recent searches, and alerts stack cleanly; slide panels fit within the viewport and mobile result rows render as labeled cards without horizontal table scrolling
 /search supports keyboard controls: / focuses search, Up/Down move selection, Enter opens the selected result, Escape closes open panels or clears selection, and ? toggles compact keyboard help; typing in form fields does not trigger navigation shortcuts
+/search result rows are keyboard-operable: focus follows the active row, Enter or Space selects the row, and the row title remains a normal button for pointer and keyboard users
 /search uses a dense desktop table, compact mobile rows, and a right-collapsible inspector
 /search renders compact operational empty states for initial search, no matching records, and failed/unavailable search responses
 /search empty states provide direct actions to focus search, retry, clear filters, or broaden loadboard searches to All
@@ -462,6 +573,8 @@ Current search frontend behavior:
 /search uses visible focus outlines and higher-contrast muted text on dark backgrounds
 /search reads GET /api/auth/session permissions and disables scope tabs that require missing permissions: search.read for base search, search.loads for loads/loadboard/STLoads push, search.network for network/customer/carrier/location/contact scopes, search.documents for document/message scopes, search.accounting for invoices, and search.admin for events/audit
 /search disables saved view and alert mutation controls when search.read is absent; backend routes still enforce authentication and permissions on every request
+/search returns focus to the launching toolbar control when Saved Views, Recent, Alerts, or keyboard help are closed with Escape, Hide, Apply, Run, or panel-local Close actions
+/search gives filter chips, selected-result actions, and inspector actions explicit focus styling so keyboard focus remains visible on dark backgrounds
 Top command search calls GET /api/search?q={query}&limit=9 after a 250ms debounce, shows the top 8 grouped by result type, and links View all to /search?q={query}
 Top command search ignores stale request tokens, supports arrows, Enter, Shift+Enter, Escape, and closes on route changes
 ```

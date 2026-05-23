@@ -6,6 +6,31 @@ use std::{
 
 const DEFAULT_SEARCH_BURST: u32 = 120;
 const DEFAULT_SEARCH_WINDOW: Duration = Duration::from_secs(60);
+const DEFAULT_EXPORT_BURST: u32 = 12;
+const DEFAULT_ALERT_TEST_BURST: u32 = 20;
+const DEFAULT_SAVED_VIEW_MUTATION_BURST: u32 = 30;
+const DEFAULT_REMOTE_STLOADS_BURST: u32 = 40;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RateLimitTier {
+    Search,
+    Export,
+    AlertTest,
+    SavedViewMutation,
+    RemoteStloads,
+}
+
+impl RateLimitTier {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Export => "export",
+            Self::AlertTest => "alert_test",
+            Self::SavedViewMutation => "saved_view_mutation",
+            Self::RemoteStloads => "remote_stloads",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct RateLimiter {
@@ -40,15 +65,49 @@ impl RateLimiter {
         }
     }
 
+    #[cfg(test)]
     pub fn check_user(&self, user_id: &str) -> bool {
-        self.check(&format!("user:{user_id}"))
+        self.check_user_tier(RateLimitTier::Search, user_id)
     }
 
     pub fn check_ip(&self, ip: &str) -> bool {
-        self.check(&format!("ip:{ip}"))
+        self.check_tier(RateLimitTier::Search, &format!("ip:{ip}"))
     }
 
-    fn check(&self, key: &str) -> bool {
+    pub fn check_user_tier(&self, tier: RateLimitTier, user_id: &str) -> bool {
+        self.check_tier(tier, &format!("user:{user_id}"))
+    }
+
+    pub fn check_company_tier(&self, tier: RateLimitTier, company_name: Option<&str>) -> bool {
+        let company_name = company_name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("unknown");
+        self.check_tier(tier, &format!("company:{company_name}"))
+    }
+
+    fn check_tier(&self, tier: RateLimitTier, actor_key: &str) -> bool {
+        self.check(
+            &format!("{}:{actor_key}", tier.key()),
+            self.max_requests_for(tier),
+        )
+    }
+
+    fn max_requests_for(&self, tier: RateLimitTier) -> u32 {
+        if self.max_requests != DEFAULT_SEARCH_BURST {
+            return self.max_requests;
+        }
+
+        match tier {
+            RateLimitTier::Search => DEFAULT_SEARCH_BURST,
+            RateLimitTier::Export => DEFAULT_EXPORT_BURST,
+            RateLimitTier::AlertTest => DEFAULT_ALERT_TEST_BURST,
+            RateLimitTier::SavedViewMutation => DEFAULT_SAVED_VIEW_MUTATION_BURST,
+            RateLimitTier::RemoteStloads => DEFAULT_REMOTE_STLOADS_BURST,
+        }
+    }
+
+    fn check(&self, key: &str, max_requests: u32) -> bool {
         let now = Instant::now();
         let mut state = self.inner.lock().expect("rate limiter lock");
         let bucket = state.buckets.entry(key.to_string()).or_insert(Bucket {
@@ -61,7 +120,7 @@ impl RateLimiter {
             bucket.window_started = now;
         }
 
-        if bucket.count >= self.max_requests {
+        if bucket.count >= max_requests {
             return false;
         }
 
@@ -92,5 +151,25 @@ mod tests {
         assert!(limiter.check_ip("203.0.113.10"));
         assert!(!limiter.check_ip("203.0.113.10"));
         assert!(limiter.check_ip("203.0.113.11"));
+    }
+
+    #[test]
+    fn tiers_have_independent_buckets_for_the_same_user() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+
+        assert!(limiter.check_user_tier(RateLimitTier::Search, "user-1"));
+        assert!(!limiter.check_user_tier(RateLimitTier::Search, "user-1"));
+        assert!(limiter.check_user_tier(RateLimitTier::Export, "user-1"));
+        assert!(!limiter.check_user_tier(RateLimitTier::Export, "user-1"));
+    }
+
+    #[test]
+    fn company_tier_limits_are_independent_from_user_limits() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+
+        assert!(limiter.check_user_tier(RateLimitTier::RemoteStloads, "user-1"));
+        assert!(limiter.check_company_tier(RateLimitTier::RemoteStloads, Some("Saber Logistics")));
+        assert!(!limiter.check_company_tier(RateLimitTier::RemoteStloads, Some("Saber Logistics")));
+        assert!(limiter.check_company_tier(RateLimitTier::RemoteStloads, Some("Other Logistics")));
     }
 }

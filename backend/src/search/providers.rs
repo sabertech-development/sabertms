@@ -237,10 +237,11 @@ impl SearchProvider for LoadSearchProvider {
                 from loads
                 where (load_number ilike $1 escape '\'
                    or ($6::text is not null and regexp_replace(load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
-                   or status ilike $1 escape '\')
+                  or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -251,6 +252,7 @@ impl SearchProvider for LoadSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -287,10 +289,11 @@ impl SearchProvider for EventSearchProvider {
                 where (load_events.event_type ilike $1 escape '\'
                    or load_events.event_data::text ilike $1 escape '\'
                    or loads.load_number ilike $1 escape '\'
-                   or ($6::text is not null and regexp_replace(loads.load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\'))
+                  or ($6::text is not null and regexp_replace(loads.load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or load_events.event_type ilike $2 escape '\')
                   and ($3::timestamptz is null or load_events.created_at >= $3)
                   and ($4::timestamptz is null or load_events.created_at <= $4)
+                  and ($7::text is null or loads.company_name = $7)
                 order by load_events.created_at desc
                 limit $5
                 "#,
@@ -301,6 +304,7 @@ impl SearchProvider for EventSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -338,10 +342,11 @@ impl SearchProvider for CustomerSearchProvider {
                    or email ilike $1 escape '\'
                    or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
-                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
+                  or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -352,6 +357,7 @@ impl SearchProvider for CustomerSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -392,10 +398,11 @@ impl SearchProvider for CarrierSearchProvider {
                    or email ilike $1 escape '\'
                    or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
-                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
+                  or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -406,6 +413,7 @@ impl SearchProvider for CarrierSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -450,6 +458,7 @@ impl SearchProvider for LocationSearchProvider {
                   and ($2::text is null or country ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($9::text is null or company_name = $9)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -477,6 +486,7 @@ impl SearchProvider for LocationSearchProvider {
                     .as_ref()
                     .map(|value| value.state_name_pattern.as_str()),
             )
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -514,10 +524,11 @@ impl SearchProvider for ContactSearchProvider {
                    or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
                    or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
-                   or role ilike $1 escape '\')
+                  or role ilike $1 escape '\')
                   and ($2::text is null or role ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -528,6 +539,7 @@ impl SearchProvider for ContactSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -562,10 +574,11 @@ impl SearchProvider for DocumentSearchProvider {
                 where (file_name ilike $1 escape '\'
                    or document_type ilike $1 escape '\'
                    or status ilike $1 escape '\'
-                   or entity_type ilike $1 escape '\')
+                  or entity_type ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($6::text is null or company_name = $6)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -575,6 +588,7 @@ impl SearchProvider for DocumentSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -610,10 +624,11 @@ impl SearchProvider for MessageSearchProvider {
                    or body ilike $1 escape '\'
                    or channel ilike $1 escape '\'
                    or status ilike $1 escape '\'
-                   or entity_type ilike $1 escape '\')
+                  or entity_type ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($6::text is null or company_name = $6)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -623,6 +638,7 @@ impl SearchProvider for MessageSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -655,10 +671,11 @@ impl SearchProvider for InvoiceSearchProvider {
                 select id, invoice_number, status, total_amount::text as total_amount, updated_at
                 from invoices
                 where (invoice_number ilike $1 escape '\'
-                   or status ilike $1 escape '\')
+                  or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($6::text is null or company_name = $6)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -668,6 +685,7 @@ impl SearchProvider for InvoiceSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -701,10 +719,11 @@ impl SearchProvider for TaskSearchProvider {
                 from tasks
                 where (title ilike $1 escape '\'
                    or status ilike $1 escape '\'
-                   or entity_type ilike $1 escape '\')
+                  or entity_type ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($6::text is null or company_name = $6)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -714,6 +733,7 @@ impl SearchProvider for TaskSearchProvider {
             .bind(query.date_from)
             .bind(query.date_to)
             .bind(query.provider_limit())
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -747,10 +767,11 @@ impl SearchProvider for LoadboardSearchProvider {
                 from loads
                 where (load_number ilike $1 escape '\'
                    or ($6::text is not null and regexp_replace(load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
-                   or status ilike $1 escape '\')
+                  or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
                 order by updated_at desc
                 limit $5
                 "#,
@@ -761,6 +782,7 @@ impl SearchProvider for LoadboardSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(&query.company_name)
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -1393,6 +1415,7 @@ fn action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::query::SearchQueryInput;
     use chrono::TimeZone;
 
     fn id(value: u128) -> Uuid {
@@ -1402,6 +1425,114 @@ mod tests {
     fn ts() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap()
     }
+
+    struct ProviderContract {
+        name: &'static str,
+        scope: SearchScope,
+        permission: &'static str,
+        included_scopes: &'static [SearchScope],
+    }
+
+    const PROVIDER_CONTRACTS: &[ProviderContract] = &[
+        ProviderContract {
+            name: "loads",
+            scope: SearchScope::Loads,
+            permission: "search.loads",
+            included_scopes: &[SearchScope::All, SearchScope::Loads],
+        },
+        ProviderContract {
+            name: "events",
+            scope: SearchScope::Events,
+            permission: "search.admin",
+            included_scopes: &[SearchScope::All, SearchScope::Events],
+        },
+        ProviderContract {
+            name: "customers",
+            scope: SearchScope::Customers,
+            permission: "search.network",
+            included_scopes: &[
+                SearchScope::All,
+                SearchScope::Network,
+                SearchScope::Customers,
+            ],
+        },
+        ProviderContract {
+            name: "carriers",
+            scope: SearchScope::Carriers,
+            permission: "search.network",
+            included_scopes: &[
+                SearchScope::All,
+                SearchScope::Network,
+                SearchScope::Carriers,
+            ],
+        },
+        ProviderContract {
+            name: "locations",
+            scope: SearchScope::Locations,
+            permission: "search.network",
+            included_scopes: &[
+                SearchScope::All,
+                SearchScope::Network,
+                SearchScope::Locations,
+            ],
+        },
+        ProviderContract {
+            name: "contacts",
+            scope: SearchScope::Contacts,
+            permission: "search.network",
+            included_scopes: &[
+                SearchScope::All,
+                SearchScope::Network,
+                SearchScope::Contacts,
+            ],
+        },
+        ProviderContract {
+            name: "documents",
+            scope: SearchScope::Documents,
+            permission: "search.documents",
+            included_scopes: &[SearchScope::All, SearchScope::Documents],
+        },
+        ProviderContract {
+            name: "messages",
+            scope: SearchScope::Messages,
+            permission: "search.documents",
+            included_scopes: &[SearchScope::All, SearchScope::Messages],
+        },
+        ProviderContract {
+            name: "invoices",
+            scope: SearchScope::Invoices,
+            permission: "search.accounting",
+            included_scopes: &[SearchScope::All, SearchScope::Invoices],
+        },
+        ProviderContract {
+            name: "tasks",
+            scope: SearchScope::Tasks,
+            permission: "search.read",
+            included_scopes: &[SearchScope::All, SearchScope::Tasks],
+        },
+        ProviderContract {
+            name: "loadboard",
+            scope: SearchScope::Loadboard,
+            permission: "search.loads",
+            included_scopes: &[SearchScope::All, SearchScope::Loadboard],
+        },
+    ];
+
+    const ALL_SCOPES: &[SearchScope] = &[
+        SearchScope::All,
+        SearchScope::Loads,
+        SearchScope::Events,
+        SearchScope::Customers,
+        SearchScope::Carriers,
+        SearchScope::Locations,
+        SearchScope::Contacts,
+        SearchScope::Documents,
+        SearchScope::Messages,
+        SearchScope::Invoices,
+        SearchScope::Tasks,
+        SearchScope::Loadboard,
+        SearchScope::Network,
+    ];
 
     #[test]
     fn registered_provider_contract_is_stable() {
@@ -1454,6 +1585,132 @@ mod tests {
         assert_eq!(permissions[0], "search.loads");
         assert_eq!(permissions[6], "search.documents");
         assert_eq!(permissions[8], "search.accounting");
+    }
+
+    #[test]
+    fn provider_scope_filters_and_permissions_are_isolated() {
+        let providers = registered_providers();
+
+        assert_eq!(providers.len(), PROVIDER_CONTRACTS.len());
+        for (provider, contract) in providers.iter().zip(PROVIDER_CONTRACTS) {
+            assert_eq!(
+                provider.name(),
+                contract.name,
+                "{} provider name changed",
+                contract.name
+            );
+            assert_eq!(
+                provider.scope(),
+                contract.scope,
+                "{} provider scope changed",
+                contract.name
+            );
+            assert_eq!(
+                provider.permission(),
+                contract.permission,
+                "{} provider permission changed",
+                contract.name
+            );
+
+            for scope in ALL_SCOPES {
+                assert_eq!(
+                    provider.includes_scope(*scope),
+                    contract.included_scopes.contains(scope),
+                    "{} provider scope inclusion mismatch for {:?}",
+                    contract.name,
+                    scope
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn provider_queries_receive_normalized_bounded_specs() {
+        let query = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some("  MC-123_456 reefer  "),
+            limit: Some("500"),
+            cursor: Some("7"),
+            ..SearchQueryInput::default()
+        })
+        .unwrap()
+        .unwrap();
+
+        for provider in registered_providers() {
+            assert_eq!(
+                query.term,
+                "MC-123_456 refrigerated",
+                "{} provider received unnormalized term",
+                provider.name()
+            );
+            assert_eq!(
+                query.compact_term,
+                "mc123456refrigerated",
+                "{} provider received unnormalized compact term",
+                provider.name()
+            );
+            assert_eq!(
+                query.digits_term,
+                "123456",
+                "{} provider received unnormalized digit term",
+                provider.name()
+            );
+            assert_eq!(
+                query.limit,
+                100,
+                "{} provider received unbounded page size",
+                provider.name()
+            );
+            assert_eq!(
+                query.provider_limit(),
+                108,
+                "{} provider received unbounded pagination window",
+                provider.name()
+            );
+        }
+    }
+
+    #[test]
+    fn blank_queries_without_filters_are_skipped_before_provider_execution() {
+        let query = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some(" "),
+            ..SearchQueryInput::default()
+        })
+        .unwrap();
+
+        assert!(
+            query.is_none(),
+            "blank search should return an empty result envelope without hitting providers"
+        );
+        for provider in registered_providers() {
+            assert!(
+                provider.includes_scope(SearchScope::All),
+                "{} provider should still be available when a real query is supplied",
+                provider.name()
+            );
+        }
+    }
+
+    #[test]
+    fn provider_sql_is_company_scoped_for_tenant_isolation() {
+        let source = include_str!("providers.rs");
+
+        for expected in [
+            "or company_name = $7",
+            "or loads.company_name = $7",
+            "or company_name = $9",
+            "or company_name = $6",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing provider tenant predicate containing {expected}"
+            );
+        }
+
+        let predicate_count = source.matches("company_name = $").count();
+        assert!(
+            predicate_count >= registered_providers().len(),
+            "every local provider should bind company_name"
+        );
     }
 
     #[test]

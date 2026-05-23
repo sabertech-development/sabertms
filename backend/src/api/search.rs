@@ -2,32 +2,38 @@ use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
-use serde::Deserialize;
-use std::time::Instant;
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+use tokio::time::timeout;
 use tracing::{error, info, info_span, Instrument};
 
 use crate::{
     api::{
-        auth::api_error,
+        auth::api_error_with_correlation,
         auth::{require_user, AuthUser},
         search_quality::{write_search_quality_event, SearchQualityEvent},
-        search_types::{SearchResponse, SearchResult, SearchScope},
+        search_types::{SearchResponse, SearchResult, SearchScope, SearchWarning},
     },
+    middleware::rate_limit::RateLimitTier,
     search::{
-        audit::{audit_filters, write_search_audit, SearchAuditEvent},
+        audit::{audit_filters, correlation_id_for_request, write_search_audit, SearchAuditEvent},
         providers::registered_providers,
         query::{SearchQueryInput, SearchQuerySpec, SearchSort},
     },
     state::AppState,
 };
 
+const SEARCH_PROVIDER_TIMEOUT: Duration = Duration::from_millis(2_500);
+const SLOW_PROVIDER_THRESHOLD_MS: u128 = 1_500;
+
 pub fn search_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(search))
         .route("/export", get(export_search))
+        .route("/open", post(record_open_result))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -42,6 +48,19 @@ pub struct SearchQuery {
     pub sort: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenResultAuditRequest {
+    result_type: String,
+    record_id: String,
+    source: Option<String>,
+    href: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct OpenResultAuditResponse {
+    status: &'static str,
+}
+
 async fn search(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -49,14 +68,16 @@ async fn search(
 ) -> Response {
     let requested_scope = SearchScope::from_raw(query.scope.as_deref());
     let filter_names = observable_filter_names(&query);
+    let correlation_id = correlation_id_for_request(&headers);
     let span = info_span!(
         "search.request",
+        correlation_id = correlation_id.as_str(),
         scope = scope_label(requested_scope),
         filters = ?filter_names,
         has_query = query.q.as_deref().is_some_and(|value| !value.trim().is_empty())
     );
 
-    search_inner(state, headers, query, requested_scope)
+    search_inner(state, headers, query, requested_scope, correlation_id)
         .instrument(span)
         .await
 }
@@ -66,6 +87,7 @@ async fn search_inner(
     headers: HeaderMap,
     query: SearchQuery,
     requested_scope: SearchScope,
+    correlation_id: String,
 ) -> Response {
     let started = Instant::now();
     let user = match require_user(&state, &headers).await {
@@ -75,33 +97,48 @@ async fn search_inner(
                 .search_rate_limiter
                 .check_ip(&search_client_ip(&headers))
             {
-                audit_rejected_search(&state, None, &query, requested_scope, started).await;
-                return rate_limited();
+                audit_rejected_search(
+                    &state,
+                    None,
+                    &query,
+                    requested_scope,
+                    started,
+                    &correlation_id,
+                )
+                .await;
+                return rate_limited(Some(&correlation_id));
             }
-            audit_rejected_search(&state, None, &query, requested_scope, started).await;
+            audit_rejected_search(
+                &state,
+                None,
+                &query,
+                requested_scope,
+                started,
+                &correlation_id,
+            )
+            .await;
             return response;
         }
     };
 
-    if !state.search_rate_limiter.check_user(&user.id.to_string()) {
-        audit_rejected_search(&state, Some(user.id), &query, requested_scope, started).await;
-        return rate_limited();
+    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::Search) {
+        audit_rejected_search(
+            &state,
+            Some(&user),
+            &query,
+            requested_scope,
+            started,
+            &correlation_id,
+        )
+        .await;
+        return rate_limited(Some(&correlation_id));
     }
 
     let scope = requested_scope;
-    if let Err(response) = authorize_search_scope(&user, scope) {
-        audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
+    if let Err(response) = authorize_search_scope(&user, scope, Some(&correlation_id)) {
+        audit_rejected_search(&state, Some(&user), &query, scope, started, &correlation_id).await;
         return response;
     }
-
-    let Some(db) = &state.db else {
-        error!(
-            scope = scope_label(scope),
-            filters = ?observable_filter_names(&query),
-            "search database is not configured"
-        );
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
 
     let query_spec = SearchQuerySpec::from_input(SearchQueryInput {
         q: query.q.as_deref(),
@@ -116,8 +153,13 @@ async fn search_inner(
     let Some(query_spec) = (match query_spec {
         Ok(query_spec) => query_spec,
         Err(error) => {
-            audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
-            return api_error(StatusCode::BAD_REQUEST, error.code);
+            audit_rejected_search(&state, Some(&user), &query, scope, started, &correlation_id)
+                .await;
+            return api_error_with_correlation(
+                StatusCode::BAD_REQUEST,
+                error.code,
+                Some(&correlation_id),
+            );
         }
     }) else {
         info!(
@@ -127,32 +169,68 @@ async fn search_inner(
             duration_ms = started.elapsed().as_millis(),
             "search response assembled"
         );
-        audit_successful_search(&state, user.id, &query, scope, 0, started).await;
-        return Json(SearchResponse {
-            results: Vec::new(),
-            next_cursor: None,
-        })
-        .into_response();
+        audit_successful_search(&state, &user, &query, scope, 0, started, &correlation_id).await;
+        return Json(SearchResponse::empty()).into_response();
+    };
+    let query_spec = query_spec.for_company(user.company_name.as_deref());
+
+    if let Err(error_code) = validate_search_performance_guards(scope, &query_spec) {
+        audit_rejected_search(&state, Some(&user), &query, scope, started, &correlation_id).await;
+        return api_error_with_correlation(
+            StatusCode::BAD_REQUEST,
+            error_code,
+            Some(&correlation_id),
+        );
+    }
+
+    let Some(db) = &state.db else {
+        error!(
+            correlation_id = correlation_id.as_str(),
+            scope = scope_label(scope),
+            filters = ?observable_filter_names(&query),
+            "search database is not configured"
+        );
+        return api_error_with_correlation(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+            Some(&correlation_id),
+        );
     };
 
-    let mut results =
-        match collect_search_results(db, &state, &user, scope, &query, &query_spec).await {
-            Ok(results) => results,
-            Err(response) => {
-                audit_rejected_search(&state, Some(user.id), &query, scope, started).await;
-                return response;
-            }
-        };
+    let collection = match collect_search_results(
+        db,
+        &state,
+        &user,
+        scope,
+        &query,
+        &query_spec,
+        &correlation_id,
+    )
+    .await
+    {
+        Ok(collection) => collection,
+        Err(response) => {
+            audit_rejected_search(&state, Some(&user), &query, scope, started, &correlation_id)
+                .await;
+            return response;
+        }
+    };
+    let mut results = collection.results;
+    let warnings = collection.warnings;
 
     sort_results(&mut results, query_spec.sort);
     let response_started = Instant::now();
-    let response = async { paginate_results(results, query_spec.cursor, query_spec.limit) }
-        .instrument(info_span!(
-            "search.response_assembly",
-            scope = scope_label(scope)
-        ))
-        .await;
+    let response = async {
+        paginate_results(results, query_spec.cursor, query_spec.limit).with_warnings(warnings)
+    }
+    .instrument(info_span!(
+        "search.response_assembly",
+        correlation_id = correlation_id.as_str(),
+        scope = scope_label(scope)
+    ))
+    .await;
     info!(
+        correlation_id = correlation_id.as_str(),
         scope = scope_label(scope),
         filters = ?observable_filter_names(&query),
         total_result_count = response.results.len(),
@@ -162,11 +240,12 @@ async fn search_inner(
     );
     audit_successful_search(
         &state,
-        user.id,
+        &user,
         &query,
         scope,
         response.results.len(),
         started,
+        &correlation_id,
     )
     .await;
 
@@ -180,28 +259,41 @@ async fn export_search(
 ) -> Response {
     let started = Instant::now();
     let requested_scope = SearchScope::from_raw(query.scope.as_deref());
+    let correlation_id = correlation_id_for_request(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => {
-            audit_rejected_export(&state, None, &query, requested_scope, started).await;
+            audit_rejected_export(
+                &state,
+                None,
+                &query,
+                requested_scope,
+                started,
+                &correlation_id,
+            )
+            .await;
             return response;
         }
     };
 
-    if !state.search_rate_limiter.check_user(&user.id.to_string()) {
-        audit_rejected_export(&state, Some(user.id), &query, requested_scope, started).await;
-        return rate_limited();
+    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::Export) {
+        audit_rejected_export(
+            &state,
+            Some(&user),
+            &query,
+            requested_scope,
+            started,
+            &correlation_id,
+        )
+        .await;
+        return rate_limited(Some(&correlation_id));
     }
 
     let scope = requested_scope;
-    if let Err(response) = authorize_search_scope(&user, scope) {
-        audit_rejected_export(&state, Some(user.id), &query, scope, started).await;
+    if let Err(response) = authorize_search_scope(&user, scope, Some(&correlation_id)) {
+        audit_rejected_export(&state, Some(&user), &query, scope, started, &correlation_id).await;
         return response;
     }
-
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
 
     let query_spec = SearchQuerySpec::from_input(SearchQueryInput {
         q: query.q.as_deref(),
@@ -216,29 +308,111 @@ async fn export_search(
     let Some(query_spec) = (match query_spec {
         Ok(query_spec) => query_spec,
         Err(error) => {
-            audit_rejected_export(&state, Some(user.id), &query, scope, started).await;
-            return api_error(StatusCode::BAD_REQUEST, error.code);
+            audit_rejected_export(&state, Some(&user), &query, scope, started, &correlation_id)
+                .await;
+            return api_error_with_correlation(
+                StatusCode::BAD_REQUEST,
+                error.code,
+                Some(&correlation_id),
+            );
         }
     }) else {
-        audit_successful_export(&state, user.id, &query, scope, 0, started).await;
+        audit_successful_export(&state, &user, &query, scope, 0, started, &correlation_id).await;
         return csv_response(Vec::new());
     };
+    let query_spec = query_spec.for_company(user.company_name.as_deref());
 
-    let mut results =
-        match collect_search_results(db, &state, &user, scope, &query, &query_spec).await {
-            Ok(results) => results,
-            Err(response) => {
-                audit_rejected_export(&state, Some(user.id), &query, scope, started).await;
-                return response;
-            }
-        };
+    if let Err(error_code) = validate_search_performance_guards(scope, &query_spec) {
+        audit_rejected_export(&state, Some(&user), &query, scope, started, &correlation_id).await;
+        return api_error_with_correlation(
+            StatusCode::BAD_REQUEST,
+            error_code,
+            Some(&correlation_id),
+        );
+    }
+
+    let Some(db) = &state.db else {
+        return api_error_with_correlation(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+            Some(&correlation_id),
+        );
+    };
+
+    let collection = match collect_search_results(
+        db,
+        &state,
+        &user,
+        scope,
+        &query,
+        &query_spec,
+        &correlation_id,
+    )
+    .await
+    {
+        Ok(collection) => collection,
+        Err(response) => {
+            audit_rejected_export(&state, Some(&user), &query, scope, started, &correlation_id)
+                .await;
+            return response;
+        }
+    };
+    let mut results = collection.results;
 
     sort_results(&mut results, query_spec.sort);
     let response = paginate_results(results, query_spec.cursor, query_spec.limit);
     let result_count = response.results.len();
-    audit_successful_export(&state, user.id, &query, scope, result_count, started).await;
+    audit_successful_export(
+        &state,
+        &user,
+        &query,
+        scope,
+        result_count,
+        started,
+        &correlation_id,
+    )
+    .await;
 
     csv_response(response.results)
+}
+
+async fn record_open_result(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<OpenResultAuditRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = correlation_id_for_request(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error_with_correlation(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+            Some(&correlation_id),
+        );
+    };
+
+    let event = SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "open_result",
+        audit_filters(&[("href", request.href.as_deref())]),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("POST /api/search/open")
+    .with_operation("open_result")
+    .with_record(Some(&request.result_type), Some(&request.record_id))
+    .with_source(request.source.as_deref().unwrap_or("saber_tms"))
+    .with_correlation_id(Some(&correlation_id));
+
+    let _ = write_search_audit(db, event).await;
+
+    Json(OpenResultAuditResponse { status: "recorded" }).into_response()
 }
 
 async fn collect_search_results(
@@ -248,8 +422,10 @@ async fn collect_search_results(
     scope: SearchScope,
     query: &SearchQuery,
     query_spec: &SearchQuerySpec,
-) -> Result<Vec<SearchResult>, Response> {
+    correlation_id: &str,
+) -> Result<SearchCollection, Response> {
     let mut results = Vec::new();
+    let mut warnings = Vec::new();
 
     for provider in registered_providers() {
         let _provider_scope = provider.scope();
@@ -260,31 +436,76 @@ async fn collect_search_results(
         let provider_started = Instant::now();
         let provider_span = info_span!(
             "search.provider",
+            correlation_id,
             provider = provider.name(),
             scope = scope_label(scope),
             provider_scope = scope_label(provider.scope())
         );
-        let provider_results = provider
-            .search(db, query_spec)
-            .instrument(provider_span)
-            .await;
-        let Ok(provider_results) = provider_results else {
-            error!(
-                provider = provider.name(),
-                scope = scope_label(scope),
-                filters = ?observable_filter_names(query),
-                duration_ms = provider_started.elapsed().as_millis(),
-                "search provider database query failed"
-            );
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "search_provider_failed",
-            ));
+        let provider_results = timeout(
+            SEARCH_PROVIDER_TIMEOUT,
+            provider.search(db, query_spec).instrument(provider_span),
+        )
+        .await;
+        let provider_results = match provider_results {
+            Ok(Ok(provider_results)) => provider_results,
+            Ok(Err(_)) => {
+                error!(
+                    correlation_id,
+                    provider = provider.name(),
+                    scope = scope_label(scope),
+                    filters = ?observable_filter_names(query),
+                    duration_ms = provider_started.elapsed().as_millis(),
+                    "search provider database query failed"
+                );
+                return Err(api_error_with_correlation(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "search_provider_failed",
+                    Some(correlation_id),
+                ));
+            }
+            Err(_) => {
+                let duration_ms = provider_started.elapsed().as_millis();
+                let event = slow_provider_event(
+                    Some(user.id),
+                    user.company_name.as_deref(),
+                    scope,
+                    provider.name(),
+                    duration_ms,
+                    "provider_timeout",
+                );
+                let _ = write_search_quality_event(db, event).await;
+                error!(
+                    correlation_id,
+                    provider = provider.name(),
+                    scope = scope_label(scope),
+                    filters = ?observable_filter_names(query),
+                    duration_ms,
+                    "search provider timed out"
+                );
+                return Err(api_error_with_correlation(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "search_provider_timeout",
+                    Some(correlation_id),
+                ));
+            }
         };
+        let duration_ms = provider_started.elapsed().as_millis();
+        if duration_ms >= SLOW_PROVIDER_THRESHOLD_MS {
+            let event = slow_provider_event(
+                Some(user.id),
+                user.company_name.as_deref(),
+                scope,
+                provider.name(),
+                duration_ms,
+                "slow_provider",
+            );
+            let _ = write_search_quality_event(db, event).await;
+        }
         info!(
+            correlation_id,
             provider = provider.name(),
             scope = scope_label(scope),
-            duration_ms = provider_started.elapsed().as_millis(),
+            duration_ms,
             result_count = provider_results.len(),
             "search provider completed"
         );
@@ -296,27 +517,39 @@ async fn collect_search_results(
     }
 
     if should_search_remote_loadboard(scope, user, query_spec) {
+        if !check_user_and_company_rate_limit(state, user, RateLimitTier::RemoteStloads) {
+            warnings.push(remote_loadboard_warning("rate_limited", 0));
+            return Ok(SearchCollection { results, warnings });
+        }
+
         let provider_started = Instant::now();
         let remote_results = state
             .loadboard_client
-            .search(&query_spec.term, query_spec.limit)
+            .search_with_correlation(&query_spec.term, query_spec.limit, Some(correlation_id))
             .instrument(info_span!(
                 "search.provider",
+                correlation_id,
                 provider = "remote_loadboard",
                 scope = scope_label(scope),
                 provider_scope = "loadboard"
             ))
             .await;
         match remote_results {
-            Ok(remote_results) => {
+            Ok(outcome) => {
                 info!(
+                    correlation_id,
                     provider = "remote_loadboard",
                     scope = scope_label(scope),
                     duration_ms = provider_started.elapsed().as_millis(),
-                    result_count = remote_results.len(),
+                    result_count = outcome.results.len(),
+                    skipped_result_count = outcome.skipped_results,
+                    retries = outcome.retries,
                     "search provider completed"
                 );
-                results.extend(remote_results.into_iter().map(|mut result| {
+                if outcome.skipped_results > 0 {
+                    warnings.push(remote_loadboard_warning("partial", outcome.skipped_results));
+                }
+                results.extend(outcome.results.into_iter().map(|mut result| {
                     filter_result_actions(user, &mut result);
                     result
                 }));
@@ -324,12 +557,14 @@ async fn collect_search_results(
             Err(error) => {
                 let event = remote_loadboard_failure_event(
                     Some(user.id),
+                    user.company_name.as_deref(),
                     scope,
                     &format!("{error:?}"),
                     provider_started.elapsed().as_millis(),
                 );
                 let _ = write_search_quality_event(db, event).await;
                 error!(
+                    correlation_id,
                     provider = "remote_loadboard",
                     scope = scope_label(scope),
                     filters = ?observable_filter_names(query),
@@ -337,101 +572,131 @@ async fn collect_search_results(
                     error = ?error,
                     "remote loadboard search failed"
                 );
+                warnings.push(remote_loadboard_warning("unavailable", 0));
             }
         }
     }
 
-    Ok(results)
+    Ok(SearchCollection { results, warnings })
+}
+
+struct SearchCollection {
+    results: Vec<SearchResult>,
+    warnings: Vec<SearchWarning>,
 }
 
 async fn audit_successful_search(
     state: &AppState,
-    user_id: uuid::Uuid,
+    user: &AuthUser,
     query: &SearchQuery,
     scope: SearchScope,
     result_count: usize,
     started: Instant,
+    correlation_id: &str,
 ) {
     let Some(db) = &state.db else {
         return;
     };
 
     let event = SearchAuditEvent::new(
-        Some(user_id),
+        Some(user.id),
         query.q.as_deref(),
         scope_label(scope),
         audit_filters_for_query(query),
         result_count,
         started.elapsed().as_millis(),
-    );
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("GET /api/search")
+    .with_operation("search")
+    .with_source("saber_tms")
+    .with_correlation_id(Some(correlation_id));
 
     let _ = write_search_audit(db, event).await;
 }
 
 async fn audit_rejected_search(
     state: &AppState,
-    user_id: Option<uuid::Uuid>,
+    user: Option<&AuthUser>,
     query: &SearchQuery,
     scope: SearchScope,
     started: Instant,
+    correlation_id: &str,
 ) {
     let Some(db) = &state.db else {
         return;
     };
 
     let event = SearchAuditEvent::rejected(
-        user_id,
+        user.map(|user| user.id),
         query.q.as_deref(),
         scope_label(scope),
         audit_filters_for_query(query),
         started.elapsed().as_millis(),
-    );
+    )
+    .for_company(user.and_then(|user| user.company_name.as_deref()))
+    .with_route("GET /api/search")
+    .with_operation("search")
+    .with_source("saber_tms")
+    .with_correlation_id(Some(correlation_id));
 
     let _ = write_search_audit(db, event).await;
 }
 
 async fn audit_successful_export(
     state: &AppState,
-    user_id: uuid::Uuid,
+    user: &AuthUser,
     query: &SearchQuery,
     scope: SearchScope,
     result_count: usize,
     started: Instant,
+    correlation_id: &str,
 ) {
     let Some(db) = &state.db else {
         return;
     };
 
     let event = SearchAuditEvent::new(
-        Some(user_id),
+        Some(user.id),
         query.q.as_deref(),
         &format!("export:{}", scope_label(scope)),
         audit_filters_for_export(query),
         result_count,
         started.elapsed().as_millis(),
-    );
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("GET /api/search/export")
+    .with_operation("export")
+    .with_source("saber_tms")
+    .with_correlation_id(Some(correlation_id));
 
     let _ = write_search_audit(db, event).await;
 }
 
 async fn audit_rejected_export(
     state: &AppState,
-    user_id: Option<uuid::Uuid>,
+    user: Option<&AuthUser>,
     query: &SearchQuery,
     scope: SearchScope,
     started: Instant,
+    correlation_id: &str,
 ) {
     let Some(db) = &state.db else {
         return;
     };
 
     let event = SearchAuditEvent::rejected(
-        user_id,
+        user.map(|user| user.id),
         query.q.as_deref(),
         &format!("export:{}", scope_label(scope)),
         audit_filters_for_export(query),
         started.elapsed().as_millis(),
-    );
+    )
+    .for_company(user.and_then(|user| user.company_name.as_deref()))
+    .with_route("GET /api/search/export")
+    .with_operation("export")
+    .with_source("saber_tms")
+    .with_correlation_id(Some(correlation_id));
 
     let _ = write_search_audit(db, event).await;
 }
@@ -509,14 +774,27 @@ fn should_search_remote_loadboard(
         && has_permission(user, "search.loads")
 }
 
+fn validate_search_performance_guards(
+    scope: SearchScope,
+    query_spec: &SearchQuerySpec,
+) -> Result<(), &'static str> {
+    if scope == SearchScope::All && query_spec.term.is_empty() {
+        return Err("broad_query_requires_scope");
+    }
+
+    Ok(())
+}
+
 fn remote_loadboard_failure_event(
     user_id: Option<uuid::Uuid>,
+    company_name: Option<&str>,
     scope: SearchScope,
     error: &str,
     duration_ms: u128,
 ) -> SearchQualityEvent {
     SearchQualityEvent {
         user_id,
+        company_name: normalize_company_name(company_name),
         event_type: "remote_provider_failed".to_string(),
         scope: scope_label(scope).to_string(),
         provider: "stloads".to_string(),
@@ -525,8 +803,78 @@ fn remote_loadboard_failure_event(
     }
 }
 
-fn rate_limited() -> Response {
-    api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+fn remote_loadboard_warning(kind: &str, skipped_results: usize) -> SearchWarning {
+    let (code, message) = match kind {
+        "partial" => (
+            "stloads_partial_results",
+            format!(
+                "STLoads returned partial results; {skipped_results} remote records were skipped."
+            ),
+        ),
+        "rate_limited" => (
+            "stloads_rate_limited",
+            "STLoads lookup is temporarily limited; showing Saber TMS results only.".to_string(),
+        ),
+        _ => (
+            "stloads_unavailable",
+            "STLoads is unavailable; showing Saber TMS results only.".to_string(),
+        ),
+    };
+
+    SearchWarning {
+        code: code.to_string(),
+        source: "stloads".to_string(),
+        message,
+    }
+}
+
+fn slow_provider_event(
+    user_id: Option<uuid::Uuid>,
+    company_name: Option<&str>,
+    scope: SearchScope,
+    provider: &str,
+    duration_ms: u128,
+    event_type: &str,
+) -> SearchQualityEvent {
+    SearchQualityEvent {
+        user_id,
+        company_name: normalize_company_name(company_name),
+        event_type: event_type.to_string(),
+        scope: scope_label(scope).to_string(),
+        provider: provider.to_string(),
+        details: serde_json::json!({
+            "guard": "query_performance"
+        }),
+        duration_ms: duration_ms.min(i32::MAX as u128) as i32,
+    }
+}
+
+fn normalize_company_name(company_name: Option<&str>) -> Option<String> {
+    company_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn rate_limited(correlation_id: Option<&str>) -> Response {
+    api_error_with_correlation(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        correlation_id,
+    )
+}
+
+fn check_user_and_company_rate_limit(
+    state: &AppState,
+    user: &AuthUser,
+    tier: RateLimitTier,
+) -> bool {
+    state
+        .search_rate_limiter
+        .check_user_tier(tier, &user.id.to_string())
+        && state
+            .search_rate_limiter
+            .check_company_tier(tier, user.company_name.as_deref())
 }
 
 fn search_client_ip(headers: &HeaderMap) -> String {
@@ -547,9 +895,17 @@ fn search_client_ip(headers: &HeaderMap) -> String {
         .to_string()
 }
 
-fn authorize_search_scope(user: &AuthUser, scope: SearchScope) -> Result<(), Response> {
+fn authorize_search_scope(
+    user: &AuthUser,
+    scope: SearchScope,
+    correlation_id: Option<&str>,
+) -> Result<(), Response> {
     if !has_search_access(user) {
-        return Err(api_error(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(api_error_with_correlation(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            correlation_id,
+        ));
     }
 
     let allowed = match scope {
@@ -567,9 +923,9 @@ fn authorize_search_scope(user: &AuthUser, scope: SearchScope) -> Result<(), Res
         SearchScope::Loadboard => has_permission(user, "search.loads"),
     };
 
-    allowed
-        .then_some(())
-        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden"))
+    allowed.then_some(()).ok_or_else(|| {
+        api_error_with_correlation(StatusCode::FORBIDDEN, "forbidden", correlation_id)
+    })
 }
 
 fn has_permission(user: &AuthUser, permission: &str) -> bool {
@@ -620,10 +976,7 @@ fn paginate_results(results: Vec<SearchResult>, cursor: usize, limit: usize) -> 
     let has_more = results.len() > next_offset;
     let page = results.into_iter().skip(cursor).take(limit).collect();
 
-    SearchResponse {
-        results: page,
-        next_cursor: has_more.then(|| next_offset.to_string()),
-    }
+    SearchResponse::new(page, has_more.then(|| next_offset.to_string()))
 }
 
 fn csv_response(results: Vec<SearchResult>) -> Response {
@@ -845,23 +1198,23 @@ mod tests {
     fn network_scopes_require_network_permission() {
         let user = test_user(vec!["search.read", "search.loads"]);
 
-        assert!(authorize_search_scope(&user, SearchScope::Loads).is_ok());
-        assert!(authorize_search_scope(&user, SearchScope::Customers).is_err());
-        assert!(authorize_search_scope(&user, SearchScope::Network).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Loads, Some("test")).is_ok());
+        assert!(authorize_search_scope(&user, SearchScope::Customers, Some("test")).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Network, Some("test")).is_err());
     }
 
     #[test]
     fn accounting_scopes_require_accounting_permission() {
         let user = test_user(vec!["search.read", "search.loads"]);
 
-        assert!(authorize_search_scope(&user, SearchScope::Invoices).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Invoices, Some("test")).is_err());
     }
 
     #[test]
     fn admin_audit_scope_requires_admin_permission() {
         let user = test_user(vec!["search.read", "search.loads"]);
 
-        assert!(authorize_search_scope(&user, SearchScope::Events).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Events, Some("test")).is_err());
     }
 
     #[test]
@@ -1016,20 +1369,67 @@ mod tests {
     }
 
     #[test]
+    fn broad_empty_queries_require_narrow_scope() {
+        let query_spec = SearchQuerySpec::from_input(crate::search::query::SearchQueryInput {
+            status: Some("entered"),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(
+            validate_search_performance_guards(SearchScope::All, &query_spec).unwrap_err(),
+            "broad_query_requires_scope"
+        );
+        assert!(validate_search_performance_guards(SearchScope::Loads, &query_spec).is_ok());
+    }
+
+    #[test]
+    fn slow_provider_events_capture_sanitized_admin_telemetry() {
+        let event = slow_provider_event(
+            Some(Uuid::nil()),
+            Some("Saber Logistics"),
+            SearchScope::Loads,
+            "loads",
+            1_750,
+            "slow_provider",
+        );
+
+        assert_eq!(event.user_id, Some(Uuid::nil()));
+        assert_eq!(event.company_name.as_deref(), Some("Saber Logistics"));
+        assert_eq!(event.event_type, "slow_provider");
+        assert_eq!(event.scope, "loads");
+        assert_eq!(event.provider, "loads");
+        assert_eq!(event.duration_ms, 1_750);
+        assert_eq!(event.details["guard"], "query_performance");
+    }
+
+    #[test]
     fn remote_loadboard_failures_create_sanitized_quality_events() {
         let event = remote_loadboard_failure_event(
             Some(Uuid::nil()),
+            Some("Saber Logistics"),
             SearchScope::Loadboard,
             "password=super-secret",
             42,
         );
 
         assert_eq!(event.user_id, Some(Uuid::nil()));
+        assert_eq!(event.company_name.as_deref(), Some("Saber Logistics"));
         assert_eq!(event.event_type, "remote_provider_failed");
         assert_eq!(event.scope, "loadboard");
         assert_eq!(event.provider, "stloads");
         assert_eq!(event.duration_ms, 42);
         assert_eq!(event.details["error"], "[redacted]");
+    }
+
+    #[test]
+    fn remote_loadboard_warnings_are_operator_safe() {
+        let warning = remote_loadboard_warning("partial", 2);
+
+        assert_eq!(warning.code, "stloads_partial_results");
+        assert_eq!(warning.source, "stloads");
+        assert!(warning.message.contains("2"));
     }
 
     #[test]
@@ -1046,9 +1446,20 @@ mod tests {
 
     #[test]
     fn rate_limited_response_uses_machine_code() {
-        let response = rate_limited();
+        let response = rate_limited(None);
 
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn rate_limited_response_can_include_correlation_id() {
+        let response = rate_limited(Some("search-123"));
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "rate_limited");
+        assert_eq!(json["correlation_id"], "search-123");
     }
 
     #[test]

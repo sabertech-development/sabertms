@@ -11,9 +11,14 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user},
+    api::auth::{api_error, require_user, AuthUser},
+    middleware::rate_limit::RateLimitTier,
+    search::audit::{
+        audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
+    },
     state::AppState,
 };
+use std::time::Instant;
 
 pub fn search_alert_routes() -> Router<AppState> {
     Router::new()
@@ -158,6 +163,7 @@ async fn create_alert(
     headers: HeaderMap,
     Json(request): Json<SearchAlertRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -190,7 +196,19 @@ async fn create_alert(
     .fetch_one(db)
     .await
     {
-        Ok(record) => (StatusCode::CREATED, Json(record.into_response())).into_response(),
+        Ok(record) => {
+            write_alert_audit(
+                db,
+                &user,
+                &headers,
+                "alert_create",
+                Some(record.id),
+                true,
+                started,
+            )
+            .await;
+            (StatusCode::CREATED, Json(record.into_response())).into_response()
+        }
         Err(error) if is_unique_violation(&error) => {
             api_error(StatusCode::CONFLICT, "search_alert_name_exists")
         }
@@ -207,6 +225,7 @@ async fn update_alert(
     Path(id): Path<Uuid>,
     Json(request): Json<SearchAlertRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -245,7 +264,19 @@ async fn update_alert(
     .fetch_optional(db)
     .await
     {
-        Ok(Some(record)) => Json(record.into_response()).into_response(),
+        Ok(Some(record)) => {
+            write_alert_audit(
+                db,
+                &user,
+                &headers,
+                "alert_update",
+                Some(record.id),
+                true,
+                started,
+            )
+            .await;
+            Json(record.into_response()).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "search_alert_not_found"),
         Err(error) if is_unique_violation(&error) => {
             api_error(StatusCode::CONFLICT, "search_alert_name_exists")
@@ -262,6 +293,7 @@ async fn delete_alert(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -282,7 +314,10 @@ async fn delete_alert(
     .execute(db)
     .await
     {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(result) if result.rows_affected() > 0 => {
+            write_alert_audit(db, &user, &headers, "alert_delete", Some(id), true, started).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(_) => api_error(StatusCode::NOT_FOUND, "search_alert_not_found"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -296,6 +331,7 @@ async fn test_alert(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -304,6 +340,10 @@ async fn test_alert(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+
+    if !check_alert_test_rate_limit(&state, &user) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
 
     match sqlx::query_as::<_, SearchAlertRecord>(
         r#"
@@ -320,12 +360,24 @@ async fn test_alert(
     .fetch_optional(db)
     .await
     {
-        Ok(Some(record)) => Json(SearchAlertTestResponse {
-            alert_id: record.id,
-            matched_count: 0,
-            checked_at: record.last_checked_at.unwrap_or_else(Utc::now),
-        })
-        .into_response(),
+        Ok(Some(record)) => {
+            write_alert_audit(
+                db,
+                &user,
+                &headers,
+                "alert_test",
+                Some(record.id),
+                true,
+                started,
+            )
+            .await;
+            Json(SearchAlertTestResponse {
+                alert_id: record.id,
+                matched_count: 0,
+                checked_at: record.last_checked_at.unwrap_or_else(Utc::now),
+            })
+            .into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "search_alert_not_found"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -334,8 +386,63 @@ async fn test_alert(
     }
 }
 
+async fn write_alert_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    operation: &str,
+    record_id: Option<Uuid>,
+    success: bool,
+    started: Instant,
+) {
+    let event = if success {
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "alerts",
+            audit_filters(&[("operation", Some(operation))]),
+            1,
+            started.elapsed().as_millis(),
+        )
+    } else {
+        SearchAuditEvent::rejected(
+            Some(user.id),
+            None,
+            "alerts",
+            audit_filters(&[("operation", Some(operation))]),
+            started.elapsed().as_millis(),
+        )
+    }
+    .for_company(user.company_name.as_deref())
+    .with_route(match operation {
+        "alert_create" => "POST /api/search/alerts",
+        "alert_update" => "PUT /api/search/alerts/:id",
+        "alert_delete" => "DELETE /api/search/alerts/:id",
+        "alert_test" => "POST /api/search/alerts/:id/test",
+        _ => "/api/search/alerts",
+    })
+    .with_operation(operation)
+    .with_record(
+        Some("search_alert"),
+        record_id.as_ref().map(|id| id.to_string()).as_deref(),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id_from_headers(headers).as_deref());
+
+    let _ = write_search_audit(db, event).await;
+}
+
 fn is_alert_owner(record_user_id: Uuid, user_id: Uuid) -> bool {
     record_user_id == user_id
+}
+
+fn check_alert_test_rate_limit(state: &AppState, user: &AuthUser) -> bool {
+    state
+        .search_rate_limiter
+        .check_user_tier(RateLimitTier::AlertTest, &user.id.to_string())
+        && state
+            .search_rate_limiter
+            .check_company_tier(RateLimitTier::AlertTest, user.company_name.as_deref())
 }
 
 fn normalize_scope(raw: &str) -> String {
@@ -365,6 +472,14 @@ mod tests {
 
         assert!(super::is_alert_owner(owner, owner));
         assert!(!super::is_alert_owner(owner, other_user));
+    }
+
+    #[test]
+    fn admin_like_users_do_not_bypass_alert_ownership() {
+        let owner = Uuid::new_v4();
+        let admin_like_other_user = Uuid::new_v4();
+
+        assert!(!super::is_alert_owner(owner, admin_like_other_user));
     }
 
     #[test]

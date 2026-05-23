@@ -6,13 +6,24 @@ const REDACTED: &str = "[redacted]";
 const MAX_AUDIT_TEXT_LEN: usize = 256;
 
 pub(crate) const INSERT_SEARCH_AUDIT_SQL: &str = r#"
-insert into search_audit_log (id, user_id, query, scope, filters, result_count, duration_ms)
-values ($1, $2, $3, $4, $5::jsonb, $6, $7)
+insert into search_audit_log (
+    id, user_id, company_name, route, operation, result_type, record_id,
+    source, success, correlation_id, query, scope, filters, result_count, duration_ms
+)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
 "#;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchAuditEvent {
     pub user_id: Option<Uuid>,
+    pub company_name: Option<String>,
+    pub route: String,
+    pub operation: String,
+    pub result_type: Option<String>,
+    pub record_id: Option<String>,
+    pub source: String,
+    pub success: bool,
+    pub correlation_id: Option<String>,
     pub query: String,
     pub scope: String,
     pub filters: Value,
@@ -31,6 +42,14 @@ impl SearchAuditEvent {
     ) -> Self {
         Self {
             user_id,
+            company_name: None,
+            route: String::new(),
+            operation: "search".to_string(),
+            result_type: None,
+            record_id: None,
+            source: "saber_tms".to_string(),
+            success: true,
+            correlation_id: None,
             query: sanitize_audit_text(query.unwrap_or_default()),
             scope: sanitize_audit_text(scope),
             filters: sanitize_audit_value(filters),
@@ -46,7 +65,46 @@ impl SearchAuditEvent {
         filters: Value,
         duration_ms: u128,
     ) -> Self {
-        Self::new(user_id, query, scope, filters, 0, duration_ms)
+        let mut event = Self::new(user_id, query, scope, filters, 0, duration_ms);
+        event.success = false;
+        event
+    }
+
+    pub fn for_company(mut self, company_name: Option<&str>) -> Self {
+        self.company_name = company_name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(sanitize_audit_text);
+        self
+    }
+
+    pub fn with_route(mut self, route: &str) -> Self {
+        self.route = sanitize_audit_text(route);
+        self
+    }
+
+    pub fn with_operation(mut self, operation: &str) -> Self {
+        self.operation = sanitize_audit_text(operation);
+        self
+    }
+
+    pub fn with_record(mut self, result_type: Option<&str>, record_id: Option<&str>) -> Self {
+        self.result_type = result_type.map(sanitize_audit_text);
+        self.record_id = record_id.map(sanitize_audit_text);
+        self
+    }
+
+    pub fn with_source(mut self, source: &str) -> Self {
+        self.source = sanitize_audit_text(source);
+        self
+    }
+
+    pub fn with_correlation_id(mut self, correlation_id: Option<&str>) -> Self {
+        self.correlation_id = correlation_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(sanitize_audit_text);
+        self
     }
 }
 
@@ -54,6 +112,14 @@ pub async fn write_search_audit(db: &PgPool, event: SearchAuditEvent) -> Result<
     sqlx::query(INSERT_SEARCH_AUDIT_SQL)
         .bind(Uuid::new_v4())
         .bind(event.user_id)
+        .bind(event.company_name)
+        .bind(event.route)
+        .bind(event.operation)
+        .bind(event.result_type)
+        .bind(event.record_id)
+        .bind(event.source)
+        .bind(event.success)
+        .bind(event.correlation_id)
         .bind(event.query)
         .bind(event.scope)
         .bind(event.filters.to_string())
@@ -62,6 +128,19 @@ pub async fn write_search_audit(db: &PgPool, event: SearchAuditEvent) -> Result<
         .execute(db)
         .await
         .map(|_| ())
+}
+
+pub fn correlation_id_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-correlation-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(sanitize_audit_text)
+}
+
+pub fn correlation_id_for_request(headers: &axum::http::HeaderMap) -> String {
+    correlation_id_from_headers(headers).unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
 pub fn audit_filters(pairs: &[(&str, Option<&str>)]) -> Value {
@@ -193,7 +272,36 @@ mod tests {
         let sql = INSERT_SEARCH_AUDIT_SQL.to_ascii_lowercase();
 
         assert!(sql.contains("insert into search_audit_log"));
+        assert!(sql.contains("company_name"));
+        assert!(sql.contains("operation"));
+        assert!(sql.contains("correlation_id"));
         assert!(sql.contains("result_count"));
         assert!(sql.contains("duration_ms"));
+    }
+
+    #[test]
+    fn audit_events_preserve_sanitized_company_scope() {
+        let event = SearchAuditEvent::new(None, Some("SBR"), "loads", Value::Null, 1, 2)
+            .for_company(Some(" Saber Logistics "));
+
+        assert_eq!(event.company_name.as_deref(), Some("Saber Logistics"));
+    }
+
+    #[test]
+    fn standardized_audit_event_captures_route_record_source_success_and_correlation() {
+        let event = SearchAuditEvent::new(None, Some("SBR"), "loads", Value::Null, 1, 2)
+            .with_route("GET /api/search")
+            .with_operation("search")
+            .with_record(Some("load"), Some("SBR-1"))
+            .with_source("saber_tms")
+            .with_correlation_id(Some(" req-123 "));
+
+        assert_eq!(event.route, "GET /api/search");
+        assert_eq!(event.operation, "search");
+        assert_eq!(event.result_type.as_deref(), Some("load"));
+        assert_eq!(event.record_id.as_deref(), Some("SBR-1"));
+        assert_eq!(event.source, "saber_tms");
+        assert!(event.success);
+        assert_eq!(event.correlation_id.as_deref(), Some("req-123"));
     }
 }

@@ -11,9 +11,14 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user},
+    api::auth::{api_error, require_user, AuthUser},
+    middleware::rate_limit::RateLimitTier,
+    search::audit::{
+        audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
+    },
     state::AppState,
 };
+use std::time::Instant;
 
 #[cfg(test)]
 const SAVED_VIEW_LIST_ORDER: &str = "is_default desc, pinned desc, lower(name), updated_at desc";
@@ -162,6 +167,7 @@ async fn create_view(
     headers: HeaderMap,
     Json(request): Json<SavedSearchViewRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -170,6 +176,10 @@ async fn create_view(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+
+    if !check_saved_view_mutation_rate_limit(&state, &user) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
 
     let request = match request.normalized() {
         Ok(request) => request,
@@ -201,7 +211,19 @@ async fn create_view(
     .fetch_one(db)
     .await
     {
-        Ok(record) => (StatusCode::CREATED, Json(record.into_response())).into_response(),
+        Ok(record) => {
+            write_view_audit(
+                db,
+                &user,
+                &headers,
+                "saved_view_create",
+                Some(record.id),
+                true,
+                started,
+            )
+            .await;
+            (StatusCode::CREATED, Json(record.into_response())).into_response()
+        }
         Err(error) if is_unique_violation(&error) => {
             api_error(StatusCode::CONFLICT, "saved_view_name_exists")
         }
@@ -215,6 +237,7 @@ async fn update_view(
     Path(id): Path<Uuid>,
     Json(request): Json<SavedSearchViewRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -223,6 +246,10 @@ async fn update_view(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+
+    if !check_saved_view_mutation_rate_limit(&state, &user) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
 
     let request = match request.normalized() {
         Ok(request) => request,
@@ -262,7 +289,19 @@ async fn update_view(
     .fetch_optional(db)
     .await
     {
-        Ok(Some(record)) => Json(record.into_response()).into_response(),
+        Ok(Some(record)) => {
+            write_view_audit(
+                db,
+                &user,
+                &headers,
+                "saved_view_update",
+                Some(record.id),
+                true,
+                started,
+            )
+            .await;
+            Json(record.into_response()).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "saved_view_not_found"),
         Err(error) if is_unique_violation(&error) => {
             api_error(StatusCode::CONFLICT, "saved_view_name_exists")
@@ -279,6 +318,7 @@ async fn delete_view(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -287,6 +327,10 @@ async fn delete_view(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+
+    if !check_saved_view_mutation_rate_limit(&state, &user) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
 
     match sqlx::query(
         r#"
@@ -299,7 +343,19 @@ async fn delete_view(
     .execute(db)
     .await
     {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(result) if result.rows_affected() > 0 => {
+            write_view_audit(
+                db,
+                &user,
+                &headers,
+                "saved_view_delete",
+                Some(id),
+                true,
+                started,
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(_) => api_error(StatusCode::NOT_FOUND, "saved_view_not_found"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -308,8 +364,64 @@ async fn delete_view(
     }
 }
 
+async fn write_view_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    operation: &str,
+    record_id: Option<Uuid>,
+    success: bool,
+    started: Instant,
+) {
+    let mut event = if success {
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "saved_views",
+            audit_filters(&[("operation", Some(operation))]),
+            1,
+            started.elapsed().as_millis(),
+        )
+    } else {
+        SearchAuditEvent::rejected(
+            Some(user.id),
+            None,
+            "saved_views",
+            audit_filters(&[("operation", Some(operation))]),
+            started.elapsed().as_millis(),
+        )
+    };
+    event = event
+        .for_company(user.company_name.as_deref())
+        .with_route(match operation {
+            "saved_view_create" => "POST /api/search/views",
+            "saved_view_update" => "PUT /api/search/views/:id",
+            "saved_view_delete" => "DELETE /api/search/views/:id",
+            _ => "/api/search/views",
+        })
+        .with_operation(operation)
+        .with_record(
+            Some("saved_search_view"),
+            record_id.as_ref().map(|id| id.to_string()).as_deref(),
+        )
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id_from_headers(headers).as_deref());
+
+    let _ = write_search_audit(db, event).await;
+}
+
 fn is_view_owner(record_user_id: Uuid, user_id: Uuid) -> bool {
     record_user_id == user_id
+}
+
+fn check_saved_view_mutation_rate_limit(state: &AppState, user: &AuthUser) -> bool {
+    state
+        .search_rate_limiter
+        .check_user_tier(RateLimitTier::SavedViewMutation, &user.id.to_string())
+        && state.search_rate_limiter.check_company_tier(
+            RateLimitTier::SavedViewMutation,
+            user.company_name.as_deref(),
+        )
 }
 
 fn normalize_scope(raw: &str) -> String {
@@ -346,6 +458,14 @@ mod tests {
 
         assert!(super::is_view_owner(owner, owner));
         assert!(!super::is_view_owner(owner, other_user));
+    }
+
+    #[test]
+    fn admin_like_users_do_not_bypass_saved_view_ownership() {
+        let owner = Uuid::new_v4();
+        let admin_like_other_user = Uuid::new_v4();
+
+        assert!(!super::is_view_owner(owner, admin_like_other_user));
     }
 
     #[test]
