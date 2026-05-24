@@ -33,6 +33,10 @@ pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
         .route("/stloads/push", post(push_stloads_load))
+        .route(
+            "/stloads/webhooks/status",
+            post(receive_stloads_status_webhook),
+        )
         .route("/loads/export", get(export_loads))
         .route("/loads/bulk", post(bulk_loads))
         .route(
@@ -272,6 +276,50 @@ pub struct StloadsPushResponse {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct StloadsStatusWebhookRequest {
+    pub event_id: String,
+    pub load_id: Option<Uuid>,
+    pub remote_load_id: Option<String>,
+    pub status: String,
+    pub occurred_at: Option<DateTime<Utc>>,
+    pub sequence: Option<i64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct StloadsStatusWebhookResponse {
+    pub load_id: Uuid,
+    pub event_id: String,
+    pub status: String,
+    pub decision: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StloadsWebhookDecision {
+    Apply,
+    Duplicate,
+    Stale,
+}
+
+impl StloadsWebhookDecision {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Apply => "apply",
+            Self::Duplicate => "duplicate",
+            Self::Stale => "stale",
+        }
+    }
+
+    fn event_type(self) -> &'static str {
+        match self {
+            Self::Apply => "stloads_webhook_status_received",
+            Self::Duplicate => "stloads_webhook_duplicate",
+            Self::Stale => "stloads_webhook_stale",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub struct BulkLoadsRequest {
     pub operation: String,
     pub load_ids: Vec<String>,
@@ -438,6 +486,88 @@ async fn push_stloads_load(
             load_id: query.load_id,
             status: "queued",
             route: "POST /api/loadboard/stloads/push",
+        }),
+    )
+        .into_response()
+}
+
+async fn receive_stloads_status_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StloadsStatusWebhookRequest>,
+) -> Response {
+    let event_id = match stloads_webhook_event_id(&request) {
+        Some(event_id) => event_id,
+        None => return api_error(StatusCode::BAD_REQUEST, "missing_stloads_event_id"),
+    };
+
+    if normalize_stloads_webhook_status(&request.status) == "unknown" {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_stloads_status");
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let matched = match find_stloads_webhook_load(db, &request).await {
+        Ok(Some(matched)) => matched,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+
+    let previous = match find_latest_stloads_webhook_state(db, matched.load_id).await {
+        Ok(previous) => previous,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_webhook_state_query_failed",
+            )
+        }
+    };
+
+    let seen_event_ids = previous
+        .event_id
+        .iter()
+        .cloned()
+        .collect::<HashSet<String>>();
+    let occurred_at = request.occurred_at.unwrap_or_else(Utc::now);
+    let decision = stloads_webhook_reconciliation_decision(
+        Some(&event_id),
+        request.sequence,
+        occurred_at,
+        &seen_event_ids,
+        previous.sequence,
+        previous.occurred_at,
+    );
+
+    let event_data = stloads_webhook_audit_data(
+        &matched.company_name,
+        &request,
+        decision,
+        correlation_id_from_headers(&headers).as_deref(),
+    );
+
+    if insert_stloads_webhook_event(db, matched.load_id, decision.event_type(), event_data)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_webhook_audit_failed",
+        );
+    }
+
+    (
+        if decision == StloadsWebhookDecision::Apply {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        },
+        Json(StloadsStatusWebhookResponse {
+            load_id: matched.load_id,
+            event_id,
+            status: normalize_stloads_webhook_status(&request.status).to_string(),
+            decision: decision.as_str(),
         }),
     )
         .into_response()
@@ -2183,6 +2313,229 @@ async fn update_load_status(
 
 fn has_loadboard_push_permission(user: &AuthUser) -> bool {
     has_permission(user, SEARCH_LOADS)
+}
+
+#[derive(Debug, FromRow)]
+struct StloadsWebhookLoadMatch {
+    load_id: Uuid,
+    company_name: String,
+}
+
+#[derive(Debug, Default)]
+struct StloadsWebhookPreviousState {
+    event_id: Option<String>,
+    sequence: Option<i64>,
+    occurred_at: Option<DateTime<Utc>>,
+}
+
+async fn find_stloads_webhook_load(
+    db: &sqlx::PgPool,
+    request: &StloadsStatusWebhookRequest,
+) -> Result<Option<StloadsWebhookLoadMatch>, sqlx::Error> {
+    if let Some(load_id) = request.load_id {
+        return sqlx::query_as::<_, StloadsWebhookLoadMatch>(
+            r#"
+            select id as load_id, company_name
+            from loads
+            where loads.id = $1
+            limit 1
+            "#,
+        )
+        .bind(load_id)
+        .fetch_optional(db)
+        .await;
+    }
+
+    let Some(remote_load_id) = stloads_webhook_remote_id(request) else {
+        return Ok(None);
+    };
+
+    sqlx::query_as::<_, StloadsWebhookLoadMatch>(
+        r#"
+        select loads.id as load_id, loads.company_name
+        from loads
+        join load_events on load_events.load_id = loads.id
+        where load_events.event_data->>'loadboard_source_id' = 'stloads'
+          and (
+            load_events.event_data->>'remote_load_id' = $1
+            or load_events.event_data->>'remote_record_id' = $1
+            or load_events.event_data->>'loadboard_post_id' = $1
+            or load_events.event_data->>'stloads_id' = $1
+          )
+        order by load_events.id desc
+        limit 1
+        "#,
+    )
+    .bind(remote_load_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn find_latest_stloads_webhook_state(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+) -> Result<StloadsWebhookPreviousState, sqlx::Error> {
+    let value = sqlx::query_scalar::<_, serde_json::Value>(
+        r#"
+        select event_data
+        from load_events
+        where load_id = $1
+          and event_type in (
+            'stloads_webhook_status_received',
+            'stloads_webhook_duplicate',
+            'stloads_webhook_stale'
+          )
+        order by id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(value
+        .as_ref()
+        .map(stloads_webhook_previous_state_from_event)
+        .unwrap_or_default())
+}
+
+fn stloads_webhook_previous_state_from_event(
+    value: &serde_json::Value,
+) -> StloadsWebhookPreviousState {
+    StloadsWebhookPreviousState {
+        event_id: value
+            .get("event_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        sequence: value.get("sequence").and_then(serde_json::Value::as_i64),
+        occurred_at: value
+            .get("occurred_at")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc)),
+    }
+}
+
+async fn insert_stloads_webhook_event(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    event_type: &str,
+    event_data: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, $3, null, $4)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(load_id)
+    .bind(event_type)
+    .bind(event_data)
+    .execute(db)
+    .await?;
+
+    Ok(())
+}
+
+fn stloads_webhook_event_id(request: &StloadsStatusWebhookRequest) -> Option<String> {
+    normalized_filter(Some(&request.event_id))
+}
+
+fn stloads_webhook_remote_id(request: &StloadsStatusWebhookRequest) -> Option<String> {
+    request
+        .remote_load_id
+        .as_deref()
+        .and_then(|value| normalized_filter(Some(value)))
+}
+
+fn stloads_webhook_match_strategy(request: &StloadsStatusWebhookRequest) -> &'static str {
+    match (request.load_id, stloads_webhook_remote_id(request)) {
+        (Some(_), Some(_)) => "load_id_or_remote_load_id",
+        (Some(_), None) => "load_id",
+        (None, Some(_)) => "remote_load_id",
+        (None, None) => "unmatched",
+    }
+}
+
+fn normalize_stloads_webhook_status(status: &str) -> &'static str {
+    let normalized = status.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "accepted" | "posted" | "published" | "active" => "posted",
+        "carrier_booked" | "booked" | "covered" | "assigned" => "covered",
+        "dispatched" | "driver_dispatched" => "dispatched",
+        "in_transit" | "intransit" | "picked_up" | "pickup_complete" => "in_transit",
+        "delivered" | "delivery_complete" => "delivered",
+        "closed" | "completed" => "closed",
+        "withdrawn" | "removed" => "withdrawn",
+        "rejected" | "failed" | "error" | "sync_failed" => "failed",
+        "rate_limited" | "rate_limit" => "rate_limited",
+        _ => "unknown",
+    }
+}
+
+fn stloads_webhook_reconciliation_decision(
+    event_id: Option<&str>,
+    sequence: Option<i64>,
+    occurred_at: DateTime<Utc>,
+    seen_event_ids: &HashSet<String>,
+    last_sequence: Option<i64>,
+    last_occurred_at: Option<DateTime<Utc>>,
+) -> StloadsWebhookDecision {
+    if event_id
+        .and_then(|value| normalized_filter(Some(value)))
+        .as_ref()
+        .is_some_and(|value| seen_event_ids.contains(value))
+    {
+        return StloadsWebhookDecision::Duplicate;
+    }
+
+    if sequence
+        .zip(last_sequence)
+        .is_some_and(|(incoming, previous)| incoming <= previous)
+    {
+        return StloadsWebhookDecision::Stale;
+    }
+
+    if last_occurred_at.is_some_and(|previous| occurred_at <= previous) {
+        return StloadsWebhookDecision::Stale;
+    }
+
+    StloadsWebhookDecision::Apply
+}
+
+fn stloads_webhook_audit_data(
+    company_name: &str,
+    request: &StloadsStatusWebhookRequest,
+    decision: StloadsWebhookDecision,
+    correlation_id: Option<&str>,
+) -> serde_json::Value {
+    let event_id = stloads_webhook_event_id(request).unwrap_or_else(|| "missing".to_string());
+    let remote_load_id =
+        stloads_webhook_remote_id(request).unwrap_or_else(|| "missing".to_string());
+    let reason = request
+        .reason
+        .as_deref()
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_else(|| "No reason".to_string());
+
+    redact_load_audit_value(serde_json::json!({
+        "company": company_name,
+        "route": "POST /api/loadboard/stloads/webhooks/status",
+        "operation": "stloads_webhook_status",
+        "source": "stloads",
+        "loadboard_source_id": "stloads",
+        "event_id": event_id,
+        "load_id": request.load_id.map(|value| value.to_string()),
+        "remote_load_id": remote_load_id,
+        "status": request.status,
+        "normalized_status": normalize_stloads_webhook_status(&request.status),
+        "occurred_at": request.occurred_at.map(|value| value.to_rfc3339()),
+        "sequence": request.sequence,
+        "reason": reason,
+        "decision": decision.as_str(),
+        "correlation_id": correlation_id,
+    }))
 }
 
 fn normalize_bulk_load_operation(operation: &str) -> Option<&'static str> {
@@ -4778,6 +5131,137 @@ mod tests {
         assert!(source.contains("\"push_status\": \"queued\""));
         assert!(source.contains("\"loadboard_source_id\": \"stloads\""));
         assert!(source.contains("loadboard_push_event_failed"));
+    }
+
+    #[test]
+    fn stloads_webhook_status_normalizes_remote_statuses_and_match_keys() {
+        let request = StloadsStatusWebhookRequest {
+            event_id: " evt-100 ".to_string(),
+            load_id: Some(Uuid::from_u128(100)),
+            remote_load_id: Some(" STL-9001 ".to_string()),
+            status: "carrier_booked".to_string(),
+            occurred_at: Some(DateTime::from_timestamp(1_769_000_000, 0).unwrap()),
+            sequence: Some(42),
+            reason: Some("Booked in STLoads".to_string()),
+        };
+
+        assert_eq!(
+            stloads_webhook_event_id(&request),
+            Some("evt-100".to_string())
+        );
+        assert_eq!(
+            stloads_webhook_remote_id(&request),
+            Some("STL-9001".to_string())
+        );
+        assert_eq!(normalize_stloads_webhook_status(&request.status), "covered");
+        assert_eq!(
+            stloads_webhook_match_strategy(&request),
+            "load_id_or_remote_load_id"
+        );
+    }
+
+    #[test]
+    fn stloads_webhook_reconciliation_skips_duplicate_and_out_of_order_events() {
+        let event_id = "evt-100".to_string();
+        let mut seen = HashSet::new();
+        seen.insert(event_id.clone());
+
+        assert_eq!(
+            stloads_webhook_reconciliation_decision(
+                Some(&event_id),
+                Some(10),
+                DateTime::from_timestamp(1_769_000_000, 0).unwrap(),
+                &seen,
+                Some(9),
+                Some(DateTime::from_timestamp(1_768_999_999, 0).unwrap()),
+            ),
+            StloadsWebhookDecision::Duplicate
+        );
+
+        assert_eq!(
+            stloads_webhook_reconciliation_decision(
+                Some("evt-101"),
+                Some(8),
+                DateTime::from_timestamp(1_769_000_000, 0).unwrap(),
+                &HashSet::new(),
+                Some(9),
+                Some(DateTime::from_timestamp(1_768_999_999, 0).unwrap()),
+            ),
+            StloadsWebhookDecision::Stale
+        );
+
+        assert_eq!(
+            stloads_webhook_reconciliation_decision(
+                Some("evt-102"),
+                Some(11),
+                DateTime::from_timestamp(1_769_000_000, 0).unwrap(),
+                &HashSet::new(),
+                Some(9),
+                Some(DateTime::from_timestamp(1_769_000_100, 0).unwrap()),
+            ),
+            StloadsWebhookDecision::Stale
+        );
+
+        assert_eq!(
+            stloads_webhook_reconciliation_decision(
+                Some("evt-103"),
+                Some(12),
+                DateTime::from_timestamp(1_769_000_200, 0).unwrap(),
+                &HashSet::new(),
+                Some(11),
+                Some(DateTime::from_timestamp(1_769_000_100, 0).unwrap()),
+            ),
+            StloadsWebhookDecision::Apply
+        );
+    }
+
+    #[test]
+    fn stloads_webhook_audit_data_records_inbound_status_without_secret_values() {
+        let load_id = Uuid::from_u128(100);
+        let request = StloadsStatusWebhookRequest {
+            event_id: "evt-100".to_string(),
+            load_id: Some(load_id),
+            remote_load_id: Some("STL-9001".to_string()),
+            status: "rejected".to_string(),
+            occurred_at: Some(DateTime::from_timestamp(1_769_000_000, 0).unwrap()),
+            sequence: Some(42),
+            reason: Some("missing token credential".to_string()),
+        };
+
+        let data = stloads_webhook_audit_data(
+            "Saber",
+            &request,
+            StloadsWebhookDecision::Apply,
+            Some("corr-1"),
+        );
+
+        assert_eq!(data["company"], "Saber");
+        assert_eq!(data["route"], "POST /api/loadboard/stloads/webhooks/status");
+        assert_eq!(data["operation"], "stloads_webhook_status");
+        assert_eq!(data["source"], "stloads");
+        assert_eq!(data["event_id"], "evt-100");
+        assert_eq!(data["remote_load_id"], "STL-9001");
+        assert_eq!(data["normalized_status"], "failed");
+        assert_eq!(data["decision"], "apply");
+        assert_eq!(data["reason"], "[redacted]");
+    }
+
+    #[test]
+    fn stloads_webhook_route_contract_is_mounted_and_documented() {
+        let source = include_str!("loadboard.rs");
+        assert!(source.contains("\"/stloads/webhooks/status\""));
+        assert!(source.contains("post(receive_stloads_status_webhook)"));
+        assert!(source.contains("StloadsStatusWebhookRequest"));
+        assert!(source.contains("stloads_webhook_reconciliation_decision"));
+        assert!(source.contains("\"stloads_webhook_status_received\""));
+        assert!(source.contains("\"stloads_webhook_duplicate\""));
+        assert!(source.contains("\"stloads_webhook_stale\""));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("POST  /api/loadboard/stloads/webhooks/status"));
+        assert!(route_docs.contains("STLoads webhook reconciliation"));
+        assert!(route_docs.contains("duplicate"));
+        assert!(route_docs.contains("out-of-order"));
     }
 
     #[test]

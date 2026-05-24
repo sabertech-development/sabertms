@@ -246,9 +246,14 @@ PATCH /api/loadboard/loads/:id/accounting
 GET   /api/loadboard/loads/:id/tracking
 PATCH /api/loadboard/loads/:id/carrier-assignment
 POST  /api/loadboard/loads/:id/carrier-compliance/override
+GET   /api/loadboard/loads/:id/stloads/reconciliation
 POST  /api/loadboard/loads/bulk
 POST  /api/loadboard/stloads/withdraw?load_id={load_id}
-POST  /api/loadboard/stloads/retry?load_id={load_id}
+POST  /api/loadboard/stloads/republish?load_id={load_id}
+GET   /api/loadboard/stloads/errors?load_id={load_id}
+POST  /api/loadboard/stloads/errors/retry?load_id={load_id}&error_id={error_id}
+POST  /api/loadboard/stloads/errors/resolve?load_id={load_id}&error_id={error_id}
+POST  /api/loadboard/stloads/webhooks/status
 GET   /api/loadboard/stloads/events
 ```
 
@@ -684,12 +689,19 @@ Loads STLoads inspector section:
 Browser route: /loads?selected_id={load_id}&inspector=open
 Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
 Push route:    POST /api/loadboard/stloads/push?load_id={load_id}
+Withdraw route: POST /api/loadboard/stloads/withdraw?load_id={load_id}
+Republish route: POST /api/loadboard/stloads/republish?load_id={load_id}
+Error queue route: GET /api/loadboard/stloads/errors?load_id={load_id}
+Retry error route: POST /api/loadboard/stloads/errors/retry?load_id={load_id}&error_id={error_id}
+Resolve error route: POST /api/loadboard/stloads/errors/resolve?load_id={load_id}&error_id={error_id}
+Webhook status route: POST /api/loadboard/stloads/webhooks/status
 Portal route:  /load-boards/stloads
 Handoff route: GET /api/loadboard/loads/:id/stloads
+Reconcile route: GET /api/loadboard/loads/:id/stloads/reconciliation
 Detail route:  /loads/:load_id
 ```
 
-The Loads inspector STLoads section renders publish state, last push time, last response, sync state, portal link, and push action state. It reads optional STLoads handoff payloads from the selected list row when present and falls back to the existing list-row `stloads_state`. Operators without `search.loads` see `Not permitted` for push actions. Terminal, closed, withdrawn, or cancelled loads render `Not eligible`; already posted/published/synced loads render `Already posted`; queued loads render `Queued`; rate-limited or unavailable states render `Retry later`; failed, rejected, partial, or internal eligible states route to `POST /api/loadboard/stloads/push?load_id=:load_id`. The section uses terse sync labels for unavailable, rate-limited, and partial-failure states and links to `/load-boards/stloads` when no specific portal route is supplied.
+The Loads inspector STLoads section renders publish state, last push time, last response, sync state, remote STLoads record id, last successful sync, last failure, sync error queue count, sync error summaries, retry action, resolve action, portal link, reconciliation route, withdraw route, republish route, and push action state. It reads optional STLoads handoff and reconciliation payloads from the selected list row when present and falls back to the existing list-row `stloads_state`. Reconciliation normalizes remote/local states to `Pushed`, `Accepted`, `Posted`, `Failed`, `Withdrawn`, `Republished`, and `Synced`; rate-limited and partial-failure states stay explicit. STLoads webhook reconciliation receives remote status changes at `POST /api/loadboard/stloads/webhooks/status`, matches inbound events to local loads by Saber `load_id` first or remote STLoads id when no local id is provided, records inbound webhook audit in `load_events`, and marks duplicate or out-of-order events as non-mutating `stloads_webhook_duplicate` or `stloads_webhook_stale` records. Sync error rows are derived from failed, rejected, rate-limited, unavailable, or partial STLoads records and do not create placeholder rows when clear. Retryable rows cover timeout, rate-limit, partial, unavailable, and failed remote states; non-retryable rows cover validation, missing-data, and rejected states that require operator correction before resend. Remote links prefer the supplied remote route, then portal route, then `/load-boards/stloads`. Operators without `search.loads` see `Not permitted` for push, withdraw, republish, retry, and resolve actions. Terminal, closed, withdrawn, or cancelled loads render `Not eligible`; already posted/published/synced loads render `Already posted`; queued loads render `Queued`; rate-limited or unavailable states render `Retry later`; failed, rejected, partial, or internal eligible states route to `POST /api/loadboard/stloads/push?load_id=:load_id`. Withdraw is available for non-terminal posted, accepted, synced, or republished loads that have a remote STLoads record. Republish is available for eligible withdrawn, failed, partial-failure, or rate-limited loads after local changes are ready to resend. Withdraw and republish expose stable idempotency keys in the shape `{load_id}:stloads_{operation}` and audit operations as `loads.stloads_withdraw` and `loads.stloads_republish`. Retry and resolve expose stable idempotency keys in the shape `{load_id}:stloads_{operation}:{error_id}` and audit operations as `loads.stloads_retry` and `loads.stloads_resolve`. The planned reconciliation read route is `GET /api/loadboard/loads/:id/stloads/reconciliation`; it must be authenticated, require `search.loads`, remain company scoped through the parent load, return local load id, remote STLoads id/route, normalized state, last successful sync timestamp, last failure timestamp/reason, and latest push response, and avoid mutation side effects. The planned error queue read route is `GET /api/loadboard/stloads/errors?load_id={load_id}`; it must be authenticated, require `search.loads`, remain company scoped through the parent load, and return open STLoads sync errors with `error_id`, retryability, source state, failure timestamp, and terse operator-safe reason. The planned withdraw, republish, retry, and resolve mutation routes must be authenticated, require `search.loads`, remain company scoped through the parent load, write STLoads handoff audit records, persist outbound result metadata, and treat repeated idempotency keys as safe retries.
 
 Loads audit timeline inspector section:
 

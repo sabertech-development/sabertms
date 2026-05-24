@@ -1,423 +1,399 @@
 # Loads Completion Tasks
 
-1. [ ] Add STLoads reconciliation workflow.
-    - Track pushed, accepted, posted, failed, withdrawn, republished, and synced states.
-    - Show last successful sync and last failure.
-    - Link local load to STLoads remote record.
-    - Add reconciliation tests.
-
-2. [ ] Add STLoads withdraw and republish support.
-    - Withdraw from STLoads when permitted and eligible.
-    - Republish after eligible changes.
-    - Use idempotency keys.
-    - Audit every outbound request and result.
-
-3. [ ] Add STLoads sync error queue.
-    - List sync errors.
-    - Show retryable and non-retryable states.
-    - Provide retry and resolve actions when permitted.
-    - Record routes in `apiroutes.md`.
-
-4. [ ] Add STLoads webhook reconciliation.
-    - Receive remote status changes.
-    - Match webhook events to local loads.
-    - Record inbound webhook audit.
-    - Handle duplicate and out-of-order webhook events safely.
-
-5. [ ] Add operational load alerts.
+1. [ ] Add operational load alerts.
     - Alert on late pickup, late delivery, missing carrier, missing documents, stale tracking, failed STLoads push, and billing hold.
     - Keep alerts operator-facing and terse.
     - Make alerts actionable from the load row and inspector.
     - Add tests for alert categories.
 
-6. [ ] Add load alert acknowledgement.
+2. [ ] Add load alert acknowledgement.
     - Allow permitted users to acknowledge alerts.
     - Preserve audit trail.
     - Keep acknowledged alerts visible in history.
     - Prevent acknowledgement from hiding unresolved blockers.
 
-7. [ ] Add backend pagination for loads.
+3. [ ] Add backend pagination for loads.
     - Use stable cursor pagination.
     - Support common filters and sort fields.
     - Return next cursor when more rows exist.
     - Add tests for stable pagination.
 
-8. [ ] Add database indexes for loads queries.
+4. [ ] Add database indexes for loads queries.
     - Index company, status, owner, pickup, delivery, customer, carrier, updated timestamp, and STLoads state.
     - Add partial or expression indexes where useful.
     - Document query plan expectations.
     - Keep migrations idempotent.
 
-9. [ ] Add frontend table virtualization.
+5. [ ] Add frontend table virtualization.
     - Keep large load lists responsive.
     - Preserve keyboard selection.
     - Preserve row height stability.
     - Avoid scroll jumps during refresh.
 
-10. [ ] Add loads performance budgets.
+6. [ ] Add loads performance budgets.
     - Define target response times for list, detail, refresh, export, and STLoads actions.
     - Define maximum expected row counts.
     - Add load testing documentation.
     - Record performance risks before production signoff.
 
-11. [ ] Add CSRF protection for loads mutations.
+7. [ ] Add CSRF protection for loads mutations.
     - Require CSRF header for create, update, bulk, document, assignment, accounting, and STLoads mutations.
     - Exempt safe reads.
     - Return safe machine-readable errors.
     - Add middleware tests.
 
-12. [ ] Add loads route rate limits.
+8. [ ] Add loads route rate limits.
     - Rate limit reads, writes, exports, bulk actions, and STLoads actions separately.
     - Use user and company buckets.
     - Return retryable rate-limit errors.
     - Audit rate-limit events when useful.
 
-13. [ ] Add loads permission policy.
+9. [ ] Add loads permission policy.
     - Define permissions for read, create, update, assign carrier, view accounting, export, upload documents, push STLoads, admin, and override.
     - Enforce permissions in backend routes.
     - Reflect permissions in UI controls.
     - Add tests for every permission.
 
-14. [ ] Add sensitive field redaction.
+10. [ ] Add sensitive field redaction.
     - Redact credentials, tokens, internal notes, restricted financial data, and sensitive contact data from logs and unauthorized responses.
     - Redact sensitive values in audit filters.
     - Add tests for redaction.
     - Document redaction policy.
 
-15. [ ] Add degraded STLoads state handling.
+11. [ ] Add degraded STLoads state handling.
     - Keep Saber load data usable when STLoads is unavailable.
     - Mark STLoads-dependent sections as unavailable.
     - Provide retry action where useful.
     - Avoid blocking unrelated load actions.
 
-16. [ ] Add database partial-failure handling.
+12. [ ] Add database partial-failure handling.
     - Surface partial section failures without blanking usable load data.
     - Mark stale or unavailable sections.
     - Preserve selected load context.
     - Add tests for partial load detail failures.
 
-17. [ ] Add structured loads logging.
+13. [ ] Add structured loads logging.
     - Include route, operation, company, actor, load id, correlation ID, result, and duration.
     - Exclude sensitive values.
     - Use consistent event names.
     - Add tests for log/audit event construction where practical.
 
-18. [ ] Add loads metrics.
+14. [ ] Add loads metrics.
     - Track query latency, mutation failures, export volume, STLoads failures, tracking stale counts, document blockers, and load alert counts.
     - Define metric names.
     - Document alert thresholds.
     - Link metrics to operations runbook.
 
-19. [ ] Add loads monitoring alerts.
+15. [ ] Add loads monitoring alerts.
     - Alert on high error rate, slow queries, failed STLoads push spikes, failed exports, auth failures, and stale tracking spikes.
     - Assign owners.
     - Define severity.
     - Document response steps.
 
-20. [ ] Add loads runbook.
+16. [ ] Add loads runbook.
     - Document common incidents and recovery actions.
     - Include STLoads outage, database issue, auth failure, export failure, and sync backlog.
     - Include rollback steps.
     - Include smoke test commands.
 
-21. [ ] Add admin-configurable load requirements.
+17. [ ] Add admin-configurable load requirements.
     - Configure required documents, reason codes, status labels where appropriate, and load action rules.
     - Permission-gate admin controls.
     - Audit configuration changes.
     - Avoid making core lifecycle rules ambiguous.
 
-22. [ ] Add loads feature flags.
+18. [ ] Add loads feature flags.
     - Gate risky workflows such as bulk STLoads actions, automated republish, and carrier compliance overrides.
     - Default risky flags off until verified.
     - Record flag state in release documentation.
     - Add tests for flag-gated behavior.
 
-23. [ ] Add loads role management documentation.
+19. [ ] Add loads role management documentation.
     - Document dispatcher, accounting, admin, manager, and read-only role expectations.
     - Map roles to load permissions.
     - Record required backend permissions.
     - Keep roles aligned with UI controls.
 
-24. [ ] Add loads CSV export.
+20. [ ] Add loads CSV export.
     - Export current filtered load list.
     - Respect permission-gated fields.
     - Enforce export size limits.
     - Use safe filenames and CSV escaping.
 
-25. [ ] Add loads import validation if bulk intake is required.
+21. [ ] Add loads import validation if bulk intake is required.
     - Validate load number, customer, stops, dates, rates, and required references.
     - Reject invalid rows with row-level errors.
     - Avoid creating partial unsafe loads.
     - Audit import attempts.
 
-26. [ ] Add loads browser support matrix.
+22. [ ] Add loads browser support matrix.
     - Define supported desktop and tablet browsers.
     - Verify table scrolling, inspector drawer, filters, and keyboard navigation.
     - Document unsupported browser behavior.
     - Add release checklist entry.
 
-27. [ ] Add loads accessibility target.
+23. [ ] Add loads accessibility target.
     - Define WCAG target.
     - Verify contrast, focus order, keyboard navigation, table semantics, and screen-reader labels.
     - Track accessibility exceptions.
     - Require remediation before production when accessibility blocks core workflows.
 
-28. [ ] Add loads rollback procedure.
+24. [ ] Add loads rollback procedure.
     - Document rollback for frontend regression, backend route regression, migration failure, and STLoads sync failure.
     - Include last known good image.
     - Include database restore constraints.
     - Include post-rollback smoke tests.
 
-29. [ ] Add loads acceptance criteria.
+25. [ ] Add loads acceptance criteria.
     - Define required workflows for v1 production.
     - Define required backend routes and tests.
     - Define required UI states.
     - Require business/dispatcher signoff.
 
-30. [ ] Add load duplicate detection.
+26. [ ] Add load duplicate detection.
     - Prevent duplicate load numbers per company.
     - Detect likely duplicate tenders by customer, lane, pickup window, delivery window, and reference numbers.
     - Warn operators before creating likely duplicates.
     - Add backend tests for duplicate prevention.
 
-31. [ ] Add load reference numbers.
+27. [ ] Add load reference numbers.
     - Support PO, BOL, PRO, customer reference, pickup number, delivery number, and custom references.
     - Make references searchable.
     - Make references filterable.
     - Show references in load detail and inspector.
 
-32. [ ] Add accessorial workflow.
+28. [ ] Add accessorial workflow.
     - Support detention, layover, TONU, lumper, extra stop, fuel, and miscellaneous accessorials.
     - Track requested, approved, rejected, and billed states.
     - Reflect accessorials in accounting readiness and margin.
     - Audit accessorial changes.
 
-33. [ ] Add rate confirmation workflow.
+29. [ ] Add rate confirmation workflow.
     - Generate rate confirmation from load and carrier data.
     - Send or mark sent when permitted.
     - Track carrier acceptance.
     - Store signed or accepted confirmation with the load.
     - Require acceptance before dispatch when configured.
 
-34. [ ] Add customer tender intake workflow.
+30. [ ] Add customer tender intake workflow.
     - Support manual tender intake.
     - Preserve source, customer, lane, dates, references, rate, and notes.
     - Convert accepted tender to load with audit.
     - Leave room for email, API, and EDI intake later.
 
-35. [ ] Add load templates and recurring loads.
+31. [ ] Add load templates and recurring loads.
     - Save reusable lane, customer, stop, equipment, and reference patterns.
     - Create new loads from templates.
     - Support recurring load schedules when configured.
     - Audit template creation and changes.
 
-36. [ ] Add load exception management.
+32. [ ] Add load exception management.
     - Define exception reason codes.
     - Track owner, severity, due time, and resolution note.
     - Support escalation workflow.
     - Link exceptions to table severity and inspector timeline.
 
-37. [ ] Add appointment scheduling workflow.
+33. [ ] Add appointment scheduling workflow.
     - Track requested and confirmed appointment windows.
     - Track appointment confirmation state.
     - Support facility timezone display.
     - Mark missing or changed appointments.
 
-38. [ ] Add load timezone handling.
+34. [ ] Add load timezone handling.
     - Store backend timestamps in UTC.
     - Display pickup and delivery in facility local time.
     - Respect user display timezone where appropriate.
     - Add tests for date boundaries and timezone conversion.
 
-39. [ ] Add equipment requirements.
+35. [ ] Add equipment requirements.
     - Track van, reefer, flatbed, hazmat, team, temperature range, length, weight, and special requirements.
     - Surface equipment requirements in table and inspector.
     - Use requirements for carrier eligibility.
     - Validate required equipment before dispatch.
 
-40. [ ] Add hazmat and compliance flags.
+36. [ ] Add hazmat and compliance flags.
     - Track hazmat indicator and required compliance data.
     - Require hazmat documents when applicable.
     - Permission-gate overrides.
     - Audit override reasons.
 
-41. [ ] Add customer and carrier contact selection.
+37. [ ] Add customer and carrier contact selection.
     - Select load-specific customer contact.
     - Select load-specific carrier or driver contact.
     - Support after-hours contact where available.
     - Show contact history in the inspector.
 
-42. [ ] Add load notes with visibility levels.
+38. [ ] Add load notes with visibility levels.
     - Support internal notes.
     - Support customer-visible notes.
     - Support carrier-visible notes.
     - Enforce redaction and permission rules.
     - Audit note creation and visibility changes.
 
-43. [ ] Add load attachments beyond documents.
+39. [ ] Add load attachments beyond documents.
     - Support photos, POD images, receipts, claim files, and other categorized attachments.
     - Validate attachment type and size.
     - Permission-gate sensitive attachments.
     - Link attachments to timeline events.
 
-44. [ ] Add claims and OS&D workflow.
+40. [ ] Add claims and OS&D workflow.
     - Track shortage, overage, damage, refusal, and claim states.
     - Link claims to documents, photos, accounting holds, and customer/carrier contacts.
     - Track opened, investigating, resolved, and closed states.
     - Audit claim updates.
 
-45. [ ] Add load notifications.
+41. [ ] Add load notifications.
     - Add in-app notifications for assigned load changes, exceptions, stale tracking, missing docs, and STLoads failures.
     - Support user notification preferences.
     - Prepare extension points for email or SMS when configured.
     - Respect quiet hours when notification channels support them.
 
-46. [ ] Add service level tracking.
+42. [ ] Add service level tracking.
     - Track on-time pickup and delivery.
     - Track exception rate.
     - Track customer service metrics.
     - Surface service level state in load analytics and inspector.
 
-47. [ ] Add load profitability view.
+43. [ ] Add load profitability view.
     - Show revenue, cost, margin, accessorials, projected profit, and actual profit.
     - Permission-gate profitability fields.
     - Include profitability in exports only when permitted.
     - Flag margin risk.
 
-48. [ ] Add loads data quality rules.
+44. [ ] Add loads data quality rules.
     - Detect missing lane data, missing contact, invalid appointment, missing rate, stale carrier compliance, missing documents, and missing references.
     - Surface data quality issues in the UI.
     - Include data quality checks in admin health.
     - Add tests for data quality categories.
 
-49. [ ] Add loads post-deploy smoke tests.
+45. [ ] Add loads post-deploy smoke tests.
     - Define smoke checks for loads list, load detail, filters, create route, status update route, inspector hydration, export route, and STLoads push route.
     - Run smoke checks after Code Engine deployment.
     - Record expected authenticated and unauthenticated responses.
     - Document rollback trigger conditions.
 
-50. [ ] Add loads API contract versioning.
+46. [ ] Add loads API contract versioning.
     - Version load list, detail, event, document, accounting, tracking, and STLoads response contracts.
     - Preserve backward-compatible fields.
     - Document breaking-change rules.
     - Add contract tests for older supported responses.
 
-51. [ ] Add idempotency for all loads writes.
+47. [ ] Add idempotency for all loads writes.
     - Require idempotency keys for create load, update status, assign carrier, upload documents, accessorials, notes, claims, bulk actions, and STLoads actions.
     - Detect duplicate retries.
     - Reject conflicting retries.
     - Add backend tests for retry behavior.
 
-52. [ ] Add command and event separation for loads.
+48. [ ] Add command and event separation for loads.
     - Treat commands as mutation requests.
     - Treat events as recorded facts.
     - Prevent UI-only state from becoming source of truth.
     - Document command and event boundaries.
 
-53. [ ] Add load reconciliation jobs.
+49. [ ] Add load reconciliation jobs.
     - Reconcile Saber loads against STLoads state.
     - Reconcile accounting readiness against invoice state.
     - Reconcile document readiness against actual documents.
     - Record reconciliation failures and retry behavior.
 
-54. [ ] Add archive and closed load handling.
+50. [ ] Add archive and closed load handling.
     - Keep closed loads searchable.
     - Separate active and archived load performance paths.
     - Keep archived loads out of default dispatcher workflow.
     - Preserve audit and retention requirements.
 
-55. [ ] Add legal hold and litigation flag.
+51. [ ] Add legal hold and litigation flag.
     - Mark loads, documents, notes, events, and exports under legal hold.
     - Prevent deletion or retention cleanup while held.
     - Permission-gate legal hold changes.
     - Audit every legal hold change.
 
-56. [ ] Add loads sensitive data classification.
+52. [ ] Add loads sensitive data classification.
     - Classify contacts, driver data, notes, documents, financials, claims, and exports.
     - Use classification for redaction and permissions.
     - Use classification for export controls.
     - Document classification rules.
 
-57. [ ] Add loads disaster recovery validation.
+53. [ ] Add loads disaster recovery validation.
     - Restore database backup in a validation environment.
     - Verify load list, detail, events, documents, accounting, tracking, and STLoads state survive restore.
     - Verify Code Engine rollback.
     - Document recovery gaps before production signoff.
 
-58. [ ] Add loads migration risk classification.
+54. [ ] Add loads migration risk classification.
     - Classify each loads migration as low, medium, or high risk.
     - Define rollback or forward-fix path for each migration.
     - Identify tenant isolation and data-loss risks.
     - Require extra verification for high-risk migrations.
 
-59. [ ] Add contract tests against STLoads.
+55. [ ] Add contract tests against STLoads.
     - Validate Saber push payload.
     - Validate STLoads response payload.
     - Validate webhook payloads.
     - Validate STLoads failure response handling.
 
-60. [ ] Add multi-tab and multi-user behavior.
+56. [ ] Add multi-tab and multi-user behavior.
     - Handle the same user editing a load in two tabs.
     - Handle two users editing the same load.
     - Surface conflict and refresh behavior.
     - Add tests for stale update handling.
 
-61. [ ] Add print and PDF outputs.
+57. [ ] Add print and PDF outputs.
     - Generate load sheet when required.
     - Generate rate confirmation.
     - Generate BOL or POD packet when supported.
     - Permission-gate and audit generated outputs.
 
-62. [ ] Add loads feature degradation policy.
+58. [ ] Add loads feature degradation policy.
     - Define behavior when accounting is unavailable.
     - Define behavior when STLoads is unavailable.
     - Define behavior when documents are unavailable.
     - Keep unaffected workflows usable.
 
-63. [ ] Add loads release phasing.
+59. [ ] Add loads release phasing.
     - Mark v1 required tasks.
     - Mark v1 blockers.
     - Mark later hardening tasks.
     - Define explicit cut scope for the first production release.
 
-64. [ ] Add loads operational ownership labels.
+60. [ ] Add loads operational ownership labels.
     - Label tasks by frontend, backend, database, middleware, QA, DevOps, docs, and business ownership.
     - Assign one accountable owner role per task.
     - Keep ownership visible in the task text or release tracker.
     - Use owner labels during production signoff.
 
-65. [ ] Add loads risk labels.
+61. [ ] Add loads risk labels.
     - Label tasks with security, migration, performance, external dependency, production deploy, compliance, and data quality risk where applicable.
     - Require extra verification for high-risk tasks.
     - Keep risk labels updated when implementation scope changes.
     - Use risk labels to determine release blockers.
 
-66. [ ] Add loads dependency labels.
+62. [ ] Add loads dependency labels.
     - Mark backend and API prerequisites before UI tasks.
     - Mark migration prerequisites before route use.
     - Mark STLoads contract prerequisites before handoff workflows.
     - Mark route documentation prerequisites before production signoff.
 
-67. [ ] Add loads definition of done.
+63. [ ] Add loads definition of done.
     - Require tests for changed behavior.
     - Require `apiroutes.md` updates for route changes.
     - Require no placeholder or demo data.
     - Require auth, permission, tenant isolation, and smoke-check evidence.
     - Require accepted UX behavior on desktop and tablet.
 
-68. [ ] Add loads production blockers.
+64. [ ] Add loads production blockers.
     - Block release on failed tests, missing routes, broken auth, cross-company leak, failed STLoads sync, unverified migrations, missing rollback path, or failed Code Engine smoke checks.
     - Keep blockers visible in release documentation.
     - Require explicit resolution before deploy.
     - Record blocker owner and risk label.
 
-69. [ ] Add loads manual QA credential policy.
+65. [ ] Add loads manual QA credential policy.
     - Document that credentials are never stored in the repo.
     - Prevent credentials from appearing in screenshots, logs, fixtures, or release notes.
     - Use environment variables or secret manager for smoke tests.
     - Rotate any credential accidentally exposed during QA.
 
-70. [ ] Add loads production signoff checklist.
+66. [ ] Add loads production signoff checklist.
     - Require engineering signoff for tests, migrations, route contracts, tenant isolation, and rollback.
     - Require ops signoff for Code Engine, secrets, monitoring, and smoke tests.
     - Require dispatcher or business signoff for workflow correctness.

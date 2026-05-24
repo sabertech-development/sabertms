@@ -581,6 +581,16 @@ struct LoadStloadsRecord {
     portal_route: Option<String>,
     #[serde(default)]
     push_status: Option<String>,
+    #[serde(default)]
+    remote_record_id: Option<String>,
+    #[serde(default)]
+    remote_route: Option<String>,
+    #[serde(default)]
+    last_successful_sync_at: Option<String>,
+    #[serde(default)]
+    last_failure_at: Option<String>,
+    #[serde(default)]
+    last_failure: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -611,6 +621,13 @@ struct LoadAuditRow {
     actor: String,
     source: String,
     route_target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadStloadsSyncErrorRow {
+    error_id: String,
+    issue: String,
+    retryable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4141,7 +4158,35 @@ fn load_stloads_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String,
         ("Last Push".to_string(), load_stloads_last_push(load)),
         ("Response".to_string(), load_stloads_response(load)),
         ("Sync".to_string(), load_stloads_sync_state(load)),
+        ("Remote".to_string(), load_stloads_remote_record(load)),
+        (
+            "Last Sync".to_string(),
+            load_stloads_last_successful_sync(load),
+        ),
+        ("Last Fail".to_string(), load_stloads_last_failure(load)),
+        (
+            "Error Queue".to_string(),
+            load_stloads_sync_error_queue_state(load),
+        ),
+        ("Errors".to_string(), load_stloads_sync_error_list(load)),
+        (
+            "Retry".to_string(),
+            load_stloads_sync_error_retry_action(load, permissions),
+        ),
+        (
+            "Resolve".to_string(),
+            load_stloads_sync_error_resolve_action(load, permissions),
+        ),
         ("Portal".to_string(), load_stloads_portal_route(load)),
+        ("Recon".to_string(), load_stloads_reconciliation_route(load)),
+        (
+            "Withdraw".to_string(),
+            load_stloads_withdraw_action(load, permissions),
+        ),
+        (
+            "Republish".to_string(),
+            load_stloads_republish_action(load, permissions),
+        ),
         ("Action".to_string(), load_stloads_action(load, permissions)),
     ]
 }
@@ -4151,23 +4196,36 @@ fn load_primary_stloads_record(load: &LoadRecord) -> Option<&LoadStloadsRecord> 
 }
 
 fn load_stloads_publish_state(load: &LoadRecord) -> String {
-    load_primary_stloads_record(load)
+    load_stloads_reconciliation_state(load)
+}
+
+fn load_stloads_reconciliation_state(load: &LoadRecord) -> String {
+    let raw = load_primary_stloads_record(load)
         .and_then(|record| nonempty_owned(record.publish_state.as_deref()))
-        .unwrap_or_else(|| {
-            let raw = load
-                .stloads_state
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("Internal");
-            if text_has_any(Some(raw), &["rate limit"]) {
-                "Rate limited".to_string()
-            } else if text_has_any(Some(raw), &["partial"]) {
-                "Partial failure".to_string()
-            } else {
-                raw.to_string()
-            }
-        })
+        .or_else(|| nonempty_owned(load.stloads_state.as_deref()))
+        .unwrap_or_else(|| "Internal".to_string());
+
+    if text_has_any(Some(&raw), &["rate limit"]) {
+        "Rate limited".to_string()
+    } else if text_has_any(Some(&raw), &["partial"]) {
+        "Partial failure".to_string()
+    } else if text_has_any(Some(&raw), &["withdrawn"]) {
+        "Withdrawn".to_string()
+    } else if text_has_any(Some(&raw), &["republished", "re-published"]) {
+        "Republished".to_string()
+    } else if text_has_any(Some(&raw), &["accepted"]) {
+        "Accepted".to_string()
+    } else if text_has_any(Some(&raw), &["posted", "published"]) {
+        "Posted".to_string()
+    } else if text_has_any(Some(&raw), &["synced", "synchronized"]) {
+        "Synced".to_string()
+    } else if text_has_any(Some(&raw), &["fail", "error", "rejected"]) {
+        "Failed".to_string()
+    } else if text_has_any(Some(&raw), &["push", "pushed", "queued", "pending"]) {
+        "Pushed".to_string()
+    } else {
+        title_case_token(&raw)
+    }
 }
 
 fn load_stloads_last_push(load: &LoadRecord) -> String {
@@ -4224,10 +4282,307 @@ fn load_stloads_sync_state(load: &LoadRecord) -> String {
     }
 }
 
+fn load_stloads_remote_record(load: &LoadRecord) -> String {
+    load_primary_stloads_record(load)
+        .and_then(|record| nonempty_owned(record.remote_record_id.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_stloads_last_successful_sync(load: &LoadRecord) -> String {
+    load_primary_stloads_record(load)
+        .and_then(|record| record.last_successful_sync_at.as_deref())
+        .map(compact_timestamp)
+        .unwrap_or_else(empty_cell)
+}
+
+fn load_stloads_last_failure(load: &LoadRecord) -> String {
+    let Some(record) = load_primary_stloads_record(load) else {
+        return empty_cell();
+    };
+
+    match (
+        record.last_failure_at.as_deref().map(compact_timestamp),
+        nonempty_owned(record.last_failure.as_deref()),
+    ) {
+        (Some(when), Some(reason)) => format!("{when} | {reason}"),
+        (Some(when), None) => when,
+        (None, Some(reason)) => reason,
+        (None, None) => empty_cell(),
+    }
+}
+
+fn load_stloads_sync_error_rows(load: &LoadRecord) -> Vec<LoadStloadsSyncErrorRow> {
+    let mut rows = load
+        .stloads_records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, record)| {
+            let issue = nonempty_owned(record.sync_error.as_deref())
+                .or_else(|| nonempty_owned(record.last_failure.as_deref()))
+                .or_else(|| {
+                    let state = [
+                        record.publish_state.as_deref(),
+                        record.push_status.as_deref(),
+                        record.last_response.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find(|value| {
+                        text_has_any(
+                            Some(value),
+                            &[
+                                "fail",
+                                "error",
+                                "reject",
+                                "rate limit",
+                                "partial",
+                                "unavailable",
+                            ],
+                        )
+                    })?;
+                    Some(title_case_token(state))
+                })?;
+
+            Some(LoadStloadsSyncErrorRow {
+                error_id: nonempty_owned(record.remote_record_id.as_deref())
+                    .unwrap_or_else(|| format!("{}-{}", load.id, index + 1)),
+                retryable: load_stloads_sync_error_is_retryable(record, &issue),
+                issue,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    if rows.is_empty()
+        && text_has_any(
+            load.stloads_state.as_deref(),
+            &[
+                "fail",
+                "error",
+                "reject",
+                "rate limit",
+                "partial",
+                "unavailable",
+            ],
+        )
+    {
+        let issue = load_stloads_response(load);
+        rows.push(LoadStloadsSyncErrorRow {
+            error_id: format!("{}-stloads", load.id),
+            retryable: !text_has_any(Some(&issue), &["validation", "missing", "reject"]),
+            issue,
+        });
+    }
+
+    rows
+}
+
+fn load_stloads_sync_error_is_retryable(record: &LoadStloadsRecord, issue: &str) -> bool {
+    let state = [
+        record.publish_state.as_deref(),
+        record.push_status.as_deref(),
+        record.last_response.as_deref(),
+        Some(issue),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
+
+    text_has_any(
+        Some(&state),
+        &["timeout", "rate limit", "partial", "unavailable", "failed"],
+    ) && !text_has_any(Some(&state), &["validation", "missing", "rejected"])
+}
+
+fn load_stloads_sync_error_queue_state(load: &LoadRecord) -> String {
+    match load_stloads_sync_error_rows(load).len() {
+        0 => "Clear".to_string(),
+        1 => "1 open".to_string(),
+        count => format!("{count} open"),
+    }
+}
+
+fn load_stloads_sync_error_list(load: &LoadRecord) -> String {
+    let rows = load_stloads_sync_error_rows(load);
+    if rows.is_empty() {
+        return "No sync errors".to_string();
+    }
+
+    rows.iter()
+        .map(|row| {
+            format!(
+                "{} {} {}",
+                row.error_id,
+                if row.retryable {
+                    "Retryable"
+                } else {
+                    "Non-retryable"
+                },
+                row.issue
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn load_stloads_sync_error_retry_action(load: &LoadRecord, permissions: &[String]) -> String {
+    load_stloads_sync_error_action(load, permissions, "retry", true)
+}
+
+fn load_stloads_sync_error_resolve_action(load: &LoadRecord, permissions: &[String]) -> String {
+    load_stloads_sync_error_action(load, permissions, "resolve", false)
+}
+
+fn load_stloads_sync_error_action(
+    load: &LoadRecord,
+    permissions: &[String],
+    operation: &str,
+    retryable: bool,
+) -> String {
+    let rows = load_stloads_sync_error_rows(load)
+        .into_iter()
+        .filter(|row| row.retryable == retryable)
+        .collect::<Vec<_>>();
+
+    if rows.is_empty() {
+        return "No action".to_string();
+    }
+
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    rows.iter()
+        .map(|row| {
+            format!(
+                "POST {} | idempotency {} | audit {}",
+                load_stloads_sync_error_route(load, operation, &row.error_id),
+                load_stloads_sync_error_idempotency_key(load, operation, &row.error_id),
+                load_stloads_sync_error_audit_operation(operation)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn load_stloads_sync_error_route(load: &LoadRecord, operation: &str, error_id: &str) -> String {
+    format!(
+        "/api/loadboard/stloads/errors/{}?load_id={}&error_id={}",
+        urlencoding::encode(operation.trim()),
+        urlencoding::encode(&load.id),
+        urlencoding::encode(error_id)
+    )
+}
+
+fn load_stloads_sync_error_idempotency_key(
+    load: &LoadRecord,
+    operation: &str,
+    error_id: &str,
+) -> String {
+    format!("{}:stloads_{}:{}", load.id, operation.trim(), error_id)
+}
+
+fn load_stloads_sync_error_audit_operation(operation: &str) -> String {
+    format!("loads.stloads_{}", operation.trim())
+}
+
 fn load_stloads_portal_route(load: &LoadRecord) -> String {
     load_primary_stloads_record(load)
-        .and_then(|record| nonempty_owned(record.portal_route.as_deref()))
+        .and_then(|record| nonempty_owned(record.remote_route.as_deref()))
+        .or_else(|| {
+            load_primary_stloads_record(load)
+                .and_then(|record| nonempty_owned(record.portal_route.as_deref()))
+        })
         .unwrap_or_else(|| "/load-boards/stloads".to_string())
+}
+
+fn load_stloads_reconciliation_route(load: &LoadRecord) -> String {
+    format!(
+        "/loads/{}/stloads/reconciliation",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_stloads_reconciliation_api_route(load: &LoadRecord) -> String {
+    format!(
+        "/api/loadboard/loads/{}/stloads/reconciliation",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_stloads_withdraw_action(load: &LoadRecord, permissions: &[String]) -> String {
+    load_stloads_outbound_action(load, permissions, "withdraw")
+}
+
+fn load_stloads_republish_action(load: &LoadRecord, permissions: &[String]) -> String {
+    load_stloads_outbound_action(load, permissions, "republish")
+}
+
+fn load_stloads_outbound_action(
+    load: &LoadRecord,
+    permissions: &[String],
+    operation: &str,
+) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    let eligible = match operation {
+        "withdraw" => load_stloads_can_withdraw(load),
+        "republish" => load_stloads_can_republish(load),
+        _ => false,
+    };
+
+    if !eligible {
+        return "Not eligible".to_string();
+    }
+
+    format!(
+        "POST {} | idempotency {} | audit {}",
+        load_stloads_outbound_route(load, operation),
+        load_stloads_outbound_idempotency_key(load, operation),
+        load_stloads_outbound_audit_operation(operation)
+    )
+}
+
+fn load_stloads_can_withdraw(load: &LoadRecord) -> bool {
+    if is_terminal_load_status(&load.status) || load_stloads_remote_record(load) == "Missing" {
+        return false;
+    }
+
+    let state = load_stloads_reconciliation_state(load);
+    text_has_any(
+        Some(&state),
+        &["accepted", "posted", "synced", "republished"],
+    )
+}
+
+fn load_stloads_can_republish(load: &LoadRecord) -> bool {
+    if is_terminal_load_status(&load.status) {
+        return false;
+    }
+
+    let state = load_stloads_reconciliation_state(load);
+    text_has_any(
+        Some(&state),
+        &["withdrawn", "failed", "partial failure", "rate limited"],
+    )
+}
+
+fn load_stloads_outbound_route(load: &LoadRecord, operation: &str) -> String {
+    format!(
+        "/api/loadboard/stloads/{}?load_id={}",
+        urlencoding::encode(operation.trim()),
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_stloads_outbound_idempotency_key(load: &LoadRecord, operation: &str) -> String {
+    format!("{}:stloads_{}", load.id, operation.trim())
+}
+
+fn load_stloads_outbound_audit_operation(operation: &str) -> String {
+    format!("loads.stloads_{}", operation.trim())
 }
 
 fn load_stloads_action(load: &LoadRecord, permissions: &[String]) -> String {
@@ -7804,6 +8159,7 @@ mod tests {
             sync_error: None,
             portal_route: Some("/load-boards/stloads/load-1".to_string()),
             push_status: Some("posted".to_string()),
+            ..Default::default()
         }];
 
         let items = load_stloads_items(&load, &["search.loads".to_string()]);
@@ -7818,7 +8174,17 @@ mod tests {
                 "Last Push",
                 "Response",
                 "Sync",
+                "Remote",
+                "Last Sync",
+                "Last Fail",
+                "Error Queue",
+                "Errors",
+                "Retry",
+                "Resolve",
                 "Portal",
+                "Recon",
+                "Withdraw",
+                "Republish",
                 "Action"
             ]
         );
@@ -7836,10 +8202,256 @@ mod tests {
             .any(|(label, value)| label == "Sync" && value == "Synced"));
         assert!(items
             .iter()
+            .any(|(label, value)| label == "Remote" && value == "Missing"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Last Sync" && value == "-"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Last Fail" && value == "-"));
+        assert!(items
+            .iter()
             .any(|(label, value)| { label == "Portal" && value == "/load-boards/stloads/load-1" }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Recon" && value == "/loads/load-1/stloads/reconciliation"
+        }));
         assert!(items
             .iter()
             .any(|(label, value)| label == "Action" && value == "Already posted"));
+    }
+
+    #[test]
+    fn load_stloads_reconciliation_normalizes_supported_states_and_links_remote_record() {
+        let mut load = test_load_record();
+        load.stloads_records = vec![LoadStloadsRecord {
+            publish_state: Some("remote accepted".to_string()),
+            last_push_at: Some("2026-05-24T11:30:00Z".to_string()),
+            last_response: Some("accepted by loadboard".to_string()),
+            sync_error: None,
+            portal_route: Some("/load-boards/stloads/STL-9001".to_string()),
+            push_status: Some("accepted".to_string()),
+            remote_record_id: Some("STL-9001".to_string()),
+            remote_route: Some("/load-boards/stloads/STL-9001".to_string()),
+            last_successful_sync_at: Some("2026-05-24T11:45:00Z".to_string()),
+            last_failure_at: None,
+            last_failure: None,
+        }];
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert_eq!(load_stloads_reconciliation_state(&load), "Accepted");
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Remote" && value == "STL-9001"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Last Sync" && value == "2026-05-24 11:45"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Last Fail" && value == "-"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Portal" && value == "/load-boards/stloads/STL-9001"
+        }));
+        assert_eq!(
+            load_stloads_reconciliation_route(&load),
+            "/loads/load-1/stloads/reconciliation"
+        );
+        assert_eq!(
+            load_stloads_reconciliation_api_route(&load),
+            "/api/loadboard/loads/load-1/stloads/reconciliation"
+        );
+
+        for (raw, expected) in [
+            ("push queued", "Pushed"),
+            ("accepted", "Accepted"),
+            ("posted", "Posted"),
+            ("sync failed", "Failed"),
+            ("withdrawn", "Withdrawn"),
+            ("republished", "Republished"),
+            ("synced", "Synced"),
+        ] {
+            load.stloads_state = Some(raw.to_string());
+            load.stloads_records = Vec::new();
+            assert_eq!(load_stloads_reconciliation_state(&load), expected);
+        }
+    }
+
+    #[test]
+    fn load_stloads_reconciliation_surfaces_last_failure_without_losing_sync_context() {
+        let mut load = test_load_record();
+        load.stloads_records = vec![LoadStloadsRecord {
+            publish_state: Some("failed".to_string()),
+            last_push_at: Some("2026-05-24T11:30:00Z".to_string()),
+            last_response: Some("rejected".to_string()),
+            sync_error: Some("remote validation failed".to_string()),
+            portal_route: None,
+            push_status: Some("failed".to_string()),
+            remote_record_id: Some("STL-9001".to_string()),
+            remote_route: None,
+            last_successful_sync_at: Some("2026-05-24T10:45:00Z".to_string()),
+            last_failure_at: Some("2026-05-24T11:50:00Z".to_string()),
+            last_failure: Some("Remote validation failed".to_string()),
+        }];
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert_eq!(load_stloads_reconciliation_state(&load), "Failed");
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Last Sync" && value == "2026-05-24 10:45"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Last Fail" && value == "2026-05-24 11:50 | Remote validation failed"
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Recon" && value == "/loads/load-1/stloads/reconciliation"
+        }));
+    }
+
+    #[test]
+    fn load_stloads_withdraw_action_requires_posted_remote_record_and_carries_audit_metadata() {
+        let mut load = test_load_record();
+        load.stloads_records = vec![LoadStloadsRecord {
+            publish_state: Some("posted".to_string()),
+            push_status: Some("posted".to_string()),
+            remote_record_id: Some("STL-9001".to_string()),
+            remote_route: Some("/load-boards/stloads/STL-9001".to_string()),
+            ..Default::default()
+        }];
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert!(items.iter().any(|(label, value)| {
+            label == "Withdraw"
+                && value.contains("POST /api/loadboard/stloads/withdraw?load_id=load-1")
+                && value.contains("idempotency load-1:stloads_withdraw")
+                && value.contains("audit loads.stloads_withdraw")
+        }));
+        assert_eq!(
+            load_stloads_outbound_idempotency_key(&load, "withdraw"),
+            "load-1:stloads_withdraw"
+        );
+        assert_eq!(
+            load_stloads_outbound_audit_operation("withdraw"),
+            "loads.stloads_withdraw"
+        );
+
+        load.stloads_records[0].remote_record_id = None;
+        assert_eq!(
+            load_stloads_withdraw_action(&load, &["search.loads".to_string()]),
+            "Not eligible"
+        );
+        assert_eq!(load_stloads_withdraw_action(&load, &[]), "Not permitted");
+    }
+
+    #[test]
+    fn load_stloads_republish_action_requires_withdrawn_or_failed_state_and_carries_audit_metadata()
+    {
+        let mut load = test_load_record();
+        load.stloads_records = vec![LoadStloadsRecord {
+            publish_state: Some("withdrawn".to_string()),
+            push_status: Some("withdrawn".to_string()),
+            remote_record_id: Some("STL-9001".to_string()),
+            last_successful_sync_at: Some("2026-05-24T10:45:00Z".to_string()),
+            ..Default::default()
+        }];
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert!(items.iter().any(|(label, value)| {
+            label == "Republish"
+                && value.contains("POST /api/loadboard/stloads/republish?load_id=load-1")
+                && value.contains("idempotency load-1:stloads_republish")
+                && value.contains("audit loads.stloads_republish")
+        }));
+        assert_eq!(
+            load_stloads_republish_action(&load, &["search.loads".to_string()]),
+            "POST /api/loadboard/stloads/republish?load_id=load-1 | idempotency load-1:stloads_republish | audit loads.stloads_republish"
+        );
+
+        load.stloads_records[0].publish_state = Some("posted".to_string());
+        load.stloads_records[0].push_status = Some("posted".to_string());
+        assert_eq!(
+            load_stloads_republish_action(&load, &["search.loads".to_string()]),
+            "Not eligible"
+        );
+        assert_eq!(load_stloads_republish_action(&load, &[]), "Not permitted");
+    }
+
+    #[test]
+    fn load_stloads_sync_error_queue_lists_retryable_and_non_retryable_actions() {
+        let mut load = test_load_record();
+        load.stloads_records = vec![
+            LoadStloadsRecord {
+                publish_state: Some("failed".to_string()),
+                push_status: Some("failed".to_string()),
+                sync_error: Some("Remote timeout".to_string()),
+                last_failure_at: Some("2026-05-24T11:50:00Z".to_string()),
+                remote_record_id: Some("STL-9001".to_string()),
+                ..Default::default()
+            },
+            LoadStloadsRecord {
+                publish_state: Some("rejected".to_string()),
+                push_status: Some("validation failed".to_string()),
+                sync_error: Some("Missing pickup address".to_string()),
+                last_failure_at: Some("2026-05-24T11:55:00Z".to_string()),
+                remote_record_id: Some("STL-9002".to_string()),
+                ..Default::default()
+            },
+        ];
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Error Queue" && value == "2 open"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Errors"
+                && value.contains("STL-9001 Retryable Remote timeout")
+                && value.contains("STL-9002 Non-retryable Missing pickup address")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Retry"
+                && value.contains(
+                    "POST /api/loadboard/stloads/errors/retry?load_id=load-1&error_id=STL-9001",
+                )
+                && value.contains("idempotency load-1:stloads_retry:STL-9001")
+                && value.contains("audit loads.stloads_retry")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Resolve"
+                && value.contains(
+                    "POST /api/loadboard/stloads/errors/resolve?load_id=load-1&error_id=STL-9002",
+                )
+                && value.contains("idempotency load-1:stloads_resolve:STL-9002")
+                && value.contains("audit loads.stloads_resolve")
+        }));
+
+        let denied = load_stloads_items(&load, &[]);
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Retry" && value == "Not permitted"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Resolve" && value == "Not permitted"));
+    }
+
+    #[test]
+    fn load_stloads_sync_error_queue_uses_terse_empty_state_without_placeholder_rows() {
+        let load = test_load_record();
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Error Queue" && value == "Clear"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Errors" && value == "No sync errors"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Retry" && value == "No action"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Resolve" && value == "No action"));
     }
 
     #[test]
