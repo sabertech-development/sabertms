@@ -158,6 +158,109 @@ GET  /api/dashboard/export
 GET  /api/dashboard/stream
 ```
 
+## Loads UI Backend Route Inventory
+
+Existing load-owned backend routes used or targeted by the Loads UI:
+
+```text
+GET   /api/auth/session
+GET   /api/loadboard/loads
+GET   /api/loadboard/loads/:id
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+GET   /api/loadboard/loads/export
+GET   /api/loadboard/search?q={query}&limit={limit}
+POST  /api/loadboard/stloads/push?load_id={load_id}
+GET   /api/documents/:id
+GET   /api/messages/:id
+GET   /api/tasks/:id
+GET   /api/accounting/invoices/:id
+GET   /api/customers/:id
+GET   /api/carriers/:id
+GET   /api/locations/:id
+GET   /api/contacts/:id
+```
+
+Existing dashboard routes that overlap with Loads operator actions:
+
+```text
+GET  /api/dashboard/loads
+GET  /api/dashboard/records/:record_kind/:record_id
+POST /api/dashboard/actions/create-task
+POST /api/dashboard/actions/assign
+POST /api/dashboard/actions/status
+POST /api/dashboard/actions/push-loadboard
+POST /api/dashboard/bulk
+GET  /api/dashboard/export
+```
+
+Browser workflow routes currently used by the Loads tab:
+
+```text
+/loads
+/loads/new
+/loads/:load_id
+/loads/:load_id/stops/:stop_id
+/loads/:load_id/carrier-assignment
+/loads/:load_id/documents
+/loads/:load_id/documents/attach
+/loads/:load_id/messages
+/loads/:load_id/tasks
+/loads/:load_id/accounting
+/loads/:load_id/audit
+/loads/:load_id/audit/:event_id
+/tracking?load_id={load_id}
+/documents/:document_id
+/tasks/:task_id
+/accounting/invoices/:invoice_id
+/load-boards/stloads
+/load-boards/stloads/:load_id
+```
+
+Missing backend routes required to make the Loads UI enterprise-complete:
+
+```text
+GET   /api/loadboard/loads/preferences
+PUT   /api/loadboard/loads/preferences
+GET   /api/loadboard/loads/:id/events
+GET   /api/loadboard/loads/:id/stloads
+GET   /api/loadboard/loads/:id/stops
+POST  /api/loadboard/loads/:id/stops
+PATCH /api/loadboard/loads/:id/stops/:stop_id
+GET   /api/loadboard/loads/:id/documents
+POST  /api/loadboard/loads/:id/documents
+GET   /api/loadboard/loads/:id/messages
+GET   /api/loadboard/loads/:id/tasks
+POST  /api/loadboard/loads/:id/tasks
+GET   /api/loadboard/loads/:id/accounting
+PATCH /api/loadboard/loads/:id/accounting
+GET   /api/loadboard/loads/:id/tracking
+POST  /api/loadboard/loads/:id/tracking/events
+PATCH /api/loadboard/loads/:id/carrier-assignment
+POST  /api/loadboard/loads/bulk
+POST  /api/loadboard/stloads/withdraw?load_id={load_id}
+POST  /api/loadboard/stloads/retry?load_id={load_id}
+GET   /api/loadboard/stloads/events
+```
+
+The Loads tab currently uses the loadboard route family for load-owned reads/writes, the dashboard action route family for shared operator actions already implemented there, and browser routes for workflow destinations that do not yet have a dedicated Loads backend API. Backend work should keep `GET /api/loadboard/loads` as the list/read model, move load-owned mutations into `/api/loadboard/loads/*` as they are implemented, keep STLoads handoff calls under `/api/loadboard/stloads/*`, and document every new route here before production deployment.
+
+Loads frontend contract tests:
+
+```text
+Browser routes: /loads, /loads/:load_id, /loads/new, /loads/:load_id/documents, /loads/:load_id/accounting, /tracking?load_id={load_id}
+Data routes:   GET   /api/loadboard/loads
+               GET   /api/loadboard/loads/export
+               GET   /api/loadboard/loads/:id
+Action routes: POST  /api/dashboard/actions/create-task
+               POST  /api/dashboard/actions/assign
+               POST  /api/dashboard/actions/status
+               POST  /api/loadboard/stloads/push?load_id={load_id}
+Session route: GET   /api/auth/session
+```
+
+The Loads frontend contract tests in `frontend/src/pages/loads.rs` cover table columns, filters, sorting, selection, inspector sections, empty states, loading states, error states, permissions, responsive classes, and accessibility hooks with backend-shaped load records. These tests do not add a new backend route. They pin the current UI contract to the existing Loads route inventory so future implementation work updates `apiroutes.md` whenever a frontend route dependency changes.
+
 Loads tab production shell:
 
 ```text
@@ -175,7 +278,7 @@ Session route: GET /api/auth/session
 Storage key:   sabertms-loads-columns-{user-or-workspace}
 ```
 
-The `/loads` browser route uses `GET /api/auth/session` to scope column visibility preferences per signed-in user and to hide permission-restricted columns. Load and Status remain required identity columns. Optional column choices are stored client-side per user until a backend preferences route is added; this task adds no new backend mutation route.
+The `/loads` browser route uses `GET /api/auth/session` to scope column visibility preferences per signed-in user and to hide permission-restricted columns. Load and Status remain required identity columns. Optional column choices are included in the unified Loads preference payload and fall back to user-scoped local storage if the backend preference route is unavailable.
 
 Loads table density:
 
@@ -226,7 +329,20 @@ Session route: GET /api/auth/session
 Storage keys:  sabertms-loads-saved-views-{user-or-workspace}, sabertms-loads-selected-view-{user-or-workspace}
 ```
 
-The `/loads` browser route renders compact saved-filter chips for Active, Uncovered, Covered, In Transit, Delivered, Exceptions, Needs Docs, Needs Billing, and STLoads Posted. Applying a saved filter navigates through the existing `/loads` URL filter contract and reloads through `GET /api/loadboard/loads`; this task adds no new backend route. Custom Loads saved filters are stored client-side per user until a dedicated Loads preferences API is added. Selected view state is also stored per user and is restored from the current URL filter state without rendering demo data.
+The `/loads` browser route renders compact saved-filter chips for Active, Uncovered, Covered, In Transit, Delivered, Exceptions, Needs Docs, Needs Billing, and STLoads Posted. Applying a saved filter navigates through the existing `/loads` URL filter contract and reloads through `GET /api/loadboard/loads`. Custom Loads saved filters and selected-view state are included in the unified Loads preference payload and fall back to user-scoped local storage when the backend preference route is unavailable.
+
+Loads user preferences:
+
+```text
+Browser route:       /loads
+Session route:       GET /api/auth/session
+Read route:          GET /api/loadboard/loads/preferences
+Write route needed:  PUT /api/loadboard/loads/preferences
+Storage key:         sabertms-loads-preferences-{user-or-workspace}
+Fallback keys:       sabertms-loads-columns-{user-or-workspace}, sabertms-loads-density-{user-or-workspace}, sabertms-loads-sort-{user-or-workspace}, sabertms-loads-saved-views-{user-or-workspace}, sabertms-loads-selected-view-{user-or-workspace}
+```
+
+The `/loads` browser route now has one unified user preference payload for column visibility, density, selected saved view, sort, filters, custom saved views, and inspector width. On signed-in load it attempts `GET /api/loadboard/loads/preferences`, then falls back to `sabertms-loads-preferences-{user}` local storage, then legacy per-feature storage keys, then production defaults. Reset returns Loads to required columns, standard density, no custom saved view, default sort, empty filters, and the standard inspector width without rendering demo records. `PUT /api/loadboard/loads/preferences` is still needed so Code Engine can persist this payload server-side per authenticated user and company.
 
 Loads advanced filters:
 
@@ -426,6 +542,97 @@ Required header:    idempotency-key for retryable POST actions
 ```
 
 The Loads frontend applies optimistic state only to safe status and create-task actions. Status actions temporarily update the selected row to a pending label such as `Hold pending`, `Cancel pending`, `Close pending`, `Assignment pending`, or `Update pending` while preserving row identity, selected load context, customer fields, and current table contents. Create-task actions insert a pending task row with an `optimistic:{load_id}:{operation}` id until the backend returns the real task. Successful backend responses replace the optimistic load or task with the returned record. Backend rejection rolls the affected selected load back to its previous snapshot and shows the terse failure state `Action failed` without clearing the table, filters, selection, or inspector context.
+
+Loads refresh behavior:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Detail route:  /loads/:load_id
+Audit route:   /loads/:load_id/audit
+```
+
+The Loads refresh control reuses the current `/loads` URL state and `GET /api/loadboard/loads` query contract. Successful refresh reconciles pagination, selected row, and inspector state against the returned page and clears stale markers. If the selected row is missing after refresh, `selected_id` is cleared while filters and table context remain intact. Failed refresh keeps existing records visible, preserves the selected load and inspector context, marks the table stale, marks the inspector stale when open, and shows the terse state `Refresh failed`. Initial-load failures without existing records continue to show `Loads unavailable`. This adds no mutation route.
+
+Loads empty and no-results states:
+
+```text
+Browser route: /loads
+Filtered route: /loads?q={query}&status={status}&customer={customer}&carrier={carrier}
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Clear route:   /loads
+```
+
+The Loads table renders no demo rows and no placeholder load records. Before an eligible backend request is made, the table shows `Ready` with `Search or filter loads`. When `GET /api/loadboard/loads` returns an empty page without active filters, the table shows the true empty state `No loads`. When active filters or search terms return no rows, the table shows `No results` and provides a `Clear filters` action to `/loads`. Clearing filters removes query, status, date, customer, carrier, advanced filters, selection, inspector state, pagination cursor, and saved ad hoc filter state from the browser route.
+
+Loads loading states:
+
+```text
+Browser route:       /loads
+Filtered route:      /loads?q={query}&status={status}&customer={customer}&carrier={carrier}
+Pagination route:    /loads?cursor={offset}&limit={1-100}
+Inspector route:     /loads?selected_id={load_id}&inspector=open
+Data route:          GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+STLoads push route:  POST /api/loadboard/stloads/push?load_id={load_id}
+```
+
+The Loads UI distinguishes initial load, refresh, pagination, inspector hydration, and STLoads sync loading without introducing a new route. Initial and refresh states are derived from the active `/loads` request and existing row presence. Pagination loading is derived from the `cursor` route state. Inspector hydration is derived from `selected_id` plus `inspector=open` when the selected row is not yet available. STLoads sync loading is derived from loadboard fields such as `stloads_state`, `stloads_records.publish_state`, and `stloads_records.push_status` when those values indicate queued, pending, syncing, or in-progress work. Loading labels remain terse, use stable table cell dimensions, and include scoped accessibility labels.
+
+Loads error states:
+
+```text
+Browser route:       /loads
+Filtered route:      /loads?q={query}&status={status}&customer={customer}&carrier={carrier}
+Pagination route:    /loads?cursor={offset}&limit={1-100}
+Inspector route:     /loads?selected_id={load_id}&inspector=open
+Data route:          GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+STLoads push route:  POST /api/loadboard/stloads/push?load_id={load_id}
+Session route:       GET /api/auth/session
+```
+
+The Loads UI maps route failures into scoped operator-safe states: permission denied, offline, backend unavailable, partial failure, rate limited, and STLoads unavailable. Existing table rows and inspector context remain visible when a refresh, pagination, inspector hydration, or STLoads sync failure occurs after data is already loaded; affected sections are marked stale instead of replacing the screen with a full-page failure. Initial failures without usable rows render the same table shell with a terse error banner. Retry actions are scoped to the current `/loads` query state and reuse the existing `GET /api/loadboard/loads` contract; this task adds no new backend route.
+
+Loads permission-aware UI:
+
+```text
+Browser route:              /loads
+Session route:              GET /api/auth/session
+Data route:                 GET /api/loadboard/loads
+Export route:               GET /api/loadboard/loads/export
+Create load route:          /loads/new
+Assign carrier route:       POST /api/dashboard/actions/assign
+Update status route:        POST /api/dashboard/actions/status
+Create task route:          POST /api/dashboard/actions/create-task
+Upload documents route:     /loads/{load_id}/documents/attach
+Push to STLoads route:      POST /api/loadboard/stloads/push?load_id={load_id}
+Accounting browser route:   /loads/{load_id}/accounting
+```
+
+The Loads UI reads `GET /api/auth/session` permissions before exposing operator controls. `search.loads` gates create load, refresh/filter controls, load updates, carrier assignment, and STLoads push. `search.export` or `search.admin` gates CSV export. `search.documents` gates document upload and message/document route exposure. `search.accounting` gates accounting columns, accounting filters, accounting inspector data, and invoice/accounting links. Disabled controls keep terse reasons such as `Not permitted`, `Closed load`, `Docs complete`, `Queued`, or `Retry later`, and restricted fields are hidden instead of rendered with masked demo values. Backend routes remain authoritative for authentication, permission checks, tenant scope, idempotency, and audit.
+
+Loads responsive layout:
+
+```text
+Browser route:          /loads
+Filtered route:         /loads?q={query}&status={status}&customer={customer}&carrier={carrier}
+Inspector route:        /loads?selected_id={load_id}&inspector=open
+Data route:             GET /api/loadboard/loads
+Session route:          GET /api/auth/session
+```
+
+The Loads route keeps the desktop load table dense with horizontal scrolling for wide production columns. At tablet widths the command bar, saved views, pagination, and workspace grid stack while preserving table scroll instead of converting load rows to card layouts. At narrow widths the inspector uses the existing `inspector=open` route state to render as a fixed full-height sheet over the load workspace, with the inspector body owning vertical scroll. Command filters and action controls wrap into usable rows without changing the `/loads` query contract. This task adds no backend route.
+
+Loads accessibility coverage:
+
+```text
+Browser route:       /loads
+Selection route:     /loads?selected_id={load_id}&inspector=open
+Data route:          GET /api/loadboard/loads
+Session route:       GET /api/auth/session
+Action routes:       POST /api/dashboard/actions/status, POST /api/dashboard/actions/assign, POST /api/dashboard/actions/create-task, POST /api/loadboard/stloads/push?load_id={load_id}
+```
+
+The Loads route exposes named command, table, pagination, inspector, saved filter, and action regions. The production load table keeps native table semantics with `scope=col` headers, a table label, keyboard-focusable rows, `aria-selected` on selected rows, and concise row labels built from load number, status, origin, and destination. Disabled action links include `aria-disabled` and specific labels such as `Push STLoads unavailable: Not permitted`. Dark-theme focus-visible styling is applied to the page root, command controls, filter chips, action buttons, pagination links, column controls, advanced filter summary, and inspector open links. This task adds no backend route.
 
 Current database scaffold:
 

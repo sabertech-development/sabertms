@@ -10,6 +10,12 @@ use wasm_bindgen_futures::spawn_local;
 const LOADS_DATA_ROUTE: &str = "/api/loadboard/loads";
 const LOADS_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const LOADS_SESSION_ROUTE: &str = "/api/auth/session";
+const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
+const LOADS_INSPECTOR_WIDTH_DEFAULT: u16 = 380;
+const LOADS_INSPECTOR_WIDTH_MIN: u16 = 320;
+const LOADS_INSPECTOR_WIDTH_MAX: u16 = 520;
+const LOADS_INSPECTOR_WIDTH_OPTIONS: &[(u16, &str)] =
+    &[(320, "Narrow"), (380, "Standard"), (460, "Wide")];
 const LOADS_TABLE_CLASSES: &[&str] = &["loads-table-scroll", "dense-loads-table"];
 const LOADS_STATUS_FILTERS: &[(&str, &str)] = &[
     ("", "Status"),
@@ -62,6 +68,18 @@ const LOADS_COMMAND_CONTROLS: &[LoadCommandControl] = &[
     LoadCommandControl { id: "refresh" },
     LoadCommandControl { id: "export" },
     LoadCommandControl { id: "new_load" },
+];
+const LOADS_FRONTEND_CONTRACT_AREAS: &[&str] = &[
+    "table_columns",
+    "filters",
+    "sorting",
+    "selection",
+    "inspector_sections",
+    "empty_states",
+    "loading_states",
+    "error_states",
+    "permissions",
+    "responsive_classes",
 ];
 
 const LOAD_COLUMNS: &[LoadColumn] = &[
@@ -225,12 +243,49 @@ struct LoadCommandPermissions {
     can_create_load: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadPermissionPolicy {
+    can_create_load: bool,
+    can_update_load: bool,
+    can_export: bool,
+    can_view_accounting: bool,
+    can_upload_documents: bool,
+    can_assign_carrier: bool,
+    can_push_stloads: bool,
+    hidden_fields: Vec<&'static str>,
+    terminal_load: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct LoadSavedFilter {
     id: String,
     label: String,
     filters: LoadCommandFilters,
     builtin: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct LoadPreferences {
+    columns: String,
+    density: String,
+    selected_view: Option<String>,
+    sort: String,
+    filters: LoadCommandFilters,
+    inspector_width_px: u16,
+    saved_views: Vec<LoadSavedFilter>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadPreferenceSource {
+    Backend,
+    Local,
+    Default,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadPreferenceRestore {
+    source: LoadPreferenceSource,
+    preferences: LoadPreferences,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +312,11 @@ struct LoadsSessionResponse {
 struct LoadsSessionUser {
     email: String,
     permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct LoadPreferencesResponse {
+    preferences: LoadPreferences,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -482,6 +542,57 @@ struct LoadActionButton {
     audit_operation: &'static str,
 }
 
+#[derive(Clone, Debug)]
+struct LoadRefreshOutcome {
+    loads: Vec<LoadRecord>,
+    filters: LoadCommandFilters,
+    selected_id: Option<String>,
+    stale_sections: Vec<String>,
+    message: Option<String>,
+    error_kind: Option<LoadErrorKind>,
+    limit: usize,
+    cursor: usize,
+    next_cursor: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadEmptyState {
+    kind: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    action_label: Option<&'static str>,
+    action_href: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadLoadingKind {
+    Initial,
+    Refresh,
+    Pagination,
+    Inspector,
+    StloadsSync,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadErrorKind {
+    PermissionDenied,
+    Offline,
+    BackendUnavailable,
+    PartialFailure,
+    RateLimited,
+    StloadsUnavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadErrorState {
+    kind: LoadErrorKind,
+    message: &'static str,
+    detail: &'static str,
+    retryable: bool,
+    retry_label: &'static str,
+    preserve_existing_data: bool,
+}
+
 #[component]
 pub fn LoadsPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -492,30 +603,63 @@ pub fn LoadsPage() -> impl IntoView {
     let current_limit = create_rw_signal(25_usize);
     let selected_load_id = create_rw_signal(None::<String>);
     let loading = create_rw_signal(true);
-    let error = create_rw_signal(None::<String>);
+    let error = create_rw_signal(None::<LoadErrorState>);
+    let loads_request_completed = create_rw_signal(false);
+    let stale_load_sections = create_rw_signal(Vec::<String>::new());
+    let stloads_sync_loading = create_rw_signal(false);
     let user_permissions = create_rw_signal(Vec::<String>::new());
     let command_filters = create_rw_signal(LoadCommandFilters::default());
+    let initial_preferences_key = load_preferences_storage_key(None);
+    let initial_preferences = read_load_preferences(&initial_preferences_key);
+    let preferences_key = create_rw_signal(initial_preferences_key);
     let saved_views_key = create_rw_signal(load_saved_views_storage_key(None));
     let selected_view_key = create_rw_signal(load_selected_view_storage_key(None));
-    let custom_saved_views = create_rw_signal(read_custom_load_saved_views(
-        &saved_views_key.get_untracked(),
-    ));
-    let selected_saved_view = create_rw_signal(read_selected_load_saved_view(
-        &selected_view_key.get_untracked(),
-    ));
+    let custom_saved_views = create_rw_signal(
+        initial_preferences
+            .as_ref()
+            .map(|preferences| preferences.saved_views.clone())
+            .unwrap_or_else(|| read_custom_load_saved_views(&saved_views_key.get_untracked())),
+    );
+    let selected_saved_view = create_rw_signal(
+        initial_preferences
+            .as_ref()
+            .and_then(|preferences| preferences.selected_view.clone())
+            .or_else(|| read_selected_load_saved_view(&selected_view_key.get_untracked())),
+    );
     let saved_view_name = create_rw_signal(String::new());
     let load_request_token = create_rw_signal(0_u64);
     let navigation_token = create_rw_signal(0_u64);
     let column_key = create_rw_signal(load_column_storage_key(None));
-    let columns = create_rw_signal(LoadColumnState::from_optional_storage(
-        read_load_columns(&column_key.get_untracked()).as_deref(),
-    ));
+    let columns = create_rw_signal(
+        initial_preferences
+            .as_ref()
+            .map(|preferences| LoadColumnState::from_storage(&preferences.columns))
+            .unwrap_or_else(|| {
+                LoadColumnState::from_optional_storage(
+                    read_load_columns(&column_key.get_untracked()).as_deref(),
+                )
+            }),
+    );
     let density_key = create_rw_signal(load_density_storage_key(None));
-    let density = create_rw_signal(LoadDensity::from_storage(
-        read_load_density(&density_key.get_untracked()).as_deref(),
-    ));
+    let density = create_rw_signal(
+        initial_preferences
+            .as_ref()
+            .map(|preferences| LoadDensity::from_storage(Some(&preferences.density)))
+            .unwrap_or_else(|| {
+                LoadDensity::from_storage(
+                    read_load_density(&density_key.get_untracked()).as_deref(),
+                )
+            }),
+    );
     let sort_key = create_rw_signal(load_sort_storage_key(None));
+    let inspector_width = create_rw_signal(
+        initial_preferences
+            .as_ref()
+            .map(|preferences| preferences.inspector_width_px)
+            .unwrap_or(LOADS_INSPECTOR_WIDTH_DEFAULT),
+    );
 
+    let restore_navigate = navigate.clone();
     spawn_local(async move {
         let Ok(response) = Request::get(LOADS_SESSION_ROUTE).send().await else {
             return;
@@ -537,9 +681,9 @@ pub fn LoadsPage() -> impl IntoView {
             let user_density_key = load_density_storage_key(Some(&user.email));
             let restored_density =
                 LoadDensity::from_storage(read_load_density(&user_density_key).as_deref());
-            column_key.set(user_column_key);
+            column_key.set(user_column_key.clone());
             columns.set(restored_columns);
-            density_key.set(user_density_key);
+            density_key.set(user_density_key.clone());
             density.set(restored_density);
             let user_sort_key = load_sort_storage_key(Some(&user.email));
             let restored_sort = read_load_sort(&user_sort_key);
@@ -552,15 +696,69 @@ pub fn LoadsPage() -> impl IntoView {
                     filters.sort = restored_sort.unwrap_or_default();
                 });
             }
-            sort_key.set(user_sort_key);
+            sort_key.set(user_sort_key.clone());
             let user_saved_views_key = load_saved_views_storage_key(Some(&user.email));
             let user_selected_view_key = load_selected_view_storage_key(Some(&user.email));
             custom_saved_views.set(read_custom_load_saved_views(&user_saved_views_key));
             selected_saved_view.set(read_selected_load_saved_view(&user_selected_view_key));
-            saved_views_key.set(user_saved_views_key);
-            selected_view_key.set(user_selected_view_key);
+            saved_views_key.set(user_saved_views_key.clone());
+            selected_view_key.set(user_selected_view_key.clone());
+            let user_preferences_key = load_preferences_storage_key(Some(&user.email));
+            let backend_preferences = match Request::get(LOADS_PREFERENCES_ROUTE).send().await {
+                Ok(response) if response.ok() => response
+                    .json::<LoadPreferencesResponse>()
+                    .await
+                    .ok()
+                    .map(|response| response.preferences),
+                _ => None,
+            };
+            let restored_preferences = load_restore_preferences(
+                backend_preferences,
+                read_load_preferences(&user_preferences_key),
+            );
+            if restored_preferences.source != LoadPreferenceSource::Default {
+                let preferences = restored_preferences.preferences;
+                let restored_columns = LoadColumnState::from_storage(&preferences.columns);
+                let restored_density = LoadDensity::from_storage(Some(&preferences.density));
+                write_load_columns(&user_column_key, &restored_columns);
+                write_load_density(&user_density_key, restored_density);
+                write_load_sort(&user_sort_key, &preferences.sort);
+                write_custom_load_saved_views(&user_saved_views_key, &preferences.saved_views);
+                write_selected_load_saved_view(
+                    &user_selected_view_key,
+                    preferences.selected_view.as_deref(),
+                );
+                columns.set(restored_columns);
+                density.set(restored_density);
+                custom_saved_views.set(preferences.saved_views.clone());
+                selected_saved_view.set(preferences.selected_view.clone());
+                inspector_width.set(preferences.inspector_width_px);
+                if query_map
+                    .get_untracked()
+                    .to_query_string()
+                    .trim()
+                    .is_empty()
+                    && load_preferences_has_operator_filters(&preferences)
+                {
+                    command_filters.set(preferences.filters.clone());
+                    restore_navigate(&loads_search_url(&preferences.filters), Default::default());
+                }
+            }
+            preferences_key.set(user_preferences_key);
             user_permissions.set(user.permissions);
         }
+    });
+
+    create_effect(move |_| {
+        let payload = load_preferences_payload(
+            &columns.get(),
+            density.get(),
+            selected_saved_view.get().as_deref(),
+            &command_filters.get(),
+            inspector_width.get(),
+            &custom_saved_views.get(),
+        );
+        write_load_preferences(&preferences_key.get(), &payload);
     });
 
     let load_loads = move |filters: LoadCommandFilters| {
@@ -573,6 +771,9 @@ pub fn LoadsPage() -> impl IntoView {
             current_limit.set(25);
             loading.set(false);
             error.set(None);
+            loads_request_completed.set(false);
+            stale_load_sections.set(Vec::new());
+            stloads_sync_loading.set(false);
             return;
         }
 
@@ -585,33 +786,75 @@ pub fn LoadsPage() -> impl IntoView {
                 Ok(response) if response.ok() => match response.json::<LoadsListResponse>().await {
                     Ok(page) => {
                         if load_request_token.get_untracked() == request_token {
-                            current_limit.set(page.limit);
-                            current_cursor.set(page.cursor);
-                            next_cursor.set(page.next_cursor);
-                            let mut filters = command_filters.get_untracked();
-                            clear_missing_load_selection(&mut filters, &page.loads);
-                            selected_load_id.set(load_selected_id_option(&filters.selected_id));
-                            if command_filters.get_untracked() != filters {
-                                command_filters.set(filters);
+                            let outcome =
+                                load_refresh_success(command_filters.get_untracked(), page);
+                            current_limit.set(outcome.limit);
+                            current_cursor.set(outcome.cursor);
+                            next_cursor.set(outcome.next_cursor);
+                            selected_load_id.set(outcome.selected_id.clone());
+                            stloads_sync_loading.set(load_has_stloads_sync_loading(&outcome.loads));
+                            if command_filters.get_untracked() != outcome.filters {
+                                command_filters.set(outcome.filters.clone());
                             }
-                            loads.set(page.loads);
+                            stale_load_sections.set(outcome.stale_sections);
+                            loads.set(outcome.loads);
+                            loads_request_completed.set(true);
                         }
                     }
                     Err(_) => {
                         if load_request_token.get_untracked() == request_token {
-                            error.set(Some("Loads unavailable".to_string()));
+                            let outcome = load_refresh_failure(
+                                loads.get_untracked(),
+                                command_filters.get_untracked(),
+                                LoadErrorKind::PartialFailure,
+                            );
+                            selected_load_id.set(outcome.selected_id.clone());
+                            stale_load_sections.set(outcome.stale_sections);
+                            stloads_sync_loading.set(load_has_stloads_sync_loading(&outcome.loads));
+                            error.set(
+                                outcome
+                                    .error_kind
+                                    .map(|kind| load_error_state(kind, !outcome.loads.is_empty())),
+                            );
+                            loads_request_completed.set(!outcome.loads.is_empty());
                         }
                     }
                 },
                 Ok(response) => {
                     if load_request_token.get_untracked() == request_token {
-                        let _ = response.status();
-                        error.set(Some("Loads unavailable".to_string()));
+                        let error_kind = load_error_kind_from_status(response.status());
+                        let outcome = load_refresh_failure(
+                            loads.get_untracked(),
+                            command_filters.get_untracked(),
+                            error_kind,
+                        );
+                        selected_load_id.set(outcome.selected_id.clone());
+                        stale_load_sections.set(outcome.stale_sections);
+                        stloads_sync_loading.set(load_has_stloads_sync_loading(&outcome.loads));
+                        error.set(
+                            outcome
+                                .error_kind
+                                .map(|kind| load_error_state(kind, !outcome.loads.is_empty())),
+                        );
+                        loads_request_completed.set(!outcome.loads.is_empty());
                     }
                 }
-                Err(_) => {
+                Err(err) => {
                     if load_request_token.get_untracked() == request_token {
-                        error.set(Some("Loads unavailable".to_string()));
+                        let outcome = load_refresh_failure(
+                            loads.get_untracked(),
+                            command_filters.get_untracked(),
+                            load_error_kind_from_transport(&err.to_string()),
+                        );
+                        selected_load_id.set(outcome.selected_id.clone());
+                        stale_load_sections.set(outcome.stale_sections);
+                        stloads_sync_loading.set(load_has_stloads_sync_loading(&outcome.loads));
+                        error.set(
+                            outcome
+                                .error_kind
+                                .map(|kind| load_error_state(kind, !outcome.loads.is_empty())),
+                        );
+                        loads_request_completed.set(!outcome.loads.is_empty());
                     }
                 }
             }
@@ -670,6 +913,8 @@ pub fn LoadsPage() -> impl IntoView {
 
     let navigate_for_keyboard = navigate.clone();
     let navigate_for_rows = navigate.clone();
+    let retry_loads = load_loads.clone();
+    let reset_preferences_navigation = navigate.clone();
 
     view! {
         <section
@@ -735,7 +980,10 @@ pub fn LoadsPage() -> impl IntoView {
                 </div>
             </header>
 
-            <div class=move || loads_workspace_class(&command_filters.get())>
+            <div
+                class=move || loads_workspace_class(&command_filters.get())
+                style=move || format!("--loads-inspector-width: {}px;", inspector_width.get())
+            >
             <section class="loads-work-area" aria-label="Loads workspace">
                 <div class="loads-grid-header">
                     <div>
@@ -797,7 +1045,60 @@ pub fn LoadsPage() -> impl IntoView {
                                 </button>
                             </div>
                         </details>
-                        <span>{move || if loading.get() { "Loading" } else { "Live" }}</span>
+                        <div class="loads-inspector-width-toggle" aria-label="Inspector width">
+                            {LOADS_INSPECTOR_WIDTH_OPTIONS.iter().copied().map(|(width, label)| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class:active=move || inspector_width.get() == width
+                                        aria-pressed=move || (inspector_width.get() == width).to_string()
+                                        on:click=move |_| {
+                                            inspector_width.set(width);
+                                        }
+                                    >
+                                        {label}
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+                        <button
+                            class="loads-preferences-reset"
+                            type="button"
+                            on:click=move |_| {
+                                let defaults = load_default_preferences();
+                                let default_columns = LoadColumnState::from_storage(&defaults.columns);
+                                let default_density = LoadDensity::from_storage(Some(&defaults.density));
+                                write_load_columns(&column_key.get_untracked(), &default_columns);
+                                write_load_density(&density_key.get_untracked(), default_density);
+                                write_load_sort(&sort_key.get_untracked(), &defaults.sort);
+                                write_custom_load_saved_views(&saved_views_key.get_untracked(), &[]);
+                                write_selected_load_saved_view(&selected_view_key.get_untracked(), None);
+                                write_load_preferences(&preferences_key.get_untracked(), &defaults);
+                                columns.set(default_columns);
+                                density.set(default_density);
+                                custom_saved_views.set(Vec::new());
+                                selected_saved_view.set(None);
+                                inspector_width.set(defaults.inspector_width_px);
+                                command_filters.set(defaults.filters);
+                                reset_preferences_navigation("/loads", Default::default());
+                            }
+                        >
+                            "Reset"
+                        </button>
+                        <span>{move || {
+                            if loading.get() {
+                                let current_loads = loads.get();
+                                let current_filters = command_filters.get();
+                                load_loading_label(load_loading_kind(
+                                    &current_filters,
+                                    !current_loads.is_empty(),
+                                    selected_load_record(&current_loads, &current_filters).is_some(),
+                                    stloads_sync_loading.get(),
+                                )).to_string()
+                            } else {
+                                "Live".to_string()
+                            }
+                        }}</span>
                     </div>
                 </div>
 
@@ -899,6 +1200,7 @@ pub fn LoadsPage() -> impl IntoView {
                         <button
                             type="button"
                             disabled=move || loading.get() || !loads_command_permissions(&user_permissions.get()).can_refresh
+                            title=move || load_command_disabled_reason("refresh", &user_permissions.get())
                             on:click=move |_| load_loads(command_filters.get_untracked())
                         >
                             {move || if loading.get() { "Loading" } else { "Refresh" }}
@@ -906,6 +1208,7 @@ pub fn LoadsPage() -> impl IntoView {
                         <a
                             class:disabled-action=move || !loads_command_permissions(&user_permissions.get()).can_export
                             aria-disabled=move || (!loads_command_permissions(&user_permissions.get()).can_export).to_string()
+                            title=move || load_command_disabled_reason("export", &user_permissions.get())
                             href=move || if loads_command_permissions(&user_permissions.get()).can_export {
                                 loads_export_url(&command_filters.get())
                             } else {
@@ -918,6 +1221,7 @@ pub fn LoadsPage() -> impl IntoView {
                             class="primary-action"
                             class:disabled-action=move || !loads_command_permissions(&user_permissions.get()).can_create_load
                             aria-disabled=move || (!loads_command_permissions(&user_permissions.get()).can_create_load).to_string()
+                            title=move || load_command_disabled_reason("new_load", &user_permissions.get())
                             href=move || if loads_command_permissions(&user_permissions.get()).can_create_load {
                                 "/loads/new".to_string()
                             } else {
@@ -1106,15 +1410,41 @@ pub fn LoadsPage() -> impl IntoView {
                     </form>
                 </div>
 
-                {move || error.get().map(|message| view! {
-                    <div class="loads-error" role="alert">{message}</div>
+                {move || error.get().map(|state| {
+                    let retry_loads = retry_loads.clone();
+                    view! {
+                    <div class="loads-error" role="alert" data-error-kind=format!("{:?}", state.kind)>
+                        <strong>{state.message}</strong>
+                        <span>{state.detail}</span>
+                        {if state.retryable {
+                            view! {
+                                <button
+                                    type="button"
+                                    on:click=move |_| retry_loads(command_filters.get())
+                                >
+                                    {state.retry_label}
+                                </button>
+                            }.into_view()
+                        } else {
+                            view! {}.into_view()
+                        }}
+                    </div>
+                    }
+                })}
+                {move || load_refresh_stale_message(&stale_load_sections.get()).map(|message| view! {
+                    <div class="loads-stale-state" role="status">{message}</div>
                 })}
 
                 <div
-                    class=move || format!("{} {}", LOADS_TABLE_CLASSES.join(" "), density.get().class_name())
+                    class=move || format!(
+                        "{} {}{}",
+                        LOADS_TABLE_CLASSES.join(" "),
+                        density.get().class_name(),
+                        if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { " loads-section-stale" } else { "" }
+                    )
                     tabindex="0"
                 >
-                    <table>
+                    <table aria-label="Loads table">
                         <thead>
                             <tr>
                                 {move || columns.get().visible_columns_for_permissions(&user_permissions.get()).into_iter().map(|column| {
@@ -1125,16 +1455,43 @@ pub fn LoadsPage() -> impl IntoView {
                         <tbody>
                             {move || {
                                 if loading.get() && loads.get().is_empty() {
+                                    let current_filters = command_filters.get();
+                                    let loading_kind = load_loading_kind(
+                                        &current_filters,
+                                        false,
+                                        false,
+                                        stloads_sync_loading.get(),
+                                    );
                                     view! {
                                         <tr>
-                                            <td class="loads-table-state" colspan=move || columns.get().visible_columns_for_permissions(&user_permissions.get()).len().to_string()>"Loading"</td>
+                                            <td
+                                                class=load_loading_table_class()
+                                                aria-label=load_loading_aria_label(loading_kind).to_string()
+                                                colspan=move || columns.get().visible_columns_for_permissions(&user_permissions.get()).len().to_string()
+                                            >
+                                                <span>{load_loading_label(loading_kind)}</span>
+                                            </td>
                                         </tr>
                                     }
                                     .into_view()
                                 } else if loads.get().is_empty() && error.get().is_none() {
+                                    let empty_state = load_table_empty_state(
+                                        &command_filters.get(),
+                                        loads_request_completed.get(),
+                                        &user_permissions.get(),
+                                    );
                                     view! {
                                         <tr>
-                                            <td class="loads-table-state" colspan=move || columns.get().visible_columns_for_permissions(&user_permissions.get()).len().to_string()>"No records"</td>
+                                            <td
+                                                class=format!("loads-table-state loads-empty-state loads-empty-{}", empty_state.kind)
+                                                colspan=move || columns.get().visible_columns_for_permissions(&user_permissions.get()).len().to_string()
+                                            >
+                                                <strong>{empty_state.title}</strong>
+                                                <span>{empty_state.detail}</span>
+                                                {empty_state.action_href.map(|href| view! {
+                                                    <a href=href>{empty_state.action_label.unwrap_or("Open")}</a>
+                                                })}
+                                            </td>
                                         </tr>
                                     }
                                     .into_view()
@@ -1154,6 +1511,7 @@ pub fn LoadsPage() -> impl IntoView {
                                                 class=move || selectable_load_row_class(&row_load, selected_load_id.get().as_deref().unwrap_or(""))
                                                 tabindex="0"
                                                 aria-selected=move || (selected_load_id.get().as_deref() == Some(row_id_for_selected.as_str())).to_string()
+                                                aria-label=load_row_aria_label(&load)
                                                 on:click=move |_| {
                                                     let mut next = command_filters.get_untracked();
                                                     select_load(&mut next, &row_id_for_click);
@@ -1181,6 +1539,7 @@ pub fn LoadsPage() -> impl IntoView {
                         <a
                             class:disabled-action=move || current_cursor.get() == 0 || loading.get()
                             aria-disabled=move || (current_cursor.get() == 0 || loading.get()).to_string()
+                            aria-label=move || if loading.get() && !command_filters.get().cursor.trim().is_empty() { "Page loading".to_string() } else { "Previous loads page".to_string() }
                             href=move || if current_cursor.get() == 0 { "#".to_string() } else { loads_previous_page_url(&command_filters.get()) }
                         >
                             "Prev"
@@ -1188,6 +1547,7 @@ pub fn LoadsPage() -> impl IntoView {
                         <a
                             class:disabled-action=move || next_cursor.get().is_none() || loading.get()
                             aria-disabled=move || (next_cursor.get().is_none() || loading.get()).to_string()
+                            aria-label=move || if loading.get() && !command_filters.get().cursor.trim().is_empty() { "Page loading".to_string() } else { "Next loads page".to_string() }
                             href=move || next_cursor.get().map(|cursor| loads_next_page_url(&command_filters.get(), Some(cursor))).unwrap_or_else(|| "#".to_string())
                         >
                             "Next"
@@ -1195,12 +1555,31 @@ pub fn LoadsPage() -> impl IntoView {
                     </div>
                 </div>
             </section>
-            <aside class="loads-inspector-drawer" aria-label="Load inspector">
+            <aside
+                class=move || if load_refresh_section_is_stale(&stale_load_sections.get(), "inspector") {
+                    if load_inspector_is_open(&command_filters.get()) {
+                        "loads-inspector-drawer inspector-open loads-section-stale"
+                    } else {
+                        "loads-inspector-drawer loads-section-stale"
+                    }
+                } else if load_inspector_is_open(&command_filters.get()) {
+                    "loads-inspector-drawer inspector-open"
+                } else {
+                    "loads-inspector-drawer"
+                }
+                aria-label="Load inspector"
+            >
                 {move || {
                     let filters = command_filters.get();
                     let rows = loads.get();
                     match selected_load_record(&rows, &filters) {
                         Some(load) => load_inspector_view(load, &user_permissions.get()).into_view(),
+                        None if loading.get() && load_inspector_is_open(&filters) => view! {
+                            <div class="loads-inspector-empty loads-loading-state" aria-label=load_loading_aria_label(LoadLoadingKind::Inspector)>
+                                <span>{load_loading_label(LoadLoadingKind::Inspector)}</span>
+                            </div>
+                        }
+                        .into_view(),
                         None => view! {
                             <div class="loads-inspector-empty">
                                 <span>{load_inspector_empty_message(&filters)}</span>
@@ -1307,6 +1686,7 @@ fn load_action_strip(actions: Vec<LoadActionButton>) -> View {
                         class="loads-action-button"
                         class:disabled-action=!action.enabled
                         aria-disabled=(!action.enabled).to_string()
+                        aria-label=load_action_aria_label(&action)
                         data-method=action.method
                         data-idempotency-key=action.idempotency_key.clone()
                         data-audit-operation=action.audit_operation
@@ -1339,6 +1719,7 @@ fn load_inspector_section(title: &'static str, items: Vec<(String, String)>) -> 
 }
 
 fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadActionButton> {
+    let policy = load_permission_policy(Some(load), permissions);
     vec![
         load_action_button(
             load,
@@ -1346,7 +1727,7 @@ fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadAct
             "/api/dashboard/actions/assign".to_string(),
             "POST",
             "loads.assign_carrier",
-            load_can_mutate_load(load, permissions),
+            policy.can_assign_carrier,
             load_mutation_disabled_reason(load, permissions),
         ),
         load_action_button(
@@ -1355,7 +1736,7 @@ fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadAct
             "/api/dashboard/actions/status".to_string(),
             "POST",
             "loads.update_status",
-            load_can_mutate_load(load, permissions),
+            policy.can_update_load,
             load_mutation_disabled_reason(load, permissions),
         ),
         load_action_button(
@@ -1377,7 +1758,7 @@ fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadAct
             format!("/loads/{}/documents/attach", urlencoding::encode(&load.id)),
             "GET",
             "loads.upload_documents",
-            load_can_upload_documents(load, permissions),
+            policy.can_upload_documents,
             load_upload_documents_disabled_reason(load, permissions),
         ),
         load_action_button(
@@ -1389,7 +1770,7 @@ fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadAct
             ),
             "POST",
             "loads.push_stloads",
-            load_can_push_stloads_action(load, permissions),
+            policy.can_push_stloads,
             load_push_stloads_disabled_reason(load, permissions),
         ),
         load_action_button(
@@ -1444,6 +1825,29 @@ fn load_action_button(
 
 fn load_action_idempotency_key(load: &LoadRecord, operation: &str) -> String {
     format!("{}:{}", load.id, operation.trim_start_matches("loads."))
+}
+
+fn load_row_aria_label(load: &LoadRecord) -> String {
+    format!(
+        "Load {} {} {} to {}",
+        required_text(Some(&load.load_number)),
+        required_text(Some(&load.status)),
+        preferred_value(load.origin.as_deref(), load.origin_location_id.as_deref()),
+        preferred_value(
+            load.destination.as_deref(),
+            load.destination_location_id.as_deref()
+        )
+    )
+}
+
+fn load_action_aria_label(action: &LoadActionButton) -> String {
+    if action.enabled {
+        action.label.to_string()
+    } else if action.disabled_reason.trim().is_empty() {
+        format!("{} unavailable", action.label)
+    } else {
+        format!("{} unavailable: {}", action.label, action.disabled_reason)
+    }
 }
 
 fn load_can_mutate_load(load: &LoadRecord, permissions: &[String]) -> bool {
@@ -1650,6 +2054,203 @@ fn load_rollback_optimistic_load(
 
 fn load_optimistic_failure_message(_reason: &str) -> &'static str {
     "Action failed"
+}
+
+fn load_refresh_success(
+    mut filters: LoadCommandFilters,
+    page: LoadsListResponse,
+) -> LoadRefreshOutcome {
+    clear_missing_load_selection(&mut filters, &page.loads);
+    let selected_id = load_selected_id_option(&filters.selected_id);
+
+    LoadRefreshOutcome {
+        loads: page.loads,
+        filters,
+        selected_id,
+        stale_sections: Vec::new(),
+        message: None,
+        error_kind: None,
+        limit: page.limit,
+        cursor: page.cursor,
+        next_cursor: page.next_cursor,
+    }
+}
+
+fn load_refresh_failure(
+    previous_loads: Vec<LoadRecord>,
+    filters: LoadCommandFilters,
+    error_kind: LoadErrorKind,
+) -> LoadRefreshOutcome {
+    let stale_sections = if previous_loads.is_empty() {
+        Vec::new()
+    } else if load_inspector_is_open(&filters) && !filters.selected_id.trim().is_empty() {
+        vec!["table".to_string(), "inspector".to_string()]
+    } else {
+        vec!["table".to_string()]
+    };
+    let error_state = load_error_state(error_kind, !previous_loads.is_empty());
+    let message = Some(error_state.message.to_string());
+
+    LoadRefreshOutcome {
+        loads: previous_loads,
+        selected_id: load_selected_id_option(&filters.selected_id),
+        filters,
+        stale_sections,
+        message,
+        error_kind: Some(error_kind),
+        limit: 25,
+        cursor: 0,
+        next_cursor: None,
+    }
+}
+
+fn load_error_kind_from_status(status: u16) -> LoadErrorKind {
+    match status {
+        401 | 403 => LoadErrorKind::PermissionDenied,
+        408 => LoadErrorKind::Offline,
+        409 | 206 => LoadErrorKind::PartialFailure,
+        423 | 424 => LoadErrorKind::StloadsUnavailable,
+        429 => LoadErrorKind::RateLimited,
+        _ => LoadErrorKind::BackendUnavailable,
+    }
+}
+
+fn load_error_kind_from_transport(reason: &str) -> LoadErrorKind {
+    let reason = reason.to_ascii_lowercase();
+    if reason.contains("stloads") || reason.contains("loadboard") {
+        LoadErrorKind::StloadsUnavailable
+    } else if reason.contains("partial") {
+        LoadErrorKind::PartialFailure
+    } else if reason.contains("rate") || reason.contains("429") {
+        LoadErrorKind::RateLimited
+    } else if reason.contains("permission")
+        || reason.contains("forbidden")
+        || reason.contains("403")
+    {
+        LoadErrorKind::PermissionDenied
+    } else if reason.contains("offline") || reason.contains("network") || reason.contains("fetch") {
+        LoadErrorKind::Offline
+    } else {
+        LoadErrorKind::BackendUnavailable
+    }
+}
+
+fn load_error_state(kind: LoadErrorKind, preserve_existing_data: bool) -> LoadErrorState {
+    let (message, detail, retryable, retry_label) = match kind {
+        LoadErrorKind::PermissionDenied => (
+            "Permission denied",
+            "Access is restricted.",
+            false,
+            "Check access",
+        ),
+        LoadErrorKind::Offline => ("Offline", "Connection unavailable.", true, "Retry loads"),
+        LoadErrorKind::BackendUnavailable => (
+            "Loads unavailable",
+            "Service unavailable.",
+            true,
+            "Retry loads",
+        ),
+        LoadErrorKind::PartialFailure => (
+            "Partial failure",
+            "Some load data is stale.",
+            true,
+            "Retry section",
+        ),
+        LoadErrorKind::RateLimited => ("Rate limited", "Try again shortly.", true, "Retry later"),
+        LoadErrorKind::StloadsUnavailable => (
+            "STLoads unavailable",
+            "Loadboard sync unavailable.",
+            true,
+            "Retry STLoads",
+        ),
+    };
+
+    LoadErrorState {
+        kind,
+        message,
+        detail,
+        retryable,
+        retry_label,
+        preserve_existing_data,
+    }
+}
+
+fn load_refresh_section_is_stale(sections: &[String], section: &str) -> bool {
+    sections.iter().any(|value| value == section)
+}
+
+fn load_refresh_stale_message(sections: &[String]) -> Option<String> {
+    if sections.is_empty() {
+        None
+    } else {
+        Some("Stale".to_string())
+    }
+}
+
+fn load_loading_kind(
+    filters: &LoadCommandFilters,
+    has_rows: bool,
+    selected_load_available: bool,
+    stloads_sync_loading: bool,
+) -> LoadLoadingKind {
+    if stloads_sync_loading {
+        return LoadLoadingKind::StloadsSync;
+    }
+
+    if load_inspector_is_open(filters) && !selected_load_available {
+        return LoadLoadingKind::Inspector;
+    }
+
+    if !filters.cursor.trim().is_empty() {
+        return LoadLoadingKind::Pagination;
+    }
+
+    if has_rows {
+        LoadLoadingKind::Refresh
+    } else {
+        LoadLoadingKind::Initial
+    }
+}
+
+fn load_loading_label(kind: LoadLoadingKind) -> &'static str {
+    match kind {
+        LoadLoadingKind::Initial => "Loading",
+        LoadLoadingKind::Refresh => "Refreshing",
+        LoadLoadingKind::Pagination => "Paging",
+        LoadLoadingKind::Inspector => "Loading",
+        LoadLoadingKind::StloadsSync => "Syncing",
+    }
+}
+
+fn load_loading_aria_label(kind: LoadLoadingKind) -> &'static str {
+    match kind {
+        LoadLoadingKind::Initial => "loads loading",
+        LoadLoadingKind::Refresh => "loads refresh loading",
+        LoadLoadingKind::Pagination => "loads page loading",
+        LoadLoadingKind::Inspector => "load inspector loading",
+        LoadLoadingKind::StloadsSync => "stloads sync loading",
+    }
+}
+
+fn load_loading_table_class() -> &'static str {
+    "loads-table-state loads-loading-state"
+}
+
+fn load_has_stloads_sync_loading(loads: &[LoadRecord]) -> bool {
+    loads.iter().any(|load| {
+        text_has_any(
+            load.stloads_state.as_deref(),
+            &["queued", "pending", "syncing", "in progress"],
+        ) || load.stloads_records.iter().any(|record| {
+            text_has_any(
+                record.push_status.as_deref(),
+                &["queued", "pending", "syncing", "in progress"],
+            ) || text_has_any(
+                record.publish_state.as_deref(),
+                &["queued", "pending", "syncing", "in progress"],
+            )
+        })
+    })
 }
 
 fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
@@ -2973,6 +3574,81 @@ fn loads_command_permissions(permissions: &[String]) -> LoadCommandPermissions {
     }
 }
 
+fn load_permission_policy(
+    load: Option<&LoadRecord>,
+    permissions: &[String],
+) -> LoadPermissionPolicy {
+    let can_loads = has_load_permission(permissions, "search.loads");
+    let can_export = has_load_permission(permissions, "search.export")
+        || has_load_permission(permissions, "search.admin");
+    let can_view_accounting = has_load_permission(permissions, "search.accounting");
+    let can_upload_documents_permission = has_load_permission(permissions, "search.documents");
+    let terminal_load = load
+        .map(|load| is_terminal_load_status(&load.status))
+        .unwrap_or(false);
+
+    let can_update_load = load
+        .map(|load| load_can_mutate_load(load, permissions))
+        .unwrap_or(false);
+    let can_upload_documents = load
+        .map(|load| load_can_upload_documents(load, permissions))
+        .unwrap_or(false);
+    let can_push_stloads = load
+        .map(|load| load_can_push_stloads_action(load, permissions))
+        .unwrap_or(false);
+
+    let mut hidden_fields = Vec::new();
+    if !can_view_accounting {
+        hidden_fields.push("accounting");
+    }
+    if !can_loads {
+        hidden_fields.push("owner");
+        hidden_fields.push("stloads");
+    }
+    if !can_upload_documents_permission {
+        hidden_fields.push("documents");
+        hidden_fields.push("messages");
+    }
+
+    LoadPermissionPolicy {
+        can_create_load: can_loads,
+        can_update_load,
+        can_export,
+        can_view_accounting,
+        can_upload_documents,
+        can_assign_carrier: can_update_load,
+        can_push_stloads,
+        hidden_fields,
+        terminal_load,
+    }
+}
+
+fn load_permission_denial_reason(action: &str, policy: &LoadPermissionPolicy) -> &'static str {
+    match action {
+        "create_load" if !policy.can_create_load => "Not permitted",
+        "update_load" | "assign_carrier" if policy.terminal_load => "Closed load",
+        "update_load" if !policy.can_update_load => "Not permitted",
+        "assign_carrier" if !policy.can_assign_carrier => "Not permitted",
+        "export" if !policy.can_export => "Not permitted",
+        "accounting" if !policy.can_view_accounting => "Not permitted",
+        "upload_documents" if !policy.can_upload_documents => "Not permitted",
+        "push_stloads" if !policy.can_push_stloads => "Not permitted",
+        _ => "",
+    }
+}
+
+fn load_command_disabled_reason(command: &str, permissions: &[String]) -> &'static str {
+    let policy = load_permission_policy(None, permissions);
+    match command {
+        "filter" | "refresh" if !loads_command_permissions(permissions).can_filter => {
+            "Not permitted"
+        }
+        "export" => load_permission_denial_reason("export", &policy),
+        "new_load" => load_permission_denial_reason("create_load", &policy),
+        _ => "",
+    }
+}
+
 fn loads_export_url(filters: &LoadCommandFilters) -> String {
     filtered_loads_url(LOADS_EXPORT_ROUTE, filters)
 }
@@ -3217,6 +3893,43 @@ fn should_request_loads(filters: &LoadCommandFilters) -> bool {
         || !filters.stloads_state.trim().is_empty()
 }
 
+fn load_table_empty_state(
+    filters: &LoadCommandFilters,
+    request_completed: bool,
+    permissions: &[String],
+) -> LoadEmptyState {
+    let has_filters = !active_load_filter_chips(filters, permissions).is_empty();
+    if request_completed && has_filters {
+        LoadEmptyState {
+            kind: "no-results",
+            title: "No results",
+            detail: "No loads match these filters",
+            action_label: Some("Clear filters"),
+            action_href: Some(load_clear_filters_url(filters)),
+        }
+    } else if request_completed {
+        LoadEmptyState {
+            kind: "empty",
+            title: "No loads",
+            detail: "No load records returned",
+            action_label: None,
+            action_href: None,
+        }
+    } else {
+        LoadEmptyState {
+            kind: "ready",
+            title: "Ready",
+            detail: "Search or filter loads",
+            action_label: None,
+            action_href: None,
+        }
+    }
+}
+
+fn load_clear_filters_url(_filters: &LoadCommandFilters) -> String {
+    "/loads".to_string()
+}
+
 fn load_filters_from_query_string(query: &str) -> LoadCommandFilters {
     let mut filters = LoadCommandFilters::default();
     let query = query.trim().trim_start_matches('?');
@@ -3452,6 +4165,107 @@ fn decode_custom_load_saved_views(raw: &str) -> Vec<LoadSavedFilter> {
         .collect()
 }
 
+fn load_default_preferences() -> LoadPreferences {
+    LoadPreferences {
+        columns: LoadColumnState::default().storage_value(),
+        density: LoadDensity::Standard.storage_value().to_string(),
+        selected_view: None,
+        sort: "updated_desc".to_string(),
+        filters: LoadCommandFilters::default(),
+        inspector_width_px: LOADS_INSPECTOR_WIDTH_DEFAULT,
+        saved_views: Vec::new(),
+    }
+}
+
+fn load_preferences_payload(
+    columns: &LoadColumnState,
+    density: LoadDensity,
+    selected_view: Option<&str>,
+    filters: &LoadCommandFilters,
+    inspector_width_px: u16,
+    saved_views: &[LoadSavedFilter],
+) -> LoadPreferences {
+    let mut filters = filters.clone();
+    filters.sort = normalize_load_sort(Some(&filters.sort));
+
+    LoadPreferences {
+        columns: columns.storage_value(),
+        density: density.storage_value().to_string(),
+        selected_view: selected_view
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        sort: normalize_load_sort(Some(&filters.sort)),
+        filters,
+        inspector_width_px: normalize_load_inspector_width(inspector_width_px),
+        saved_views: saved_views
+            .iter()
+            .filter(|view| !view.builtin && !view.label.trim().is_empty())
+            .cloned()
+            .collect(),
+    }
+}
+
+fn load_restore_preferences(
+    backend: Option<LoadPreferences>,
+    local: Option<LoadPreferences>,
+) -> LoadPreferenceRestore {
+    if let Some(preferences) = backend {
+        return LoadPreferenceRestore {
+            source: LoadPreferenceSource::Backend,
+            preferences: normalize_load_preferences(preferences),
+        };
+    }
+
+    if let Some(preferences) = local {
+        return LoadPreferenceRestore {
+            source: LoadPreferenceSource::Local,
+            preferences: normalize_load_preferences(preferences),
+        };
+    }
+
+    LoadPreferenceRestore {
+        source: LoadPreferenceSource::Default,
+        preferences: load_default_preferences(),
+    }
+}
+
+fn normalize_load_preferences(mut preferences: LoadPreferences) -> LoadPreferences {
+    preferences.columns = LoadColumnState::from_storage(&preferences.columns).storage_value();
+    preferences.density = LoadDensity::from_storage(Some(&preferences.density))
+        .storage_value()
+        .to_string();
+    preferences.sort = normalize_load_sort(Some(&preferences.sort));
+    preferences.filters.sort = normalize_load_sort(Some(&preferences.filters.sort));
+    preferences.inspector_width_px = normalize_load_inspector_width(preferences.inspector_width_px);
+    preferences.saved_views = preferences
+        .saved_views
+        .into_iter()
+        .filter(|view| !view.builtin && !view.label.trim().is_empty())
+        .collect();
+    preferences
+}
+
+fn normalize_load_inspector_width(width: u16) -> u16 {
+    width.clamp(LOADS_INSPECTOR_WIDTH_MIN, LOADS_INSPECTOR_WIDTH_MAX)
+}
+
+fn encode_load_preferences(preferences: &LoadPreferences) -> String {
+    serde_json::to_string(preferences).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn decode_load_preferences(raw: &str) -> Option<LoadPreferences> {
+    serde_json::from_str::<LoadPreferences>(raw)
+        .ok()
+        .map(normalize_load_preferences)
+}
+
+fn load_preferences_has_operator_filters(preferences: &LoadPreferences) -> bool {
+    preferences.filters != LoadCommandFilters::default()
+        || preferences.sort != normalize_load_sort(None)
+        || preferences.selected_view.is_some()
+}
+
 fn load_saved_views_storage_key(user_email: Option<&str>) -> String {
     format!(
         "sabertms-loads-saved-views-{}",
@@ -3466,12 +4280,46 @@ fn load_selected_view_storage_key(user_email: Option<&str>) -> String {
     )
 }
 
+fn load_preferences_storage_key(user_email: Option<&str>) -> String {
+    format!(
+        "sabertms-loads-preferences-{}",
+        load_storage_user(user_email)
+    )
+}
+
 fn load_storage_user(user_email: Option<&str>) -> String {
     user_email
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| "workspace".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_load_preferences(key: &str) -> Option<LoadPreferences> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .and_then(|raw| decode_load_preferences(&raw))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_load_preferences(_key: &str) -> Option<LoadPreferences> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_load_preferences(key: &str, preferences: &LoadPreferences) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &encode_load_preferences(preferences));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_load_preferences(_key: &str, preferences: &LoadPreferences) {
+    let _ = encode_load_preferences(preferences);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4094,6 +4942,233 @@ mod tests {
     }
 
     #[test]
+    fn load_permission_policy_gates_required_controls_and_restricted_data() {
+        let mut load = test_load_record();
+        load.documents = Some("Missing POD".to_string());
+        let denied = load_permission_policy(Some(&load), &[]);
+
+        assert!(!denied.can_create_load);
+        assert!(!denied.can_update_load);
+        assert!(!denied.can_export);
+        assert!(!denied.can_view_accounting);
+        assert!(!denied.can_upload_documents);
+        assert!(!denied.can_assign_carrier);
+        assert!(!denied.can_push_stloads);
+        assert!(denied.hidden_fields.contains(&"accounting"));
+        assert_eq!(
+            load_permission_denial_reason("push_stloads", &denied),
+            "Not permitted"
+        );
+
+        let allowed = load_permission_policy(
+            Some(&load),
+            &[
+                "search.loads".to_string(),
+                "search.documents".to_string(),
+                "search.accounting".to_string(),
+                "search.export".to_string(),
+            ],
+        );
+
+        assert!(allowed.can_create_load);
+        assert!(allowed.can_update_load);
+        assert!(allowed.can_export);
+        assert!(allowed.can_view_accounting);
+        assert!(allowed.can_upload_documents);
+        assert!(allowed.can_assign_carrier);
+        assert!(allowed.can_push_stloads);
+        assert!(!allowed.hidden_fields.contains(&"accounting"));
+    }
+
+    #[test]
+    fn load_permission_policy_handles_create_without_selected_load_and_terminal_records() {
+        let create_only = load_permission_policy(None, &["search.loads".to_string()]);
+        assert!(create_only.can_create_load);
+        assert!(!create_only.can_update_load);
+        assert!(!create_only.can_assign_carrier);
+
+        let mut closed = test_load_record();
+        closed.status = "Closed".to_string();
+        let policy = load_permission_policy(
+            Some(&closed),
+            &[
+                "search.loads".to_string(),
+                "search.documents".to_string(),
+                "search.export".to_string(),
+            ],
+        );
+
+        assert!(policy.can_create_load);
+        assert!(!policy.can_update_load);
+        assert!(!policy.can_assign_carrier);
+        assert!(!policy.can_push_stloads);
+        assert_eq!(
+            load_permission_denial_reason("update_load", &policy),
+            "Closed load"
+        );
+    }
+
+    #[test]
+    fn responsive_loads_css_keeps_dense_desktop_table_and_scroll_axes() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".loads-table-scroll"));
+        assert!(styles.contains("overflow: auto"));
+        assert!(styles.contains(".dense-loads-table table"));
+        assert!(styles.contains("min-width: 1720px"));
+        assert!(styles.contains(".loads-workspace-grid"));
+        assert!(styles.contains("var(--loads-inspector-width, 380px)"));
+    }
+
+    #[test]
+    fn responsive_loads_css_covers_tablet_and_mobile_operator_layouts() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains("@media (max-width: 1120px)"));
+        assert!(styles.contains(".loads-command-bar,\n  .loads-grid-header"));
+        assert!(styles.contains(".loads-workspace-grid,\n  .loads-workspace-grid.inspector-open"));
+        assert!(styles.contains("@media (max-width: 760px)"));
+        assert!(styles.contains(".loads-inspector-drawer.inspector-open"));
+        assert!(styles.contains("height: calc(100dvh - 16px)"));
+        assert!(styles.contains(".loads-command-actions a,\n  .loads-command-actions button"));
+        assert!(styles.contains(".loads-table-scroll {\n    max-width: 100%;"));
+    }
+
+    #[test]
+    fn loads_accessibility_contract_names_table_rows_and_actions() {
+        let source = include_str!("loads.rs");
+
+        assert!(source.contains("aria-label=\"Loads table\""));
+        assert!(source.contains("scope=\"col\""));
+        assert!(source.contains("aria-selected"));
+        assert!(source.contains("aria-label=load_row_aria_label"));
+        assert!(source.contains("aria-label=load_action_aria_label"));
+    }
+
+    #[test]
+    fn loads_accessibility_helpers_keep_labels_terse_and_specific() {
+        let load = test_load_record();
+        let action = load_action_button(
+            &load,
+            "Push STLoads",
+            "/api/loadboard/stloads/push?load_id=load-1".to_string(),
+            "POST",
+            "loads.push_stloads",
+            false,
+            "Not permitted".to_string(),
+        );
+
+        assert_eq!(
+            load_row_aria_label(&load),
+            "Load SBR-1001 Covered Dallas, TX to Atlanta, GA"
+        );
+        assert_eq!(
+            load_action_aria_label(&action),
+            "Push STLoads unavailable: Not permitted"
+        );
+        assert!(load_action_aria_label(&action).len() < 80);
+    }
+
+    #[test]
+    fn loads_accessibility_css_covers_focus_and_dark_contrast_hooks() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".loads-page:focus-visible"));
+        assert!(styles.contains(".loads-command-bar input:focus-visible"));
+        assert!(styles.contains(".loads-action-button:focus-visible"));
+        assert!(styles.contains(".loads-filter-chip:focus-visible"));
+        assert!(styles.contains("outline: 2px solid rgba(135, 198, 231, 0.75)"));
+        assert!(styles.contains("color: #eef8ff"));
+        assert!(styles.contains("color: #9bd7f5"));
+    }
+
+    #[test]
+    fn loads_frontend_contract_tests_cover_required_operator_surfaces() {
+        assert_eq!(
+            LOADS_FRONTEND_CONTRACT_AREAS,
+            &[
+                "table_columns",
+                "filters",
+                "sorting",
+                "selection",
+                "inspector_sections",
+                "empty_states",
+                "loading_states",
+                "error_states",
+                "permissions",
+                "responsive_classes",
+            ]
+        );
+
+        let permissions = vec![
+            "search.loads".to_string(),
+            "search.documents".to_string(),
+            "search.accounting".to_string(),
+            "search.export".to_string(),
+        ];
+        let load = test_load_record();
+        let filters = LoadCommandFilters {
+            query: "SBR".to_string(),
+            status: "covered".to_string(),
+            sort: "pickup_asc".to_string(),
+            selected_id: load.id.clone(),
+            inspector: "open".to_string(),
+            document_state: "missing".to_string(),
+            tracking_state: "stale".to_string(),
+            accounting_state: "hold".to_string(),
+            stloads_state: "posted".to_string(),
+            ..Default::default()
+        };
+
+        assert!(LOAD_COLUMNS
+            .iter()
+            .any(|column| column.id == "load" && column.required));
+        assert!(LOAD_COLUMNS
+            .iter()
+            .any(|column| column.id == "rate" && column.permission == Some("search.accounting")));
+        assert!(loads_data_url(&filters).contains("/api/loadboard/loads?q=SBR"));
+        assert!(loads_search_url(&filters).contains("sort=pickup_asc"));
+        assert_eq!(
+            selected_load_record(&[load.clone()], &filters).map(|load| load.id.as_str()),
+            Some("load-1")
+        );
+        assert_eq!(
+            load_inspector_section_titles(),
+            vec![
+                "Summary",
+                "Stops",
+                "Carrier",
+                "Tracking",
+                "Documents",
+                "Messages",
+                "Tasks",
+                "Accounting",
+                "STLoads",
+                "Audit",
+            ]
+        );
+        assert_eq!(
+            load_table_empty_state(&filters, true, &permissions).kind,
+            "no-results"
+        );
+        assert_eq!(
+            load_loading_kind(&filters, true, true, false),
+            LoadLoadingKind::Refresh
+        );
+        assert!(load_error_state(LoadErrorKind::BackendUnavailable, true).preserve_existing_data);
+        assert!(load_permission_policy(Some(&load), &permissions).can_push_stloads);
+
+        let styles = include_str!("../../styles.css");
+        assert!(styles.contains(".loads-workspace-grid"));
+        assert!(styles.contains("@media (max-width: 760px)"));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads frontend contract tests:"));
+        assert!(route_docs.contains("GET   /api/loadboard/loads"));
+        assert!(route_docs.contains("POST  /api/loadboard/stloads/push?load_id={load_id}"));
+    }
+
+    #[test]
     fn loads_export_url_keeps_filters_in_query_string() {
         let filters = LoadCommandFilters {
             query: "SBR 1001".to_string(),
@@ -4145,6 +5220,129 @@ mod tests {
         let mut reference_query = LoadCommandFilters::default();
         reference_query.query = "REF42".to_string();
         assert!(should_request_loads(&reference_query));
+    }
+
+    #[test]
+    fn load_empty_state_distinguishes_ready_empty_and_no_results_without_demo_rows() {
+        let ready = load_table_empty_state(&LoadCommandFilters::default(), false, &[]);
+
+        assert_eq!(ready.kind, "ready");
+        assert_eq!(ready.title, "Ready");
+        assert_eq!(ready.detail, "Search or filter loads");
+        assert_eq!(ready.action_href, None);
+
+        let empty = load_table_empty_state(&LoadCommandFilters::default(), true, &[]);
+
+        assert_eq!(empty.kind, "empty");
+        assert_eq!(empty.title, "No loads");
+        assert_eq!(empty.detail, "No load records returned");
+        assert_eq!(empty.action_href, None);
+
+        let filtered = LoadCommandFilters {
+            status: "covered".to_string(),
+            customer: "Acme".to_string(),
+            ..Default::default()
+        };
+        let no_results = load_table_empty_state(&filtered, true, &["search.loads".to_string()]);
+
+        assert_eq!(no_results.kind, "no-results");
+        assert_eq!(no_results.title, "No results");
+        assert_eq!(no_results.detail, "No loads match these filters");
+        assert_eq!(no_results.action_label, Some("Clear filters"));
+        assert_eq!(no_results.action_href.as_deref(), Some("/loads"));
+        assert!(!no_results.detail.to_ascii_lowercase().contains("demo"));
+        assert!(!no_results
+            .detail
+            .to_ascii_lowercase()
+            .contains("placeholder"));
+    }
+
+    #[test]
+    fn load_clear_filters_url_resets_loads_route_without_preserving_filter_params() {
+        let filters = LoadCommandFilters {
+            query: "SBR".to_string(),
+            status: "covered".to_string(),
+            customer: "Acme".to_string(),
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(load_clear_filters_url(&filters), "/loads");
+    }
+
+    #[test]
+    fn load_loading_kind_distinguishes_initial_refresh_pagination_inspector_and_stloads_sync() {
+        let mut filters = LoadCommandFilters::default();
+
+        assert_eq!(
+            load_loading_kind(&filters, false, false, false),
+            LoadLoadingKind::Initial
+        );
+        assert_eq!(
+            load_loading_kind(&filters, true, true, false),
+            LoadLoadingKind::Refresh
+        );
+
+        filters.cursor = "25".to_string();
+        assert_eq!(
+            load_loading_kind(&filters, true, true, false),
+            LoadLoadingKind::Pagination
+        );
+
+        filters.cursor.clear();
+        filters.selected_id = "load-1".to_string();
+        filters.inspector = "open".to_string();
+        assert_eq!(
+            load_loading_kind(&filters, true, false, false),
+            LoadLoadingKind::Inspector
+        );
+        assert_eq!(
+            load_loading_kind(&filters, true, true, true),
+            LoadLoadingKind::StloadsSync
+        );
+    }
+
+    #[test]
+    fn load_loading_labels_are_short_stable_and_accessible() {
+        let kinds = [
+            LoadLoadingKind::Initial,
+            LoadLoadingKind::Refresh,
+            LoadLoadingKind::Pagination,
+            LoadLoadingKind::Inspector,
+            LoadLoadingKind::StloadsSync,
+        ];
+
+        for kind in kinds {
+            assert!(load_loading_label(kind).len() <= 12);
+            assert!(load_loading_aria_label(kind).contains("loading"));
+        }
+
+        assert_eq!(load_loading_label(LoadLoadingKind::Initial), "Loading");
+        assert_eq!(load_loading_label(LoadLoadingKind::Refresh), "Refreshing");
+        assert_eq!(load_loading_label(LoadLoadingKind::Pagination), "Paging");
+        assert_eq!(load_loading_label(LoadLoadingKind::Inspector), "Loading");
+        assert_eq!(load_loading_label(LoadLoadingKind::StloadsSync), "Syncing");
+        assert_eq!(
+            load_loading_table_class(),
+            "loads-table-state loads-loading-state"
+        );
+    }
+
+    #[test]
+    fn load_stloads_sync_loading_reads_load_and_push_state_without_demo_rows() {
+        let mut load = test_load_record();
+        assert!(!load_has_stloads_sync_loading(&[load.clone()]));
+
+        load.stloads_state = Some("Queued".to_string());
+        assert!(load_has_stloads_sync_loading(&[load.clone()]));
+
+        load.stloads_state = Some("Posted".to_string());
+        load.stloads_records.push(LoadStloadsRecord {
+            push_status: Some("Syncing".to_string()),
+            ..Default::default()
+        });
+        assert!(load_has_stloads_sync_loading(&[load]));
     }
 
     #[test]
@@ -4219,6 +5417,113 @@ mod tests {
         assert_eq!(
             load_selected_view_storage_key(None),
             "sabertms-loads-selected-view-workspace"
+        );
+    }
+
+    #[test]
+    fn load_preferences_payload_covers_persisted_operator_state() {
+        let mut filters = LoadCommandFilters {
+            query: "SBR".to_string(),
+            status: "covered".to_string(),
+            sort: "pickup_asc".to_string(),
+            inspector: "open".to_string(),
+            selected_id: "load-1".to_string(),
+            ..Default::default()
+        };
+        let mut columns = LoadColumnState::default();
+        columns.toggle("carrier");
+
+        let payload = load_preferences_payload(
+            &columns,
+            LoadDensity::Compact,
+            Some("covered"),
+            &filters,
+            440,
+            &[custom_load_saved_view("Covered Dallas", &filters)],
+        );
+
+        assert_eq!(payload.columns, columns.storage_value());
+        assert_eq!(payload.density, "compact");
+        assert_eq!(payload.selected_view.as_deref(), Some("covered"));
+        assert_eq!(payload.sort, "pickup_asc");
+        assert_eq!(payload.filters.query, "SBR");
+        assert_eq!(payload.filters.status, "covered");
+        assert_eq!(payload.inspector_width_px, 440);
+        assert_eq!(payload.saved_views.len(), 1);
+        assert_eq!(
+            decode_load_preferences(&encode_load_preferences(&payload)),
+            Some(payload)
+        );
+
+        filters.sort = "bad".to_string();
+        let normalized =
+            load_preferences_payload(&columns, LoadDensity::Expanded, None, &filters, 900, &[]);
+        assert_eq!(normalized.sort, "updated_desc");
+        assert_eq!(normalized.inspector_width_px, LOADS_INSPECTOR_WIDTH_MAX);
+    }
+
+    #[test]
+    fn load_preferences_restore_prefers_backend_then_local_then_defaults() {
+        let local = LoadPreferences {
+            columns: "load,status,customer".to_string(),
+            density: "compact".to_string(),
+            selected_view: Some("local".to_string()),
+            sort: "pickup_asc".to_string(),
+            filters: LoadCommandFilters {
+                query: "local".to_string(),
+                ..Default::default()
+            },
+            inspector_width_px: 420,
+            saved_views: Vec::new(),
+        };
+        let backend = LoadPreferences {
+            columns: "load,status,carrier".to_string(),
+            density: "expanded".to_string(),
+            selected_view: Some("backend".to_string()),
+            sort: "delivery_desc".to_string(),
+            filters: LoadCommandFilters {
+                query: "backend".to_string(),
+                ..Default::default()
+            },
+            inspector_width_px: 460,
+            saved_views: Vec::new(),
+        };
+
+        assert_eq!(
+            load_restore_preferences(Some(backend.clone()), Some(local.clone())).source,
+            LoadPreferenceSource::Backend
+        );
+        assert_eq!(
+            load_restore_preferences(None, Some(local.clone())).source,
+            LoadPreferenceSource::Local
+        );
+        assert_eq!(
+            load_restore_preferences(None, None).source,
+            LoadPreferenceSource::Default
+        );
+        assert_eq!(
+            load_restore_preferences(Some(backend), Some(local))
+                .preferences
+                .filters
+                .query,
+            "backend"
+        );
+    }
+
+    #[test]
+    fn load_preferences_reset_returns_production_defaults_and_user_scoped_key() {
+        let reset = load_default_preferences();
+
+        assert_eq!(reset.columns, LoadColumnState::default().storage_value());
+        assert_eq!(reset.density, "standard");
+        assert_eq!(reset.selected_view, None);
+        assert_eq!(reset.sort, "updated_desc");
+        assert_eq!(reset.filters, LoadCommandFilters::default());
+        assert_eq!(reset.inspector_width_px, LOADS_INSPECTOR_WIDTH_DEFAULT);
+
+        assert_eq!(
+            load_preferences_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms-loads-preferences-operator@sabertechlogistics.com"
         );
     }
 
@@ -5467,6 +6772,171 @@ mod tests {
         assert_eq!(
             load_optimistic_failure_message("backend rejected token abc123"),
             "Action failed"
+        );
+    }
+
+    #[test]
+    fn load_refresh_success_preserves_selection_and_clears_stale_state() {
+        let mut filters = LoadCommandFilters {
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let page = LoadsListResponse {
+            loads: vec![test_load_record()],
+            next_cursor: Some(25),
+            limit: 25,
+            cursor: 0,
+        };
+
+        let outcome = load_refresh_success(filters.clone(), page);
+
+        assert_eq!(outcome.selected_id.as_deref(), Some("load-1"));
+        assert_eq!(outcome.filters.selected_id, "load-1");
+        assert_eq!(outcome.stale_sections, Vec::<String>::new());
+        assert_eq!(outcome.message, None);
+        assert_eq!(outcome.limit, 25);
+        assert_eq!(outcome.next_cursor, Some(25));
+
+        filters.selected_id = "missing".to_string();
+        let cleared = load_refresh_success(
+            filters,
+            LoadsListResponse {
+                loads: vec![test_load_record()],
+                next_cursor: None,
+                limit: 50,
+                cursor: 50,
+            },
+        );
+
+        assert_eq!(cleared.selected_id, None);
+        assert_eq!(cleared.filters.selected_id, "");
+        assert_eq!(cleared.cursor, 50);
+    }
+
+    #[test]
+    fn load_refresh_failure_keeps_rows_and_marks_table_and_inspector_stale() {
+        let filters = LoadCommandFilters {
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let previous = vec![test_load_record()];
+
+        let outcome =
+            load_refresh_failure(previous.clone(), filters, LoadErrorKind::BackendUnavailable);
+
+        assert_eq!(outcome.loads.len(), previous.len());
+        assert_eq!(outcome.loads[0].id, previous[0].id);
+        assert_eq!(outcome.selected_id.as_deref(), Some("load-1"));
+        assert_eq!(
+            outcome.stale_sections,
+            vec!["table".to_string(), "inspector".to_string()]
+        );
+        assert_eq!(outcome.message.as_deref(), Some("Loads unavailable"));
+        assert_eq!(
+            load_refresh_stale_message(&outcome.stale_sections).as_deref(),
+            Some("Stale")
+        );
+        assert!(load_refresh_section_is_stale(
+            &outcome.stale_sections,
+            "table"
+        ));
+    }
+
+    #[test]
+    fn load_error_policy_maps_operator_safe_states_and_retry_scope() {
+        let cases = [
+            (
+                LoadErrorKind::PermissionDenied,
+                "Permission denied",
+                false,
+                "Check access",
+            ),
+            (LoadErrorKind::Offline, "Offline", true, "Retry loads"),
+            (
+                LoadErrorKind::BackendUnavailable,
+                "Loads unavailable",
+                true,
+                "Retry loads",
+            ),
+            (
+                LoadErrorKind::PartialFailure,
+                "Partial failure",
+                true,
+                "Retry section",
+            ),
+            (
+                LoadErrorKind::RateLimited,
+                "Rate limited",
+                true,
+                "Retry later",
+            ),
+            (
+                LoadErrorKind::StloadsUnavailable,
+                "STLoads unavailable",
+                true,
+                "Retry STLoads",
+            ),
+        ];
+
+        for (kind, message, retryable, retry_label) in cases {
+            let state = load_error_state(kind, false);
+            assert_eq!(state.message, message);
+            assert_eq!(state.retryable, retryable);
+            assert_eq!(state.retry_label, retry_label);
+            assert!(!state.message.to_ascii_lowercase().contains("token"));
+            assert!(!state.detail.to_ascii_lowercase().contains("password"));
+        }
+    }
+
+    #[test]
+    fn load_refresh_failure_uses_scoped_error_state_without_full_screen_failure() {
+        let filters = LoadCommandFilters {
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let previous = vec![test_load_record()];
+
+        let outcome =
+            load_refresh_failure(previous.clone(), filters, LoadErrorKind::StloadsUnavailable);
+
+        assert_eq!(outcome.loads.len(), previous.len());
+        assert_eq!(outcome.message.as_deref(), Some("STLoads unavailable"));
+        assert_eq!(outcome.error_kind, Some(LoadErrorKind::StloadsUnavailable));
+        assert_eq!(
+            outcome.stale_sections,
+            vec!["table".to_string(), "inspector".to_string()]
+        );
+
+        let state = load_error_state(outcome.error_kind.unwrap(), true);
+        assert!(state.preserve_existing_data);
+        assert_eq!(state.retry_label, "Retry STLoads");
+    }
+
+    #[test]
+    fn load_error_kind_from_status_and_transport_covers_route_failures() {
+        assert_eq!(
+            load_error_kind_from_status(403),
+            LoadErrorKind::PermissionDenied
+        );
+        assert_eq!(load_error_kind_from_status(429), LoadErrorKind::RateLimited);
+        assert_eq!(
+            load_error_kind_from_status(503),
+            LoadErrorKind::BackendUnavailable
+        );
+        assert_eq!(
+            load_error_kind_from_transport("network error"),
+            LoadErrorKind::Offline
+        );
+        assert_eq!(
+            load_error_kind_from_transport("stloads unavailable"),
+            LoadErrorKind::StloadsUnavailable
+        );
+        assert_eq!(
+            load_error_kind_from_transport("partial response"),
+            LoadErrorKind::PartialFailure
         );
     }
 
