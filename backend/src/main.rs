@@ -24,6 +24,11 @@ async fn main() {
         .init();
 
     let config = AppConfig::from_env();
+    if let Err(errors) = config.validate_dashboard_startup() {
+        tracing::error!("{}", AppConfig::dashboard_startup_error_message(&errors));
+        std::process::exit(78);
+    }
+
     let db = db::connect(
         config.database_url.as_deref(),
         config.database_schema.as_deref(),

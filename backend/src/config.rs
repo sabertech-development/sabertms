@@ -1,5 +1,7 @@
 use std::{env, net::SocketAddr};
 
+const DASHBOARD_CONFIG_ERROR_PREFIX: &str = "dashboard configuration invalid";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
     pub bind_addr: SocketAddr,
@@ -9,6 +11,12 @@ pub struct AppConfig {
     pub cookie_secure: bool,
     pub loadboard_base_url: String,
     pub dev_admin_password: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfigValidationError {
+    pub key: &'static str,
+    pub message: &'static str,
 }
 
 impl AppConfig {
@@ -48,6 +56,81 @@ impl AppConfig {
                 .and_then(optional_env_value),
         }
     }
+
+    pub fn validate_dashboard_startup(&self) -> Result<(), Vec<ConfigValidationError>> {
+        let mut errors = Vec::new();
+
+        if self
+            .database_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            errors.push(ConfigValidationError {
+                key: "DATABASE_URL",
+                message: "dashboard database configuration is required",
+            });
+        }
+
+        if self
+            .database_schema
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            errors.push(ConfigValidationError {
+                key: "DATABASE_SCHEMA",
+                message: "dashboard database schema is required",
+            });
+        }
+
+        if !self.run_migrations {
+            errors.push(ConfigValidationError {
+                key: "RUN_MIGRATIONS",
+                message: "dashboard migrations must be explicitly enabled for startup validation",
+            });
+        }
+
+        if !self.cookie_secure {
+            errors.push(ConfigValidationError {
+                key: "COOKIE_SECURE",
+                message: "dashboard auth cookies must be secure in production",
+            });
+        }
+
+        if !is_valid_dashboard_url(&self.loadboard_base_url) {
+            errors.push(ConfigValidationError {
+                key: "LOADBOARD_BASE_URL",
+                message: "dashboard loadboard configuration must be an http or https URL",
+            });
+        }
+
+        if let Some(password) = self.dev_admin_password.as_deref() {
+            if password.trim().len() < 8 {
+                errors.push(ConfigValidationError {
+                    key: "DEV_ADMIN_PASSWORD",
+                    message: "developer admin bootstrap password must be at least 8 characters",
+                });
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    pub fn dashboard_startup_error_message(errors: &[ConfigValidationError]) -> String {
+        let details = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.key, error.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!("{DASHBOARD_CONFIG_ERROR_PREFIX}: {details}")
+    }
 }
 
 pub const DEFAULT_LOADBOARD_BASE_URL: &str =
@@ -60,6 +143,13 @@ fn optional_env_value(value: String) -> Option<String> {
     } else {
         Some(trimmed)
     }
+}
+
+fn is_valid_dashboard_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && !trimmed.contains(char::is_whitespace)
+        && trimmed.len() > "https://".len()
 }
 
 #[cfg(test)]
@@ -114,5 +204,53 @@ mod tests {
         env::remove_var("DEV_ADMIN_PASSWORD");
 
         assert_eq!(config.dev_admin_password.as_deref(), Some("dev-secret"));
+    }
+
+    #[test]
+    fn dashboard_startup_validation_accepts_required_production_config() {
+        let config = AppConfig {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            database_url: Some("postgres://user:pass@db.example.com:5432/loadboard".to_string()),
+            database_schema: Some("saber_tms".to_string()),
+            run_migrations: true,
+            cookie_secure: true,
+            loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
+            dev_admin_password: Some("strong-password".to_string()),
+        };
+
+        assert_eq!(config.validate_dashboard_startup(), Ok(()));
+    }
+
+    #[test]
+    fn dashboard_startup_validation_rejects_missing_dashboard_config() {
+        let config = AppConfig {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            database_url: None,
+            database_schema: None,
+            run_migrations: false,
+            cookie_secure: false,
+            loadboard_base_url: "not a url".to_string(),
+            dev_admin_password: Some("short".to_string()),
+        };
+
+        let errors = config.validate_dashboard_startup().unwrap_err();
+        let keys = errors.iter().map(|error| error.key).collect::<Vec<_>>();
+
+        assert_eq!(
+            keys,
+            vec![
+                "DATABASE_URL",
+                "DATABASE_SCHEMA",
+                "RUN_MIGRATIONS",
+                "COOKIE_SECURE",
+                "LOADBOARD_BASE_URL",
+                "DEV_ADMIN_PASSWORD"
+            ]
+        );
+
+        let message = AppConfig::dashboard_startup_error_message(&errors);
+        assert!(message.contains("dashboard configuration invalid"));
+        assert!(message.contains("DATABASE_URL"));
+        assert!(message.contains("COOKIE_SECURE"));
     }
 }

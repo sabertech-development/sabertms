@@ -394,4 +394,76 @@ mod tests {
         assert!(response.bulk.is_none());
         assert!(response.preferences.saved_layouts.is_empty());
     }
+
+    #[test]
+    fn dashboard_contract_docs_frontend_and_backend_fields_stay_aligned() {
+        let frontend =
+            include_str!("../../../frontend/src/pages/dashboard.rs").to_ascii_lowercase();
+        let apiroutes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/loads",
+            "get /api/dashboard/exceptions",
+            "get /api/dashboard/tasks",
+            "get /api/dashboard/health",
+            "get /api/dashboard/activity",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/records/:record_kind/:record_id",
+        ] {
+            assert!(
+                apiroutes.contains(route),
+                "missing documented route {route}"
+            );
+        }
+
+        for field in [
+            "contract_version",
+            "summary",
+            "loads",
+            "exceptions",
+            "tasks",
+            "health",
+            "activity",
+            "preferences",
+            "bulk",
+            "next_cursor",
+            "warnings",
+            "document_readiness",
+            "accounting_readiness",
+            "tracking_readiness",
+            "message_indicators",
+            "loadboard_route_target",
+            "route_target",
+        ] {
+            assert!(
+                apiroutes.contains(field),
+                "missing documented field {field}"
+            );
+        }
+
+        for frontend_field in [
+            "dashboarddataresponse",
+            "dashboardloadcontract",
+            "dashboardsummarycontract",
+            "dashboardexceptioncontract",
+            "dashboardtaskcontract",
+            "dashboardhealthcontract",
+            "dashboardactivitycontract",
+            "dashboardpreferencescontract",
+            "dashboardbulkoutcome",
+            "dashboardwarningcontract",
+            "document_readiness",
+            "accounting_readiness",
+            "tracking_readiness",
+            "message_indicators",
+            "next_cursor",
+            "warnings",
+        ] {
+            assert!(
+                frontend.contains(frontend_field),
+                "missing frontend contract field {frontend_field}"
+            );
+        }
+    }
 }

@@ -663,6 +663,7 @@ mod tests {
             "0020_dashboard_indexes.sql",
             "0021_task_source_record_refs.sql",
             "0022_load_assignment.sql",
+            "0023_dashboard_idempotency_keys.sql",
         ] {
             assert!(
                 document.contains(migration),
@@ -787,6 +788,403 @@ mod tests {
             "get /api/dashboard/export",
         ] {
             assert!(document.contains(route), "missing browser route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_wcag_target_doc_covers_accessibility_gates_and_remediation() {
+        let document = include_str!("../../docs/dashboard-wcag-target.md").to_ascii_lowercase();
+
+        for target in [
+            "wcag 2.2 aa",
+            "contrast",
+            "keyboard access",
+            "focus visibility",
+            "labels",
+            "reduced motion",
+        ] {
+            assert!(document.contains(target), "missing WCAG target {target}");
+        }
+
+        for gate in [
+            "automated test",
+            "manual qa",
+            "remediation task",
+            "release blocker",
+            "dark theme",
+        ] {
+            assert!(document.contains(gate), "missing accessibility gate {gate}");
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/records/:record_kind/:record_id",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/export",
+        ] {
+            assert!(
+                document.contains(route),
+                "missing accessibility route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_incident_response_doc_covers_diagnosis_observability_and_escalation() {
+        let document =
+            include_str!("../../docs/dashboard-incident-response.md").to_ascii_lowercase();
+
+        for incident in [
+            "dashboard outage",
+            "stale data",
+            "failed loadboard sync",
+            "database errors",
+        ] {
+            assert!(
+                document.contains(incident),
+                "missing incident type {incident}"
+            );
+        }
+
+        for requirement in [
+            "log locations",
+            "metric locations",
+            "code engine logs",
+            "database metrics",
+            "loadboard metrics",
+            "escalation",
+            "owner roles",
+            "rollback",
+        ] {
+            assert!(
+                document.contains(requirement),
+                "missing incident response requirement {requirement}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/health",
+            "post /api/dashboard/refresh",
+            "post /api/dashboard/actions/push-loadboard",
+            "get /api/dashboard/export",
+        ] {
+            assert!(document.contains(route), "missing incident route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_configuration_validation_doc_covers_startup_env_and_safe_failure() {
+        let document =
+            include_str!("../../docs/dashboard-configuration-validation.md").to_ascii_lowercase();
+
+        for variable in [
+            "database_url",
+            "database_schema",
+            "run_migrations",
+            "loadboard_base_url",
+            "cookie_secure",
+            "dev_admin_password",
+        ] {
+            assert!(
+                document.contains(variable),
+                "missing configuration variable {variable}"
+            );
+        }
+
+        for area in [
+            "database",
+            "loadboard",
+            "auth",
+            "export",
+            "startup",
+            "server logs",
+            "fail safely",
+        ] {
+            assert!(document.contains(area), "missing config area {area}");
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "post /api/dashboard/actions/push-loadboard",
+            "get /api/dashboard/export",
+        ] {
+            assert!(document.contains(route), "missing config route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_data_quality_doc_covers_admin_health_checks_and_routes() {
+        let document = include_str!("../../docs/dashboard-data-quality.md").to_ascii_lowercase();
+
+        for check in [
+            "orphaned load references",
+            "orphaned task references",
+            "orphaned exception references",
+            "orphaned document references",
+            "orphaned activity references",
+            "invalid statuses",
+            "missing company ids",
+            "admin health only",
+        ] {
+            assert!(
+                document.contains(check),
+                "missing data quality check {check}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard/health",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+        ] {
+            assert!(
+                document.contains(route),
+                "missing data quality route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_idempotency_migration_and_docs_cover_retry_policy() {
+        let migration =
+            include_str!("../migrations/0023_dashboard_idempotency_keys.sql").to_ascii_lowercase();
+        let rollback =
+            include_str!("../../docs/migration-rollbacks/0023_dashboard_idempotency_keys.sql")
+                .to_ascii_lowercase();
+        let document = include_str!("../../docs/dashboard-idempotency.md").to_ascii_lowercase();
+        let order = include_str!("../../docs/dashboard-migrations.md").to_ascii_lowercase();
+
+        for required in [
+            "create table if not exists dashboard_idempotency_keys",
+            "user_id uuid not null references users(id)",
+            "company_name text not null",
+            "route text not null",
+            "idempotency_key text not null",
+            "request_hash text not null",
+            "response_body jsonb",
+            "response_text text",
+            "expires_at timestamptz not null",
+            "dashboard_idempotency_keys_unique_key_idx",
+            "dashboard_idempotency_keys_expiry_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing idempotency migration fragment {required}"
+            );
+        }
+
+        for required in [
+            "drop table if exists dashboard_idempotency_keys",
+            "0023_dashboard_idempotency_keys.sql",
+            "docs/migration-rollbacks/0023_dashboard_idempotency_keys.sql",
+        ] {
+            assert!(
+                rollback.contains(required) || order.contains(required),
+                "missing idempotency migration doc {required}"
+            );
+        }
+
+        for required in [
+            "idempotency-key",
+            "post /api/dashboard/actions/create-task",
+            "post /api/dashboard/actions/assign",
+            "post /api/dashboard/actions/status",
+            "post /api/dashboard/actions/push-loadboard",
+            "post /api/dashboard/bulk",
+            "get /api/dashboard/export",
+            "prevent duplicate actions on retry",
+            "dashboard_idempotency_conflict",
+            "dashboard_idempotency_in_progress",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing idempotency policy note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_pagination_consistency_doc_covers_routes_and_stability() {
+        let document =
+            include_str!("../../docs/dashboard-pagination-consistency.md").to_ascii_lowercase();
+
+        for required in [
+            "deterministic ordering",
+            "stable tie-breaker",
+            "selected_id",
+            "preserve selected records",
+            "reset cursor",
+            "get /api/dashboard",
+            "get /api/dashboard/loads",
+            "get /api/dashboard/exceptions",
+            "get /api/dashboard/tasks",
+            "get /api/dashboard/activity",
+            "post /api/dashboard/refresh",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing pagination consistency note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_contract_tests_doc_covers_frontend_backend_and_route_drift() {
+        let document = include_str!("../../docs/dashboard-contract-tests.md").to_ascii_lowercase();
+
+        for required in [
+            "frontend expectations",
+            "backend dashboard response contracts",
+            "backwards-compatible optional fields",
+            "route docs",
+            "typed contracts drift",
+            "get /api/dashboard",
+            "get /api/dashboard/loads",
+            "get /api/dashboard/exceptions",
+            "get /api/dashboard/tasks",
+            "get /api/dashboard/health",
+            "get /api/dashboard/activity",
+            "get /api/dashboard/records/:record_kind/:record_id",
+            "post /api/dashboard/refresh",
+            "dashboard.v1",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard contract test note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_post_deploy_smoke_test_doc_covers_required_release_checks() {
+        let document =
+            include_str!("../../docs/dashboard-post-deploy-smoke-test.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "login",
+            "dashboard load",
+            "refresh",
+            "filters",
+            "inspector",
+            "permissions",
+            "safe action",
+            "no demo records",
+            "release notes",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/records/:record_kind/:record_id",
+            "post /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing post-deploy smoke test note {required}"
+            );
+        }
+
+        for required in [
+            "dashboard post-deploy smoke testing",
+            "docs/dashboard-post-deploy-smoke-test.md",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/records/:record_kind/:record_id",
+            "post /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing smoke test route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_monitoring_alerts_doc_covers_required_signals_and_owners() {
+        let document =
+            include_str!("../../docs/dashboard-monitoring-alerts.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "route error rate",
+            "route latency",
+            "stale data",
+            "loadboard failures",
+            "database failures",
+            "performance budget",
+            "alert owners",
+            "ops owner",
+            "backend owner",
+            "loadboard owner",
+            "database owner",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/health",
+            "get /api/dashboard/stream",
+            "post /api/dashboard/actions/push-loadboard",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard monitoring alert note {required}"
+            );
+        }
+
+        for required in [
+            "dashboard monitoring alerts",
+            "docs/dashboard-monitoring-alerts.md",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/health",
+            "get /api/dashboard/stream",
+            "post /api/dashboard/actions/push-loadboard",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing monitoring route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_export_controls_doc_covers_permission_audit_and_limits() {
+        let document = include_str!("../../docs/dashboard-export-controls.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "export permission",
+            "search.export",
+            "search.admin",
+            "actor",
+            "company",
+            "filters",
+            "row count",
+            "max rows",
+            "frequency",
+            "rate limit",
+            "get /api/dashboard/export",
+            "dashboard_export_forbidden",
+            "search_audit_log",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard export control note {required}"
+            );
+        }
+
+        for required in [
+            "dashboard export controls",
+            "docs/dashboard-export-controls.md",
+            "get /api/dashboard/export",
+            "search.export",
+            "search.admin",
+            "max rows",
+            "row count",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing export control route ledger note {required}"
+            );
         }
     }
 

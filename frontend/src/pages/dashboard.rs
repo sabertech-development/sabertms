@@ -212,6 +212,7 @@ const DASHBOARD_DATA_ROUTE: &str = "/api/dashboard";
 const DASHBOARD_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
 const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
 const DASHBOARD_CSRF_TOKEN: &str = "dashboard.v1";
+const DASHBOARD_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS: u32 = 600;
 const DASHBOARD_PREFERENCES_SAVE_FAILURE: &str = "Preferences not saved";
 const DASHBOARD_LOAD_PAGE_LIMIT: i64 = 25;
@@ -221,6 +222,35 @@ const DASHBOARD_INSPECTOR_HISTORY_LIMIT: usize = 8;
 
 fn dashboard_csrf_header() -> (&'static str, &'static str) {
     (DASHBOARD_CSRF_HEADER, DASHBOARD_CSRF_TOKEN)
+}
+
+fn dashboard_idempotency_header(route: &str) -> (&'static str, String) {
+    let route = route
+        .trim_matches('/')
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "-");
+
+    #[cfg(target_arch = "wasm32")]
+    let (timestamp, nonce) = {
+        let timestamp = js_sys::Date::now() as u64;
+        let nonce = (js_sys::Math::random() * 1_000_000_000.0) as u64;
+        (timestamp, nonce)
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let (timestamp, nonce) = {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or_default();
+        (timestamp, timestamp.rotate_left(13))
+    };
+
+    (
+        DASHBOARD_IDEMPOTENCY_HEADER,
+        format!("dashboard-{route}-{timestamp}-{nonce}"),
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3645,8 +3675,11 @@ fn DashboardInspector(
                                         action_feedback.set(Some("Assigning".to_string()));
                                         spawn_local(async move {
                                             let (csrf_header, csrf_token) = dashboard_csrf_header();
+                                            let (idempotency_header, idempotency_key) =
+                                                dashboard_idempotency_header("dashboard-actions-assign");
                                             let request = Request::post("/api/dashboard/actions/assign")
                                                 .header(csrf_header, csrf_token)
+                                                .header(idempotency_header, &idempotency_key)
                                                 .json(&payload);
                                             let result = match request {
                                                 Ok(request) => request.send().await,
@@ -3784,8 +3817,11 @@ fn DashboardInspector(
                                         action_feedback.set(Some("Creating task".to_string()));
                                         spawn_local(async move {
                                             let (csrf_header, csrf_token) = dashboard_csrf_header();
+                                            let (idempotency_header, idempotency_key) =
+                                                dashboard_idempotency_header("dashboard-actions-create-task");
                                             let request = Request::post("/api/dashboard/actions/create-task")
                                                 .header(csrf_header, csrf_token)
+                                                .header(idempotency_header, &idempotency_key)
                                                 .json(&payload);
                                             let result = match request {
                                                 Ok(request) => request.send().await,
@@ -3911,8 +3947,11 @@ fn DashboardInspector(
                                         action_feedback.set(Some("Queueing push".to_string()));
                                         spawn_local(async move {
                                             let (csrf_header, csrf_token) = dashboard_csrf_header();
+                                            let (idempotency_header, idempotency_key) =
+                                                dashboard_idempotency_header("dashboard-actions-push-loadboard");
                                             let request = Request::post("/api/dashboard/actions/push-loadboard")
                                                 .header(csrf_header, csrf_token)
+                                                .header(idempotency_header, &idempotency_key)
                                                 .json(&payload);
                                             let result = match request {
                                                 Ok(request) => request.send().await,
@@ -7505,7 +7544,7 @@ fn dashboard_data_route_for_query(query: &str) -> String {
     }
 }
 
-fn dashboard_backend_query_keys() -> [&'static str; 15] {
+fn dashboard_backend_query_keys() -> [&'static str; 16] {
     [
         "q",
         "section",
@@ -7522,6 +7561,7 @@ fn dashboard_backend_query_keys() -> [&'static str; 15] {
         "limit",
         "cursor",
         "sort",
+        "selected_id",
     ]
 }
 
@@ -7537,6 +7577,7 @@ fn dashboard_backend_query_value_allowed(key: &str, value: &str) -> bool {
             .unwrap_or(false),
         "cursor" => parse_dashboard_nonnegative_i64(value).is_some(),
         "sort" => dashboard_load_sort_token(value).is_some(),
+        "selected_id" => dashboard_is_uuid(value),
         _ => true,
     }
 }
@@ -8767,6 +8808,20 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_mutation_requests_send_idempotency_keys() {
+        let source = include_str!("dashboard.rs");
+        let (header, key) = dashboard_idempotency_header("dashboard-actions-create-task");
+
+        assert_eq!(header, "idempotency-key");
+        assert!(key.starts_with("dashboard-dashboard-actions-create-task-"));
+        assert!(source.contains("DASHBOARD_IDEMPOTENCY_HEADER"));
+        assert!(source.contains(".header(idempotency_header, idempotency_key)"));
+        assert!(source.contains("dashboard-actions-create-task"));
+        assert!(source.contains("dashboard-actions-assign"));
+        assert!(source.contains("dashboard-actions-push-loadboard"));
+    }
+
+    #[test]
     fn dashboard_data_loader_uses_backend_route_and_splits_section_state() {
         let source = include_str!("dashboard.rs");
 
@@ -8802,6 +8857,54 @@ mod tests {
         assert_eq!(state.counts.get("activity"), Some(&1));
         assert_eq!(state.records.len(), 4);
         assert!(state.errors.is_empty());
+    }
+
+    #[test]
+    fn dashboard_frontend_contract_accepts_backend_v1_with_omitted_optional_fields() {
+        let value = serde_json::json!({
+            "contract_version": "dashboard.v1",
+            "summary": {
+                "active_loads": 1,
+                "uncovered_loads": 0,
+                "late_pickups": 0,
+                "late_deliveries": 0,
+                "open_exceptions": 0,
+                "overdue_tasks": 0,
+                "last_refreshed_at": null
+            },
+            "loads": [{
+                "id": "load-1",
+                "load_number": "SBR-1001",
+                "status": "covered",
+                "customer": "Saber",
+                "origin": "Los Angeles, CA",
+                "destination": "Dallas, TX",
+                "pickup_at": null,
+                "delivery_at": null,
+                "carrier": null,
+                "owner": null,
+                "updated_at": "2026-05-23T14:30:00Z",
+                "route_target": "/loads/load-1"
+            }],
+            "exceptions": [],
+            "tasks": [],
+            "health": [],
+            "activity": [],
+            "preferences": {},
+            "bulk": null
+        });
+
+        let response: DashboardDataResponse = serde_json::from_value(value).unwrap();
+
+        assert_eq!(response.summary.active_loads, 1);
+        assert_eq!(response.loads[0].customer_id, None);
+        assert_eq!(response.loads[0].carrier_id, None);
+        assert!(response.loads[0].document_readiness.is_empty());
+        assert!(response.loads[0].accounting_readiness.is_empty());
+        assert!(response.loads[0].tracking_readiness.is_empty());
+        assert!(response.loads[0].message_indicators.is_empty());
+        assert!(response.warnings.is_empty());
+        assert_eq!(response.next_cursor, None);
     }
 
     #[test]
@@ -9883,6 +9986,20 @@ mod tests {
         assert_eq!(
             dashboard_data_route_for_query("?q=SBR&limit=too-many&cursor=opaque"),
             "/api/dashboard?q=SBR"
+        );
+    }
+
+    #[test]
+    fn dashboard_data_route_carries_valid_selected_id_for_refresh_hydration() {
+        assert_eq!(
+            dashboard_data_route_for_query(
+                "?section=load-console&selected_id=00000000-0000-0000-0000-000000000111&cursor=25",
+            ),
+            "/api/dashboard?section=load-console&selected_id=00000000-0000-0000-0000-000000000111&cursor=25"
+        );
+        assert_eq!(
+            dashboard_data_route_for_query("?selected_id=not-a-record&cursor=25"),
+            "/api/dashboard?cursor=25"
         );
     }
 

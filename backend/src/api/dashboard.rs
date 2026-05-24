@@ -10,6 +10,7 @@ use axum::{
 };
 use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -55,11 +56,15 @@ pub(crate) const DASHBOARD_STREAM_ROUTE: &str = "/stream";
 const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
+const DASHBOARD_EXPORT_MAX_ROWS: i64 = 100;
 const DASHBOARD_MAX_CURSOR: i64 = 5_000;
 const DASHBOARD_ADMIN_PERMISSION: &str = "search.admin";
 const DASHBOARD_EXPORT_PERMISSION: &str = "search.export";
 const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
 const DASHBOARD_CSRF_TOKEN: &str = "dashboard.v1";
+const DASHBOARD_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const DASHBOARD_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const DASHBOARD_IDEMPOTENCY_TTL_HOURS: i64 = 24;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DashboardRateLimitBucket {
@@ -106,6 +111,27 @@ struct DashboardErrorBody {
     correlation_id: String,
     retryable: bool,
     section: Option<&'static str>,
+}
+
+#[derive(Debug)]
+struct DashboardIdempotencyReservation {
+    id: Uuid,
+}
+
+#[derive(Debug)]
+enum DashboardIdempotencyClaim {
+    Reserved(DashboardIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<serde_json::Value>,
+    response_text: Option<String>,
+    response_filename: Option<String>,
+    response_content_type: Option<String>,
+    http_status: Option<i32>,
 }
 
 #[cfg(test)]
@@ -340,6 +366,15 @@ async fn dashboard_export_endpoint(
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_export_section");
     };
 
+    let idempotency =
+        match dashboard_idempotency_claim(db, &user, &headers, "GET /api/dashboard/export", &query)
+            .await
+        {
+            Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+            Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
     let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let export = match section {
         "loads" | "load-console" => {
@@ -352,7 +387,7 @@ async fn dashboard_export_endpoint(
                 date_field: query.date_field.clone(),
                 date_from: query.date_from.clone(),
                 date_to: query.date_to.clone(),
-                limit: Some(DASHBOARD_MAX_LIMIT.to_string()),
+                limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
                 cursor: Some("0".to_string()),
                 sort: query.sort.clone(),
                 selected_id: None,
@@ -372,7 +407,7 @@ async fn dashboard_export_endpoint(
                 exception: query.exception.clone(),
                 status: query.status.clone(),
                 owner: query.owner.clone(),
-                limit: Some(DASHBOARD_MAX_LIMIT.to_string()),
+                limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
                 cursor: Some("0".to_string()),
             };
             match normalize_dashboard_exceptions_query(export_query) {
@@ -390,6 +425,22 @@ async fn dashboard_export_endpoint(
     match export {
         Ok((csv, count, filename)) => {
             dashboard_export_audit(db, &user, &query, true, count, started, &correlation_id).await;
+            if dashboard_store_idempotency_text(
+                db,
+                &idempotency,
+                StatusCode::OK,
+                &csv,
+                &filename,
+                "text/csv; charset=utf-8",
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
             dashboard_csv_response(csv, &filename)
         }
         Err(_) => {
@@ -954,7 +1005,7 @@ async fn dashboard_record_endpoint(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct DashboardCreateTaskRequest {
     title: String,
     #[serde(default)]
@@ -967,26 +1018,26 @@ struct DashboardCreateTaskRequest {
     due_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct DashboardAssignRequest {
     record_kind: String,
     record_id: String,
     assignee_email: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct DashboardStatusRequest {
     record_kind: String,
     record_id: String,
     status: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct DashboardPushLoadboardRequest {
     load_id: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct DashboardExportQuery {
     section: Option<String>,
     q: Option<String>,
@@ -1002,7 +1053,7 @@ struct DashboardExportQuery {
     sort: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct DashboardBulkRequest {
     action: String,
     record_kind: String,
@@ -1039,6 +1090,20 @@ async fn dashboard_create_task_endpoint(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/create-task",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let title = request.title.trim();
@@ -1133,6 +1198,15 @@ async fn dashboard_create_task_endpoint(
             let mut response = empty_dashboard_response_for_user(&user);
             response.tasks.push(task);
             response.bulk = Some(dashboard_action_bulk("Task created"));
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
             Json(response).into_response()
         }
         Err(_) => api_error(
@@ -1172,6 +1246,20 @@ async fn dashboard_assign_endpoint(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/assign",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let record_id = match dashboard_record_uuid(&request.record_id) {
@@ -1244,6 +1332,15 @@ async fn dashboard_assign_endpoint(
                 }
             }
             response.bulk = Some(dashboard_action_bulk("Assignment updated"));
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
             Json(response).into_response()
         }
         Ok(false) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
@@ -1286,6 +1383,20 @@ async fn dashboard_status_endpoint(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/status",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let record_id = match dashboard_record_uuid(&request.record_id) {
         Ok(id) => id,
         Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
@@ -1317,6 +1428,15 @@ async fn dashboard_status_endpoint(
                 true,
             )
             .await;
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
             Json(response).into_response()
         }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
@@ -1353,6 +1473,20 @@ async fn dashboard_push_loadboard_endpoint(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/push-loadboard",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let load_id = match dashboard_record_uuid(&request.load_id) {
@@ -1426,6 +1560,15 @@ async fn dashboard_push_loadboard_endpoint(
             let mut response = empty_dashboard_response_for_user(&user);
             response.loads.push(load);
             response.bulk = Some(dashboard_action_bulk("Loadboard push queued"));
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
             Json(response).into_response()
         }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
@@ -1467,6 +1610,20 @@ async fn dashboard_bulk_endpoint(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/bulk",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let (record_ids, skipped) = dashboard_bulk_record_ids(&request.record_ids)
@@ -1545,6 +1702,15 @@ async fn dashboard_bulk_endpoint(
             .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.bulk = Some(bulk);
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
             Json(response).into_response()
         }
         Err(_) => api_error(
@@ -2451,6 +2617,245 @@ fn dashboard_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "dashboard_csrf_required"))
 }
 
+fn dashboard_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
+    let key = headers
+        .get(DASHBOARD_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "dashboard_idempotency_required"))?;
+
+    let valid = (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !valid {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "dashboard_idempotency_required",
+        ));
+    }
+
+    Ok(key.to_string())
+}
+
+fn dashboard_request_hash<T: Serialize>(route: &str, payload: &T) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    let payload = serde_json::to_vec(payload).unwrap_or_default();
+    hasher.update(payload);
+    hex::encode(hasher.finalize())
+}
+
+async fn dashboard_idempotency_claim<T: Serialize>(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &'static str,
+    payload: &T,
+) -> Result<DashboardIdempotencyClaim, Response> {
+    let key = dashboard_idempotency_key(headers)?;
+    let request_hash = dashboard_request_hash(route, payload);
+
+    if let Some(existing) = sqlx::query_as::<_, DashboardIdempotencyStoredResponse>(
+        r#"
+        select request_hash,
+               response_body,
+               response_text,
+               response_filename,
+               response_content_type,
+               http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "dashboard_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = dashboard_idempotency_replay_response(existing) {
+            return Ok(DashboardIdempotencyClaim::Replay(response));
+        }
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "dashboard_idempotency_in_progress",
+        ));
+    }
+
+    let company_name = dashboard_company_scope(user).unwrap_or_default();
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_filename = null,
+            response_content_type = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(DASHBOARD_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "dashboard_idempotency_in_progress",
+        ));
+    }
+
+    Ok(DashboardIdempotencyClaim::Reserved(
+        DashboardIdempotencyReservation { id },
+    ))
+}
+
+fn dashboard_idempotency_replay_response(
+    existing: DashboardIdempotencyStoredResponse,
+) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+
+    let mut response = if let Some(body) = existing.response_body {
+        (status, Json(body)).into_response()
+    } else if let Some(text) = existing.response_text {
+        let content_type = existing
+            .response_content_type
+            .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
+        let filename = existing.response_filename.unwrap_or_default();
+        let mut response = (status, text).into_response();
+        if let Ok(value) = HeaderValue::from_str(&content_type) {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        if !filename.trim().is_empty() {
+            let disposition = format!(
+                "attachment; filename=\"{}\"",
+                dashboard_safe_export_filename(&filename)
+            );
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+        }
+        response
+    } else {
+        return None;
+    };
+
+    response.headers_mut().insert(
+        DASHBOARD_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn dashboard_store_idempotency_json<T: Serialize>(
+    db: &PgPool,
+    reservation: &DashboardIdempotencyReservation,
+    status: StatusCode,
+    body: &T,
+) -> Result<(), sqlx::Error> {
+    let body = serde_json::to_value(body).unwrap_or(serde_json::Value::Null);
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = null,
+            response_filename = null,
+            response_content_type = 'application/json',
+            http_status = $3,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn dashboard_store_idempotency_text(
+    db: &PgPool,
+    reservation: &DashboardIdempotencyReservation,
+    status: StatusCode,
+    body: &str,
+    filename: &str,
+    content_type: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = null,
+            response_text = $2,
+            response_filename = $3,
+            response_content_type = $4,
+            http_status = $5,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body)
+    .bind(filename)
+    .bind(content_type)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 fn dashboard_require_view_permission(user: &AuthUser) -> Result<(), Response> {
     if !has_permission(user, SEARCH_READ) {
         return Err(api_error(StatusCode::FORBIDDEN, "dashboard_view_forbidden"));
@@ -2706,6 +3111,23 @@ async fn dashboard_export_audit(
         ("exception", query.exception.as_deref()),
         ("sort", query.sort.as_deref()),
     ]);
+    let mut filters = filters;
+    if let Some(object) = filters.as_object_mut() {
+        object.insert(
+            "max_rows".to_string(),
+            serde_json::Value::Number(DASHBOARD_EXPORT_MAX_ROWS.into()),
+        );
+        object.insert(
+            "row_count".to_string(),
+            serde_json::Value::Number((result_count as u64).into()),
+        );
+        object.insert(
+            "frequency_bucket".to_string(),
+            serde_json::Value::String(
+                dashboard_rate_limit_label(DashboardRateLimitBucket::Export).to_string(),
+            ),
+        );
+    }
     let scope = dashboard_export_section(query.section.as_deref()).unwrap_or("invalid");
     let event = if success {
         SearchAuditEvent::new(
@@ -4500,7 +4922,7 @@ async fn dashboard_exceptions(
               or users.email ilike $5 escape '\'
               or tasks.entity_type ilike $5 escape '\'
           ))
-        order by tasks.updated_at desc
+        order by tasks.updated_at desc, tasks.id asc
         limit $6
         offset $7
         "#,
@@ -4598,7 +5020,7 @@ async fn dashboard_tasks(
               or tasks.entity_type ilike $6 escape '\'
           ))
           and tasks.company_name = $1
-        order by tasks.due_at asc nulls last, tasks.updated_at desc
+        order by tasks.due_at asc nulls last, tasks.updated_at desc, tasks.id asc
         limit $7
         offset $8
         "#,
@@ -4676,7 +5098,7 @@ async fn dashboard_health(
         ("online", None)
     };
 
-    Ok(vec![
+    let mut health = vec![
         provider_health("database", "online", checked_at, None),
         provider_health(
             "loadboard",
@@ -4693,7 +5115,168 @@ async fn dashboard_health(
             checked_at,
             Some("queue_unconfigured"),
         ),
+    ];
+
+    health.extend(dashboard_data_quality_health_checks(db, checked_at).await?);
+
+    Ok(health)
+}
+
+async fn dashboard_data_quality_health_checks(
+    db: &PgPool,
+    checked_at: DateTime<Utc>,
+) -> Result<Vec<DashboardHealth>, sqlx::Error> {
+    let counts = sqlx::query_as::<_, DashboardDataQualityCounts>(
+        r#"
+        select
+            (
+                select count(*)::bigint
+                from invoices
+                left join loads on loads.id = invoices.load_id
+                where invoices.load_id is not null
+                  and loads.id is null
+            ) + (
+                select count(*)::bigint
+                from load_events
+                left join loads on loads.id = load_events.load_id
+                where loads.id is null
+            ) as orphaned_load_references,
+            (
+                select count(*)::bigint
+                from tasks
+                left join loads on tasks.entity_type = 'load' and loads.id = tasks.entity_id
+                where tasks.entity_type = 'load'
+                  and tasks.entity_id is not null
+                  and loads.id is null
+            ) as orphaned_task_references,
+            (
+                select count(*)::bigint
+                from tasks
+                where tasks.entity_type = 'exception'
+                  and tasks.entity_id is not null
+                  and not exists (
+                      select 1
+                      from tasks source_tasks
+                      where source_tasks.id = tasks.entity_id
+                  )
+            ) as orphaned_exception_references,
+            (
+                select count(*)::bigint
+                from documents
+                left join loads on documents.entity_type = 'load' and loads.id = documents.entity_id
+                where documents.entity_type = 'load'
+                  and documents.entity_id is not null
+                  and loads.id is null
+            ) as orphaned_document_references,
+            (
+                select count(*)::bigint
+                from load_events
+                left join loads on loads.id = load_events.load_id
+                where loads.id is null
+            ) as orphaned_activity_references,
+            (
+                select count(*)::bigint
+                from loads
+                where lower(status) not in ('entered', 'uncovered', 'covered', 'dispatched', 'in-transit', 'in_transit', 'delivered', 'cancelled', 'canceled', 'closed')
+            ) + (
+                select count(*)::bigint
+                from tasks
+                where lower(status) not in ('open', 'pending', 'in_progress', 'in-progress', 'done', 'closed', 'cancelled', 'canceled')
+            ) + (
+                select count(*)::bigint
+                from documents
+                where lower(status) not in ('active', 'approved', 'complete', 'completed', 'received', 'sent', 'uploaded', 'void', 'voided', 'rejected', 'deleted', 'cancelled', 'canceled', 'draft', 'pending')
+            ) + (
+                select count(*)::bigint
+                from messages
+                where lower(status) not in ('open', 'unread', 'new', 'read', 'closed', 'archived')
+            ) + (
+                select count(*)::bigint
+                from invoices
+                where lower(status) not in ('draft', 'ready', 'approved', 'sent', 'submitted', 'posted', 'paid', 'collected', 'overdue', 'disputed', 'short_paid', 'payment_issue', 'collections', 'void', 'voided', 'cancelled', 'canceled')
+            ) as invalid_statuses,
+            (
+                select count(*)::bigint from loads where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from customers where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from carriers where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from locations where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from contacts where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from documents where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from messages where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from invoices where nullif(trim(company_name), '') is null
+            ) + (
+                select count(*)::bigint from tasks where nullif(trim(company_name), '') is null
+            ) as missing_company_ids
+        "#,
+    )
+    .fetch_one(db)
+    .await?;
+
+    Ok(vec![
+        data_quality_health(
+            "data-quality-loads",
+            counts.orphaned_load_references,
+            "orphaned_load_references",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-tasks",
+            counts.orphaned_task_references,
+            "orphaned_task_references",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-exceptions",
+            counts.orphaned_exception_references,
+            "orphaned_exception_references",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-documents",
+            counts.orphaned_document_references,
+            "orphaned_document_references",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-activity",
+            counts.orphaned_activity_references,
+            "orphaned_activity_references",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-status",
+            counts.invalid_statuses,
+            "invalid_statuses",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-company",
+            counts.missing_company_ids,
+            "missing_company_ids",
+            checked_at,
+        ),
     ])
+}
+
+fn data_quality_health(
+    provider: &str,
+    failure_count: i64,
+    failure_code: &str,
+    checked_at: DateTime<Utc>,
+) -> DashboardHealth {
+    if failure_count == 0 {
+        provider_health(provider, "online", checked_at, None)
+    } else {
+        let reason = format!("{failure_code}:{failure_count}");
+        provider_health(provider, "degraded", checked_at, Some(&reason))
+    }
 }
 
 fn provider_health(
@@ -5153,6 +5736,17 @@ struct DashboardSummaryCounts {
     open_exceptions: i64,
     overdue_tasks: i64,
     last_refreshed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardDataQualityCounts {
+    orphaned_load_references: i64,
+    orphaned_task_references: i64,
+    orphaned_exception_references: i64,
+    orphaned_document_references: i64,
+    orphaned_activity_references: i64,
+    invalid_statuses: i64,
+    missing_company_ids: i64,
 }
 
 #[derive(Debug, FromRow)]
@@ -6595,6 +7189,34 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_export_controls_require_permission_audit_size_and_frequency_limits() {
+        let source = include_str!("dashboard.rs");
+
+        assert_eq!(DASHBOARD_EXPORT_PERMISSION, "search.export");
+        assert!(dashboard_has_export_permission(&user(vec![
+            "search.export"
+        ])));
+        assert!(dashboard_has_export_permission(&user(vec!["search.admin"])));
+        assert!(!dashboard_has_export_permission(&user(vec!["search.read"])));
+
+        for required in [
+            "const DASHBOARD_EXPORT_MAX_ROWS",
+            "DASHBOARD_EXPORT_MAX_ROWS.to_string()",
+            "DashboardRateLimitBucket::Export",
+            "dashboard_export_audit",
+            "\"max_rows\"",
+            "\"row_count\"",
+            "\"frequency_bucket\"",
+            "GET /api/dashboard/export",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing dashboard export control {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_audit_event_captures_actor_company_route_records_and_correlation() {
         let user = user(vec!["search.read"]);
         let event = dashboard_audit_event(
@@ -6919,6 +7541,54 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_idempotency_is_wired_to_retryable_write_and_export_routes() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("const DASHBOARD_IDEMPOTENCY_HEADER: &str = \"idempotency-key\""));
+
+        for function in [
+            "dashboard_create_task_endpoint",
+            "dashboard_assign_endpoint",
+            "dashboard_status_endpoint",
+            "dashboard_push_loadboard_endpoint",
+            "dashboard_bulk_endpoint",
+            "dashboard_export_endpoint",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains("dashboard_idempotency_claim("),
+                "{function} must reserve an idempotency key before side effects"
+            );
+            assert!(
+                section.contains("dashboard_store_idempotency"),
+                "{function} must persist the successful response for retries"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_idempotency_rejects_missing_conflicting_and_in_progress_retries() {
+        let source = include_str!("dashboard.rs");
+
+        for code in [
+            "dashboard_idempotency_required",
+            "dashboard_idempotency_conflict",
+            "dashboard_idempotency_in_progress",
+            "dashboard_idempotency_store_failed",
+            "x-sabertms-idempotency-replay",
+        ] {
+            assert!(source.contains(code), "missing idempotency code {code}");
+        }
+    }
+
+    #[test]
     fn dashboard_csrf_is_not_required_for_read_endpoints() {
         let source = include_str!("dashboard.rs");
 
@@ -7000,6 +7670,39 @@ mod tests {
         assert!(loads_query.contains("$15::text = 'posted'"));
         assert!(loads_query.contains("query.loadboard_scope.map(DashboardLoadboardScope::as_str)"));
         assert!(loads_query.contains("loads.id = $"));
+    }
+
+    #[test]
+    fn dashboard_paginated_queries_use_stable_tie_breakers() {
+        let source = include_str!("dashboard.rs");
+
+        let loads_query = source
+            .split("async fn dashboard_loads(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_load_record").next())
+            .expect("loads query section");
+        let exceptions_query = source
+            .split("async fn dashboard_exceptions(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_exception_record").next())
+            .expect("exceptions query section");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+        let activity_query = source
+            .split("async fn dashboard_activity(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_activity_record").next())
+            .expect("activity query section");
+
+        assert!(loads_query.contains("loads.updated_at desc"));
+        assert!(loads_query.contains("loads.id asc"));
+        assert!(exceptions_query.contains("tasks.updated_at desc, tasks.id asc"));
+        assert!(tasks_query
+            .contains("tasks.due_at asc nulls last, tasks.updated_at desc, tasks.id asc"));
+        assert!(activity_query.contains("activity.occurred_at desc, activity.id asc"));
     }
 
     #[test]
@@ -7597,6 +8300,41 @@ mod tests {
             assert!(health_query.contains(provider), "{provider}");
         }
         assert!(health_query.contains("select 1::bigint"));
+    }
+
+    #[test]
+    fn dashboard_health_includes_admin_only_data_quality_checks() {
+        let source = include_str!("dashboard.rs");
+        let health_query = source
+            .split("async fn dashboard_health(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_activity").next())
+            .expect("health query section");
+
+        assert!(health_query.contains("dashboard_data_quality_health_checks"));
+
+        for provider in [
+            "data-quality-loads",
+            "data-quality-tasks",
+            "data-quality-exceptions",
+            "data-quality-documents",
+            "data-quality-activity",
+            "data-quality-company",
+        ] {
+            assert!(source.contains(provider), "missing provider {provider}");
+        }
+
+        for check in [
+            "orphaned_load_references",
+            "orphaned_task_references",
+            "orphaned_exception_references",
+            "orphaned_document_references",
+            "orphaned_activity_references",
+            "invalid_statuses",
+            "missing_company_ids",
+        ] {
+            assert!(source.contains(check), "missing check {check}");
+        }
     }
 
     #[test]

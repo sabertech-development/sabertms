@@ -125,6 +125,27 @@ Affected routes:
 
 0022_load_assignment.sql rollback notes: deploy an application revision that disables dashboard load assignment writes, then run `docs/migration-rollbacks/0022_load_assignment.sql`. Verify assignment controls are hidden or rejected with the standard route error contract.
 
+### 0023_dashboard_idempotency_keys.sql
+
+Risk: medium risk.
+
+Blocking migration: yes for dashboard idempotency on retryable write and export routes.
+
+Destructive migration: no.
+
+Backfill migration: no.
+
+Affected routes:
+
+- `POST /api/dashboard/actions/create-task`
+- `POST /api/dashboard/actions/assign`
+- `POST /api/dashboard/actions/status`
+- `POST /api/dashboard/actions/push-loadboard`
+- `POST /api/dashboard/bulk`
+- `GET /api/dashboard/export`
+
+0023_dashboard_idempotency_keys.sql rollback notes: deploy an application revision that no longer requires `idempotency-key` on dashboard write and export routes, then run `docs/migration-rollbacks/0023_dashboard_idempotency_keys.sql`. Verify repeated dashboard actions either remain naturally idempotent or are rejected before side effects.
+
 ## Production Gate
 
 Before production deploy, confirm that every dashboard migration has:
