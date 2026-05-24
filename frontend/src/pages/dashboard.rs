@@ -147,6 +147,33 @@ const WORK_QUEUE_COLUMNS: &[DashboardColumn] = &[
         identity: false,
     },
     DashboardColumn {
+        id: "docs",
+        label: "Docs",
+        data_type: DashboardColumnDataType::Text,
+        sort_keys: None,
+        permission: None,
+        required: false,
+        identity: false,
+    },
+    DashboardColumn {
+        id: "accounting",
+        label: "Acct",
+        data_type: DashboardColumnDataType::Text,
+        sort_keys: None,
+        permission: Some("search.accounting"),
+        required: false,
+        identity: false,
+    },
+    DashboardColumn {
+        id: "tracking",
+        label: "Track",
+        data_type: DashboardColumnDataType::Text,
+        sort_keys: None,
+        permission: Some("search.loads"),
+        required: false,
+        identity: false,
+    },
+    DashboardColumn {
         id: "owner",
         label: "Owner",
         data_type: DashboardColumnDataType::Owner,
@@ -361,7 +388,40 @@ struct DashboardLoadContract {
     loadboard_sync_error: Option<String>,
     #[serde(default)]
     loadboard_route_target: Option<String>,
+    #[serde(default)]
+    document_readiness: Vec<DashboardDocumentReadinessContract>,
+    #[serde(default)]
+    accounting_readiness: Vec<DashboardAccountingReadinessContract>,
+    #[serde(default)]
+    tracking_readiness: Vec<DashboardTrackingReadinessContract>,
     route_target: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct DashboardDocumentReadinessContract {
+    kind: String,
+    label: String,
+    state: String,
+    #[serde(default)]
+    route_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct DashboardAccountingReadinessContract {
+    kind: String,
+    label: String,
+    state: String,
+    #[serde(default)]
+    route_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct DashboardTrackingReadinessContract {
+    kind: String,
+    label: String,
+    state: String,
+    #[serde(default)]
+    route_target: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -474,6 +534,9 @@ struct DashboardLoadRow {
     loadboard_last_sync_at: Option<String>,
     loadboard_sync_error: Option<String>,
     loadboard_route_target: Option<String>,
+    document_readiness: Vec<DashboardDocumentReadinessContract>,
+    accounting_readiness: Vec<DashboardAccountingReadinessContract>,
+    tracking_readiness: Vec<DashboardTrackingReadinessContract>,
     route_target: String,
     inspector_record: DashboardInspectorRecord,
 }
@@ -640,6 +703,7 @@ struct DashboardInspectorAction {
 enum DashboardInspectorActionKind {
     Link,
     CreateTask,
+    PushLoadboard,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -647,6 +711,11 @@ struct DashboardCreateTaskPayload {
     title: String,
     source_record_kind: String,
     source_record_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct DashboardPushLoadboardPayload {
+    load_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1080,6 +1149,14 @@ impl DashboardColumnState {
         self.visible_columns
             .iter()
             .filter_map(|id| dashboard_column(id))
+            .collect()
+    }
+
+    fn visible_columns_for_permissions(&self, permissions: &[String]) -> Vec<DashboardColumn> {
+        self.visible_columns
+            .iter()
+            .filter_map(|id| dashboard_column(id))
+            .filter(|column| dashboard_column_is_allowed(column, permissions))
             .collect()
     }
 
@@ -1924,6 +2001,15 @@ fn dashboard_set_section_count(
 
 impl DashboardInspectorRecord {
     fn from_load(load: &DashboardLoadContract) -> Self {
+        let mut actions = vec![
+            "Open".to_string(),
+            "Assign".to_string(),
+            "Status".to_string(),
+        ];
+        if dashboard_load_contract_can_push_to_loadboard(load) {
+            actions.push("Push to STLoads".to_string());
+        }
+
         Self {
             kind: DashboardInspectorKind::Load,
             record_id: load.id.clone(),
@@ -1932,11 +2018,7 @@ impl DashboardInspectorRecord {
             owner: load.owner.clone(),
             status: Some(load.status.clone()),
             timestamp: Some(load.updated_at.clone()),
-            actions: vec![
-                "Open".to_string(),
-                "Assign".to_string(),
-                "Status".to_string(),
-            ],
+            actions,
         }
     }
 
@@ -2009,6 +2091,9 @@ impl DashboardLoadRow {
             loadboard_last_sync_at: load.loadboard_last_sync_at.clone(),
             loadboard_sync_error: load.loadboard_sync_error.clone(),
             loadboard_route_target: load.loadboard_route_target.clone(),
+            document_readiness: load.document_readiness.clone(),
+            accounting_readiness: load.accounting_readiness.clone(),
+            tracking_readiness: load.tracking_readiness.clone(),
             route_target: load.route_target.clone(),
             inspector_record: DashboardInspectorRecord::from_load(load),
         }
@@ -2025,6 +2110,9 @@ impl DashboardLoadRow {
             "delivery" => dashboard_timestamp_cell(self.delivery_at.as_deref().unwrap_or_default()),
             "carrier" => dashboard_text_cell(self.carrier.as_deref().unwrap_or_default()),
             "loadboard" => dashboard_loadboard_cell(self),
+            "docs" => dashboard_document_readiness_cell(self),
+            "accounting" => dashboard_accounting_readiness_cell(self),
+            "tracking" => dashboard_tracking_readiness_cell(self),
             "owner" => dashboard_owner_cell(self.owner.as_deref().unwrap_or_default()),
             "updated" => dashboard_timestamp_cell(&self.updated_at),
             _ => dashboard_empty_cell("dashboard-cell"),
@@ -3276,7 +3364,7 @@ pub fn DashboardPage() -> impl IntoView {
                                     </div>
                                 </header>
                                 <div id=format!("dashboard-panel-{section_id}") class="dashboard-panel-body">
-                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token, summary_metrics, summary_updated_at, load_rows, load_next_cursor, exception_rows, task_rows, health_rows, activity_rows, dashboard_records, selected_record, selected_index, dashboard_query, current_user_email)}
+                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token, summary_metrics, summary_updated_at, load_rows, load_next_cursor, exception_rows, task_rows, health_rows, activity_rows, dashboard_records, selected_record, selected_index, dashboard_query, current_user_email, user_permissions)}
                                 </div>
                             </section>
                         }
@@ -3290,6 +3378,8 @@ pub fn DashboardPage() -> impl IntoView {
                     inspector_state_key=inspector_state_key
                     permissions=user_permissions
                     history=inspector_history
+                    load_rows=load_rows
+                    dashboard_records=dashboard_records
                     task_rows=task_rows
                 />
             </div>
@@ -3306,6 +3396,8 @@ fn DashboardInspector(
     inspector_state_key: RwSignal<String>,
     permissions: RwSignal<Vec<String>>,
     history: RwSignal<Vec<DashboardInspectorHistoryItem>>,
+    load_rows: RwSignal<Vec<DashboardLoadRow>>,
+    dashboard_records: RwSignal<Vec<DashboardInspectorRecord>>,
     task_rows: RwSignal<Vec<DashboardTaskRow>>,
 ) -> impl IntoView {
     let action_feedback = create_rw_signal(None::<String>);
@@ -3564,6 +3656,86 @@ fn DashboardInspector(
                                 </button>
                             }
                             .into_view(),
+                            DashboardInspectorActionKind::PushLoadboard => view! {
+                                <button
+                                    type="button"
+                                    on:click=move |_| {
+                                        let Some(record) = selected.get_untracked() else {
+                                            return;
+                                        };
+                                        let Some(payload) = dashboard_push_loadboard_payload(&record) else {
+                                            return;
+                                        };
+                                        action_mutation_token.update(|token| *token += 1);
+                                        let request_token = action_mutation_token.get_untracked();
+                                        action_feedback.set(Some("Queueing push".to_string()));
+                                        spawn_local(async move {
+                                            let (csrf_header, csrf_token) = dashboard_csrf_header();
+                                            let request = Request::post("/api/dashboard/actions/push-loadboard")
+                                                .header(csrf_header, csrf_token)
+                                                .json(&payload);
+                                            let result = match request {
+                                                Ok(request) => request.send().await,
+                                                Err(_) => {
+                                                    if dashboard_mutation_response_is_current(
+                                                        request_token,
+                                                        action_mutation_token.get_untracked(),
+                                                    ) {
+                                                        action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, false)));
+                                                    }
+                                                    return;
+                                                }
+                                            };
+
+                                            if !dashboard_mutation_response_is_current(
+                                                request_token,
+                                                action_mutation_token.get_untracked(),
+                                            ) {
+                                                return;
+                                            }
+
+                                            match result {
+                                                Ok(response) if response.ok() => {
+                                                    match response.json::<DashboardDataResponse>().await {
+                                                        Ok(payload) => {
+                                                            if let Some(load) = payload.loads.first() {
+                                                                let row = DashboardLoadRow::from_contract(load);
+                                                                let record = row.inspector_record.clone();
+                                                                load_rows.set(dashboard_replace_load_row(
+                                                                    load_rows.get_untracked(),
+                                                                    row,
+                                                                ));
+                                                                dashboard_records.set(dashboard_replace_inspector_record(
+                                                                    dashboard_records.get_untracked(),
+                                                                    record.clone(),
+                                                                ));
+                                                                selected.set(Some(record));
+                                                            }
+                                                            action_feedback.set(Some(dashboard_loadboard_push_feedback(
+                                                                payload.bulk.as_ref(),
+                                                                true,
+                                                                false,
+                                                            )));
+                                                        }
+                                                        Err(_) => {
+                                                            action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, false)));
+                                                        }
+                                                    }
+                                                }
+                                                Ok(response) if response.status() == 401 || response.status() == 403 || response.status() == 409 => {
+                                                    action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, true)));
+                                                }
+                                                _ => {
+                                                    action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, false)));
+                                                }
+                                            }
+                                        });
+                                    }
+                                >
+                                    {action.label}
+                                </button>
+                            }
+                            .into_view(),
                         }
                     })
                     .collect_view()}
@@ -3596,6 +3768,7 @@ fn dashboard_section_body(
     selected_index: RwSignal<Option<usize>>,
     dashboard_query: Memo<String>,
     current_user_email: RwSignal<Option<String>>,
+    user_permissions: RwSignal<Vec<String>>,
 ) -> View {
     let has_rendered_data = dashboard_section_has_rendered_data(
         section_id,
@@ -3618,7 +3791,11 @@ fn dashboard_section_body(
         DashboardSectionVisualState::Loading => return match section_id {
             "load-console" => view! {
                 <div class="dashboard-column-controls" aria-label="Load console columns">
-                    {WORK_QUEUE_COLUMNS.iter().map(|column| {
+                    {move || {
+                        let permissions = user_permissions.get();
+                        WORK_QUEUE_COLUMNS.iter().filter(|column| {
+                            dashboard_column_is_allowed(column, &permissions)
+                        }).map(|column| {
                         let column_id = column.id;
                         let label = column.label;
                         let required = column.required;
@@ -3666,7 +3843,8 @@ fn dashboard_section_body(
                                 </button>
                             </div>
                         }
-                    }).collect_view()}
+                    }).collect_view()
+                    }}
                 </div>
                 {dashboard_loading_table_view(section_id, columns)}
             }
@@ -3713,7 +3891,11 @@ fn dashboard_section_body(
         ),
         "load-console" => view! {
             <div class="dashboard-column-controls" aria-label="Load console columns">
-                {WORK_QUEUE_COLUMNS.iter().map(|column| {
+                {move || {
+                    let permissions = user_permissions.get();
+                    WORK_QUEUE_COLUMNS.iter().filter(|column| {
+                        dashboard_column_is_allowed(column, &permissions)
+                    }).map(|column| {
                     let column_id = column.id;
                     let label = column.label;
                     let required = column.required;
@@ -3761,13 +3943,14 @@ fn dashboard_section_body(
                             </button>
                         </div>
                     }
-                }).collect_view()}
+                }).collect_view()
+                }}
             </div>
             <div class="table-wrap dashboard-table-wrap">
                 <table>
                     <thead>
                         <tr>
-                            {move || columns.get().visible_columns().into_iter().map(|column| {
+                            {move || columns.get().visible_columns_for_permissions(&user_permissions.get()).into_iter().map(|column| {
                                 match dashboard_load_sort_header(column, &dashboard_query.get()) {
                                     Some(header) => view! {
                                         <th aria-sort=header.aria_sort>
@@ -3788,6 +3971,7 @@ fn dashboard_section_body(
                         selected_record,
                         selected_index,
                         dashboard_query,
+                        user_permissions,
                     )}
                 </table>
             </div>
@@ -3811,6 +3995,7 @@ fn dashboard_load_console_rows_view(
     selected_record: RwSignal<Option<DashboardInspectorRecord>>,
     selected_index: RwSignal<Option<usize>>,
     dashboard_query: Memo<String>,
+    user_permissions: RwSignal<Vec<String>>,
 ) -> View {
     view! {
         <tbody>
@@ -3819,7 +4004,7 @@ fn dashboard_load_console_rows_view(
                 if rows.is_empty() {
                     return view! {
                         <tr>
-                            <td colspan=move || columns.get().visible_columns().len().to_string() class="empty-row dashboard-empty-state">
+                            <td colspan=move || columns.get().visible_columns_for_permissions(&user_permissions.get()).len().to_string() class="empty-row dashboard-empty-state">
                                 {dashboard_section_empty_state("load-console").unwrap_or("No records")}
                             </td>
                         </tr>
@@ -3871,13 +4056,22 @@ fn dashboard_load_console_rows_view(
                                 {move || {
                                     columns
                                         .get()
-                                        .visible_columns()
+                                        .visible_columns_for_permissions(&user_permissions.get())
                                         .into_iter()
                                         .map(|column| {
+                                            if column.id == "docs" {
+                                                return dashboard_document_readiness_td(&row_for_cells);
+                                            }
+                                            if column.id == "accounting" {
+                                                return dashboard_accounting_readiness_td(&row_for_cells);
+                                            }
+                                            if column.id == "tracking" {
+                                                return dashboard_tracking_readiness_td(&row_for_cells);
+                                            }
                                             let cell = row_for_cells.cell(column.id);
                                             view! {
                                                 <td class=cell.class_name title=cell.title>{cell.display}</td>
-                                            }
+                                            }.into_view()
                                         })
                                         .collect_view()
                                 }}
@@ -4766,6 +4960,14 @@ fn dashboard_inspector_action_controls(
         });
     }
 
+    if dashboard_can_push_loadboard_from_record(record, permissions) {
+        actions.push(DashboardInspectorAction {
+            id: "push-loadboard",
+            label: "Push to STLoads",
+            kind: DashboardInspectorActionKind::PushLoadboard,
+        });
+    }
+
     actions
 }
 
@@ -4777,6 +4979,19 @@ fn dashboard_can_create_task_from_record(
         record.kind,
         DashboardInspectorKind::Load | DashboardInspectorKind::Exception
     ) && dashboard_has_permission(permissions, "search.read")
+        && !record.record_id.trim().is_empty()
+}
+
+fn dashboard_can_push_loadboard_from_record(
+    record: &DashboardInspectorRecord,
+    permissions: &[String],
+) -> bool {
+    record.kind == DashboardInspectorKind::Load
+        && dashboard_has_permission(permissions, "search.loads")
+        && record
+            .actions
+            .iter()
+            .any(|action| action.eq_ignore_ascii_case("Push to STLoads"))
         && !record.record_id.trim().is_empty()
 }
 
@@ -4806,6 +5021,21 @@ fn dashboard_create_task_payload(
         title,
         source_record_kind: record.kind.record_route_segment().to_string(),
         source_record_id: source_record_id.to_string(),
+    })
+}
+
+fn dashboard_push_loadboard_payload(
+    record: &DashboardInspectorRecord,
+) -> Option<DashboardPushLoadboardPayload> {
+    if record.kind != DashboardInspectorKind::Load {
+        return None;
+    }
+    let load_id = record.record_id.trim();
+    if load_id.is_empty() {
+        return None;
+    }
+    Some(DashboardPushLoadboardPayload {
+        load_id: load_id.to_string(),
     })
 }
 
@@ -5316,6 +5546,341 @@ fn dashboard_loadboard_cell(row: &DashboardLoadRow) -> DashboardCellValue {
     }
 }
 
+fn dashboard_document_readiness_cell(row: &DashboardLoadRow) -> DashboardCellValue {
+    if row.document_readiness.is_empty() {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-docs");
+    }
+
+    let missing = row
+        .document_readiness
+        .iter()
+        .filter(|item| dashboard_document_readiness_state(item) == "missing")
+        .count();
+    let display = if missing == 0 {
+        "Ready".to_string()
+    } else {
+        format!("{missing} missing")
+    };
+    let title = row
+        .document_readiness
+        .iter()
+        .map(dashboard_document_readiness_title)
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    DashboardCellValue {
+        display,
+        title,
+        class_name: "dashboard-cell dashboard-cell-docs",
+    }
+}
+
+fn dashboard_document_readiness_td(row: &DashboardLoadRow) -> View {
+    let cell = dashboard_document_readiness_cell(row);
+    let items = dashboard_document_readiness_items(row);
+    view! {
+        <td class=cell.class_name title=cell.title>
+            <div class="dashboard-doc-readiness">
+                {items.into_iter().map(|item| {
+                    let state = dashboard_document_readiness_state(&item).to_string();
+                    let label = dashboard_document_readiness_label(&item);
+                    let class_name = format!("dashboard-doc-chip dashboard-doc-{state}");
+                    let title = dashboard_document_readiness_title(&item);
+                    let href = item.route_target.clone().unwrap_or_else(|| row.route_target.clone());
+                    view! {
+                        <a class=class_name href=href title=title>{label}</a>
+                    }
+                }).collect_view()}
+            </div>
+        </td>
+    }
+    .into_view()
+}
+
+fn dashboard_document_readiness_items(
+    row: &DashboardLoadRow,
+) -> Vec<DashboardDocumentReadinessContract> {
+    if row.document_readiness.is_empty() {
+        return dashboard_default_missing_documents(&row.id);
+    }
+    row.document_readiness.clone()
+}
+
+fn dashboard_default_missing_documents(load_id: &str) -> Vec<DashboardDocumentReadinessContract> {
+    ["POD", "RC", "BOL", "INV", "Tender"]
+        .into_iter()
+        .map(|label| DashboardDocumentReadinessContract {
+            kind: label.to_ascii_lowercase(),
+            label: label.to_string(),
+            state: "missing".to_string(),
+            route_target: Some(format!(
+                "/dashboard?section=exceptions&exception=missing_document&selected_id={load_id}"
+            )),
+        })
+        .collect()
+}
+
+fn dashboard_document_readiness_label(item: &DashboardDocumentReadinessContract) -> String {
+    let label = item.label.trim();
+    if label.is_empty() {
+        dashboard_document_kind_label(&item.kind).to_string()
+    } else {
+        label.to_string()
+    }
+}
+
+fn dashboard_document_kind_label(kind: &str) -> &'static str {
+    match kind.trim() {
+        "pod" => "POD",
+        "rate_confirmation" => "RC",
+        "bol" => "BOL",
+        "invoice" => "INV",
+        "tender" => "Tender",
+        _ => "Doc",
+    }
+}
+
+fn dashboard_document_readiness_state(item: &DashboardDocumentReadinessContract) -> &'static str {
+    match item.state.trim() {
+        "ready" => "ready",
+        "pending" => "pending",
+        "missing" => "missing",
+        _ => "pending",
+    }
+}
+
+fn dashboard_document_readiness_title(item: &DashboardDocumentReadinessContract) -> String {
+    format!(
+        "{} {}",
+        dashboard_document_readiness_label(item),
+        dashboard_document_readiness_state(item)
+    )
+}
+
+fn dashboard_accounting_readiness_cell(row: &DashboardLoadRow) -> DashboardCellValue {
+    if row.accounting_readiness.is_empty() {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-accounting");
+    }
+
+    let issue_count = row
+        .accounting_readiness
+        .iter()
+        .filter(|item| dashboard_accounting_readiness_state(item) == "issue")
+        .count();
+    let pending_count = row
+        .accounting_readiness
+        .iter()
+        .filter(|item| dashboard_accounting_readiness_state(item) == "pending")
+        .count();
+    let display = if issue_count > 0 {
+        format!("{issue_count} issue")
+    } else if pending_count > 0 {
+        format!("{pending_count} pending")
+    } else {
+        "Clear".to_string()
+    };
+    let title = row
+        .accounting_readiness
+        .iter()
+        .map(dashboard_accounting_readiness_title)
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    DashboardCellValue {
+        display,
+        title,
+        class_name: "dashboard-cell dashboard-cell-accounting",
+    }
+}
+
+fn dashboard_accounting_readiness_td(row: &DashboardLoadRow) -> View {
+    let cell = dashboard_accounting_readiness_cell(row);
+    let items = dashboard_accounting_readiness_items(row);
+    view! {
+        <td class=cell.class_name title=cell.title>
+            <div class="dashboard-acct-readiness">
+                {items.into_iter().map(|item| {
+                    let state = dashboard_accounting_readiness_state(&item).to_string();
+                    let label = dashboard_accounting_readiness_label(&item);
+                    let class_name = format!("dashboard-acct-chip dashboard-acct-{state}");
+                    let title = dashboard_accounting_readiness_title(&item);
+                    match item.route_target.clone() {
+                        Some(href) if !href.trim().is_empty() => view! {
+                            <a class=class_name href=href title=title>{label}</a>
+                        }.into_view(),
+                        _ => view! {
+                            <span class=class_name title=title>{label}</span>
+                        }.into_view(),
+                    }
+                }).collect_view()}
+            </div>
+        </td>
+    }
+    .into_view()
+}
+
+fn dashboard_accounting_readiness_items(
+    row: &DashboardLoadRow,
+) -> Vec<DashboardAccountingReadinessContract> {
+    row.accounting_readiness.clone()
+}
+
+fn dashboard_accounting_readiness_label(item: &DashboardAccountingReadinessContract) -> String {
+    let label = item.label.trim();
+    if label.is_empty() {
+        dashboard_accounting_kind_label(&item.kind).to_string()
+    } else {
+        label.to_string()
+    }
+}
+
+fn dashboard_accounting_kind_label(kind: &str) -> &'static str {
+    match kind.trim() {
+        "billing_hold" => "Hold",
+        "invoice_ready" => "Ready",
+        "invoice_sent" => "Sent",
+        "payment_issue" => "Pay",
+        "margin_review" => "Margin",
+        _ => "Acct",
+    }
+}
+
+fn dashboard_accounting_readiness_state(
+    item: &DashboardAccountingReadinessContract,
+) -> &'static str {
+    match item.state.trim() {
+        "ready" => "ready",
+        "clear" => "clear",
+        "issue" => "issue",
+        "pending" => "pending",
+        _ => "pending",
+    }
+}
+
+fn dashboard_accounting_readiness_title(item: &DashboardAccountingReadinessContract) -> String {
+    format!(
+        "{} {}",
+        dashboard_accounting_readiness_label(item),
+        dashboard_accounting_readiness_state(item)
+    )
+}
+
+fn dashboard_tracking_readiness_cell(row: &DashboardLoadRow) -> DashboardCellValue {
+    if row.tracking_readiness.is_empty() {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-tracking");
+    }
+
+    let issue_count = row
+        .tracking_readiness
+        .iter()
+        .filter(|item| dashboard_tracking_readiness_state(item) != "ok")
+        .count();
+    let display = if issue_count == 0 {
+        "OK".to_string()
+    } else {
+        format!("{issue_count} alert")
+    };
+    let title = row
+        .tracking_readiness
+        .iter()
+        .map(dashboard_tracking_readiness_title)
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    DashboardCellValue {
+        display,
+        title,
+        class_name: "dashboard-cell dashboard-cell-tracking",
+    }
+}
+
+fn dashboard_tracking_readiness_td(row: &DashboardLoadRow) -> View {
+    let cell = dashboard_tracking_readiness_cell(row);
+    let items = dashboard_tracking_readiness_items(row);
+    view! {
+        <td class=cell.class_name title=cell.title>
+            <div class="dashboard-track-readiness">
+                {items.into_iter().map(|item| {
+                    let state = dashboard_tracking_readiness_state(&item).to_string();
+                    let label = dashboard_tracking_readiness_label(&item);
+                    let class_name = format!("dashboard-track-chip dashboard-track-{state}");
+                    let title = dashboard_tracking_readiness_title(&item);
+                    let href = item.route_target.clone().unwrap_or_else(|| format!("/tracking?load_id={}", row.id));
+                    view! {
+                        <a class=class_name href=href title=title>{label}</a>
+                    }
+                }).collect_view()}
+            </div>
+        </td>
+    }
+    .into_view()
+}
+
+fn dashboard_tracking_readiness_items(
+    row: &DashboardLoadRow,
+) -> Vec<DashboardTrackingReadinessContract> {
+    row.tracking_readiness.clone()
+}
+
+fn dashboard_tracking_readiness_label(item: &DashboardTrackingReadinessContract) -> String {
+    let label = item.label.trim();
+    if label.is_empty() {
+        dashboard_tracking_kind_label(&item.kind).to_string()
+    } else {
+        label.to_string()
+    }
+}
+
+fn dashboard_tracking_kind_label(kind: &str) -> &'static str {
+    match kind.trim() {
+        "tracking_stale" => "Stale",
+        "location_missing" => "Loc",
+        "eta_risk" => "ETA",
+        "carrier_update_needed" => "Carrier",
+        _ => "Track",
+    }
+}
+
+fn dashboard_tracking_readiness_state(item: &DashboardTrackingReadinessContract) -> &'static str {
+    match item.state.trim() {
+        "ok" => "ok",
+        "stale" => "stale",
+        "missing" => "missing",
+        "risk" => "risk",
+        "needed" => "needed",
+        _ => "needed",
+    }
+}
+
+fn dashboard_tracking_readiness_title(item: &DashboardTrackingReadinessContract) -> String {
+    format!(
+        "{} {}",
+        dashboard_tracking_readiness_label(item),
+        dashboard_tracking_readiness_state(item)
+    )
+}
+
+fn dashboard_load_contract_can_push_to_loadboard(load: &DashboardLoadContract) -> bool {
+    let status = load.status.trim().to_ascii_lowercase();
+    if matches!(
+        status.as_str(),
+        "cancelled" | "canceled" | "closed" | "delivered" | "void"
+    ) {
+        return false;
+    }
+
+    let push_status = load
+        .push_status
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !matches!(
+        push_status.as_str(),
+        "queued" | "posted" | "pushed" | "published" | "synced" | "closed"
+    )
+}
+
 fn dashboard_empty_cell(base_class: &'static str) -> DashboardCellValue {
     DashboardCellValue {
         display: "-".to_string(),
@@ -5335,6 +5900,15 @@ fn dashboard_empty_cell(base_class: &'static str) -> DashboardCellValue {
             }
             "dashboard-cell dashboard-cell-loadboard" => {
                 "dashboard-cell dashboard-cell-loadboard dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-docs" => {
+                "dashboard-cell dashboard-cell-docs dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-accounting" => {
+                "dashboard-cell dashboard-cell-accounting dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-tracking" => {
+                "dashboard-cell dashboard-cell-tracking dashboard-cell-empty"
             }
             _ => "dashboard-cell dashboard-cell-empty",
         },
@@ -5633,6 +6207,51 @@ fn dashboard_reconcile_optimistic_task(
     restored
 }
 
+fn dashboard_replace_load_row(
+    current: Vec<DashboardLoadRow>,
+    replacement: DashboardLoadRow,
+) -> Vec<DashboardLoadRow> {
+    let mut replaced = false;
+    let mut next = current
+        .into_iter()
+        .map(|row| {
+            if row.id == replacement.id {
+                replaced = true;
+                replacement.clone()
+            } else {
+                row
+            }
+        })
+        .collect::<Vec<_>>();
+    if !replaced {
+        next.insert(0, replacement);
+    }
+    next
+}
+
+fn dashboard_replace_inspector_record(
+    current: Vec<DashboardInspectorRecord>,
+    replacement: DashboardInspectorRecord,
+) -> Vec<DashboardInspectorRecord> {
+    let replacement_key = dashboard_inspector_record_key(&replacement);
+    let mut replaced = false;
+    let mut next = current
+        .into_iter()
+        .map(|record| {
+            if dashboard_inspector_record_key(&record) == replacement_key {
+                replaced = true;
+                replacement.clone()
+            } else {
+                record
+            }
+        })
+        .collect::<Vec<_>>();
+    if !replaced {
+        next.push(replacement);
+    }
+    next
+}
+
 fn dashboard_optimistic_action_feedback(
     outcome: Option<&DashboardBulkOutcome>,
     success: bool,
@@ -5643,6 +6262,22 @@ fn dashboard_optimistic_action_feedback(
             .unwrap_or_else(|| "Task created".to_string())
     } else {
         "Task not created".to_string()
+    }
+}
+
+fn dashboard_loadboard_push_feedback(
+    outcome: Option<&DashboardBulkOutcome>,
+    success: bool,
+    rejected: bool,
+) -> String {
+    if success {
+        outcome
+            .map(dashboard_bulk_result_message)
+            .unwrap_or_else(|| "Push queued".to_string())
+    } else if rejected {
+        "Push rejected".to_string()
+    } else {
+        "Push failed".to_string()
     }
 }
 
@@ -6634,6 +7269,13 @@ fn section_is_allowed(section: &DashboardSection, permissions: &[String]) -> boo
     dashboard_has_permission(permissions, required)
 }
 
+fn dashboard_column_is_allowed(column: &DashboardColumn, permissions: &[String]) -> bool {
+    let Some(required) = column.permission else {
+        return true;
+    };
+    dashboard_has_permission(permissions, required)
+}
+
 fn dashboard_has_permission(permissions: &[String], required: &str) -> bool {
     permissions
         .iter()
@@ -7098,6 +7740,9 @@ mod tests {
                 "delivery",
                 "carrier",
                 "loadboard",
+                "docs",
+                "accounting",
+                "tracking",
                 "owner",
                 "updated",
             ]
@@ -7111,15 +7756,20 @@ mod tests {
             .map(|column| column.id)
             .collect::<Vec<_>>();
 
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 14);
         assert_eq!(ids.iter().filter(|id| **id == "load").count(), 1);
         assert_eq!(ids.iter().filter(|id| **id == "status").count(), 1);
         assert!(WORK_QUEUE_COLUMNS
             .iter()
             .all(|column| !column.label.trim().is_empty()));
-        assert!(WORK_QUEUE_COLUMNS
-            .iter()
-            .all(|column| column.permission.is_none()));
+        assert_eq!(
+            dashboard_column("accounting").and_then(|column| column.permission),
+            Some("search.accounting")
+        );
+        assert_eq!(
+            dashboard_column("tracking").and_then(|column| column.permission),
+            Some("search.loads")
+        );
         assert_eq!(
             dashboard_column("load").map(|column| (
                 column.identity,
@@ -8217,12 +8867,74 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_inspector_action_controls_push_eligible_loads_to_stloads() {
+        let contract = dashboard_test_load_contract("load-1", "SBR-1001");
+        let record = DashboardInspectorRecord::from_load(&contract);
+
+        assert!(dashboard_load_contract_can_push_to_loadboard(&contract));
+        assert_eq!(
+            dashboard_inspector_action_controls(
+                Some(&record),
+                &["search.read".to_string(), "search.loads".to_string()],
+            )
+            .into_iter()
+            .map(|action| (action.id, action.label, action.kind))
+            .collect::<Vec<_>>(),
+            vec![
+                ("open", "Open", DashboardInspectorActionKind::Link),
+                (
+                    "create-task",
+                    "Create task",
+                    DashboardInspectorActionKind::CreateTask,
+                ),
+                (
+                    "push-loadboard",
+                    "Push to STLoads",
+                    DashboardInspectorActionKind::PushLoadboard,
+                ),
+            ]
+        );
+        assert_eq!(
+            dashboard_push_loadboard_payload(&record),
+            Some(DashboardPushLoadboardPayload {
+                load_id: "load-1".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_action_controls_hide_rejected_loadboard_pushes() {
+        let mut queued = dashboard_test_load_contract("load-queued", "SBR-1001");
+        queued.push_status = Some("queued".to_string());
+        let mut delivered = dashboard_test_load_contract("load-delivered", "SBR-1002");
+        delivered.status = "delivered".to_string();
+        let permissions = ["search.read".to_string(), "search.loads".to_string()];
+
+        assert!(!dashboard_load_contract_can_push_to_loadboard(&queued));
+        assert!(!dashboard_inspector_action_controls(
+            Some(&DashboardInspectorRecord::from_load(&queued)),
+            &permissions,
+        )
+        .iter()
+        .any(|action| action.id == "push-loadboard"));
+        assert!(!dashboard_load_contract_can_push_to_loadboard(&delivered));
+        assert!(!dashboard_inspector_action_controls(
+            Some(&DashboardInspectorRecord::from_load(&delivered)),
+            &permissions,
+        )
+        .iter()
+        .any(|action| action.id == "push-loadboard"));
+    }
+
+    #[test]
     fn dashboard_inspector_action_render_wires_existing_dashboard_routes() {
         let source = include_str!("dashboard.rs");
 
         assert!(source.contains("href=href"));
         assert!(source.contains("/api/dashboard/actions/create-task"));
+        assert!(source.contains("/api/dashboard/actions/push-loadboard"));
         assert!(source.contains("dashboard_create_task_payload"));
+        assert!(source.contains("dashboard_push_loadboard_payload"));
         assert!(source.contains("action_feedback.set(None)"));
     }
 
@@ -9138,6 +9850,215 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_document_readiness_cell_reports_missing_and_ready_states() {
+        let mut contract = dashboard_test_load_contract("load-docs", "SBR-3");
+        contract.document_readiness = vec![
+            DashboardDocumentReadinessContract {
+                kind: "pod".to_string(),
+                label: "POD".to_string(),
+                state: "ready".to_string(),
+                route_target: Some("/documents/doc-pod".to_string()),
+            },
+            DashboardDocumentReadinessContract {
+                kind: "rate_confirmation".to_string(),
+                label: "RC".to_string(),
+                state: "missing".to_string(),
+                route_target: Some(
+                    "/dashboard?section=exceptions&exception=missing_document&selected_id=load-docs"
+                        .to_string(),
+                ),
+            },
+            DashboardDocumentReadinessContract {
+                kind: "invoice".to_string(),
+                label: "INV".to_string(),
+                state: "pending".to_string(),
+                route_target: Some("/accounting/invoices/inv-1".to_string()),
+            },
+        ];
+        let row = DashboardLoadRow::from_contract(&contract);
+        let cell = row.cell("docs");
+
+        assert_eq!(cell.display, "1 missing");
+        assert!(cell.title.contains("POD ready"));
+        assert!(cell.title.contains("RC missing"));
+        assert!(cell.title.contains("INV pending"));
+        assert_eq!(
+            dashboard_document_readiness_items(&row)
+                .into_iter()
+                .map(|item| dashboard_document_readiness_label(&item))
+                .collect::<Vec<_>>(),
+            vec!["POD", "RC", "INV"]
+        );
+        assert_eq!(
+            dashboard_column("docs").map(|column| column.label),
+            Some("Docs")
+        );
+    }
+
+    #[test]
+    fn dashboard_document_readiness_defaults_to_concise_missing_document_links() {
+        let row = DashboardLoadRow::from_contract(&dashboard_test_load_contract("load-1", "SBR-1"));
+        let items = dashboard_document_readiness_items(&row);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| (
+                    item.label.as_str(),
+                    dashboard_document_readiness_state(item)
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("POD", "missing"),
+                ("RC", "missing"),
+                ("BOL", "missing"),
+                ("INV", "missing"),
+                ("Tender", "missing"),
+            ]
+        );
+        assert!(items.iter().all(|item| item
+            .route_target
+            .as_deref()
+            .unwrap()
+            .contains("missing_document")));
+        assert!(items.iter().all(|item| item
+            .route_target
+            .as_deref()
+            .unwrap()
+            .contains("selected_id=load-1")));
+    }
+
+    #[test]
+    fn dashboard_accounting_readiness_cell_reports_issues_pending_and_clear() {
+        let mut contract = dashboard_test_load_contract("load-acct", "SBR-4");
+        contract.accounting_readiness = vec![
+            DashboardAccountingReadinessContract {
+                kind: "billing_hold".to_string(),
+                label: "Hold".to_string(),
+                state: "issue".to_string(),
+                route_target: Some("/tasks/task-hold".to_string()),
+            },
+            DashboardAccountingReadinessContract {
+                kind: "invoice_ready".to_string(),
+                label: "Ready".to_string(),
+                state: "pending".to_string(),
+                route_target: Some(
+                    "/dashboard?section=exceptions&exception=billing_hold&selected_id=load-acct"
+                        .to_string(),
+                ),
+            },
+            DashboardAccountingReadinessContract {
+                kind: "payment_issue".to_string(),
+                label: "Pay".to_string(),
+                state: "clear".to_string(),
+                route_target: None,
+            },
+        ];
+        let row = DashboardLoadRow::from_contract(&contract);
+        let cell = row.cell("accounting");
+
+        assert_eq!(cell.display, "1 issue");
+        assert!(cell.title.contains("Hold issue"));
+        assert!(cell.title.contains("Ready pending"));
+        assert!(cell.title.contains("Pay clear"));
+        assert_eq!(
+            dashboard_accounting_readiness_items(&row)
+                .into_iter()
+                .map(|item| dashboard_accounting_readiness_label(&item))
+                .collect::<Vec<_>>(),
+            vec!["Hold", "Ready", "Pay"]
+        );
+        assert_eq!(
+            dashboard_column("accounting").map(|column| (column.label, column.permission)),
+            Some(("Acct", Some("search.accounting")))
+        );
+    }
+
+    #[test]
+    fn dashboard_accounting_column_requires_accounting_permission() {
+        let state = DashboardColumnState::from_storage(None);
+        let operator = vec!["search.read".to_string()];
+        let accounting = vec![
+            "search.read".to_string(),
+            "search.loads".to_string(),
+            "search.accounting".to_string(),
+        ];
+
+        assert!(!state
+            .visible_columns_for_permissions(&operator)
+            .iter()
+            .any(|column| column.id == "accounting"));
+        assert!(state
+            .visible_columns_for_permissions(&accounting)
+            .iter()
+            .any(|column| column.id == "accounting"));
+    }
+
+    #[test]
+    fn dashboard_tracking_readiness_cell_reports_tracking_alerts() {
+        let mut contract = dashboard_test_load_contract("load-track", "SBR-5");
+        contract.tracking_readiness = vec![
+            DashboardTrackingReadinessContract {
+                kind: "tracking_stale".to_string(),
+                label: "Stale".to_string(),
+                state: "stale".to_string(),
+                route_target: Some(
+                    "/tracking?load_id=load-track&event_id=event-1&indicator=tracking_stale"
+                        .to_string(),
+                ),
+            },
+            DashboardTrackingReadinessContract {
+                kind: "location_missing".to_string(),
+                label: "Loc".to_string(),
+                state: "missing".to_string(),
+                route_target: Some(
+                    "/tracking?load_id=load-track&indicator=location_missing".to_string(),
+                ),
+            },
+            DashboardTrackingReadinessContract {
+                kind: "eta_risk".to_string(),
+                label: "ETA".to_string(),
+                state: "ok".to_string(),
+                route_target: Some("/tracking?load_id=load-track&indicator=eta_risk".to_string()),
+            },
+        ];
+        let row = DashboardLoadRow::from_contract(&contract);
+        let cell = row.cell("tracking");
+
+        assert_eq!(cell.display, "2 alert");
+        assert!(cell.title.contains("Stale stale"));
+        assert!(cell.title.contains("Loc missing"));
+        assert!(cell.title.contains("ETA ok"));
+        assert_eq!(
+            dashboard_tracking_readiness_items(&row)
+                .into_iter()
+                .map(|item| dashboard_tracking_readiness_label(&item))
+                .collect::<Vec<_>>(),
+            vec!["Stale", "Loc", "ETA"]
+        );
+        assert_eq!(
+            dashboard_column("tracking").map(|column| (column.label, column.permission)),
+            Some(("Track", Some("search.loads")))
+        );
+    }
+
+    #[test]
+    fn dashboard_tracking_column_requires_load_permission() {
+        let state = DashboardColumnState::from_storage(None);
+        let operator = vec!["search.read".to_string()];
+        let loads = vec!["search.read".to_string(), "search.loads".to_string()];
+
+        assert!(!state
+            .visible_columns_for_permissions(&operator)
+            .iter()
+            .any(|column| column.id == "tracking"));
+        assert!(state
+            .visible_columns_for_permissions(&loads)
+            .iter()
+            .any(|column| column.id == "tracking"));
+    }
+
+    #[test]
     fn dashboard_filter_drawer_css_exists() {
         let styles = include_str!("../../styles.css");
 
@@ -9917,6 +10838,29 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_loadboard_push_feedback_reports_success_rejection_and_failure() {
+        let partial = DashboardBulkOutcome {
+            succeeded: 1,
+            failed: 1,
+            skipped: 0,
+            changed: 1,
+        };
+
+        assert_eq!(
+            dashboard_loadboard_push_feedback(Some(&partial), true, false),
+            "1 changed, 1 failed"
+        );
+        assert_eq!(
+            dashboard_loadboard_push_feedback(None, false, true),
+            "Push rejected"
+        );
+        assert_eq!(
+            dashboard_loadboard_push_feedback(None, false, false),
+            "Push failed"
+        );
+    }
+
+    #[test]
     fn dashboard_concurrency_ignores_stale_mutation_responses() {
         assert!(dashboard_mutation_response_is_current(7, 7));
         assert!(!dashboard_mutation_response_is_current(6, 7));
@@ -10510,6 +11454,9 @@ mod tests {
             loadboard_last_sync_at: None,
             loadboard_sync_error: None,
             loadboard_route_target: None,
+            document_readiness: Vec::new(),
+            accounting_readiness: Vec::new(),
+            tracking_readiness: Vec::new(),
             route_target: format!("/loads/{id}"),
         }
     }

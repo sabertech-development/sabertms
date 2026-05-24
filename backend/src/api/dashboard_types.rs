@@ -72,6 +72,39 @@ pub struct DashboardLoad {
     pub loadboard_sync_error: Option<String>,
     #[serde(default)]
     pub loadboard_route_target: Option<String>,
+    #[serde(default)]
+    pub document_readiness: Vec<DashboardDocumentReadiness>,
+    #[serde(default)]
+    pub accounting_readiness: Vec<DashboardAccountingReadiness>,
+    #[serde(default)]
+    pub tracking_readiness: Vec<DashboardTrackingReadiness>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardDocumentReadiness {
+    pub kind: String,
+    pub label: String,
+    pub state: String,
+    #[serde(default)]
+    pub route_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardAccountingReadiness {
+    pub kind: String,
+    pub label: String,
+    pub state: String,
+    #[serde(default)]
+    pub route_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardTrackingReadiness {
+    pub kind: String,
+    pub label: String,
+    pub state: String,
+    #[serde(default)]
+    pub route_target: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

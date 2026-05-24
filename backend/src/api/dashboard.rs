@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use axum::{
@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -17,9 +17,10 @@ use crate::{
     api::{
         auth::{require_user, AuthUser},
         dashboard_types::{
-            DashboardActivity, DashboardBulkResponse, DashboardException, DashboardHealth,
-            DashboardLoad, DashboardPreferences, DashboardResponse, DashboardSavedLayoutContract,
-            DashboardSummary, DashboardTask, DashboardWarning,
+            DashboardAccountingReadiness, DashboardActivity, DashboardBulkResponse,
+            DashboardDocumentReadiness, DashboardException, DashboardHealth, DashboardLoad,
+            DashboardPreferences, DashboardResponse, DashboardSavedLayoutContract,
+            DashboardSummary, DashboardTask, DashboardTrackingReadiness, DashboardWarning,
         },
         permissions::{has_permission, SEARCH_LOADS, SEARCH_READ},
     },
@@ -46,6 +47,7 @@ pub(crate) const DASHBOARD_RECORD_ROUTE: &str = "/records/:record_kind/:record_i
 pub(crate) const DASHBOARD_CREATE_TASK_ROUTE: &str = "/actions/create-task";
 pub(crate) const DASHBOARD_ASSIGN_ROUTE: &str = "/actions/assign";
 pub(crate) const DASHBOARD_STATUS_ROUTE: &str = "/actions/status";
+pub(crate) const DASHBOARD_PUSH_LOADBOARD_ROUTE: &str = "/actions/push-loadboard";
 pub(crate) const DASHBOARD_BULK_ROUTE: &str = "/bulk";
 pub(crate) const DASHBOARD_EXPORT_ROUTE: &str = "/export";
 pub(crate) const DASHBOARD_STREAM_ROUTE: &str = "/stream";
@@ -148,6 +150,10 @@ pub fn dashboard_routes() -> Router<AppState> {
         )
         .route(DASHBOARD_ASSIGN_ROUTE, post(dashboard_assign_endpoint))
         .route(DASHBOARD_STATUS_ROUTE, post(dashboard_status_endpoint))
+        .route(
+            DASHBOARD_PUSH_LOADBOARD_ROUTE,
+            post(dashboard_push_loadboard_endpoint),
+        )
         .route(DASHBOARD_BULK_ROUTE, post(dashboard_bulk_endpoint))
         .route(DASHBOARD_EXPORT_ROUTE, get(dashboard_export_endpoint))
         .route(DASHBOARD_STREAM_ROUTE, get(dashboard_stream_endpoint))
@@ -974,6 +980,11 @@ struct DashboardStatusRequest {
     status: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct DashboardPushLoadboardRequest {
+    load_id: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct DashboardExportQuery {
     section: Option<String>,
@@ -1290,6 +1301,115 @@ async fn dashboard_status_endpoint(
     }
 }
 
+async fn dashboard_push_loadboard_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardPushLoadboardRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_push_loadboard_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+    if let Err(response) = dashboard_action_requires_permission(&user, "push-loadboard", "load") {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let load_id = match dashboard_record_uuid(&request.load_id) {
+        Ok(id) => id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+
+    match dashboard_load_can_be_pushed(db, company_name, load_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::CONFLICT, "dashboard_loadboard_push_rejected"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+
+    if dashboard_insert_loadboard_push_event(db, load_id, user.id)
+        .await
+        .is_err()
+    {
+        dashboard_write_audit(
+            db,
+            &user,
+            "POST /api/dashboard/actions/push-loadboard",
+            "dashboard_push_loadboard",
+            Some("load"),
+            Some(&request.load_id),
+            dashboard_action_audit_filters(
+                "push-loadboard",
+                "load",
+                Some(&request.load_id),
+                Some(("status", "failed")),
+            ),
+            0,
+            started,
+            Some(&correlation_id),
+            false,
+        )
+        .await;
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_loadboard_push_failed",
+        );
+    }
+
+    dashboard_write_audit(
+        db,
+        &user,
+        "POST /api/dashboard/actions/push-loadboard",
+        "dashboard_push_loadboard",
+        Some("load"),
+        Some(&request.load_id),
+        dashboard_action_audit_filters(
+            "push-loadboard",
+            "load",
+            Some(&request.load_id),
+            Some(("status", "queued")),
+        ),
+        1,
+        started,
+        Some(&correlation_id),
+        true,
+    )
+    .await;
+
+    match dashboard_load_record(db, company_name, load_id).await {
+        Ok(Some(load)) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.loads.push(load);
+            response.bulk = Some(dashboard_action_bulk("Loadboard push queued"));
+            Json(response).into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_action_query_failed",
+        ),
+    }
+}
+
 async fn dashboard_bulk_endpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1450,6 +1570,16 @@ fn filter_dashboard_response_for_user(
 ) -> DashboardResponse {
     if !has_permission(user, "search.admin") {
         response.health.clear();
+    }
+    if !has_permission(user, "search.accounting") {
+        for load in &mut response.loads {
+            load.accounting_readiness.clear();
+        }
+    }
+    if !has_permission(user, SEARCH_LOADS) {
+        for load in &mut response.loads {
+            load.tracking_readiness.clear();
+        }
     }
     response
 }
@@ -2069,6 +2199,13 @@ fn validate_dashboard_status_request(request: &DashboardStatusRequest) -> Result
     Ok(())
 }
 
+fn validate_dashboard_push_loadboard_request(
+    request: &DashboardPushLoadboardRequest,
+) -> Result<(), &'static str> {
+    dashboard_record_uuid(&request.load_id).map_err(|_| "invalid_dashboard_record_id")?;
+    Ok(())
+}
+
 fn validate_dashboard_bulk_request(request: &DashboardBulkRequest) -> Result<(), &'static str> {
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return Err("invalid_dashboard_record_kind");
@@ -2234,6 +2371,11 @@ fn dashboard_permission_policy_routes() -> Vec<DashboardPermissionPolicyRoute> {
             purpose: "task or exception status change",
         },
         DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/push-loadboard",
+            permission: SEARCH_LOADS,
+            purpose: "push eligible load to STLoads",
+        },
+        DashboardPermissionPolicyRoute {
             route: "POST /api/dashboard/bulk",
             permission: SEARCH_LOADS,
             purpose: "bulk load status change",
@@ -2306,6 +2448,7 @@ fn dashboard_action_requires_permission(
     let allowed = match action {
         "create-task" => has_permission(user, SEARCH_READ),
         "assign" => has_permission(user, DASHBOARD_ADMIN_PERMISSION),
+        "push-loadboard" if record_kind == "load" => has_permission(user, SEARCH_LOADS),
         "status" if record_kind == "load" => has_permission(user, SEARCH_LOADS),
         "status" if matches!(record_kind, "task" | "exception") => {
             has_permission(user, DASHBOARD_ADMIN_PERMISSION)
@@ -2942,6 +3085,65 @@ async fn dashboard_bulk_update_status(
     ))
 }
 
+async fn dashboard_load_can_be_pushed(
+    db: &PgPool,
+    company_name: &str,
+    load_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    Ok(dashboard_load_record(db, company_name, load_id)
+        .await?
+        .as_ref()
+        .map(dashboard_loadboard_push_is_eligible)
+        .unwrap_or(false))
+}
+
+fn dashboard_loadboard_push_is_eligible(load: &DashboardLoad) -> bool {
+    let status = load.status.trim().to_ascii_lowercase();
+    if matches!(
+        status.as_str(),
+        "cancelled" | "canceled" | "closed" | "delivered" | "void"
+    ) {
+        return false;
+    }
+
+    let push_status = load
+        .push_status
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !matches!(
+        push_status.as_str(),
+        "queued" | "posted" | "pushed" | "published" | "synced" | "closed"
+    )
+}
+
+async fn dashboard_insert_loadboard_push_event(
+    db: &PgPool,
+    load_id: Uuid,
+    actor_user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, 'stloads_push_queued', $3, $4)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(load_id)
+    .bind(actor_user_id)
+    .bind(serde_json::json!({
+        "push_status": "queued",
+        "loadboard_source_id": "stloads",
+        "route": "POST /api/loadboard/stloads/push",
+        "queued_by": "dashboard"
+    }))
+    .execute(db)
+    .await?;
+
+    Ok(())
+}
+
 async fn dashboard_update_record_status(
     db: &PgPool,
     company_name: &str,
@@ -3292,6 +3494,9 @@ async fn dashboard_loads(
     } else {
         None
     };
+    dashboard_attach_document_readiness(db, company_name, &mut loads).await?;
+    dashboard_attach_accounting_readiness(db, company_name, &mut loads).await?;
+    dashboard_attach_tracking_readiness(db, company_name, &mut loads).await?;
 
     Ok((loads, next_cursor))
 }
@@ -3416,7 +3621,665 @@ async fn dashboard_load_record(
     .fetch_optional(db)
     .await?;
 
-    Ok(row.map(DashboardLoad::from))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let mut load = DashboardLoad::from(row);
+    dashboard_attach_document_readiness(db, company_name, std::slice::from_mut(&mut load)).await?;
+    dashboard_attach_accounting_readiness(db, company_name, std::slice::from_mut(&mut load))
+        .await?;
+    dashboard_attach_tracking_readiness(db, company_name, std::slice::from_mut(&mut load)).await?;
+    Ok(Some(load))
+}
+
+async fn dashboard_attach_document_readiness(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+) -> Result<(), sqlx::Error> {
+    if loads.is_empty() {
+        return Ok(());
+    }
+
+    let load_ids = loads
+        .iter()
+        .filter_map(|load| Uuid::parse_str(&load.id).ok())
+        .collect::<Vec<_>>();
+    if load_ids.is_empty() {
+        return Ok(());
+    }
+
+    let rows = sqlx::query_as::<_, DashboardDocumentRow>(
+        r#"
+        select
+            documents.entity_id as load_id,
+            documents.id as record_id,
+            documents.document_type,
+            documents.status,
+            'document'::text as source_kind
+        from documents
+        where documents.company_name = $1
+          and documents.entity_type = 'load'
+          and documents.entity_id = any($2)
+        union all
+        select
+            invoices.load_id,
+            invoices.id as record_id,
+            'invoice'::text as document_type,
+            invoices.status,
+            'invoice'::text as source_kind
+        from invoices
+        where invoices.company_name = $1
+          and invoices.load_id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&load_ids)
+    .fetch_all(db)
+    .await?;
+
+    let mut by_load = HashMap::<Uuid, Vec<DashboardDocumentRow>>::new();
+    for row in rows {
+        by_load.entry(row.load_id).or_default().push(row);
+    }
+
+    for load in loads {
+        let Ok(load_id) = Uuid::parse_str(&load.id) else {
+            continue;
+        };
+        let rows = by_load.remove(&load_id).unwrap_or_default();
+        load.document_readiness = dashboard_document_readiness(load_id, &rows);
+    }
+
+    Ok(())
+}
+
+async fn dashboard_attach_accounting_readiness(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+) -> Result<(), sqlx::Error> {
+    if loads.is_empty() {
+        return Ok(());
+    }
+
+    let load_ids = loads
+        .iter()
+        .filter_map(|load| Uuid::parse_str(&load.id).ok())
+        .collect::<Vec<_>>();
+    if load_ids.is_empty() {
+        return Ok(());
+    }
+
+    let rows = sqlx::query_as::<_, DashboardAccountingRow>(
+        r#"
+        select
+            invoices.load_id,
+            invoices.id as record_id,
+            'invoice'::text as source_kind,
+            invoices.status,
+            invoices.total_amount::text as total_amount,
+            null::text as title
+        from invoices
+        where invoices.company_name = $1
+          and invoices.load_id = any($2)
+        union all
+        select
+            tasks.entity_id as load_id,
+            tasks.id as record_id,
+            'task'::text as source_kind,
+            tasks.status,
+            null::text as total_amount,
+            tasks.title
+        from tasks
+        where tasks.company_name = $1
+          and tasks.entity_type = 'load'
+          and tasks.entity_id = any($2)
+          and tasks.status not in ('done', 'closed', 'cancelled')
+          and (
+              lower(tasks.title) like '%billing hold%'
+              or lower(tasks.title) like '%payment issue%'
+              or lower(tasks.title) like '%margin review%'
+          )
+        "#,
+    )
+    .bind(company_name)
+    .bind(&load_ids)
+    .fetch_all(db)
+    .await?;
+
+    let mut by_load = HashMap::<Uuid, Vec<DashboardAccountingRow>>::new();
+    for row in rows {
+        by_load.entry(row.load_id).or_default().push(row);
+    }
+
+    for load in loads {
+        let Ok(load_id) = Uuid::parse_str(&load.id) else {
+            continue;
+        };
+        let rows = by_load.remove(&load_id).unwrap_or_default();
+        load.accounting_readiness = dashboard_accounting_readiness(load_id, &rows);
+    }
+
+    Ok(())
+}
+
+fn dashboard_accounting_readiness(
+    load_id: Uuid,
+    rows: &[DashboardAccountingRow],
+) -> Vec<DashboardAccountingReadiness> {
+    dashboard_required_accounting_kinds()
+        .iter()
+        .map(|required| {
+            let matched = rows
+                .iter()
+                .find(|row| dashboard_accounting_kind_matches(row, required.kind));
+            DashboardAccountingReadiness {
+                kind: required.kind.to_string(),
+                label: required.label.to_string(),
+                state: dashboard_accounting_state(required.kind, matched).to_string(),
+                route_target: dashboard_accounting_route_target(load_id, required.kind, matched),
+            }
+        })
+        .collect()
+}
+
+fn dashboard_accounting_state(kind: &str, row: Option<&DashboardAccountingRow>) -> &'static str {
+    match kind {
+        "billing_hold" | "payment_issue" | "margin_review" => {
+            if row.is_some() {
+                "issue"
+            } else {
+                "clear"
+            }
+        }
+        "invoice_ready" => match row.map(|row| row.status.trim().to_ascii_lowercase()) {
+            Some(status)
+                if matches!(
+                    status.as_str(),
+                    "ready" | "approved" | "sent" | "submitted" | "posted" | "paid"
+                ) =>
+            {
+                "ready"
+            }
+            Some(_) => "pending",
+            None => "pending",
+        },
+        "invoice_sent" => match row.map(|row| row.status.trim().to_ascii_lowercase()) {
+            Some(status)
+                if matches!(
+                    status.as_str(),
+                    "sent" | "submitted" | "posted" | "paid" | "collected"
+                ) =>
+            {
+                "ready"
+            }
+            Some(_) => "pending",
+            None => "pending",
+        },
+        _ => "pending",
+    }
+}
+
+fn dashboard_accounting_route_target(
+    load_id: Uuid,
+    kind: &str,
+    row: Option<&DashboardAccountingRow>,
+) -> Option<String> {
+    if let Some(row) = row {
+        return Some(match row.source_kind.as_str() {
+            "task" => format!("/tasks/{}", row.record_id),
+            _ => format!("/accounting/invoices/{}", row.record_id),
+        });
+    }
+
+    match kind {
+        "billing_hold" => Some(format!(
+            "/dashboard?section=exceptions&exception=billing_hold&selected_id={load_id}"
+        )),
+        "invoice_ready" | "invoice_sent" => Some(format!(
+            "/dashboard?section=exceptions&exception=billing_hold&selected_id={load_id}"
+        )),
+        "payment_issue" | "margin_review" => Some(format!(
+            "/dashboard?section=exceptions&exception=billing_hold&selected_id={load_id}"
+        )),
+        _ => None,
+    }
+}
+
+fn dashboard_accounting_kind_matches(row: &DashboardAccountingRow, required: &str) -> bool {
+    let status = row.status.trim().to_ascii_lowercase();
+    let title = row
+        .title
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match required {
+        "billing_hold" => title.contains("billing hold"),
+        "invoice_ready" => {
+            row.source_kind == "invoice"
+                && matches!(
+                    status.as_str(),
+                    "ready" | "approved" | "sent" | "submitted" | "posted" | "paid"
+                )
+        }
+        "invoice_sent" => {
+            row.source_kind == "invoice"
+                && matches!(
+                    status.as_str(),
+                    "sent" | "submitted" | "posted" | "paid" | "collected"
+                )
+        }
+        "payment_issue" => {
+            title.contains("payment issue")
+                || matches!(
+                    status.as_str(),
+                    "overdue" | "disputed" | "short_paid" | "payment_issue" | "collections"
+                )
+        }
+        "margin_review" => {
+            title.contains("margin review")
+                || (row.source_kind == "invoice" && dashboard_amount_is_zero_or_negative(row))
+        }
+        _ => false,
+    }
+}
+
+fn dashboard_amount_is_zero_or_negative(row: &DashboardAccountingRow) -> bool {
+    row.total_amount
+        .as_deref()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .map(|value| value <= 0.0)
+        .unwrap_or(false)
+}
+
+fn dashboard_required_accounting_kinds() -> &'static [DashboardRequiredAccountingKind] {
+    &[
+        DashboardRequiredAccountingKind {
+            kind: "billing_hold",
+            label: "Hold",
+        },
+        DashboardRequiredAccountingKind {
+            kind: "invoice_ready",
+            label: "Ready",
+        },
+        DashboardRequiredAccountingKind {
+            kind: "invoice_sent",
+            label: "Sent",
+        },
+        DashboardRequiredAccountingKind {
+            kind: "payment_issue",
+            label: "Pay",
+        },
+        DashboardRequiredAccountingKind {
+            kind: "margin_review",
+            label: "Margin",
+        },
+    ]
+}
+
+async fn dashboard_attach_tracking_readiness(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+) -> Result<(), sqlx::Error> {
+    if loads.is_empty() {
+        return Ok(());
+    }
+
+    let load_ids = loads
+        .iter()
+        .filter_map(|load| Uuid::parse_str(&load.id).ok())
+        .collect::<Vec<_>>();
+    if load_ids.is_empty() {
+        return Ok(());
+    }
+
+    let rows = sqlx::query_as::<_, DashboardTrackingEventRow>(
+        r#"
+        select
+            load_events.load_id,
+            load_events.id as record_id,
+            load_events.event_type,
+            load_events.event_data,
+            load_events.created_at as occurred_at
+        from load_events
+        join loads on loads.id = load_events.load_id
+        where loads.company_name = $1
+          and load_events.load_id = any($2)
+          and (
+              load_events.event_type ilike '%tracking%'
+              or load_events.event_type ilike '%location%'
+              or load_events.event_type ilike '%eta%'
+              or load_events.event_type ilike '%carrier%'
+              or load_events.event_data ?| array[
+                  'location',
+                  'last_location',
+                  'latitude',
+                  'lat',
+                  'longitude',
+                  'lng',
+                  'eta',
+                  'estimated_delivery_at',
+                  'carrier_update',
+                  'tracking_status'
+              ]
+          )
+        order by load_events.created_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(&load_ids)
+    .fetch_all(db)
+    .await?;
+
+    let mut by_load = HashMap::<Uuid, Vec<DashboardTrackingEventRow>>::new();
+    for row in rows {
+        by_load.entry(row.load_id).or_default().push(row);
+    }
+
+    let now = Utc::now();
+    for load in loads {
+        let Ok(load_id) = Uuid::parse_str(&load.id) else {
+            continue;
+        };
+        let rows = by_load.remove(&load_id).unwrap_or_default();
+        load.tracking_readiness = dashboard_tracking_readiness(load, &rows, now);
+    }
+
+    Ok(())
+}
+
+fn dashboard_tracking_readiness(
+    load: &DashboardLoad,
+    rows: &[DashboardTrackingEventRow],
+    now: DateTime<Utc>,
+) -> Vec<DashboardTrackingReadiness> {
+    dashboard_required_tracking_kinds()
+        .iter()
+        .map(|required| {
+            let matched = dashboard_tracking_row_for_kind(rows, required.kind);
+            DashboardTrackingReadiness {
+                kind: required.kind.to_string(),
+                label: required.label.to_string(),
+                state: dashboard_tracking_state(load, rows, required.kind, now).to_string(),
+                route_target: Some(dashboard_tracking_route_target(
+                    load,
+                    required.kind,
+                    matched,
+                )),
+            }
+        })
+        .collect()
+}
+
+fn dashboard_tracking_state(
+    load: &DashboardLoad,
+    rows: &[DashboardTrackingEventRow],
+    kind: &str,
+    now: DateTime<Utc>,
+) -> &'static str {
+    match kind {
+        "tracking_stale" => {
+            let Some(row) = dashboard_latest_tracking_row(rows) else {
+                return "stale";
+            };
+            if now.signed_duration_since(row.occurred_at) > Duration::hours(6) {
+                "stale"
+            } else {
+                "ok"
+            }
+        }
+        "location_missing" => {
+            if rows.iter().any(dashboard_tracking_row_has_location) {
+                "ok"
+            } else {
+                "missing"
+            }
+        }
+        "eta_risk" => {
+            if dashboard_tracking_has_eta_risk(load, rows) {
+                "risk"
+            } else {
+                "ok"
+            }
+        }
+        "carrier_update_needed" => {
+            let Some(row) = dashboard_latest_carrier_tracking_row(rows) else {
+                return "needed";
+            };
+            if now.signed_duration_since(row.occurred_at) > Duration::hours(4) {
+                "needed"
+            } else {
+                "ok"
+            }
+        }
+        _ => "ok",
+    }
+}
+
+fn dashboard_tracking_row_for_kind<'a>(
+    rows: &'a [DashboardTrackingEventRow],
+    kind: &str,
+) -> Option<&'a DashboardTrackingEventRow> {
+    match kind {
+        "tracking_stale" => dashboard_latest_tracking_row(rows),
+        "location_missing" => rows
+            .iter()
+            .find(|row| !dashboard_tracking_row_has_location(row)),
+        "eta_risk" => rows
+            .iter()
+            .find(|row| dashboard_tracking_row_has_eta_signal(row)),
+        "carrier_update_needed" => dashboard_latest_carrier_tracking_row(rows),
+        _ => None,
+    }
+}
+
+fn dashboard_latest_tracking_row(
+    rows: &[DashboardTrackingEventRow],
+) -> Option<&DashboardTrackingEventRow> {
+    rows.iter().max_by_key(|row| row.occurred_at)
+}
+
+fn dashboard_latest_carrier_tracking_row(
+    rows: &[DashboardTrackingEventRow],
+) -> Option<&DashboardTrackingEventRow> {
+    rows.iter()
+        .filter(|row| {
+            let event_type = row.event_type.trim().to_ascii_lowercase();
+            event_type.contains("carrier")
+                || row.event_data.get("carrier_update").is_some()
+                || row.event_data.get("tracking_status").is_some()
+        })
+        .max_by_key(|row| row.occurred_at)
+}
+
+fn dashboard_tracking_has_eta_risk(
+    load: &DashboardLoad,
+    rows: &[DashboardTrackingEventRow],
+) -> bool {
+    rows.iter().any(|row| {
+        dashboard_json_bool(&row.event_data, "eta_risk")
+            || dashboard_json_text(&row.event_data, "tracking_status")
+                .map(|value| {
+                    let value = value.to_ascii_lowercase();
+                    value.contains("delay") || value.contains("late")
+                })
+                .unwrap_or(false)
+            || dashboard_tracking_eta(row)
+                .zip(load.delivery_at.as_ref())
+                .map(|(eta, delivery)| eta > delivery.clone())
+                .unwrap_or(false)
+    })
+}
+
+fn dashboard_tracking_eta(row: &DashboardTrackingEventRow) -> Option<DateTime<Utc>> {
+    dashboard_json_text(&row.event_data, "eta")
+        .or_else(|| dashboard_json_text(&row.event_data, "estimated_delivery_at"))
+        .or_else(|| dashboard_json_text(&row.event_data, "delivery_eta"))
+        .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
+        .map(|value| value.with_timezone(&Utc))
+}
+
+fn dashboard_tracking_row_has_eta_signal(row: &DashboardTrackingEventRow) -> bool {
+    dashboard_tracking_eta(row).is_some()
+        || dashboard_json_bool(&row.event_data, "eta_risk")
+        || dashboard_json_text(&row.event_data, "tracking_status")
+            .map(|value| {
+                let value = value.to_ascii_lowercase();
+                value.contains("delay") || value.contains("late")
+            })
+            .unwrap_or(false)
+}
+
+fn dashboard_tracking_row_has_location(row: &DashboardTrackingEventRow) -> bool {
+    dashboard_json_text(&row.event_data, "location").is_some()
+        || dashboard_json_text(&row.event_data, "last_location").is_some()
+        || (dashboard_json_text(&row.event_data, "latitude").is_some()
+            && dashboard_json_text(&row.event_data, "longitude").is_some())
+        || (dashboard_json_text(&row.event_data, "lat").is_some()
+            && dashboard_json_text(&row.event_data, "lng").is_some())
+        || (dashboard_json_text(&row.event_data, "city").is_some()
+            && dashboard_json_text(&row.event_data, "state").is_some())
+}
+
+fn dashboard_json_text(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn dashboard_json_bool(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn dashboard_tracking_route_target(
+    load: &DashboardLoad,
+    kind: &str,
+    row: Option<&DashboardTrackingEventRow>,
+) -> String {
+    match row {
+        Some(row) => format!(
+            "/tracking?load_id={}&event_id={}&indicator={kind}",
+            load.id, row.record_id
+        ),
+        None => format!("/tracking?load_id={}&indicator={kind}", load.id),
+    }
+}
+
+fn dashboard_required_tracking_kinds() -> &'static [DashboardRequiredTrackingKind] {
+    &[
+        DashboardRequiredTrackingKind {
+            kind: "tracking_stale",
+            label: "Stale",
+        },
+        DashboardRequiredTrackingKind {
+            kind: "location_missing",
+            label: "Loc",
+        },
+        DashboardRequiredTrackingKind {
+            kind: "eta_risk",
+            label: "ETA",
+        },
+        DashboardRequiredTrackingKind {
+            kind: "carrier_update_needed",
+            label: "Carrier",
+        },
+    ]
+}
+
+fn dashboard_document_readiness(
+    load_id: Uuid,
+    rows: &[DashboardDocumentRow],
+) -> Vec<DashboardDocumentReadiness> {
+    dashboard_required_document_kinds()
+        .iter()
+        .map(|required| {
+            rows.iter()
+                .find(|row| dashboard_document_kind_matches(&row.document_type, required.kind))
+                .map(|row| DashboardDocumentReadiness {
+                    kind: required.kind.to_string(),
+                    label: required.label.to_string(),
+                    state: dashboard_document_state(&row.status).to_string(),
+                    route_target: Some(dashboard_document_route_target(row)),
+                })
+                .unwrap_or_else(|| DashboardDocumentReadiness {
+                    kind: required.kind.to_string(),
+                    label: required.label.to_string(),
+                    state: "missing".to_string(),
+                    route_target: Some(format!(
+                        "/dashboard?section=exceptions&exception=missing_document&selected_id={load_id}"
+                    )),
+                })
+        })
+        .collect()
+}
+
+fn dashboard_document_state(status: &str) -> &'static str {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "active" | "approved" | "complete" | "completed" | "received" | "sent" | "uploaded" => {
+            "ready"
+        }
+        "void" | "voided" | "rejected" | "deleted" | "cancelled" | "canceled" => "missing",
+        _ => "pending",
+    }
+}
+
+fn dashboard_document_route_target(row: &DashboardDocumentRow) -> String {
+    match row.source_kind.as_str() {
+        "invoice" => format!("/accounting/invoices/{}", row.record_id),
+        _ => format!("/documents/{}", row.record_id),
+    }
+}
+
+fn dashboard_document_kind_matches(raw: &str, required: &str) -> bool {
+    dashboard_document_kind_key(raw) == required
+}
+
+fn dashboard_document_kind_key(raw: &str) -> String {
+    let normalized = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    match normalized.as_str() {
+        "proof_of_delivery" | "delivery_receipt" => "pod".to_string(),
+        "rate_confirm" | "rate_confirmation" | "ratecon" | "rate_con" => {
+            "rate_confirmation".to_string()
+        }
+        "bill_of_lading" => "bol".to_string(),
+        "customer_invoice" | "carrier_invoice" => "invoice".to_string(),
+        "edi_tender" | "load_tender" => "tender".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn dashboard_required_document_kinds() -> &'static [DashboardRequiredDocumentKind] {
+    &[
+        DashboardRequiredDocumentKind {
+            kind: "pod",
+            label: "POD",
+        },
+        DashboardRequiredDocumentKind {
+            kind: "rate_confirmation",
+            label: "RC",
+        },
+        DashboardRequiredDocumentKind {
+            kind: "bol",
+            label: "BOL",
+        },
+        DashboardRequiredDocumentKind {
+            kind: "invoice",
+            label: "INV",
+        },
+        DashboardRequiredDocumentKind {
+            kind: "tender",
+            label: "Tender",
+        },
+    ]
 }
 
 async fn dashboard_exceptions(
@@ -4619,6 +5482,52 @@ struct DashboardLoadRow {
     loadboard_sync_error: Option<String>,
 }
 
+#[derive(Debug, FromRow)]
+struct DashboardDocumentRow {
+    load_id: Uuid,
+    record_id: Uuid,
+    document_type: String,
+    status: String,
+    source_kind: String,
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardAccountingRow {
+    load_id: Uuid,
+    record_id: Uuid,
+    source_kind: String,
+    status: String,
+    total_amount: Option<String>,
+    title: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardTrackingEventRow {
+    load_id: Uuid,
+    record_id: Uuid,
+    event_type: String,
+    event_data: serde_json::Value,
+    occurred_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardRequiredDocumentKind {
+    kind: &'static str,
+    label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardRequiredAccountingKind {
+    kind: &'static str,
+    label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardRequiredTrackingKind {
+    kind: &'static str,
+    label: &'static str,
+}
+
 impl From<DashboardLoadRow> for DashboardLoad {
     fn from(row: DashboardLoadRow) -> Self {
         let id = row.id.to_string();
@@ -4646,6 +5555,9 @@ impl From<DashboardLoadRow> for DashboardLoad {
             push_status: row.push_status,
             loadboard_last_sync_at: row.loadboard_last_sync_at,
             loadboard_sync_error: row.loadboard_sync_error,
+            document_readiness: Vec::new(),
+            accounting_readiness: Vec::new(),
+            tracking_readiness: Vec::new(),
         }
     }
 }
@@ -5504,6 +6416,7 @@ mod tests {
             "POST /api/dashboard/actions/create-task",
             "POST /api/dashboard/actions/assign",
             "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/actions/push-loadboard",
             "POST /api/dashboard/bulk",
             "GET /api/dashboard/export",
         ] {
@@ -5607,10 +6520,55 @@ mod tests {
 
         assert!(dashboard_action_requires_permission(&operator, "create-task", "task").is_ok());
         assert!(dashboard_action_requires_permission(&loads, "status", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&loads, "push-loadboard", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "push-loadboard", "load").is_err());
         assert!(dashboard_action_requires_permission(&operator, "status", "load").is_err());
         assert!(dashboard_action_requires_permission(&admin, "assign", "task").is_ok());
         assert!(dashboard_action_requires_permission(&operator, "assign", "task").is_err());
         assert!(dashboard_action_requires_permission(&admin, "status", "exception").is_ok());
+    }
+
+    #[test]
+    fn dashboard_loadboard_push_action_validates_eligibility_and_route_contract() {
+        let source = include_str!("dashboard.rs");
+        let mut load = DashboardLoad {
+            id: Uuid::from_u128(11).to_string(),
+            load_number: "SBR-1001".to_string(),
+            status: "covered".to_string(),
+            customer_id: None,
+            customer: "Acme".to_string(),
+            origin: "Los Angeles, CA".to_string(),
+            destination: "Phoenix, AZ".to_string(),
+            pickup_at: None,
+            delivery_at: None,
+            carrier_id: None,
+            carrier: None,
+            owner: None,
+            updated_at: Utc::now(),
+            loadboard_source_id: None,
+            push_status: None,
+            loadboard_last_sync_at: None,
+            loadboard_sync_error: None,
+            loadboard_route_target: None,
+            document_readiness: Vec::new(),
+            accounting_readiness: Vec::new(),
+            tracking_readiness: Vec::new(),
+            route_target: "/loads/00000000-0000-0000-0000-00000000000b".to_string(),
+        };
+
+        assert!(source.contains("POST /api/dashboard/actions/push-loadboard"));
+        assert!(source.contains("POST /api/loadboard/stloads/push"));
+        assert!(source.contains("dashboard_loadboard_push_rejected"));
+        assert!(dashboard_loadboard_push_is_eligible(&load));
+
+        load.push_status = Some("queued".to_string());
+        assert!(!dashboard_loadboard_push_is_eligible(&load));
+        load.push_status = Some("posted".to_string());
+        assert!(!dashboard_loadboard_push_is_eligible(&load));
+        load.push_status = Some("failed".to_string());
+        assert!(dashboard_loadboard_push_is_eligible(&load));
+        load.status = "delivered".to_string();
+        assert!(!dashboard_loadboard_push_is_eligible(&load));
     }
 
     #[test]
@@ -5870,6 +6828,277 @@ mod tests {
         assert!(loads_query.contains("load_events.created_at as last_sync_at"));
         assert!(loads_query.contains("load_events.event_data->>'sync_error'"));
         assert!(loads_query.contains("load_events.event_data->>'error'"));
+    }
+
+    #[test]
+    fn dashboard_document_readiness_covers_required_document_states() {
+        let load_id = Uuid::from_u128(21);
+        let document_id = Uuid::from_u128(22);
+        let invoice_id = Uuid::from_u128(23);
+        let rows = vec![
+            DashboardDocumentRow {
+                load_id,
+                record_id: document_id,
+                document_type: "proof_of_delivery".to_string(),
+                status: "active".to_string(),
+                source_kind: "document".to_string(),
+            },
+            DashboardDocumentRow {
+                load_id,
+                record_id: invoice_id,
+                document_type: "invoice".to_string(),
+                status: "draft".to_string(),
+                source_kind: "invoice".to_string(),
+            },
+        ];
+
+        let readiness = dashboard_document_readiness(load_id, &rows);
+
+        assert_eq!(
+            readiness
+                .iter()
+                .map(|item| (item.kind.as_str(), item.label.as_str(), item.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("pod", "POD", "ready"),
+                ("rate_confirmation", "RC", "missing"),
+                ("bol", "BOL", "missing"),
+                ("invoice", "INV", "pending"),
+                ("tender", "Tender", "missing"),
+            ]
+        );
+        assert_eq!(
+            readiness[0].route_target.as_deref(),
+            Some(format!("/documents/{document_id}").as_str())
+        );
+        assert_eq!(
+            readiness[3].route_target.as_deref(),
+            Some(format!("/accounting/invoices/{invoice_id}").as_str())
+        );
+        assert!(readiness[1]
+            .route_target
+            .as_deref()
+            .unwrap()
+            .contains("exception=missing_document"));
+    }
+
+    #[test]
+    fn dashboard_document_readiness_contract_is_documented_in_load_response() {
+        let source = include_str!("dashboard.rs");
+        let types = include_str!("dashboard_types.rs");
+
+        for field in [
+            "document_readiness",
+            "kind",
+            "label",
+            "state",
+            "route_target",
+        ] {
+            assert!(types.contains(field), "missing contract field {field}");
+        }
+        assert!(source.contains("dashboard_attach_document_readiness"));
+        assert!(source.contains("documents.entity_type = 'load'"));
+        assert!(source.contains("'invoice'::text as document_type"));
+        assert!(source.contains("missing_document&selected_id="));
+    }
+
+    #[test]
+    fn dashboard_accounting_readiness_covers_required_accounting_states() {
+        let load_id = Uuid::from_u128(31);
+        let invoice_id = Uuid::from_u128(32);
+        let hold_task_id = Uuid::from_u128(33);
+        let rows = vec![
+            DashboardAccountingRow {
+                load_id,
+                record_id: invoice_id,
+                source_kind: "invoice".to_string(),
+                status: "sent".to_string(),
+                total_amount: Some("2500.00".to_string()),
+                title: None,
+            },
+            DashboardAccountingRow {
+                load_id,
+                record_id: hold_task_id,
+                source_kind: "task".to_string(),
+                status: "open".to_string(),
+                total_amount: None,
+                title: Some("Billing hold - missing accessorial approval".to_string()),
+            },
+        ];
+
+        let readiness = dashboard_accounting_readiness(load_id, &rows);
+
+        assert_eq!(
+            readiness
+                .iter()
+                .map(|item| (item.kind.as_str(), item.label.as_str(), item.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("billing_hold", "Hold", "issue"),
+                ("invoice_ready", "Ready", "ready"),
+                ("invoice_sent", "Sent", "ready"),
+                ("payment_issue", "Pay", "clear"),
+                ("margin_review", "Margin", "clear"),
+            ]
+        );
+        assert_eq!(
+            readiness[0].route_target.as_deref(),
+            Some(format!("/tasks/{hold_task_id}").as_str())
+        );
+        assert_eq!(
+            readiness[2].route_target.as_deref(),
+            Some(format!("/accounting/invoices/{invoice_id}").as_str())
+        );
+    }
+
+    #[test]
+    fn dashboard_accounting_readiness_contract_is_permission_filtered_and_documented() {
+        let source = include_str!("dashboard.rs");
+        let types = include_str!("dashboard_types.rs");
+
+        assert!(types.contains("accounting_readiness"));
+        assert!(types.contains("struct DashboardAccountingReadiness"));
+        assert!(source.contains("dashboard_attach_accounting_readiness"));
+        assert!(source.contains("search.accounting"));
+        assert!(source.contains("load.accounting_readiness.clear()"));
+        assert!(source.contains("lower(tasks.title) like '%billing hold%'"));
+        assert!(source.contains("lower(tasks.title) like '%payment issue%'"));
+        assert!(source.contains("lower(tasks.title) like '%margin review%'"));
+    }
+
+    #[test]
+    fn dashboard_tracking_readiness_uses_event_timestamps_and_route_targets() {
+        let load_id = Uuid::from_u128(41);
+        let event_id = Uuid::from_u128(42);
+        let now = DateTime::parse_from_rfc3339("2026-05-24T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let load = DashboardLoad {
+            id: load_id.to_string(),
+            load_number: "SBR-TRK".to_string(),
+            status: "dispatched".to_string(),
+            customer_id: None,
+            customer: "Saber Retail".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_at: None,
+            delivery_at: Some(
+                DateTime::parse_from_rfc3339("2026-05-24T16:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc),
+            ),
+            carrier_id: None,
+            carrier: Some("Carrier".to_string()),
+            owner: None,
+            updated_at: now,
+            route_target: format!("/loads/{load_id}"),
+            loadboard_source_id: None,
+            push_status: None,
+            loadboard_last_sync_at: None,
+            loadboard_sync_error: None,
+            loadboard_route_target: None,
+            document_readiness: Vec::new(),
+            accounting_readiness: Vec::new(),
+            tracking_readiness: Vec::new(),
+        };
+        let rows = vec![DashboardTrackingEventRow {
+            load_id,
+            record_id: event_id,
+            event_type: "carrier_tracking_update".to_string(),
+            event_data: serde_json::json!({
+                "location": "Texarkana, TX",
+                "eta": "2026-05-24T18:00:00Z",
+                "tracking_status": "delayed"
+            }),
+            occurred_at: now - Duration::hours(1),
+        }];
+
+        let readiness = dashboard_tracking_readiness(&load, &rows, now);
+
+        assert_eq!(
+            readiness
+                .iter()
+                .map(|item| (item.kind.as_str(), item.label.as_str(), item.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("tracking_stale", "Stale", "ok"),
+                ("location_missing", "Loc", "ok"),
+                ("eta_risk", "ETA", "risk"),
+                ("carrier_update_needed", "Carrier", "ok"),
+            ]
+        );
+        assert_eq!(
+            readiness[2].route_target.as_deref(),
+            Some(
+                format!("/tracking?load_id={load_id}&event_id={event_id}&indicator=eta_risk")
+                    .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn dashboard_tracking_readiness_marks_missing_and_stale_without_events() {
+        let load_id = Uuid::from_u128(43);
+        let now = DateTime::parse_from_rfc3339("2026-05-24T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let load = DashboardLoad {
+            id: load_id.to_string(),
+            load_number: "SBR-MISS".to_string(),
+            status: "covered".to_string(),
+            customer_id: None,
+            customer: "Saber Retail".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_at: None,
+            delivery_at: None,
+            carrier_id: None,
+            carrier: Some("Carrier".to_string()),
+            owner: None,
+            updated_at: now,
+            route_target: format!("/loads/{load_id}"),
+            loadboard_source_id: None,
+            push_status: None,
+            loadboard_last_sync_at: None,
+            loadboard_sync_error: None,
+            loadboard_route_target: None,
+            document_readiness: Vec::new(),
+            accounting_readiness: Vec::new(),
+            tracking_readiness: Vec::new(),
+        };
+
+        let readiness = dashboard_tracking_readiness(&load, &[], now);
+
+        assert_eq!(
+            readiness
+                .iter()
+                .map(|item| (item.kind.as_str(), item.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("tracking_stale", "stale"),
+                ("location_missing", "missing"),
+                ("eta_risk", "ok"),
+                ("carrier_update_needed", "needed"),
+            ]
+        );
+        assert!(readiness.iter().all(|item| item
+            .route_target
+            .as_deref()
+            .unwrap()
+            .contains("/tracking?load_id=")));
+    }
+
+    #[test]
+    fn dashboard_tracking_readiness_contract_is_permission_filtered_and_documented() {
+        let source = include_str!("dashboard.rs");
+        let types = include_str!("dashboard_types.rs");
+
+        assert!(types.contains("tracking_readiness"));
+        assert!(types.contains("struct DashboardTrackingReadiness"));
+        assert!(source.contains("dashboard_attach_tracking_readiness"));
+        assert!(source.contains("load.tracking_readiness.clear()"));
+        assert!(source.contains("load_events.event_data ?| array"));
+        assert!(source.contains("/tracking?load_id="));
     }
 
     #[test]
