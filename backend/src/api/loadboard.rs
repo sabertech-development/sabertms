@@ -50,6 +50,10 @@ pub fn loadboard_routes() -> Router<AppState> {
             post(create_load_tracking_event),
         )
         .route(
+            "/loads/:id/alerts/:alert_kind/acknowledgements",
+            post(acknowledge_load_alert),
+        )
+        .route(
             "/loads/:id/documents",
             get(get_load_documents).post(attach_load_document),
         )
@@ -130,6 +134,22 @@ pub struct LoadTrackingEventResponse {
     pub event_id: Uuid,
     pub event_type: String,
     pub tracking_state: String,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadAlertAcknowledgementRequest {
+    pub note: Option<String>,
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadAlertAcknowledgementResponse {
+    pub load_id: Uuid,
+    pub alert_kind: String,
+    pub event_id: Uuid,
+    pub acknowledged: bool,
+    pub unresolved: bool,
     pub route: &'static str,
 }
 
@@ -623,9 +643,7 @@ async fn list_loads(
     let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
     let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
     let order_by = load_sort_order_sql(query.sort.as_deref());
-    let limit = load_page_limit(query.limit);
-    let cursor = load_page_cursor(query.cursor);
-    let fetch_limit = limit + 1;
+    let page_window = load_page_window(query.limit, query.cursor);
 
     let sql = r#"
         select
@@ -892,19 +910,19 @@ async fn list_loads(
         .bind(tracking_state_filter.as_deref())
         .bind(accounting_state_filter.as_deref())
         .bind(stloads_state_filter.as_deref())
-        .bind(fetch_limit as i64)
-        .bind(cursor as i64)
+        .bind(page_window.fetch_limit as i64)
+        .bind(page_window.cursor as i64)
         .fetch_all(db)
         .await
     {
         Ok(mut loads) => {
-            let next_cursor = load_next_cursor(cursor, limit, loads.len());
-            loads.truncate(limit);
+            let next_cursor = page_window.next_cursor(loads.len());
+            loads.truncate(page_window.limit);
             Json(LoadListResponse {
                 loads,
                 next_cursor,
-                limit,
-                cursor,
+                limit: page_window.limit,
+                cursor: page_window.cursor,
             })
             .into_response()
         }
@@ -1669,6 +1687,124 @@ async fn create_load_tracking_event(
         }),
     )
         .into_response()
+}
+
+async fn acknowledge_load_alert(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, alert_kind)): Path<(Uuid, String)>,
+    Json(request): Json<LoadAlertAcknowledgementRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let alert_kind = match validate_load_alert_kind(&alert_kind) {
+        Ok(alert_kind) => alert_kind,
+        Err(response) => return response,
+    };
+    let note =
+        match optional_clean_tracking_text(request.note.as_deref(), 240, "invalid_alert_note") {
+            Ok(note) => note,
+            Err(response) => return response,
+        };
+    let expected_updated_at = match optional_tracking_timestamp(
+        request.expected_updated_at.as_deref(),
+        "invalid_expected_updated_at",
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+
+    let event_id = Uuid::new_v4();
+    let event_data = serde_json::json!({
+        "alert_kind": alert_kind,
+        "note": note,
+        "expected_updated_at": expected_updated_at,
+        "acknowledged": true,
+        "unresolved": true,
+        "route": "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements"
+    });
+
+    match sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, 'load_alert_acknowledged', $3, $4)
+        "#,
+    )
+    .bind(event_id)
+    .bind(id)
+    .bind(user.id)
+    .bind(&event_data)
+    .execute(db)
+    .await
+    {
+        Ok(_) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_alert_acknowledge_failed",
+            )
+        }
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements",
+            "load_alert_acknowledged",
+            Some(id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "event_id": event_id,
+                "alert_kind": alert_kind,
+                "unresolved": true
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_alert_acknowledge_audit_failed",
+        );
+    }
+
+    Json(LoadAlertAcknowledgementResponse {
+        load_id: id,
+        alert_kind,
+        event_id,
+        acknowledged: true,
+        unresolved: true,
+        route: "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements",
+    })
+    .into_response()
 }
 
 async fn get_load_documents(
@@ -3745,6 +3881,28 @@ fn load_page_cursor(value: Option<usize>) -> usize {
     value.unwrap_or(0).min(5000)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoadPageWindow {
+    limit: usize,
+    cursor: usize,
+    fetch_limit: usize,
+}
+
+impl LoadPageWindow {
+    fn next_cursor(self, fetched_count: usize) -> Option<usize> {
+        load_next_cursor(self.cursor, self.limit, fetched_count)
+    }
+}
+
+fn load_page_window(limit: Option<usize>, cursor: Option<usize>) -> LoadPageWindow {
+    let limit = load_page_limit(limit);
+    LoadPageWindow {
+        limit,
+        cursor: load_page_cursor(cursor),
+        fetch_limit: limit + 1,
+    }
+}
+
 fn load_next_cursor(cursor: usize, limit: usize, fetched_count: usize) -> Option<usize> {
     if fetched_count > limit {
         Some((cursor + limit).min(5000))
@@ -3985,6 +4143,15 @@ fn validate_load_tracking_event_request(
             "notes": notes
         }),
     })
+}
+
+fn validate_load_alert_kind(value: &str) -> Result<String, Response> {
+    let normalized = value.trim().to_ascii_lowercase().replace('-', "_");
+    match normalized.as_str() {
+        "late_pickup" | "late_delivery" | "missing_carrier" | "missing_documents"
+        | "stale_tracking" | "failed_stloads" | "billing_hold" => Ok(normalized),
+        _ => Err(api_error(StatusCode::BAD_REQUEST, "invalid_alert_kind")),
+    }
 }
 
 fn normalize_load_tracking_source(source: Option<&str>) -> String {
@@ -4609,6 +4776,34 @@ mod tests {
         assert!(
             route_docs.contains("POST  /api/loadboard/loads/:id/tracking/events"),
             "missing tracking ingestion route docs"
+        );
+    }
+
+    #[test]
+    fn load_alert_acknowledgement_route_contract_is_documented_and_audited() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            ".route(\n            \"/loads/:id/alerts/:alert_kind/acknowledgements\",\n            post(acknowledge_load_alert),\n        )",
+            "struct LoadAlertAcknowledgementRequest",
+            "struct LoadAlertAcknowledgementResponse",
+            "validate_load_alert_kind",
+            "\"load_alert_acknowledged\"",
+            "\"POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements\"",
+            "\"load_alert_acknowledge_audit_failed\"",
+            "require_permission(&user, SEARCH_LOADS)",
+            "load_exists_for_company(db, id, company_name)",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing alert acknowledgement contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs
+                .contains("POST  /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements"),
+            "missing load alert acknowledgement route docs"
         );
     }
 
@@ -5478,15 +5673,28 @@ mod tests {
     }
 
     #[test]
+    fn load_pagination_window_fetches_one_extra_row_and_caps_cursor() {
+        let window = load_page_window(Some(500), Some(4990));
+
+        assert_eq!(window.limit, 100);
+        assert_eq!(window.cursor, 4990);
+        assert_eq!(window.fetch_limit, 101);
+        assert_eq!(window.next_cursor(101), Some(5000));
+        assert_eq!(window.next_cursor(100), None);
+    }
+
+    #[test]
     fn load_pagination_is_in_list_route_contract() {
         let source = include_str!("loadboard.rs");
 
         for field in [
             "pub limit: Option<usize>",
             "pub cursor: Option<usize>",
-            "limit $17 offset $18",
+            "load_page_window(query.limit, query.cursor)",
+            "limit $18 offset $19",
             "LoadListResponse",
             "next_cursor",
+            "loads.id asc",
         ] {
             assert!(source.contains(field), "missing {field}");
         }

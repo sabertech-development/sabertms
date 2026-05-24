@@ -18,6 +18,9 @@ const LOADS_INSPECTOR_WIDTH_MAX: u16 = 520;
 const LOADS_INSPECTOR_WIDTH_OPTIONS: &[(u16, &str)] =
     &[(320, "Narrow"), (380, "Standard"), (460, "Wide")];
 const LOADS_TABLE_CLASSES: &[&str] = &["loads-table-scroll", "dense-loads-table"];
+const LOADS_VIRTUAL_MIN_ROWS: usize = 60;
+const LOADS_VIRTUAL_VIEWPORT_ROWS: usize = 28;
+const LOADS_VIRTUAL_OVERSCAN_ROWS: usize = 8;
 const LOADS_STATUS_FILTERS: &[(&str, &str)] = &[
     ("", "Status"),
     ("entered", "Entered"),
@@ -624,6 +627,39 @@ struct LoadAuditRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadOperationalAlert {
+    kind: LoadOperationalAlertKind,
+    label: String,
+    detail: String,
+    route_target: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadOperationalAlertKind {
+    LatePickup,
+    LateDelivery,
+    MissingCarrier,
+    MissingDocuments,
+    StaleTracking,
+    FailedStloads,
+    BillingHold,
+}
+
+impl LoadOperationalAlertKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::LatePickup => "late_pickup",
+            Self::LateDelivery => "late_delivery",
+            Self::MissingCarrier => "missing_carrier",
+            Self::MissingDocuments => "missing_documents",
+            Self::StaleTracking => "stale_tracking",
+            Self::FailedStloads => "failed_stloads",
+            Self::BillingHold => "billing_hold",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct LoadStloadsSyncErrorRow {
     error_id: String,
     issue: String,
@@ -716,6 +752,7 @@ pub fn LoadsPage() -> impl IntoView {
     let stloads_sync_loading = create_rw_signal(false);
     let user_permissions = create_rw_signal(Vec::<String>::new());
     let command_filters = create_rw_signal(LoadCommandFilters::default());
+    let loads_table_scroll_top = create_rw_signal(0.0_f64);
     let initial_preferences_key = load_preferences_storage_key(None);
     let initial_preferences = read_load_preferences(&initial_preferences_key);
     let preferences_key = create_rw_signal(initial_preferences_key);
@@ -1559,6 +1596,14 @@ pub fn LoadsPage() -> impl IntoView {
                         if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { " loads-section-stale" } else { "" }
                     )
                     tabindex="0"
+                    on:scroll=move |event| {
+                        if let Some(element) = event
+                            .target()
+                            .and_then(|target| target.dyn_into::<web_sys::HtmlElement>().ok())
+                        {
+                            loads_table_scroll_top.set(element.scroll_top() as f64);
+                        }
+                    }
                 >
                     <table aria-label="Loads table">
                         <thead>
@@ -1613,35 +1658,73 @@ pub fn LoadsPage() -> impl IntoView {
                                     .into_view()
                                 } else {
                                     let visible_columns = columns.get().visible_columns_for_permissions(&user_permissions.get());
-                                    loads
-                                        .get()
-                                        .into_iter()
-                                        .map(|load| {
-                                            let row_load = load.clone();
-                                            let row_id = load.id.clone();
-                                            let row_id_for_selected = row_id.clone();
-                                            let row_id_for_click = row_id.clone();
-                                            let row_navigate = navigate_for_rows.clone();
-                                            view! {
-                                            <tr
-                                                class=move || selectable_load_row_class(&row_load, selected_load_id.get().as_deref().unwrap_or(""))
-                                                tabindex="0"
-                                                aria-selected=move || (selected_load_id.get().as_deref() == Some(row_id_for_selected.as_str())).to_string()
-                                                aria-label=load_row_aria_label(&load)
-                                                on:click=move |_| {
-                                                    let mut next = command_filters.get_untracked();
-                                                    select_load(&mut next, &row_id_for_click);
-                                                    command_filters.set(next.clone());
-                                                    selected_load_id.set(Some(row_id_for_click.clone()));
-                                                    row_navigate(&loads_search_url(&next), Default::default());
-                                                }
-                                            >
-                                                {visible_columns.iter().copied().map(|column| {
-                                                    view! { <td>{load_cell(&load, column)}</td> }
-                                                }).collect_view()}
+                                    let col_count = visible_columns.len().to_string();
+                                    let current_loads = loads.get();
+                                    let virtual_window = load_virtual_table_window(
+                                        current_loads.len(),
+                                        loads_table_scroll_top.get(),
+                                        density.get(),
+                                    );
+                                    let top_spacer = (virtual_window.before_px > 0).then(|| {
+                                        view! {
+                                            <tr class="loads-virtual-spacer" aria-hidden="true">
+                                                <td colspan=col_count.clone() style=format!("height: {}px", virtual_window.before_px)></td>
                                             </tr>
+                                        }
+                                    });
+                                    let bottom_spacer = (virtual_window.after_px > 0).then(|| {
+                                        view! {
+                                            <tr class="loads-virtual-spacer" aria-hidden="true">
+                                                <td colspan=col_count.clone() style=format!("height: {}px", virtual_window.after_px)></td>
+                                            </tr>
+                                        }
+                                    });
+                                    loads
+                                        .with(|rows| {
+                                            let mut rendered = Vec::new();
+                                            if let Some(spacer) = top_spacer {
+                                                rendered.push(spacer.into_view());
                                             }
+                                            rendered.extend(
+                                                rows
+                                                    .iter()
+                                                    .skip(virtual_window.start)
+                                                    .take(virtual_window.rendered_rows())
+                                                    .cloned()
+                                                    .map(|load| {
+                                                        let row_load = load.clone();
+                                                        let row_id = load.id.clone();
+                                                        let row_id_for_selected = row_id.clone();
+                                                        let row_id_for_click = row_id.clone();
+                                                        let row_navigate = navigate_for_rows.clone();
+                                                        view! {
+                                                        <tr
+                                                            class=move || selectable_load_row_class(&row_load, selected_load_id.get().as_deref().unwrap_or(""))
+                                                            tabindex="0"
+                                                            aria-selected=move || (selected_load_id.get().as_deref() == Some(row_id_for_selected.as_str())).to_string()
+                                                            aria-label=load_row_aria_label(&load)
+                                                            on:click=move |_| {
+                                                                let mut next = command_filters.get_untracked();
+                                                                select_load(&mut next, &row_id_for_click);
+                                                                command_filters.set(next.clone());
+                                                                selected_load_id.set(Some(row_id_for_click.clone()));
+                                                                row_navigate(&loads_search_url(&next), Default::default());
+                                                            }
+                                                        >
+                                                            {visible_columns.iter().copied().map(|column| {
+                                                                view! { <td>{load_cell(&load, column)}</td> }
+                                                            }).collect_view()}
+                                                        </tr>
+                                                        }
+                                                        .into_view()
+                                                    }),
+                                            );
+                                            if let Some(spacer) = bottom_spacer {
+                                                rendered.push(spacer.into_view());
+                                            }
+                                            rendered
                                         })
+                                        .into_iter()
                                         .collect_view()
                                         .into_view()
                                 }
@@ -1738,6 +1821,7 @@ fn selected_load_record<'a>(
 fn load_inspector_section_titles() -> Vec<&'static str> {
     vec![
         "Summary",
+        "Alerts",
         "Stops",
         "Carrier",
         "Tracking",
@@ -1777,6 +1861,7 @@ fn load_inspector_view(
             {load_action_strip(load_action_buttons(load, permissions))}
             <div class="loads-inspector-body">
                 {load_inspector_section("Summary", load_summary_items(load, permissions))}
+                {load_inspector_section("Alerts", load_operational_alert_items(load, permissions))}
                 {load_inspector_section("Stops", load_stop_items(load))}
                 {load_inspector_section("Carrier", load_carrier_items(load, permissions))}
                 {load_inspector_section("Tracking", load_tracking_items(load))}
@@ -4923,6 +5008,62 @@ impl LoadDensity {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoadVirtualWindow {
+    start: usize,
+    end: usize,
+    before_px: usize,
+    after_px: usize,
+    row_height_px: usize,
+}
+
+impl LoadVirtualWindow {
+    fn rendered_rows(self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+}
+
+fn load_virtual_row_height_px(density: LoadDensity) -> usize {
+    match density {
+        LoadDensity::Compact => 30,
+        LoadDensity::Standard => 36,
+        LoadDensity::Expanded => 44,
+    }
+}
+
+fn load_virtual_table_window(
+    row_count: usize,
+    scroll_top: f64,
+    density: LoadDensity,
+) -> LoadVirtualWindow {
+    let row_height_px = load_virtual_row_height_px(density);
+    if row_count <= LOADS_VIRTUAL_MIN_ROWS {
+        return LoadVirtualWindow {
+            start: 0,
+            end: row_count,
+            before_px: 0,
+            after_px: 0,
+            row_height_px,
+        };
+    }
+
+    let visible_rows = LOADS_VIRTUAL_VIEWPORT_ROWS + (LOADS_VIRTUAL_OVERSCAN_ROWS * 2);
+    let max_start = row_count.saturating_sub(visible_rows);
+    let first_visible = (scroll_top.max(0.0) as usize) / row_height_px;
+    let start = first_visible
+        .saturating_sub(LOADS_VIRTUAL_OVERSCAN_ROWS)
+        .min(max_start);
+    let end = (start + visible_rows).min(row_count);
+
+    LoadVirtualWindow {
+        start,
+        end,
+        before_px: start * row_height_px,
+        after_px: row_count.saturating_sub(end) * row_height_px,
+        row_height_px,
+    }
+}
+
 fn visible_load_columns(permissions: &[String]) -> Vec<LoadColumn> {
     LoadColumnState::default().visible_columns_for_permissions(permissions)
 }
@@ -5875,6 +6016,217 @@ fn load_severities_at(load: &LoadRecord, now: &str) -> Vec<LoadSeverity> {
     severities
 }
 
+fn load_operational_alert_items(
+    load: &LoadRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    load_operational_alert_items_at(load, &Utc::now().to_rfc3339(), permissions)
+}
+
+fn load_operational_alert_items_at(
+    load: &LoadRecord,
+    now: &str,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let alerts = load_operational_alerts_at(load, now, permissions);
+    if alerts.is_empty() {
+        return vec![
+            ("Count".to_string(), "Clear".to_string()),
+            ("Alerts".to_string(), "No alerts".to_string()),
+            ("Actions".to_string(), "No action".to_string()),
+        ];
+    }
+
+    let count = match alerts.len() {
+        1 => "1 open".to_string(),
+        count => format!("{count} open"),
+    };
+    let summary = alerts
+        .iter()
+        .map(|alert| format!("{} -> {}", alert.label, alert.route_target))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let acknowledgements = load_alert_acknowledgement_history(load);
+    let actions = load_alert_acknowledgement_actions(load, &alerts, permissions);
+
+    let mut items = vec![
+        ("Count".to_string(), count),
+        ("Alerts".to_string(), summary),
+    ];
+    if !acknowledgements.is_empty() {
+        items.push(("Acknowledged".to_string(), acknowledgements));
+    }
+    items.push(("Actions".to_string(), actions));
+    items
+}
+
+fn load_operational_alerts_at(
+    load: &LoadRecord,
+    now: &str,
+    permissions: &[String],
+) -> Vec<LoadOperationalAlert> {
+    let mut alerts = Vec::new();
+    let eta = load_eta_risk(load, now);
+    match eta.state {
+        LoadEtaRiskState::PickupLate => alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::LatePickup,
+            label: "Late pickup".to_string(),
+            detail: eta.reason,
+            route_target: eta.route_target,
+        }),
+        LoadEtaRiskState::DeliveryLate => alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::LateDelivery,
+            label: "Late delivery".to_string(),
+            detail: eta.reason,
+            route_target: eta.route_target,
+        }),
+        _ => {}
+    }
+
+    if missing_text(load.carrier.as_deref()) && !is_terminal_load_status(&load.status) {
+        alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::MissingCarrier,
+            label: "Missing carrier".to_string(),
+            detail: "Carrier needed".to_string(),
+            route_target: format!("/loads/{}/carrier", urlencoding::encode(&load.id)),
+        });
+    }
+
+    if text_has_any(
+        load.documents.as_deref(),
+        &["missing", "needed", "required", "hold"],
+    ) {
+        alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::MissingDocuments,
+            label: "Missing docs".to_string(),
+            detail: required_text(load.documents.as_deref()),
+            route_target: load_document_records_route(load),
+        });
+    }
+
+    if text_has_any(
+        load.tracking.as_deref(),
+        &["gap", "stale", "missing", "needed", "offline"],
+    ) {
+        alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::StaleTracking,
+            label: "Stale tracking".to_string(),
+            detail: required_text(load.tracking.as_deref()),
+            route_target: format!("/loads/{}/tracking", urlencoding::encode(&load.id)),
+        });
+    }
+
+    if text_has_any(
+        load.stloads_state.as_deref(),
+        &["fail", "error", "rejected", "sync failed"],
+    ) || load_stloads_sync_error_rows(load)
+        .iter()
+        .any(|row| !row.issue.trim().is_empty())
+    {
+        alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::FailedStloads,
+            label: "STLoads failed".to_string(),
+            detail: required_text(load.stloads_state.as_deref()),
+            route_target: load_stloads_reconciliation_route(load),
+        });
+    }
+
+    if can_view_load_summary_field("accounting", permissions)
+        && (text_has_any(Some(&load.status), &["billing hold"])
+            || text_has_any(load.rate.as_deref(), &["hold", "review"])
+            || text_has_any(load.margin.as_deref(), &["hold", "review", "negative"]))
+    {
+        alerts.push(LoadOperationalAlert {
+            kind: LoadOperationalAlertKind::BillingHold,
+            label: "Billing hold".to_string(),
+            detail: load
+                .accounting_records
+                .first()
+                .and_then(|record| record.hold.as_deref())
+                .map(|value| required_text(Some(value)))
+                .unwrap_or_else(|| {
+                    if text_has_any(load.margin.as_deref(), &["hold", "review", "negative"]) {
+                        required_text(load.margin.as_deref())
+                    } else if text_has_any(load.rate.as_deref(), &["hold", "review"]) {
+                        required_text(load.rate.as_deref())
+                    } else {
+                        "Billing hold".to_string()
+                    }
+                }),
+            route_target: load_accounting_records_route(load),
+        });
+    }
+
+    alerts
+}
+
+fn load_alert_acknowledgement_history(load: &LoadRecord) -> String {
+    load.audit_records
+        .iter()
+        .filter(|record| {
+            record
+                .event_type
+                .as_deref()
+                .map(|event_type| event_type == "load_alert_acknowledged")
+                .unwrap_or(false)
+        })
+        .map(|record| {
+            record
+                .summary
+                .as_deref()
+                .map(|value| required_text(Some(value)))
+                .unwrap_or_else(|| "Alert acknowledged".to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn load_alert_acknowledgement_actions(
+    load: &LoadRecord,
+    alerts: &[LoadOperationalAlert],
+    permissions: &[String],
+) -> String {
+    if alerts.is_empty() {
+        return "No action".to_string();
+    }
+
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    alerts
+        .iter()
+        .map(|alert| {
+            format!(
+                "POST {} | idempotency {} | audit {}",
+                load_alert_acknowledgement_route(load, alert.kind),
+                load_alert_acknowledgement_idempotency_key(load, alert.kind),
+                load_alert_acknowledgement_audit_operation()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn load_alert_acknowledgement_route(load: &LoadRecord, kind: LoadOperationalAlertKind) -> String {
+    format!(
+        "/api/loadboard/loads/{}/alerts/{}/acknowledgements",
+        urlencoding::encode(&load.id),
+        kind.as_str()
+    )
+}
+
+fn load_alert_acknowledgement_idempotency_key(
+    load: &LoadRecord,
+    kind: LoadOperationalAlertKind,
+) -> String {
+    format!("{}:alert_acknowledge:{}", load.id, kind.as_str())
+}
+
+fn load_alert_acknowledgement_audit_operation() -> &'static str {
+    "loads.alert_acknowledge"
+}
+
 fn push_load_severity(severities: &mut Vec<LoadSeverity>, severity: LoadSeverity) {
     if !severities.contains(&severity) {
         severities.push(severity);
@@ -5978,6 +6330,7 @@ fn empty_cell() -> String {
 fn can_view_load_summary_field(field: &str, permissions: &[String]) -> bool {
     match field {
         "owner" => has_load_permission(permissions, "search.loads"),
+        "accounting" => has_load_permission(permissions, "search.accounting"),
         _ => true,
     }
 }
@@ -6266,6 +6619,46 @@ mod tests {
     }
 
     #[test]
+    fn load_virtual_table_window_renders_all_small_pages() {
+        let window =
+            load_virtual_table_window(LOADS_VIRTUAL_MIN_ROWS - 1, 9_000.0, LoadDensity::Standard);
+
+        assert_eq!(window.start, 0);
+        assert_eq!(window.end, LOADS_VIRTUAL_MIN_ROWS - 1);
+        assert_eq!(window.before_px, 0);
+        assert_eq!(window.after_px, 0);
+        assert_eq!(window.rendered_rows(), LOADS_VIRTUAL_MIN_ROWS - 1);
+    }
+
+    #[test]
+    fn load_virtual_table_window_uses_density_aware_stable_heights() {
+        assert_eq!(load_virtual_row_height_px(LoadDensity::Compact), 30);
+        assert_eq!(load_virtual_row_height_px(LoadDensity::Standard), 36);
+        assert_eq!(load_virtual_row_height_px(LoadDensity::Expanded), 44);
+
+        let window = load_virtual_table_window(250, 3_600.0, LoadDensity::Standard);
+
+        assert_eq!(window.row_height_px, 36);
+        assert_eq!(window.start, 92);
+        assert_eq!(window.end, 136);
+        assert_eq!(window.before_px, 3_312);
+        assert_eq!(window.after_px, 4_104);
+        assert_eq!(window.rendered_rows(), 44);
+    }
+
+    #[test]
+    fn load_virtual_table_window_clamps_scroll_edges_without_jumps() {
+        let top = load_virtual_table_window(100, -40.0, LoadDensity::Standard);
+        assert_eq!(top.start, 0);
+        assert_eq!(top.before_px, 0);
+
+        let bottom = load_virtual_table_window(100, 99_999.0, LoadDensity::Standard);
+        assert_eq!(bottom.start, 56);
+        assert_eq!(bottom.end, 100);
+        assert_eq!(bottom.after_px, 0);
+    }
+
+    #[test]
     fn load_density_storage_key_is_user_scoped() {
         assert_eq!(
             load_density_storage_key(Some(" Operator@SaberTechLogistics.com ")),
@@ -6355,6 +6748,186 @@ mod tests {
         assert_eq!(pickup_risk.state, LoadEtaRiskState::PickupRisk);
         assert_eq!(pickup_risk.label, "Pickup risk");
         assert_eq!(pickup_risk.reason, "Pickup inside 2h");
+    }
+
+    #[test]
+    fn load_operational_alerts_cover_required_categories_and_routes() {
+        let now = "2026-05-24T10:00:00Z";
+        let mut pickup = test_load_record();
+        pickup.status = "covered".to_string();
+        pickup.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        pickup.delivery_at = Some("2026-05-25T12:00:00Z".to_string());
+        pickup.carrier = None;
+        pickup.documents = Some("Missing POD".to_string());
+        pickup.tracking = Some("Stale tracking".to_string());
+        pickup.stloads_state = Some("Sync failed".to_string());
+        pickup.margin = Some("Billing hold".to_string());
+
+        let alerts = load_operational_alerts_at(&pickup, now, &["search.accounting".to_string()]);
+
+        assert_eq!(
+            alerts
+                .iter()
+                .map(|alert| alert.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "late_pickup",
+                "missing_carrier",
+                "missing_documents",
+                "stale_tracking",
+                "failed_stloads",
+                "billing_hold"
+            ]
+        );
+        assert!(alerts
+            .iter()
+            .all(|alert| !alert.label.contains("placeholder")));
+        assert!(alerts.iter().any(|alert| {
+            alert.label == "Late pickup"
+                && alert.detail == "Pickup past due"
+                && alert.route_target == "/loads/load-1/stops/pickup"
+        }));
+        assert!(alerts.iter().any(|alert| {
+            alert.label == "Missing carrier"
+                && alert.detail == "Carrier needed"
+                && alert.route_target == "/loads/load-1/carrier"
+        }));
+        assert!(alerts.iter().any(|alert| {
+            alert.label == "Missing docs"
+                && alert.detail == "Missing POD"
+                && alert.route_target == "/loads/load-1/documents"
+        }));
+        assert!(alerts.iter().any(|alert| {
+            alert.label == "Stale tracking"
+                && alert.detail == "Stale tracking"
+                && alert.route_target == "/loads/load-1/tracking"
+        }));
+        assert!(alerts.iter().any(|alert| {
+            alert.label == "STLoads failed"
+                && alert.detail == "Sync failed"
+                && alert.route_target == "/loads/load-1/stloads/reconciliation"
+        }));
+        assert!(alerts.iter().any(|alert| {
+            alert.label == "Billing hold"
+                && alert.detail == "Billing hold"
+                && alert.route_target == "/loads/load-1/accounting"
+        }));
+
+        let mut delivery = test_load_record();
+        delivery.status = "in_transit".to_string();
+        delivery.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        delivery.delivery_at = Some("2026-05-24T09:30:00Z".to_string());
+        let delivery_alerts = load_operational_alerts_at(&delivery, now, &[]);
+        assert!(delivery_alerts.iter().any(|alert| {
+            alert.kind.as_str() == "late_delivery"
+                && alert.label == "Late delivery"
+                && alert.route_target == "/loads/load-1/stops/delivery"
+        }));
+    }
+
+    #[test]
+    fn load_operational_alert_items_are_terse_actionable_and_permission_filtered() {
+        let now = "2026-05-24T10:00:00Z";
+        let mut load = test_load_record();
+        load.status = "covered".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-25T12:00:00Z".to_string());
+        load.carrier = None;
+        load.margin = Some("Billing hold".to_string());
+
+        let denied = load_operational_alert_items_at(&load, now, &[]);
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Count" && value == "2 open"));
+        assert!(denied.iter().any(|(label, value)| {
+            label == "Alerts" && value == "Late pickup -> /loads/load-1/stops/pickup | Missing carrier -> /loads/load-1/carrier"
+        }));
+        assert!(!denied
+            .iter()
+            .any(|(_, value)| value.contains("/loads/load-1/accounting")));
+
+        let permitted = load_operational_alert_items_at(
+            &load,
+            now,
+            &["search.loads".to_string(), "search.accounting".to_string()],
+        );
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Count" && value == "3 open"));
+        assert!(permitted.iter().any(|(label, value)| {
+            label == "Alerts" && value.contains("Billing hold -> /loads/load-1/accounting")
+        }));
+        assert!(permitted.iter().any(|(label, value)| {
+            label == "Actions"
+                && value.contains(
+                    "POST /api/loadboard/loads/load-1/alerts/billing_hold/acknowledgements",
+                )
+                && value.contains("audit loads.alert_acknowledge")
+        }));
+
+        let clear = test_load_record();
+        let clear_items = load_operational_alert_items_at(&clear, "2026-05-24T06:00:00Z", &[]);
+        assert!(clear_items
+            .iter()
+            .any(|(label, value)| label == "Count" && value == "Clear"));
+        assert!(clear_items
+            .iter()
+            .any(|(label, value)| label == "Alerts" && value == "No alerts"));
+    }
+
+    #[test]
+    fn load_alert_acknowledgement_keeps_unresolved_alerts_visible_and_audited() {
+        let now = "2026-05-24T10:00:00Z";
+        let mut load = test_load_record();
+        load.status = "covered".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-25T12:00:00Z".to_string());
+        load.audit_records = vec![LoadAuditRecord {
+            id: Some("ack-1".to_string()),
+            event_type: Some("load_alert_acknowledged".to_string()),
+            label: Some("Alert acknowledged".to_string()),
+            occurred_at: Some("2026-05-24T10:01:00Z".to_string()),
+            actor: Some("ops@saber.test".to_string()),
+            source: Some("loads".to_string()),
+            route_target: Some("/loads/load-1/audit/ack-1".to_string()),
+            summary: Some("late_pickup acknowledged by ops@saber.test".to_string()),
+        }];
+
+        let alerts = load_operational_alerts_at(&load, now, &["search.loads".to_string()]);
+        let items = load_operational_alert_items_at(&load, now, &["search.loads".to_string()]);
+
+        assert!(alerts
+            .iter()
+            .any(|alert| alert.kind.as_str() == "late_pickup"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Alerts" && value.contains("Late pickup -> /loads/load-1/stops/pickup")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Acknowledged" && value.contains("late_pickup acknowledged")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Actions"
+                && value.contains(
+                    "POST /api/loadboard/loads/load-1/alerts/late_pickup/acknowledgements",
+                )
+                && value.contains("idempotency load-1:alert_acknowledge:late_pickup")
+                && value.contains("audit loads.alert_acknowledge")
+        }));
+    }
+
+    #[test]
+    fn load_alert_acknowledgement_action_requires_load_permission() {
+        let now = "2026-05-24T10:00:00Z";
+        let mut load = test_load_record();
+        load.status = "covered".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-25T12:00:00Z".to_string());
+
+        let denied = load_operational_alert_items_at(&load, now, &[]);
+
+        assert!(denied
+            .iter()
+            .any(|(label, value)| { label == "Actions" && value == "Not permitted" }));
     }
 
     #[test]
@@ -6485,6 +7058,8 @@ mod tests {
 
         assert!(styles.contains(".loads-table-scroll"));
         assert!(styles.contains("overflow: auto"));
+        assert!(styles.contains("max-height: min(64vh, 760px)"));
+        assert!(styles.contains(".loads-virtual-spacer td"));
         assert!(styles.contains(".dense-loads-table table"));
         assert!(styles.contains("min-width: 1720px"));
         assert!(styles.contains(".loads-workspace-grid"));
@@ -6514,6 +7089,8 @@ mod tests {
         assert!(source.contains("aria-selected"));
         assert!(source.contains("aria-label=load_row_aria_label"));
         assert!(source.contains("aria-label=load_action_aria_label"));
+        assert!(source.contains("loads-virtual-spacer"));
+        assert!(source.contains("aria-hidden=\"true\""));
     }
 
     #[test]
@@ -6607,6 +7184,7 @@ mod tests {
             load_inspector_section_titles(),
             vec![
                 "Summary",
+                "Alerts",
                 "Stops",
                 "Carrier",
                 "Tracking",
@@ -7301,6 +7879,7 @@ mod tests {
             load_inspector_section_titles(),
             vec![
                 "Summary",
+                "Alerts",
                 "Stops",
                 "Carrier",
                 "Tracking",

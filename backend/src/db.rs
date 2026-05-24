@@ -1870,4 +1870,92 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn loads_indexes_migration_covers_loads_query_predicates() {
+        let migration =
+            include_str!("../migrations/0024_loads_query_indexes.sql").to_ascii_lowercase();
+
+        for required in [
+            "loads_query_company_status_updated_idx",
+            "loads_query_company_owner_updated_idx",
+            "loads_query_company_customer_updated_idx",
+            "loads_query_company_origin_updated_idx",
+            "loads_query_company_destination_updated_idx",
+            "loads_query_company_updated_idx",
+            "load_events_loads_query_pickup_idx",
+            "load_events_loads_query_delivery_idx",
+            "load_events_loads_query_carrier_idx",
+            "load_events_loads_query_reference_idx",
+            "load_events_loads_query_tracking_idx",
+            "load_events_loads_query_stloads_state_idx",
+            "documents_loads_query_company_entity_status_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing loads index {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_indexes_migration_uses_idempotent_partial_and_expression_indexes() {
+        let migration =
+            include_str!("../migrations/0024_loads_query_indexes.sql").to_ascii_lowercase();
+
+        for required in [
+            "create index if not exists",
+            "where event_data ? 'pickup_at'",
+            "where event_data ? 'delivery_at'",
+            "where event_data ? 'carrier'",
+            "where event_data ? 'reference_number'",
+            "where event_type ilike '%tracking%'",
+            "where event_type ilike '%stloads%'",
+            "((event_data->>'pickup_at'))",
+            "((event_data->>'delivery_at'))",
+            "((event_data->>'carrier'))",
+            "((event_data->>'reference_number'))",
+            "((event_data->>'push_status'))",
+        ] {
+            assert!(migration.contains(required), "missing {required}");
+        }
+
+        for line in migration.lines().map(str::trim) {
+            if line.starts_with("create index") || line.starts_with("create unique index") {
+                assert!(
+                    line.starts_with("create index if not exists")
+                        || line.starts_with("create unique index if not exists"),
+                    "index statement is not idempotent: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loads_query_plan_docs_cover_expected_routes_and_indexes() {
+        let docs = include_str!("../../docs/loads-query-plans.md").to_ascii_lowercase();
+
+        for required in [
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/export",
+            "get /api/loadboard/loads/:id",
+            "get /api/loadboard/loads/:id/events",
+            "get /api/loadboard/loads/:id/documents",
+            "0024_loads_query_indexes.sql",
+            "loads_query_company_status_updated_idx",
+            "loads_query_company_owner_updated_idx",
+            "load_events_loads_query_pickup_idx",
+            "load_events_loads_query_delivery_idx",
+            "load_events_loads_query_carrier_idx",
+            "load_events_loads_query_tracking_idx",
+            "load_events_loads_query_stloads_state_idx",
+            "documents_loads_query_company_entity_status_idx",
+            "explain (analyze, buffers)",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing loads query plan note {required}"
+            );
+        }
+    }
 }
