@@ -2120,11 +2120,13 @@ async fn dashboard_loads(
             loads.id,
             loads.load_number,
             loads.status,
+            loads.customer_id,
             coalesce(customers.name, '') as customer,
             coalesce(origin.city || ', ' || origin.state, origin.name, '') as origin,
             coalesce(destination.city || ', ' || destination.state, destination.name, '') as destination,
             null::timestamptz as pickup_at,
             null::timestamptz as delivery_at,
+            carrier_event.carrier_id,
             carrier_event.carrier,
             null::text as owner,
             loads.updated_at,
@@ -2132,10 +2134,17 @@ async fn dashboard_loads(
             null::text as push_status
         from loads
         left join customers on customers.id = loads.customer_id
+            and customers.company_name = loads.company_name
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
         left join lateral (
-            select load_events.event_data->>'carrier' as carrier
+            select
+                case
+                    when load_events.event_data->>'carrier_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    then (load_events.event_data->>'carrier_id')::uuid
+                    else null::uuid
+                end as carrier_id,
+                load_events.event_data->>'carrier' as carrier
             from load_events
             where load_events.load_id = loads.id
               and load_events.event_data ? 'carrier'
@@ -2144,7 +2153,10 @@ async fn dashboard_loads(
         ) carrier_event on true
         where ($1::text is null or loads.company_name = $1)
           and ($2::text is null or loads.status ilike $2 escape '\')
-          and ($3::text is null or customers.name ilike $3 escape '\')
+          and (
+              ($10::uuid is not null and loads.customer_id = $10)
+              or ($10::uuid is null and ($3::text is null or customers.name ilike $3 escape '\'))
+          )
           and ($4::text is null or (
               loads.load_number ilike $4 escape '\'
               or loads.status ilike $4 escape '\'
@@ -2155,7 +2167,10 @@ async fn dashboard_loads(
               or destination.city ilike $4 escape '\'
               or carrier_event.carrier ilike $4 escape '\'
           ))
-          and ($9::text is null or carrier_event.carrier ilike $9 escape '\')
+          and (
+              ($11::uuid is not null and carrier_event.carrier_id = $11)
+              or ($11::uuid is null and ($9::text is null or carrier_event.carrier ilike $9 escape '\'))
+          )
         order by
             case when $5::uuid is not null and loads.id = $5 then 0 else 1 end,
             case when $8::text = 'load_asc' then loads.load_number end asc,
@@ -2178,6 +2193,8 @@ async fn dashboard_loads(
     .bind(query.cursor)
     .bind(query.sort.as_str())
     .bind(query.carrier_pattern.as_deref())
+    .bind(query.customer_id)
+    .bind(query.carrier_id)
     .fetch_all(db)
     .await?;
 
@@ -2203,11 +2220,13 @@ async fn dashboard_load_record(
             loads.id,
             loads.load_number,
             loads.status,
+            loads.customer_id,
             coalesce(customers.name, '') as customer,
             coalesce(origin.city || ', ' || origin.state, origin.name, '') as origin,
             coalesce(destination.city || ', ' || destination.state, destination.name, '') as destination,
             null::timestamptz as pickup_at,
             null::timestamptz as delivery_at,
+            carrier_event.carrier_id,
             carrier_event.carrier,
             null::text as owner,
             loads.updated_at,
@@ -2215,10 +2234,17 @@ async fn dashboard_load_record(
             null::text as push_status
         from loads
         left join customers on customers.id = loads.customer_id
+            and customers.company_name = loads.company_name
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
         left join lateral (
-            select load_events.event_data->>'carrier' as carrier
+            select
+                case
+                    when load_events.event_data->>'carrier_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    then (load_events.event_data->>'carrier_id')::uuid
+                    else null::uuid
+                end as carrier_id,
+                load_events.event_data->>'carrier' as carrier
             from load_events
             where load_events.load_id = loads.id
               and load_events.event_data ? 'carrier'
@@ -2923,7 +2949,9 @@ struct DashboardLoadsQuery {
 struct DashboardLoadsQuerySpec {
     query_pattern: Option<String>,
     status_pattern: Option<String>,
+    customer_id: Option<Uuid>,
     customer_pattern: Option<String>,
+    carrier_id: Option<Uuid>,
     carrier_pattern: Option<String>,
     limit: i64,
     cursor: i64,
@@ -2936,7 +2964,9 @@ impl Default for DashboardLoadsQuerySpec {
         Self {
             query_pattern: None,
             status_pattern: None,
+            customer_id: None,
             customer_pattern: None,
+            carrier_id: None,
             carrier_pattern: None,
             limit: DASHBOARD_LIMIT,
             cursor: 0,
@@ -2997,13 +3027,21 @@ fn normalize_dashboard_loads_query(
     Ok(DashboardLoadsQuerySpec {
         query_pattern: like_filter(query.q.as_deref()),
         status_pattern: like_filter(query.status.as_deref()),
+        customer_id: parse_optional_uuid_filter(query.customer.as_deref()),
         customer_pattern: like_filter(query.customer.as_deref()),
+        carrier_id: parse_optional_uuid_filter(query.carrier.as_deref()),
         carrier_pattern: like_filter(query.carrier.as_deref()),
         limit,
         cursor,
         sort: DashboardLoadsSort::from_raw(query.sort.as_deref())?,
         selected_id,
     })
+}
+
+fn parse_optional_uuid_filter(raw: Option<&str>) -> Option<Uuid> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| Uuid::parse_str(value).ok())
 }
 
 fn parse_dashboard_limit(raw: Option<&str>) -> Result<i64, &'static str> {
@@ -3195,11 +3233,13 @@ struct DashboardLoadRow {
     id: Uuid,
     load_number: String,
     status: String,
+    customer_id: Option<Uuid>,
     customer: String,
     origin: String,
     destination: String,
     pickup_at: Option<DateTime<Utc>>,
     delivery_at: Option<DateTime<Utc>>,
+    carrier_id: Option<Uuid>,
     carrier: Option<String>,
     owner: Option<String>,
     updated_at: DateTime<Utc>,
@@ -3214,11 +3254,13 @@ impl From<DashboardLoadRow> for DashboardLoad {
             id: id.clone(),
             load_number: row.load_number,
             status: row.status,
+            customer_id: row.customer_id.map(|id| id.to_string()),
             customer: row.customer,
             origin: row.origin,
             destination: row.destination,
             pickup_at: row.pickup_at,
             delivery_at: row.delivery_at,
+            carrier_id: row.carrier_id.map(|id| id.to_string()),
             carrier: row.carrier,
             owner: row.owner,
             updated_at: row.updated_at,
@@ -3686,7 +3728,10 @@ mod tests {
         assert!(loads_query.contains("case when $"));
         assert!(loads_query.contains("loads.status ilike"));
         assert!(loads_query.contains("customers.name ilike"));
+        assert!(loads_query.contains("loads.customer_id = $"));
+        assert!(loads_query.contains("customers.company_name = loads.company_name"));
         assert!(loads_query.contains("carrier_event.carrier ilike"));
+        assert!(loads_query.contains("carrier_event.carrier_id = $"));
         assert!(loads_query.contains("loads.id = $"));
     }
 

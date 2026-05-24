@@ -51,11 +51,15 @@ pub struct DashboardLoad {
     pub id: String,
     pub load_number: String,
     pub status: String,
+    #[serde(default)]
+    pub customer_id: Option<String>,
     pub customer: String,
     pub origin: String,
     pub destination: String,
     pub pickup_at: Option<DateTime<Utc>>,
     pub delivery_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub carrier_id: Option<String>,
     pub carrier: Option<String>,
     pub owner: Option<String>,
     pub updated_at: DateTime<Utc>,
