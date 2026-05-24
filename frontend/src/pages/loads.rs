@@ -1,3 +1,4 @@
+use chrono::{DateTime, Duration, Utc};
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use leptos::*;
@@ -368,6 +369,8 @@ struct LoadRecord {
     #[serde(default)]
     stops: Vec<LoadStopRecord>,
     #[serde(default)]
+    carrier_assignments: Vec<LoadCarrierAssignmentRecord>,
+    #[serde(default)]
     tracking_events: Vec<LoadTrackingEvent>,
     #[serde(default)]
     document_records: Vec<LoadDocumentRecord>,
@@ -412,6 +415,32 @@ struct LoadStopInspectorRow {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+struct LoadCarrierAssignmentRecord {
+    #[serde(default)]
+    carrier: Option<String>,
+    #[serde(default)]
+    contact: Option<String>,
+    #[serde(default)]
+    equipment: Option<String>,
+    #[serde(default)]
+    tender_state: Option<String>,
+    #[serde(default)]
+    compliance_state: Option<String>,
+    #[serde(default)]
+    insurance_state: Option<String>,
+    #[serde(default)]
+    authority_state: Option<String>,
+    #[serde(default)]
+    safety_state: Option<String>,
+    #[serde(default)]
+    blocked_reason: Option<String>,
+    #[serde(default)]
+    override_reason: Option<String>,
+    #[serde(default)]
+    audit_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 struct LoadTrackingEvent {
     #[serde(default)]
     id: String,
@@ -425,6 +454,45 @@ struct LoadTrackingEvent {
     status: Option<String>,
     #[serde(default)]
     next_expected_at: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadTrackingFreshnessState {
+    Current,
+    Stale,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadTrackingFreshness {
+    state: LoadTrackingFreshnessState,
+    label: String,
+    next_update: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadEtaRiskState {
+    OnTime,
+    PickupRisk,
+    PickupLate,
+    DeliveryRisk,
+    DeliveryLate,
+    MissingSchedule,
+    Complete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadEtaRisk {
+    state: LoadEtaRiskState,
+    label: String,
+    reason: String,
+    route_target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadAccountingReadiness {
+    state: String,
+    blockers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -485,6 +553,8 @@ struct LoadAccountingRecord {
     cost: Option<String>,
     #[serde(default)]
     margin: Option<String>,
+    #[serde(default)]
+    accessorials: Option<String>,
     #[serde(default)]
     billing_state: Option<String>,
     #[serde(default)]
@@ -1818,7 +1888,7 @@ fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadAct
             "/api/dashboard/actions/status".to_string(),
             "POST",
             "loads.update_status",
-            policy.can_update_load,
+            policy.can_update_load && load_mutation_disabled_reason(load, permissions).is_empty(),
             load_mutation_disabled_reason(load, permissions),
         ),
         load_action_button(
@@ -1949,6 +2019,7 @@ fn load_bulk_actions(
         stloads_state: None,
         owner: None,
         stops: Vec::new(),
+        carrier_assignments: Vec::new(),
         tracking_events: Vec::new(),
         document_records: Vec::new(),
         message_records: Vec::new(),
@@ -2053,6 +2124,11 @@ fn load_mutation_disabled_reason(load: &LoadRecord, permissions: &[String]) -> S
         "Not permitted".to_string()
     } else if is_terminal_load_status(&load.status) {
         "Closed load".to_string()
+    } else if load_can_transition_to(load, "dispatched")
+        && load_lifecycle_required_field_blockers(load, "dispatched")
+            .contains(&"Carrier compliance")
+    {
+        "Carrier compliance".to_string()
     } else {
         String::new()
     }
@@ -2225,6 +2301,14 @@ fn load_lifecycle_required_field_blockers(
     ) && missing_text(load.carrier.as_deref())
     {
         blockers.push("Missing carrier");
+    }
+
+    if matches!(
+        target.as_deref(),
+        Some("dispatched" | "in_transit" | "delivered" | "closed")
+    ) && load_carrier_compliance_blocks_dispatch(load)
+    {
+        blockers.push("Carrier compliance");
     }
 
     if target.as_deref() == Some("closed")
@@ -2606,6 +2690,15 @@ fn load_has_stloads_sync_loading(loads: &[LoadRecord]) -> bool {
 }
 
 fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    load_summary_items_at(load, permissions, &Utc::now().to_rfc3339())
+}
+
+fn load_summary_items_at(
+    load: &LoadRecord,
+    permissions: &[String],
+    now: &str,
+) -> Vec<(String, String)> {
+    let eta = load_eta_risk(load, now);
     let mut items = vec![
         ("Load".to_string(), required_text(Some(&load.load_number))),
         ("Status".to_string(), required_text(Some(&load.status))),
@@ -2645,6 +2738,10 @@ fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String,
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(missing_cell),
         ),
+        (
+            "ETA".to_string(),
+            format!("{} | {} | {}", eta.label, eta.reason, eta.route_target),
+        ),
     ];
 
     if can_view_load_summary_field("owner", permissions) {
@@ -2656,6 +2753,110 @@ fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String,
         required_text(Some(&compact_timestamp(&load.updated_at))),
     ));
     items
+}
+
+fn load_eta_risk(load: &LoadRecord, now: &str) -> LoadEtaRisk {
+    let pickup_route = load_stop_route(load, "pickup");
+    let delivery_route = load_stop_route(load, "delivery");
+
+    if is_terminal_load_status(&load.status) {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::Complete,
+            label: "Complete".to_string(),
+            reason: "Terminal load".to_string(),
+            route_target: format!("/loads/{}", load.id),
+        };
+    }
+
+    let Some(now) = parse_tracking_timestamp(now) else {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::OnTime,
+            label: "On time".to_string(),
+            reason: "Schedule current".to_string(),
+            route_target: format!("/loads/{}", load.id),
+        };
+    };
+
+    let pickup_at = load.pickup_at.as_deref().and_then(parse_tracking_timestamp);
+    let delivery_at = load
+        .delivery_at
+        .as_deref()
+        .and_then(parse_tracking_timestamp);
+
+    if pickup_at.is_none() || delivery_at.is_none() {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::MissingSchedule,
+            label: "Schedule missing".to_string(),
+            reason: "Pickup or delivery missing".to_string(),
+            route_target: format!("/loads/{}", load.id),
+        };
+    }
+
+    let pickup_at = pickup_at.unwrap();
+    let delivery_at = delivery_at.unwrap();
+    let pickup_done = load_pickup_is_done(load);
+    let delivery_done = load_delivery_is_done(load);
+
+    if !delivery_done && delivery_at <= now {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::DeliveryLate,
+            label: "Late delivery".to_string(),
+            reason: "Delivery past due".to_string(),
+            route_target: delivery_route,
+        };
+    }
+
+    if !pickup_done && pickup_at <= now {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::PickupLate,
+            label: "Late pickup".to_string(),
+            reason: "Pickup past due".to_string(),
+            route_target: pickup_route,
+        };
+    }
+
+    if !delivery_done && pickup_done && delivery_at - now <= Duration::hours(2) {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::DeliveryRisk,
+            label: "Delivery risk".to_string(),
+            reason: "Delivery inside 2h".to_string(),
+            route_target: delivery_route,
+        };
+    }
+
+    if !pickup_done && pickup_at - now <= Duration::hours(2) {
+        return LoadEtaRisk {
+            state: LoadEtaRiskState::PickupRisk,
+            label: "Pickup risk".to_string(),
+            reason: "Pickup inside 2h".to_string(),
+            route_target: pickup_route,
+        };
+    }
+
+    LoadEtaRisk {
+        state: LoadEtaRiskState::OnTime,
+        label: "On time".to_string(),
+        reason: "Schedule current".to_string(),
+        route_target: format!("/loads/{}", load.id),
+    }
+}
+
+fn load_pickup_is_done(load: &LoadRecord) -> bool {
+    text_has_any(
+        Some(&load.status),
+        &[
+            "in_transit",
+            "in-transit",
+            "picked",
+            "pickup complete",
+            "delivered",
+            "closed",
+        ],
+    )
+}
+
+fn load_delivery_is_done(load: &LoadRecord) -> bool {
+    text_has_any(Some(&load.status), &["delivered", "closed"])
 }
 
 fn load_stop_items(load: &LoadRecord) -> Vec<(String, String)> {
@@ -2783,16 +2984,29 @@ fn stop_type_label(stop_type: &str) -> &'static str {
 }
 
 fn load_carrier_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let assignment = load_primary_carrier_assignment(load);
     let mut items = vec![
         (
             "Carrier".to_string(),
-            required_text(load.carrier.as_deref()),
+            required_text(
+                assignment
+                    .and_then(|assignment| assignment.carrier.as_deref())
+                    .or(load.carrier.as_deref()),
+            ),
         ),
         (
             "Contact".to_string(),
-            load.driver_contact.clone().unwrap_or_else(empty_cell),
+            assignment
+                .and_then(|assignment| assignment.contact.clone())
+                .or_else(|| load.driver_contact.clone())
+                .unwrap_or_else(empty_cell),
         ),
-        ("Equip".to_string(), empty_cell()),
+        (
+            "Equip".to_string(),
+            assignment
+                .and_then(|assignment| nonempty_owned(assignment.equipment.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
     ];
 
     if has_load_permission(permissions, "search.accounting") {
@@ -2802,15 +3016,62 @@ fn load_carrier_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String,
         ));
     }
 
+    items.push(("Tender".to_string(), load_carrier_tender_state(load)));
+    items.push((
+        "Compliance".to_string(),
+        load_carrier_compliance_warning(load),
+    ));
+    if let Some(value) = load_carrier_compliance_field(
+        assignment.and_then(|assignment| assignment.insurance_state.as_deref()),
+        &["expired", "cancelled", "invalid", "lapsed"],
+    ) {
+        items.push(("Insurance".to_string(), value));
+    }
+    if let Some(value) = load_carrier_compliance_field(
+        assignment.and_then(|assignment| assignment.authority_state.as_deref()),
+        &["inactive", "revoked", "out of service", "invalid"],
+    ) {
+        items.push(("Authority".to_string(), value));
+    }
+    if let Some(value) = load_carrier_compliance_field(
+        assignment.and_then(|assignment| assignment.safety_state.as_deref()),
+        &["unsatisfactory", "out of service", "blocked", "fail"],
+    ) {
+        items.push(("Safety".to_string(), value));
+    }
+    if let Some(reason) =
+        assignment.and_then(|assignment| nonempty_owned(assignment.blocked_reason.as_deref()))
+    {
+        items.push(("Blocked".to_string(), format!("Blocked: {reason}")));
+    }
+    let override_state = load_carrier_compliance_override_state(load, permissions);
+    if override_state != "Not needed" {
+        items.push(("Override".to_string(), override_state));
+    }
     items.push(("State".to_string(), load_carrier_assignment_state(load)));
     items.push((
         "Actions".to_string(),
         load_carrier_assignment_actions(load, permissions),
     ));
+    items.push((
+        "Audit".to_string(),
+        load_carrier_assignment_audit_route(load),
+    ));
     items
 }
 
+fn load_primary_carrier_assignment(load: &LoadRecord) -> Option<&LoadCarrierAssignmentRecord> {
+    load.carrier_assignments.first()
+}
+
 fn load_carrier_assignment_state(load: &LoadRecord) -> String {
+    if let Some(tender_state) = load_primary_carrier_assignment(load)
+        .and_then(|assignment| assignment.tender_state.as_deref())
+        .filter(|value| !value.trim().is_empty())
+    {
+        return title_case_token(tender_state);
+    }
+
     if missing_text(load.carrier.as_deref()) && !is_terminal_load_status(&load.status) {
         "Needs carrier".to_string()
     } else if missing_text(load.carrier.as_deref()) {
@@ -2825,16 +3086,172 @@ fn load_carrier_assignment_actions(load: &LoadRecord, permissions: &[String]) ->
         return "Not permitted".to_string();
     }
 
-    let route = load_carrier_assignment_route(load);
-    if missing_text(load.carrier.as_deref()) {
-        format!("Assign | {route}")
+    let assigned = !missing_text(
+        load_primary_carrier_assignment(load)
+            .and_then(|assignment| assignment.carrier.as_deref())
+            .or(load.carrier.as_deref()),
+    );
+    let tendered = text_has_any(Some(&load_carrier_tender_state(load)), &["tendered"]);
+    let mut actions = if assigned {
+        vec![
+            format!(
+                "Assign | {}",
+                load_carrier_assignment_route_with_action(load, "assign")
+            ),
+            format!("Update | {}", load_carrier_assignment_route(load)),
+            format!(
+                "Reassign | {}",
+                load_carrier_assignment_route_with_action(load, "reassign")
+            ),
+        ]
     } else {
-        format!("Assign | Update | {route}")
+        vec![format!(
+            "Assign | {}",
+            load_carrier_assignment_route_with_action(load, "assign")
+        )]
+    };
+
+    if tendered {
+        actions.push(format!(
+            "Accept | {}",
+            load_carrier_assignment_route_with_action(load, "accept")
+        ));
+        actions.push(format!(
+            "Decline | {}",
+            load_carrier_assignment_route_with_action(load, "decline")
+        ));
     }
+
+    actions.join(" | ")
 }
 
 fn load_carrier_assignment_route(load: &LoadRecord) -> String {
     format!("/loads/{}/carrier-assignment", load.id)
+}
+
+fn load_carrier_assignment_route_with_action(load: &LoadRecord, action: &str) -> String {
+    format!(
+        "{}?action={}",
+        load_carrier_assignment_route(load),
+        urlencoding::encode(action.trim())
+    )
+}
+
+fn load_carrier_assignment_api_route(load: &LoadRecord) -> String {
+    format!(
+        "/api/loadboard/loads/{}/carrier-assignment",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_carrier_tender_state(load: &LoadRecord) -> String {
+    load_primary_carrier_assignment(load)
+        .and_then(|assignment| nonempty_owned(assignment.tender_state.as_deref()))
+        .map(|value| title_case_token(&value))
+        .unwrap_or_else(|| {
+            if missing_text(load.carrier.as_deref()) {
+                "Not tendered".to_string()
+            } else {
+                "Accepted".to_string()
+            }
+        })
+}
+
+fn load_carrier_compliance_warning(load: &LoadRecord) -> String {
+    let state = load_primary_carrier_assignment(load)
+        .and_then(|assignment| nonempty_owned(assignment.compliance_state.as_deref()))
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    if text_has_any(Some(&state), &["clear", "ok", "valid", "approved"]) {
+        "Clear".to_string()
+    } else if state == "Unknown" || state == "-" {
+        "Unknown".to_string()
+    } else {
+        format!("Warn: {state}")
+    }
+}
+
+fn load_carrier_compliance_field(value: Option<&str>, blocking_terms: &[&str]) -> Option<String> {
+    let value = nonempty_owned(value)?;
+    if text_has_any(Some(&value), blocking_terms) {
+        Some(format!("Block: {value}"))
+    } else if text_has_any(Some(&value), &["clear", "ok", "valid", "approved"]) {
+        Some("Clear".to_string())
+    } else {
+        Some(format!("Warn: {value}"))
+    }
+}
+
+fn load_carrier_compliance_blocks_dispatch(load: &LoadRecord) -> bool {
+    let Some(assignment) = load_primary_carrier_assignment(load) else {
+        return false;
+    };
+
+    if nonempty_owned(assignment.override_reason.as_deref()).is_some() {
+        return false;
+    }
+
+    nonempty_owned(assignment.blocked_reason.as_deref()).is_some()
+        || text_has_any(
+            assignment.compliance_state.as_deref(),
+            &["blocked", "fail", "denied", "dnu"],
+        )
+        || text_has_any(
+            assignment.insurance_state.as_deref(),
+            &["expired", "cancelled", "invalid", "lapsed"],
+        )
+        || text_has_any(
+            assignment.authority_state.as_deref(),
+            &["inactive", "revoked", "out of service", "invalid"],
+        )
+        || text_has_any(
+            assignment.safety_state.as_deref(),
+            &["unsatisfactory", "out of service", "blocked", "fail"],
+        )
+}
+
+fn load_carrier_compliance_override_state(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    if let Some(reason) = load_primary_carrier_assignment(load)
+        .and_then(|assignment| nonempty_owned(assignment.override_reason.as_deref()))
+    {
+        return format!(
+            "Override: {reason} | {}",
+            load_carrier_assignment_audit_route(load)
+        );
+    }
+
+    if load_carrier_compliance_blocks_dispatch(load) {
+        format!(
+            "Reason required | {}",
+            load_carrier_compliance_override_route(load)
+        )
+    } else {
+        "Not needed".to_string()
+    }
+}
+
+fn load_carrier_compliance_override_route(load: &LoadRecord) -> String {
+    format!(
+        "/loads/{}/carrier-compliance/override",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_carrier_compliance_override_api_route(load: &LoadRecord) -> String {
+    format!(
+        "/api/loadboard/loads/{}/carrier-compliance/override",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_carrier_assignment_audit_route(load: &LoadRecord) -> String {
+    load_primary_carrier_assignment(load)
+        .and_then(|assignment| nonempty_owned(assignment.audit_route.as_deref()))
+        .unwrap_or_else(|| format!("/loads/{}/events?category=assignment", load.id))
 }
 
 fn load_tracking_items(load: &LoadRecord) -> Vec<(String, String)> {
@@ -2880,6 +3297,11 @@ fn load_latest_tracking_label(load: &LoadRecord, event: Option<&LoadTrackingEven
 }
 
 fn load_next_tracking_update(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
+    let freshness = load_tracking_freshness_now(load, event);
+    if freshness.state != LoadTrackingFreshnessState::Current || freshness.next_update != "-" {
+        return freshness.next_update;
+    }
+
     if let Some(next) = event
         .and_then(|event| event.next_expected_at.as_deref())
         .map(compact_timestamp)
@@ -2919,26 +3341,157 @@ fn load_tracking_progress(load: &LoadRecord, event: Option<&LoadTrackingEvent>) 
 }
 
 fn load_tracking_state(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
-    if load_tracking_has_gap(load, event) {
+    if load_tracking_text_has_provider_gap(load, event) {
         "Tracking gap".to_string()
     } else {
-        "Current".to_string()
+        load_tracking_freshness_now(load, event).label
     }
 }
 
 fn load_tracking_has_gap(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> bool {
-    if event.is_none() && load.pickup_at.is_some() && load.delivery_at.is_none() {
-        return true;
+    load_tracking_freshness_now(load, event).state != LoadTrackingFreshnessState::Current
+        || text_has_any(
+            load.tracking
+                .as_deref()
+                .or(event.and_then(|event| event.status.as_deref())),
+            &[
+                "gap", "stale", "missing", "needed", "fail", "error", "offline",
+            ],
+        )
+}
+
+fn load_tracking_freshness_now(
+    load: &LoadRecord,
+    event: Option<&LoadTrackingEvent>,
+) -> LoadTrackingFreshness {
+    load_tracking_freshness(load, event, &Utc::now().to_rfc3339())
+}
+
+fn load_tracking_freshness(
+    load: &LoadRecord,
+    event: Option<&LoadTrackingEvent>,
+    now: &str,
+) -> LoadTrackingFreshness {
+    let default_next = event
+        .and_then(|event| event.next_expected_at.as_deref())
+        .map(compact_timestamp)
+        .unwrap_or_else(empty_cell);
+
+    if load_tracking_text_has_state(load, event, &["missing"]) {
+        return LoadTrackingFreshness {
+            state: LoadTrackingFreshnessState::Missing,
+            label: "Tracking missing".to_string(),
+            next_update: "Now".to_string(),
+        };
     }
 
+    if load_tracking_text_has_state(load, event, &["stale"])
+        || load_tracking_text_has_provider_gap(load, event)
+    {
+        return LoadTrackingFreshness {
+            state: LoadTrackingFreshnessState::Stale,
+            label: "Tracking stale".to_string(),
+            next_update: default_next_for_gap(default_next),
+        };
+    }
+
+    let Some(now) = parse_tracking_timestamp(now) else {
+        return LoadTrackingFreshness {
+            state: LoadTrackingFreshnessState::Current,
+            label: "Current".to_string(),
+            next_update: default_next,
+        };
+    };
+
+    if event.is_none() && load_requires_tracking(load) {
+        return LoadTrackingFreshness {
+            state: LoadTrackingFreshnessState::Missing,
+            label: "Tracking missing".to_string(),
+            next_update: "Now".to_string(),
+        };
+    }
+
+    if let Some(next_expected) = event
+        .and_then(|event| event.next_expected_at.as_deref())
+        .and_then(parse_tracking_timestamp)
+    {
+        if next_expected < now {
+            return LoadTrackingFreshness {
+                state: LoadTrackingFreshnessState::Stale,
+                label: "Tracking stale".to_string(),
+                next_update: compact_timestamp(&next_expected.to_rfc3339()),
+            };
+        }
+    }
+
+    if let Some(last_seen) = event
+        .and_then(|event| event.occurred_at.as_deref())
+        .and_then(parse_tracking_timestamp)
+    {
+        if now.signed_duration_since(last_seen) > load_tracking_stale_threshold(load) {
+            return LoadTrackingFreshness {
+                state: LoadTrackingFreshnessState::Stale,
+                label: "Tracking stale".to_string(),
+                next_update: default_next_for_gap(default_next),
+            };
+        }
+    }
+
+    LoadTrackingFreshness {
+        state: LoadTrackingFreshnessState::Current,
+        label: "Current".to_string(),
+        next_update: default_next,
+    }
+}
+
+fn load_tracking_text_has_provider_gap(
+    load: &LoadRecord,
+    event: Option<&LoadTrackingEvent>,
+) -> bool {
+    load_tracking_text_has_state(load, event, &["gap", "needed", "fail", "error", "offline"])
+}
+
+fn load_tracking_text_has_state(
+    load: &LoadRecord,
+    event: Option<&LoadTrackingEvent>,
+    needles: &[&str],
+) -> bool {
     text_has_any(
         load.tracking
             .as_deref()
             .or(event.and_then(|event| event.status.as_deref())),
-        &[
-            "gap", "stale", "missing", "needed", "fail", "error", "offline",
-        ],
+        needles,
     )
+}
+
+fn load_requires_tracking(load: &LoadRecord) -> bool {
+    load.pickup_at.is_some()
+        && !text_has_any(
+            Some(&load.status),
+            &["entered", "cancelled", "delivered", "closed"],
+        )
+}
+
+fn load_tracking_stale_threshold(load: &LoadRecord) -> Duration {
+    if text_has_any(Some(&load.status), &["in_transit", "dispatched"]) {
+        Duration::hours(4)
+    } else {
+        Duration::hours(6)
+    }
+}
+
+fn parse_tracking_timestamp(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|value| value.with_timezone(&Utc))
+}
+
+fn default_next_for_gap(value: String) -> String {
+    if value == "-" {
+        "Carrier update needed".to_string()
+    } else {
+        value
+    }
 }
 
 fn load_tracking_route(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
@@ -2956,8 +3509,14 @@ fn load_tracking_route(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> 
             route.push_str("&indicator=");
             route.push_str(&urlencoding::encode(status.trim()));
         }
-    } else if load_tracking_has_gap(load, event) {
+    } else if load_tracking_text_has_provider_gap(load, event) {
         route.push_str("&indicator=tracking_gap");
+    } else {
+        match load_tracking_freshness_now(load, event).state {
+            LoadTrackingFreshnessState::Stale => route.push_str("&indicator=tracking_stale"),
+            LoadTrackingFreshnessState::Missing => route.push_str("&indicator=tracking_missing"),
+            LoadTrackingFreshnessState::Current => {}
+        }
     }
     route
 }
@@ -3377,16 +3936,27 @@ fn load_accounting_items(load: &LoadRecord, permissions: &[String]) -> Vec<(Stri
         return vec![("State".to_string(), "Not permitted".to_string())];
     }
 
+    let readiness = load_accounting_readiness(load);
+
     vec![
         ("Rate".to_string(), load_accounting_rate(load)),
         ("Cost".to_string(), load_accounting_cost(load)),
         ("Margin".to_string(), load_accounting_margin(load)),
+        (
+            "Accessorials".to_string(),
+            load_accounting_accessorials(load),
+        ),
         ("Billing".to_string(), load_accounting_billing_state(load)),
         (
             "Invoice".to_string(),
             load_accounting_invoice_readiness(load),
         ),
         ("Holds".to_string(), load_accounting_holds(load)),
+        ("Ready".to_string(), readiness.state.clone()),
+        (
+            "Action".to_string(),
+            load_accounting_billing_action(load, &readiness),
+        ),
         ("Records".to_string(), load_accounting_records_route(load)),
     ]
 }
@@ -3413,6 +3983,21 @@ fn load_accounting_margin(load: &LoadRecord) -> String {
         .and_then(|record| nonempty_owned(record.margin.as_deref()))
         .or_else(|| nonempty_owned(load.margin.as_deref()))
         .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_accounting_accessorials(load: &LoadRecord) -> String {
+    let accessorials = load
+        .accounting_records
+        .iter()
+        .filter_map(|record| nonempty_owned(record.accessorials.as_deref()))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    if accessorials.trim().is_empty() {
+        "None".to_string()
+    } else {
+        accessorials
+    }
 }
 
 fn load_accounting_billing_state(load: &LoadRecord) -> String {
@@ -3460,6 +4045,60 @@ fn load_accounting_holds(load: &LoadRecord) -> String {
     }
 
     join_or_value(&holds, "None")
+}
+
+fn load_accounting_readiness(load: &LoadRecord) -> LoadAccountingReadiness {
+    let mut blockers = Vec::new();
+
+    if load_accounting_rate(load) == "Missing" {
+        blockers.push("Missing rate".to_string());
+    }
+    if load_accounting_cost(load) == "Missing" {
+        blockers.push("Missing cost".to_string());
+    }
+    if load_accounting_margin(load) == "Missing" {
+        blockers.push("Missing margin".to_string());
+    }
+
+    let billing_state = load_accounting_billing_state(load);
+    if text_has_any(Some(&billing_state), &["hold", "blocked", "not ready"]) {
+        blockers.push("Billing hold".to_string());
+    }
+
+    let invoice = load_accounting_invoice_readiness(load);
+    if !load_accounting_invoice_is_ready(&invoice) {
+        blockers.push("Invoice not ready".to_string());
+    }
+
+    LoadAccountingReadiness {
+        state: if blockers.is_empty() {
+            "Ready".to_string()
+        } else {
+            "Blocked".to_string()
+        },
+        blockers,
+    }
+}
+
+fn load_accounting_invoice_is_ready(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    !normalized.is_empty()
+        && !text_has_any(
+            Some(&normalized),
+            &["not ready", "needs", "missing", "hold"],
+        )
+        && text_has_any(Some(&normalized), &["ready", "sent", "billed"])
+}
+
+fn load_accounting_billing_action(
+    load: &LoadRecord,
+    readiness: &LoadAccountingReadiness,
+) -> String {
+    if !readiness.blockers.is_empty() {
+        return format!("Blocked: {}", readiness.blockers.join(", "));
+    }
+
+    format!("Bill | /loads/{}/accounting", urlencoding::encode(&load.id))
 }
 
 fn load_accounting_records_route(load: &LoadRecord) -> String {
@@ -4822,49 +5461,69 @@ fn selectable_load_row_class(load: &LoadRecord, selected_id: &str) -> String {
 }
 
 fn load_severities(load: &LoadRecord) -> Vec<LoadSeverity> {
+    load_severities_at(load, &Utc::now().to_rfc3339())
+}
+
+fn load_severities_at(load: &LoadRecord, now: &str) -> Vec<LoadSeverity> {
     let mut severities = Vec::new();
 
     if text_has_any(Some(&load.status), &["late", "missed", "past due"]) {
-        severities.push(LoadSeverity::Late);
+        push_load_severity(&mut severities, LoadSeverity::Late);
     }
 
     if text_has_any(Some(&load.status), &["risk", "watch", "exception"]) {
-        severities.push(LoadSeverity::AtRisk);
+        push_load_severity(&mut severities, LoadSeverity::AtRisk);
+    }
+
+    match load_eta_risk(load, now).state {
+        LoadEtaRiskState::PickupLate | LoadEtaRiskState::DeliveryLate => {
+            push_load_severity(&mut severities, LoadSeverity::Late)
+        }
+        LoadEtaRiskState::PickupRisk | LoadEtaRiskState::DeliveryRisk => {
+            push_load_severity(&mut severities, LoadSeverity::AtRisk)
+        }
+        _ => {}
     }
 
     if missing_text(load.carrier.as_deref()) && !is_terminal_load_status(&load.status) {
-        severities.push(LoadSeverity::MissingCarrier);
+        push_load_severity(&mut severities, LoadSeverity::MissingCarrier);
     }
 
     if text_has_any(
         load.documents.as_deref(),
         &["missing", "needed", "required", "hold"],
     ) {
-        severities.push(LoadSeverity::MissingDocuments);
+        push_load_severity(&mut severities, LoadSeverity::MissingDocuments);
     }
 
     if text_has_any(
         load.tracking.as_deref(),
         &["gap", "stale", "missing", "needed", "offline"],
     ) {
-        severities.push(LoadSeverity::TrackingGap);
+        push_load_severity(&mut severities, LoadSeverity::TrackingGap);
     }
 
     if text_has_any(Some(&load.status), &["billing hold"])
         || text_has_any(load.rate.as_deref(), &["hold", "review"])
         || text_has_any(load.margin.as_deref(), &["hold", "review", "negative"])
     {
-        severities.push(LoadSeverity::BillingHold);
+        push_load_severity(&mut severities, LoadSeverity::BillingHold);
     }
 
     if text_has_any(
         load.stloads_state.as_deref(),
         &["fail", "error", "rejected", "sync failed"],
     ) {
-        severities.push(LoadSeverity::StloadsSyncFailure);
+        push_load_severity(&mut severities, LoadSeverity::StloadsSyncFailure);
     }
 
     severities
+}
+
+fn push_load_severity(severities: &mut Vec<LoadSeverity>, severity: LoadSeverity) {
+    if !severities.contains(&severity) {
+        severities.push(severity);
+    }
 }
 
 fn text_has_any(value: Option<&str>, needles: &[&str]) -> bool {
@@ -5288,6 +5947,8 @@ mod tests {
         let mut load = test_load_record();
         load.status = "At risk".to_string();
         load.carrier = Some("Blue Line Transport".to_string());
+        load.pickup_at = Some("2099-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2099-05-25T12:00:00Z".to_string());
 
         assert_eq!(load_row_class(&load), "loads-row loads-severity-at-risk");
     }
@@ -5299,6 +5960,64 @@ mod tests {
         load.carrier = None;
 
         assert!(!load_severities(&load).contains(&LoadSeverity::MissingCarrier));
+    }
+
+    #[test]
+    fn load_eta_risk_marks_late_and_at_risk_pickup_and_delivery_states() {
+        let now = "2026-05-24T10:00:00Z";
+        let mut load = test_load_record();
+        load.status = "covered".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-25T12:00:00Z".to_string());
+
+        let late_pickup = load_eta_risk(&load, now);
+        assert_eq!(late_pickup.state, LoadEtaRiskState::PickupLate);
+        assert_eq!(late_pickup.label, "Late pickup");
+        assert_eq!(late_pickup.reason, "Pickup past due");
+        assert_eq!(late_pickup.route_target, "/loads/load-1/stops/pickup");
+        assert!(load_severities_at(&load, now).contains(&LoadSeverity::Late));
+
+        load.status = "in_transit".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-24T09:30:00Z".to_string());
+        let late_delivery = load_eta_risk(&load, now);
+        assert_eq!(late_delivery.state, LoadEtaRiskState::DeliveryLate);
+        assert_eq!(late_delivery.label, "Late delivery");
+        assert_eq!(late_delivery.reason, "Delivery past due");
+        assert_eq!(late_delivery.route_target, "/loads/load-1/stops/delivery");
+
+        load.delivery_at = Some("2026-05-24T11:30:00Z".to_string());
+        let delivery_risk = load_eta_risk(&load, now);
+        assert_eq!(delivery_risk.state, LoadEtaRiskState::DeliveryRisk);
+        assert_eq!(delivery_risk.label, "Delivery risk");
+        assert_eq!(delivery_risk.reason, "Delivery inside 2h");
+        assert!(load_severities_at(&load, now).contains(&LoadSeverity::AtRisk));
+
+        load.status = "covered".to_string();
+        load.pickup_at = Some("2026-05-24T11:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-24T18:00:00Z".to_string());
+        let pickup_risk = load_eta_risk(&load, now);
+        assert_eq!(pickup_risk.state, LoadEtaRiskState::PickupRisk);
+        assert_eq!(pickup_risk.label, "Pickup risk");
+        assert_eq!(pickup_risk.reason, "Pickup inside 2h");
+    }
+
+    #[test]
+    fn load_summary_surfaces_eta_risk_without_verbose_copy() {
+        let mut load = test_load_record();
+        load.status = "in_transit".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-24T09:30:00Z".to_string());
+
+        let items =
+            load_summary_items_at(&load, &["search.loads".to_string()], "2026-05-24T10:00:00Z");
+
+        assert!(items.iter().any(|(label, value)| {
+            label == "ETA"
+                && value == "Late delivery | Delivery past due | /loads/load-1/stops/delivery"
+        }));
+
+        assert!(include_str!("../../../apiroutes.md").contains("ETA and late-risk policy"));
     }
 
     #[test]
@@ -6270,7 +6989,8 @@ mod tests {
                 .map(|(label, _)| label.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "Load", "Status", "Cust", "Orig", "Dest", "Pickup", "Delivery", "Owner", "Updated",
+                "Load", "Status", "Cust", "Orig", "Dest", "Pickup", "Delivery", "ETA", "Owner",
+                "Updated",
             ]
         );
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
@@ -6377,7 +7097,17 @@ mod tests {
                 .iter()
                 .map(|(label, _)| label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Carrier", "Contact", "Equip", "Rate", "State", "Actions"]
+            vec![
+                "Carrier",
+                "Contact",
+                "Equip",
+                "Rate",
+                "Tender",
+                "Compliance",
+                "State",
+                "Actions",
+                "Audit",
+            ]
         );
         assert!(items
             .iter()
@@ -6385,11 +7115,20 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "State" && value == "Assigned"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Tender" && value == "Accepted"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Compliance" && value == "Unknown"));
         assert!(items.iter().any(|(label, value)| {
             label == "Actions"
                 && value.contains("/loads/load-1/carrier-assignment")
                 && value.contains("Assign")
                 && value.contains("Update")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Audit" && value == "/loads/load-1/events?category=assignment"
         }));
     }
 
@@ -6413,6 +7152,177 @@ mod tests {
                 && !value.contains("/loads/load-1/carrier-assignment")
         }));
         assert!(items.iter().all(|(label, _)| label != "Rate"));
+    }
+
+    #[test]
+    fn load_carrier_assignment_workflow_surfaces_tender_compliance_and_audit_routes() {
+        let mut load = test_load_record();
+        load.carrier_assignments = vec![LoadCarrierAssignmentRecord {
+            carrier: Some("Blue Line Transport".to_string()),
+            contact: Some("dispatch@blueline.test".to_string()),
+            equipment: Some("53V".to_string()),
+            tender_state: Some("tendered".to_string()),
+            compliance_state: Some("insurance expiring".to_string()),
+            insurance_state: None,
+            authority_state: None,
+            safety_state: None,
+            blocked_reason: None,
+            override_reason: None,
+            audit_route: Some("/loads/load-1/events?category=assignment".to_string()),
+        }];
+
+        let items = load_carrier_items(
+            &load,
+            &["search.loads".to_string(), "search.accounting".to_string()],
+        );
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Carrier",
+                "Contact",
+                "Equip",
+                "Rate",
+                "Tender",
+                "Compliance",
+                "State",
+                "Actions",
+                "Audit",
+            ]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Tender" && value == "Tendered"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Compliance" && value == "Warn: insurance expiring"
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Actions"
+                && value.contains("Accept")
+                && value.contains("Decline")
+                && value.contains("/loads/load-1/carrier-assignment?action=accept")
+                && value.contains("/loads/load-1/carrier-assignment?action=decline")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Audit" && value == "/loads/load-1/events?category=assignment"
+        }));
+    }
+
+    #[test]
+    fn load_carrier_assignment_workflow_routes_reassignments_to_assignment_api() {
+        let mut load = test_load_record();
+        load.carrier_assignments = vec![LoadCarrierAssignmentRecord {
+            carrier: Some("Old Carrier".to_string()),
+            contact: None,
+            equipment: None,
+            tender_state: Some("accepted".to_string()),
+            compliance_state: Some("clear".to_string()),
+            insurance_state: None,
+            authority_state: None,
+            safety_state: None,
+            blocked_reason: None,
+            override_reason: None,
+            audit_route: None,
+        }];
+
+        assert_eq!(load_carrier_assignment_state(&load), "Accepted");
+        assert_eq!(
+            load_carrier_assignment_route_with_action(&load, "reassign"),
+            "/loads/load-1/carrier-assignment?action=reassign"
+        );
+        assert_eq!(
+            load_carrier_assignment_api_route(&load),
+            "/api/loadboard/loads/load-1/carrier-assignment"
+        );
+    }
+
+    #[test]
+    fn load_carrier_compliance_checks_surface_required_states_and_routes() {
+        let mut load = test_load_record();
+        load.status = "Covered".to_string();
+        load.carrier_assignments = vec![LoadCarrierAssignmentRecord {
+            carrier: Some("Blocked Carrier".to_string()),
+            contact: None,
+            equipment: Some("53V".to_string()),
+            tender_state: Some("accepted".to_string()),
+            compliance_state: Some("blocked".to_string()),
+            insurance_state: Some("expiring".to_string()),
+            authority_state: Some("inactive".to_string()),
+            safety_state: Some("conditional".to_string()),
+            blocked_reason: Some("DNU".to_string()),
+            override_reason: None,
+            audit_route: None,
+        }];
+
+        let items = load_carrier_items(&load, &["search.loads".to_string()]);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Insurance" && value == "Warn: expiring"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Authority" && value == "Block: inactive"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Safety" && value == "Warn: conditional"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Blocked" && value == "Blocked: DNU"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Override"
+                && value == "Reason required | /loads/load-1/carrier-compliance/override"
+        }));
+        assert_eq!(
+            load_carrier_compliance_override_api_route(&load),
+            "/api/loadboard/loads/load-1/carrier-compliance/override"
+        );
+    }
+
+    #[test]
+    fn load_carrier_compliance_blocks_dispatch_until_reasoned_override_exists() {
+        let permissions = vec!["search.loads".to_string()];
+        let mut load = test_load_record();
+        load.status = "Covered".to_string();
+        load.carrier_assignments = vec![LoadCarrierAssignmentRecord {
+            carrier: Some("Blocked Carrier".to_string()),
+            contact: None,
+            equipment: None,
+            tender_state: Some("accepted".to_string()),
+            compliance_state: Some("blocked".to_string()),
+            insurance_state: Some("expired".to_string()),
+            authority_state: Some("inactive".to_string()),
+            safety_state: Some("unsatisfactory".to_string()),
+            blocked_reason: Some("Safety hold".to_string()),
+            override_reason: None,
+            audit_route: None,
+        }];
+
+        assert_eq!(
+            load_lifecycle_required_field_blockers(&load, "dispatched"),
+            vec!["Carrier compliance"]
+        );
+        assert!(load_action_buttons(&load, &permissions)
+            .iter()
+            .any(|action| {
+                action.label == "Update status"
+                    && !action.enabled
+                    && action.disabled_reason == "Carrier compliance"
+            }));
+
+        load.carrier_assignments[0].override_reason =
+            Some("Ops approved alternate evidence".to_string());
+
+        assert!(load_lifecycle_required_field_blockers(&load, "dispatched").is_empty());
+        assert!(load_action_buttons(&load, &permissions)
+            .iter()
+            .any(|action| { action.label == "Update status" && action.enabled }));
+        assert_eq!(
+            load_carrier_compliance_override_state(&load, &permissions),
+            "Override: Ops approved alternate evidence | /loads/load-1/events?category=assignment"
+        );
     }
 
     #[test]
@@ -6477,6 +7387,56 @@ mod tests {
             .iter()
             .any(|(_, value)| { value == "/tracking?load_id=load-1&indicator=tracking_gap" }));
         assert!(items.iter().all(|(_, value)| !value.contains("abc123")));
+    }
+
+    #[test]
+    fn load_tracking_stale_detection_marks_missing_stale_and_current_updates() {
+        let now = "2026-05-24T18:00:00Z";
+        let mut load = test_load_record();
+        load.status = "in_transit".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-25T08:00:00Z".to_string());
+        load.tracking_events = Vec::new();
+
+        let missing = load_tracking_freshness(&load, latest_tracking_event(&load), now);
+        assert_eq!(missing.state, LoadTrackingFreshnessState::Missing);
+        assert_eq!(missing.label, "Tracking missing");
+        assert_eq!(missing.next_update, "Now");
+
+        load.tracking = Some("missing".to_string());
+        let missing_read_model = load_tracking_freshness(&load, latest_tracking_event(&load), now);
+        assert_eq!(
+            missing_read_model.state,
+            LoadTrackingFreshnessState::Missing
+        );
+        assert_eq!(missing_read_model.label, "Tracking missing");
+        load.tracking = None;
+
+        load.tracking_events = vec![LoadTrackingEvent {
+            id: "event-stale".to_string(),
+            label: Some("Check call".to_string()),
+            occurred_at: Some("2026-05-24T11:00:00Z".to_string()),
+            location: Some("Dallas, TX".to_string()),
+            status: Some("current".to_string()),
+            next_expected_at: Some("2026-05-24T15:00:00Z".to_string()),
+        }];
+        let stale = load_tracking_freshness(&load, latest_tracking_event(&load), now);
+        assert_eq!(stale.state, LoadTrackingFreshnessState::Stale);
+        assert_eq!(stale.label, "Tracking stale");
+        assert_eq!(stale.next_update, "2026-05-24 15:00");
+
+        load.tracking_events = vec![LoadTrackingEvent {
+            id: "event-current".to_string(),
+            label: Some("ELD update".to_string()),
+            occurred_at: Some("2026-05-24T17:10:00Z".to_string()),
+            location: Some("Texarkana, TX".to_string()),
+            status: Some("current".to_string()),
+            next_expected_at: Some("2026-05-24T21:10:00Z".to_string()),
+        }];
+        let current = load_tracking_freshness(&load, latest_tracking_event(&load), now);
+        assert_eq!(current.state, LoadTrackingFreshnessState::Current);
+        assert_eq!(current.label, "Current");
+        assert_eq!(current.next_update, "2026-05-24 21:10");
     }
 
     #[test]
@@ -6701,6 +7661,7 @@ mod tests {
             rate: Some("$1,800".to_string()),
             cost: Some("$1,450".to_string()),
             margin: Some("$350".to_string()),
+            accessorials: Some("$75 detention".to_string()),
             billing_state: Some("Billing hold".to_string()),
             invoice_readiness: Some("Needs POD".to_string()),
             invoice_id: Some("invoice-1".to_string()),
@@ -6715,7 +7676,18 @@ mod tests {
                 .iter()
                 .map(|(label, _)| label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Rate", "Cost", "Margin", "Billing", "Invoice", "Holds", "Records"]
+            vec![
+                "Rate",
+                "Cost",
+                "Margin",
+                "Accessorials",
+                "Billing",
+                "Invoice",
+                "Holds",
+                "Ready",
+                "Action",
+                "Records",
+            ]
         );
         assert!(items
             .iter()
@@ -6728,6 +7700,9 @@ mod tests {
             .any(|(label, value)| label == "Margin" && value == "$350"));
         assert!(items
             .iter()
+            .any(|(label, value)| label == "Accessorials" && value == "$75 detention"));
+        assert!(items
+            .iter()
             .any(|(label, value)| label == "Billing" && value == "Billing hold"));
         assert!(items
             .iter()
@@ -6735,6 +7710,12 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "Holds" && value == "Missing POD"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Ready" && value == "Blocked"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Action" && value == "Blocked: Billing hold, Invoice not ready"
+        }));
         assert!(items.iter().any(|(label, value)| {
             label == "Records" && value == "/accounting/invoices/invoice-1"
         }));
@@ -6768,13 +7749,49 @@ mod tests {
             .any(|(label, value)| label == "Margin" && value == "Missing"));
         assert!(permitted
             .iter()
+            .any(|(label, value)| label == "Accessorials" && value == "None"));
+        assert!(permitted
+            .iter()
             .any(|(label, value)| label == "Billing" && value == "Needs review"));
         assert!(permitted
             .iter()
             .any(|(label, value)| label == "Invoice" && value == "Not ready"));
         assert!(permitted
             .iter()
+            .any(|(label, value)| label == "Ready" && value == "Blocked"));
+        assert!(permitted.iter().any(|(label, value)| {
+            label == "Action"
+                && value == "Blocked: Missing rate, Missing cost, Missing margin, Invoice not ready"
+        }));
+        assert!(permitted
+            .iter()
             .any(|(label, value)| label == "Records" && value == "/loads/load-1/accounting"));
+    }
+
+    #[test]
+    fn load_accounting_readiness_allows_billing_when_required_data_is_ready() {
+        let mut load = test_load_record();
+        load.documents = Some("Ready".to_string());
+        load.accounting_records = vec![LoadAccountingRecord {
+            rate: Some("$2,100".to_string()),
+            cost: Some("$1,600".to_string()),
+            margin: Some("$500".to_string()),
+            accessorials: None,
+            billing_state: Some("Ready".to_string()),
+            invoice_readiness: Some("Ready".to_string()),
+            invoice_id: None,
+            invoice_route: None,
+            hold: None,
+        }];
+
+        let readiness = load_accounting_readiness(&load);
+        let items = load_accounting_items(&load, &["search.accounting".to_string()]);
+
+        assert_eq!(readiness.state, "Ready");
+        assert!(readiness.blockers.is_empty());
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Bill | /loads/load-1/accounting"));
     }
 
     #[test]
@@ -7560,6 +8577,7 @@ mod tests {
             stloads_state: Some("Internal".to_string()),
             owner: Some("ops@saber.test".to_string()),
             stops: Vec::new(),
+            carrier_assignments: Vec::new(),
             tracking_events: Vec::new(),
             document_records: Vec::new(),
             message_records: Vec::new(),

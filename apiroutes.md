@@ -245,6 +245,7 @@ GET   /api/loadboard/loads/:id/accounting
 PATCH /api/loadboard/loads/:id/accounting
 GET   /api/loadboard/loads/:id/tracking
 PATCH /api/loadboard/loads/:id/carrier-assignment
+POST  /api/loadboard/loads/:id/carrier-compliance/override
 POST  /api/loadboard/loads/bulk
 POST  /api/loadboard/stloads/withdraw?load_id={load_id}
 POST  /api/loadboard/stloads/retry?load_id={load_id}
@@ -268,6 +269,18 @@ POST /api/loadboard/loads/:id/tracking/events
 ```
 
 `POST /api/loadboard/loads/:id/tracking/events` stores a company-scoped load tracking event in `load_events` for manual check calls and external tracking updates. The route requires authentication, `search.loads`, and a valid company-scoped parent load. Request fields are `source`, `status`, `location`, `occurred_at`, `next_expected_at`, `latitude`, `longitude`, and `notes`; at least one of status, location, or notes is required. Supported source values normalize to `manual`, `check_call`, or `external`; manual and check-call events write `event_type=manual_check_call`, while provider/API/ELD/telematics events write `event_type=external_tracking_update`. Timestamps must be RFC3339, coordinates must be valid latitude/longitude ranges, and sensitive credential-bearing text is rejected. Successful ingestion returns `201` with `{ load_id, event_id, event_type, tracking_state, route }`, writes a route-level search audit event, and is visible through `GET /api/loadboard/loads/:id/events?category=tracking` plus the Loads tracking read model.
+
+Stale tracking policy:
+
+`GET /api/loadboard/loads` and `GET /api/loadboard/loads/export` mark active loads with missing or stale tracking in the `tracking` read-model field. Active loads with a pickup timestamp and no tracking event return `missing`. In-transit or dispatched loads are stale when the latest tracking event is older than four hours. Other non-terminal active loads are stale when the latest tracking event is older than six hours. Any tracking event with `next_expected_at` or `next_tracking_update` earlier than request time is stale. These states are filterable through `tracking_state={missing|stale}` and add no new route.
+
+ETA and late-risk policy:
+
+The Loads UI calculates pickup and delivery risk from the existing `GET /api/loadboard/loads` fields `status`, `pickup_at`, and `delivery_at`. Non-terminal loads are marked `Late pickup` or `Late delivery` when the relevant appointment is past due and the stop is not complete. Stops within two hours are marked `Pickup risk` or `Delivery risk`. The Summary inspector surfaces the terse reason and action route, using `/loads/:load_id/stops/pickup`, `/loads/:load_id/stops/delivery`, or `/loads/:load_id` when schedule data is missing or complete. This adds no backend route; it depends on the list/detail load schedule fields and existing stop browser routes.
+
+Loads accounting readiness:
+
+The Loads Accounting inspector is permission-gated by `search.accounting`. Without that permission the inspector returns only `State = Not permitted` and does not expose rate, cost, margin, accessorial, invoice, hold, or billing-route values. With permission, the inspector reads accounting fields from load accounting records when present, falling back to the list read-model rate and margin returned by `GET /api/loadboard/loads`. Billing is blocked until rate, cost, margin, and invoice readiness are present and no explicit billing hold is active. Accessorials are shown when present and otherwise render `None`. Ready billing action links to `/loads/:load_id/accounting`; blocked billing returns terse blocker text. Invoice records route to `/accounting/invoices/:invoice_id` when available. This adds no new backend route; it depends on the planned load-owned accounting route `GET /api/loadboard/loads/:id/accounting`, the existing load list read model, and the existing invoice route family.
 
 Load document checklist:
 
@@ -605,11 +618,12 @@ Loads carrier assignment inspector section:
 Browser route: /loads?selected_id={load_id}&inspector=open
 Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
 Action route:  /loads/:load_id/carrier-assignment
+Override route: /loads/:load_id/carrier-compliance/override
 Carrier route: /carriers/:carrier_id
 Detail route:  /loads/:load_id
 ```
 
-The Loads inspector Carrier section renders assigned carrier, driver/contact, equipment, accounting-permitted rate, assignment state, and assignment/update action route targets from the selected list row. Missing carrier on a non-terminal load renders `Needs carrier` as the operational risk state; assigned loads render `Assigned`, and terminal loads without a carrier render `Unassigned`. Assignment and update actions are available only to operators with `search.loads` and point to `/loads/:load_id/carrier-assignment`; denied operators see `Not permitted`. Rate is hidden unless the operator has `search.accounting`. This section adds no backend mutation route yet; a later carrier-assignment workflow can bind the action route to the carrier assignment API.
+The Loads inspector Carrier section renders assigned carrier, driver/contact, equipment, accounting-permitted rate, tender state, compliance warning, insurance state, authority state, safety state, blocked-carrier reason, assignment state, assignment/update/reassign/accept/decline action route targets, override state, and assignment audit route from the selected list row or optional carrier assignment payload. Missing carrier on a non-terminal load renders `Needs carrier`; assigned loads render `Assigned` or the latest tender state such as `Tendered` or `Accepted`; terminal loads without a carrier render `Unassigned`. Assignment actions are available only to operators with `search.loads` and point to `/loads/:load_id/carrier-assignment?action={assign|reassign|accept|decline}`. The planned assignment API target is `PATCH /api/loadboard/loads/:id/carrier-assignment`, which must record assignment and reassignment audit events under `GET /api/loadboard/loads/:id/events?category=assignment`. Carrier compliance blocks dispatch/in-transit/delivered/closed lifecycle moves when insurance, authority, safety, or blocked-carrier data is unsafe and no override reason exists. The planned override API is `POST /api/loadboard/loads/:id/carrier-compliance/override`; it must require authentication, `search.loads`, a company-scoped parent load, a non-empty reason, and audit the override reason to `GET /api/loadboard/loads/:id/events?category=assignment`. Rate is hidden unless the operator has `search.accounting`.
 
 Loads tracking inspector section:
 
@@ -621,7 +635,7 @@ Events route:  GET /api/loadboard/loads/:id/events
 Detail route:  /loads/:load_id
 ```
 
-The Loads inspector Tracking section renders latest event, next expected update, route progress, tracking state, and timeline route target. It reads the selected list row tracking state and optional tracking event payloads when present. Tracking gaps, stale/missing updates, provider failure text, or missing in-transit updates render the terse state `Tracking gap` and next update `Carrier update needed`; sensitive provider failure details are not shown. Timeline links target `/tracking?load_id=:load_id`, include `event_id` when backed by an event, and include `indicator` for current state or inferred gaps. This section introduces no new mutation route and can hydrate deeper timelines from the existing `GET /api/loadboard/loads/:id/events` route.
+The Loads inspector Tracking section renders latest event, next expected update, route progress, tracking state, and timeline route target. It reads the selected list row tracking state and optional tracking event payloads when present. Provider failure text renders the terse state `Tracking gap` and next update `Carrier update needed`; sensitive provider failure details are not shown. Missing active-load updates render `Tracking missing` with next update `Now`. Stale tracking renders `Tracking stale` with the next expected timestamp when available, otherwise `Carrier update needed`. Timeline links target `/tracking?load_id=:load_id`, include `event_id` when backed by an event, and include `indicator` for current state, `tracking_gap`, `tracking_missing`, or `tracking_stale`. This section introduces no new mutation route and can hydrate deeper timelines from the existing `GET /api/loadboard/loads/:id/events` route.
 
 Loads documents inspector section:
 

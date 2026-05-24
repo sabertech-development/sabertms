@@ -517,7 +517,15 @@ async fn list_loads(
             (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
             (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
             document_state.documents,
-            tracking_event.tracking,
+            coalesce(
+                tracking_event.tracking,
+                case
+                    when schedule_event.pickup_at is not null
+                         and lower(loads.status) not in ('entered', 'cancelled', 'delivered', 'closed')
+                    then 'missing'
+                    else null::text
+                end
+            ) as tracking,
             loadboard_event.stloads_state,
             load_owner.email as owner,
             loads.created_at,
@@ -610,6 +618,24 @@ async fn list_loads(
         ) document_state on true
         left join lateral (
             select nullif(coalesce(
+                case
+                    when coalesce(
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    ) ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    and coalesce(
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    )::timestamptz < now()
+                    then 'stale'
+                    when lower(loads.status) in ('in_transit', 'in-transit', 'dispatched')
+                         and load_events.created_at < now() - interval '4 hours'
+                    then 'stale'
+                    when lower(loads.status) not in ('entered', 'cancelled', 'delivered', 'closed')
+                         and load_events.created_at < now() - interval '6 hours'
+                    then 'stale'
+                    else null::text
+                end,
                 load_events.event_data->>'tracking_state',
                 load_events.event_data->>'tracking',
                 load_events.event_data->>'status'
@@ -621,6 +647,8 @@ async fn list_loads(
                   or load_events.event_type ilike '%check_call%'
                   or load_events.event_data ? 'tracking_state'
                   or load_events.event_data ? 'tracking'
+                  or load_events.event_data ? 'next_expected_at'
+                  or load_events.event_data ? 'next_tracking_update'
               )
             order by load_events.created_at desc
             limit 1
@@ -697,7 +725,18 @@ async fn list_loads(
           and ($12::date is null or schedule_event.delivery_at::date >= $12::date)
           and ($13::date is null or schedule_event.delivery_at::date <= $13::date)
           and ($14::text is null or document_state.documents ilike '%' || $14 || '%')
-          and ($15::text is null or tracking_event.tracking ilike '%' || $15 || '%')
+          and (
+              $15::text is null
+              or coalesce(
+                  tracking_event.tracking,
+                  case
+                      when schedule_event.pickup_at is not null
+                           and lower(loads.status) not in ('entered', 'cancelled', 'delivered', 'closed')
+                      then 'missing'
+                      else null::text
+                  end
+              ) ilike '%' || $15 || '%'
+          )
           and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
         order by __ORDER_BY__
@@ -813,7 +852,15 @@ async fn export_loads(
             (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
             (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
             document_state.documents,
-            tracking_event.tracking,
+            coalesce(
+                tracking_event.tracking,
+                case
+                    when schedule_event.pickup_at is not null
+                         and lower(loads.status) not in ('entered', 'cancelled', 'delivered', 'closed')
+                    then 'missing'
+                    else null::text
+                end
+            ) as tracking,
             loadboard_event.stloads_state,
             load_owner.email as owner,
             loads.created_at,
@@ -906,6 +953,24 @@ async fn export_loads(
         ) document_state on true
         left join lateral (
             select nullif(coalesce(
+                case
+                    when coalesce(
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    ) ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    and coalesce(
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    )::timestamptz < now()
+                    then 'stale'
+                    when lower(loads.status) in ('in_transit', 'in-transit', 'dispatched')
+                         and load_events.created_at < now() - interval '4 hours'
+                    then 'stale'
+                    when lower(loads.status) not in ('entered', 'cancelled', 'delivered', 'closed')
+                         and load_events.created_at < now() - interval '6 hours'
+                    then 'stale'
+                    else null::text
+                end,
                 load_events.event_data->>'tracking_state',
                 load_events.event_data->>'tracking',
                 load_events.event_data->>'status'
@@ -917,6 +982,8 @@ async fn export_loads(
                   or load_events.event_type ilike '%check_call%'
                   or load_events.event_data ? 'tracking_state'
                   or load_events.event_data ? 'tracking'
+                  or load_events.event_data ? 'next_expected_at'
+                  or load_events.event_data ? 'next_tracking_update'
               )
             order by load_events.created_at desc
             limit 1
@@ -976,7 +1043,18 @@ async fn export_loads(
           and ($12::date is null or schedule_event.delivery_at::date >= $12::date)
           and ($13::date is null or schedule_event.delivery_at::date <= $13::date)
           and ($14::text is null or document_state.documents ilike '%' || $14 || '%')
-          and ($15::text is null or tracking_event.tracking ilike '%' || $15 || '%')
+          and (
+              $15::text is null
+              or coalesce(
+                  tracking_event.tracking,
+                  case
+                      when schedule_event.pickup_at is not null
+                           and lower(loads.status) not in ('entered', 'cancelled', 'delivered', 'closed')
+                      then 'missing'
+                      else null::text
+                  end
+              ) ilike '%' || $15 || '%'
+          )
           and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
           and ($18::uuid[] is null or loads.id = any($18))
@@ -4178,6 +4256,31 @@ mod tests {
         assert!(
             route_docs.contains("POST  /api/loadboard/loads/:id/tracking/events"),
             "missing tracking ingestion route docs"
+        );
+    }
+
+    #[test]
+    fn loads_list_marks_stale_and_missing_tracking_states() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "load_events.event_data->>'next_expected_at'",
+            "load_events.event_data->>'next_tracking_update'",
+            "load_events.created_at < now() - interval '4 hours'",
+            "load_events.created_at < now() - interval '6 hours'",
+            "then 'stale'",
+            "then 'missing'",
+            ") ilike '%' || $15 || '%'",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing stale tracking read-model contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Stale tracking policy"),
+            "missing stale tracking policy docs"
         );
     }
 
