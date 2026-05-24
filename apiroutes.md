@@ -81,6 +81,9 @@ Migration order:
 0013_tenant_isolation.sql
 0014_standardized_search_audit.sql
 0015_normalized_search_indexes.sql
+0016_saved_search_view_last_used.sql
+0017_search_alert_execution.sql
+0018_dashboard_preferences.sql
 ```
 
 Current local backend API prefix:
@@ -909,19 +912,27 @@ GET /api/dashboard/tasks
   -> authenticated dashboard my-work envelope using dashboard.v1; returns tasks and next_cursor from PostgreSQL with company scoping, defaults to tasks assigned to the signed-in operator, and allows admin owner filtering when permissioned
 GET /api/dashboard/health
   -> admin-only authenticated dashboard health envelope using dashboard.v1; returns database, loadboard, search, document, auth, and queue provider states
+GET /api/dashboard/activity
+  -> authenticated dashboard activity envelope using dashboard.v1; returns activity and next_cursor from PostgreSQL with company scoping across load, task, document, message, accounting, and loadboard domains using backend timestamps
+GET /api/dashboard/preferences
+  -> authenticated dashboard preferences envelope using dashboard.v1; /dashboard loads this after session resolution and uses it for persisted layout, density, columns, panel state, inspector state, active layout, and saved layouts for the signed-in user
+PUT /api/dashboard/preferences
+  -> authenticated dashboard preferences upsert using dashboard.v1; /dashboard debounces writes for layout, density, columns, panel state, inspector state, active layout, and saved layouts per signed-in user and company, with local storage fallback only when the API is unavailable
+GET /api/dashboard/layouts
+  -> authenticated dashboard saved layouts envelope using dashboard.v1; returns preferences.saved_layouts for the signed-in user from dashboard_preferences
+POST /api/dashboard/layouts
+  -> authenticated dashboard saved layout create/upsert using dashboard.v1; persists a mutable saved layout into preferences.saved_layouts for the signed-in user
+PUT /api/dashboard/layouts/:layout_id
+  -> authenticated dashboard saved layout update using dashboard.v1; replaces the matching mutable saved layout id inside preferences.saved_layouts for the signed-in user
+DELETE /api/dashboard/layouts/:layout_id
+  -> authenticated dashboard saved layout delete using dashboard.v1; removes the matching mutable saved layout id and resets active_layout_id to default when needed
+POST /api/dashboard/refresh
+  -> authenticated dashboard refresh envelope using dashboard.v1; accepts optional body { sections: [] }, refreshes requested dashboard sections, omits admin health for non-admin users, returns stale_section warnings for section-level failures, and echoes/creates x-correlation-id on the response
 ```
 
 Planned production preference routes remain tracked in `dashboard.md`:
 
 ```text
-GET /api/dashboard/activity
-GET /api/dashboard/preferences
-PUT /api/dashboard/preferences
-GET /api/dashboard/layouts
-POST /api/dashboard/layouts
-PUT /api/dashboard/layouts/:layout_id
-DELETE /api/dashboard/layouts/:layout_id
-POST /api/dashboard/refresh
 GET /api/dashboard/records/:record_kind/:record_id
 POST /api/dashboard/actions/create-task
 POST /api/dashboard/actions/assign

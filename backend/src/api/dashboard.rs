@@ -1,8 +1,8 @@
 use axum::{
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -15,8 +15,8 @@ use crate::{
         auth::{api_error, require_user, AuthUser},
         dashboard_types::{
             DashboardActivity, DashboardBulkResponse, DashboardException, DashboardHealth,
-            DashboardLoad, DashboardPreferences, DashboardResponse, DashboardSummary,
-            DashboardTask,
+            DashboardLoad, DashboardPreferences, DashboardResponse, DashboardSavedLayoutContract,
+            DashboardSummary, DashboardTask, DashboardWarning,
         },
         permissions::has_permission,
     },
@@ -29,6 +29,12 @@ pub(crate) const DASHBOARD_LOADS_ROUTE: &str = "/loads";
 pub(crate) const DASHBOARD_EXCEPTIONS_ROUTE: &str = "/exceptions";
 pub(crate) const DASHBOARD_TASKS_ROUTE: &str = "/tasks";
 pub(crate) const DASHBOARD_HEALTH_ROUTE: &str = "/health";
+pub(crate) const DASHBOARD_ACTIVITY_ROUTE: &str = "/activity";
+pub(crate) const DASHBOARD_PREFERENCES_ROUTE: &str = "/preferences";
+pub(crate) const DASHBOARD_LAYOUTS_ROUTE: &str = "/layouts";
+pub(crate) const DASHBOARD_LAYOUT_ROUTE: &str = "/layouts/:layout_id";
+pub(crate) const DASHBOARD_REFRESH_ROUTE: &str = "/refresh";
+const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
 const DASHBOARD_MAX_CURSOR: i64 = 5_000;
@@ -44,6 +50,20 @@ pub fn dashboard_routes() -> Router<AppState> {
         )
         .route(DASHBOARD_TASKS_ROUTE, get(dashboard_tasks_endpoint))
         .route(DASHBOARD_HEALTH_ROUTE, get(dashboard_health_endpoint))
+        .route(DASHBOARD_ACTIVITY_ROUTE, get(dashboard_activity_endpoint))
+        .route(
+            DASHBOARD_PREFERENCES_ROUTE,
+            get(dashboard_preferences_endpoint).put(put_dashboard_preferences_endpoint),
+        )
+        .route(
+            DASHBOARD_LAYOUTS_ROUTE,
+            get(dashboard_layouts_endpoint).post(post_dashboard_layout_endpoint),
+        )
+        .route(
+            DASHBOARD_LAYOUT_ROUTE,
+            put(put_dashboard_layout_endpoint).delete(delete_dashboard_layout_endpoint),
+        )
+        .route(DASHBOARD_REFRESH_ROUTE, post(dashboard_refresh_endpoint))
 }
 
 async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -207,6 +227,247 @@ async fn dashboard_health_endpoint(State(state): State<AppState>, headers: Heade
     }
 }
 
+async fn dashboard_activity_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DashboardActivityQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let query = match normalize_dashboard_activity_query(query) {
+        Ok(query) => query,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+
+    match dashboard_activity(db, user.company_name.as_deref(), &query).await {
+        Ok((activity, next_cursor)) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.activity = activity;
+            response.next_cursor = next_cursor;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_activity_query_failed",
+        ),
+    }
+}
+
+async fn dashboard_preferences_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match dashboard_preferences_from_db(db, &user).await {
+        Ok(preferences) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.preferences = preferences;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_preferences_query_failed",
+        ),
+    }
+}
+
+async fn put_dashboard_preferences_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(preferences): Json<DashboardPreferences>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match upsert_dashboard_preferences(db, &user, preferences).await {
+        Ok(preferences) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.preferences = preferences;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_preferences_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_layouts_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match dashboard_preferences_from_db(db, &user).await {
+        Ok(preferences) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.preferences.saved_layouts = preferences.saved_layouts;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_layouts_query_failed",
+        ),
+    }
+}
+
+async fn post_dashboard_layout_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(layout): Json<DashboardSavedLayoutContract>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if !dashboard_saved_layout_is_mutable(&layout.id, &layout.label) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_layout");
+    }
+
+    match upsert_dashboard_saved_layout(db, &user, layout).await {
+        Ok(preferences) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.preferences = preferences;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_layout_write_failed",
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardLayoutPath {
+    layout_id: String,
+}
+
+async fn put_dashboard_layout_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(path): Path<DashboardLayoutPath>,
+    Json(mut layout): Json<DashboardSavedLayoutContract>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let layout_id = path.layout_id.trim();
+    layout.id = layout_id.to_string();
+    if !dashboard_saved_layout_is_mutable(layout_id, &layout.label) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_layout");
+    }
+
+    match upsert_dashboard_saved_layout(db, &user, layout).await {
+        Ok(preferences) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.preferences = preferences;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_layout_write_failed",
+        ),
+    }
+}
+
+async fn delete_dashboard_layout_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(path): Path<DashboardLayoutPath>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let layout_id = path.layout_id.trim();
+    if layout_id == "default" || layout_id == "workspace" || layout_id.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_layout");
+    }
+
+    match delete_dashboard_saved_layout(db, &user, layout_id).await {
+        Ok(preferences) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.preferences = preferences;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_layout_delete_failed",
+        ),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DashboardRefreshRequest {
+    #[serde(default)]
+    sections: Vec<String>,
+}
+
+async fn dashboard_refresh_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardRefreshRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let sections = match normalize_dashboard_refresh_sections(&request.sections, &user) {
+        Ok(sections) => sections,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+    let correlation_id = dashboard_correlation_id(&headers);
+
+    let response = dashboard_refresh_response_from_db(&state, db, &user, &sections).await;
+    dashboard_json_response_with_correlation(response, &correlation_id)
+}
+
 async fn dashboard_response_from_db(
     state: &AppState,
     db: &PgPool,
@@ -227,7 +488,11 @@ async fn dashboard_response_from_db(
         .await?
         .0;
     response.health = dashboard_health(db, state).await?;
-    response.activity = dashboard_activity(db, company_name).await?;
+    response.activity =
+        dashboard_activity(db, company_name, &DashboardActivityQuerySpec::default())
+            .await?
+            .0;
+    response.preferences = dashboard_preferences_from_db(db, user).await?;
 
     Ok(filter_dashboard_response_for_user(response, user))
 }
@@ -246,6 +511,179 @@ fn filter_dashboard_response_for_user(
 ) -> DashboardResponse {
     if !has_permission(user, "search.admin") {
         response.health.clear();
+    }
+    response
+}
+
+async fn dashboard_refresh_response_from_db(
+    state: &AppState,
+    db: &PgPool,
+    user: &AuthUser,
+    sections: &[&'static str],
+) -> DashboardResponse {
+    let company_name = user.company_name.as_deref();
+    let mut response = empty_dashboard_response_for_user(user);
+
+    for section in sections {
+        match *section {
+            "summary" => match dashboard_summary(db, company_name).await {
+                Ok(summary) => response.summary = summary,
+                Err(_) => response
+                    .warnings
+                    .push(dashboard_stale_section_warning("summary")),
+            },
+            "loads" | "load-console" => {
+                match dashboard_loads(db, company_name, &DashboardLoadsQuerySpec::default()).await {
+                    Ok((loads, next_cursor)) => {
+                        response.loads = loads;
+                        response.next_cursor = next_cursor;
+                    }
+                    Err(_) => response
+                        .warnings
+                        .push(dashboard_stale_section_warning("loads")),
+                }
+            }
+            "exceptions" => {
+                match dashboard_exceptions(
+                    db,
+                    company_name,
+                    &DashboardExceptionsQuerySpec::default(),
+                )
+                .await
+                {
+                    Ok((exceptions, next_cursor)) => {
+                        response.exceptions = exceptions;
+                        response.next_cursor = next_cursor;
+                    }
+                    Err(_) => response
+                        .warnings
+                        .push(dashboard_stale_section_warning("exceptions")),
+                }
+            }
+            "tasks" | "my-work" => {
+                match dashboard_tasks(db, company_name, user, &DashboardTasksQuerySpec::default())
+                    .await
+                {
+                    Ok((tasks, next_cursor)) => {
+                        response.tasks = tasks;
+                        response.next_cursor = next_cursor;
+                    }
+                    Err(_) => response
+                        .warnings
+                        .push(dashboard_stale_section_warning("tasks")),
+                }
+            }
+            "health" | "operational-health" => {
+                if !has_permission(user, "search.admin") {
+                    continue;
+                }
+                match dashboard_health(db, state).await {
+                    Ok(health) => response.health = health,
+                    Err(_) => response
+                        .warnings
+                        .push(dashboard_stale_section_warning("health")),
+                }
+            }
+            "activity" => {
+                match dashboard_activity(db, company_name, &DashboardActivityQuerySpec::default())
+                    .await
+                {
+                    Ok((activity, next_cursor)) => {
+                        response.activity = activity;
+                        response.next_cursor = next_cursor;
+                    }
+                    Err(_) => response
+                        .warnings
+                        .push(dashboard_stale_section_warning("activity")),
+                }
+            }
+            "preferences" => match dashboard_preferences_from_db(db, user).await {
+                Ok(preferences) => response.preferences = preferences,
+                Err(_) => response
+                    .warnings
+                    .push(dashboard_stale_section_warning("preferences")),
+            },
+            _ => {}
+        }
+    }
+
+    filter_dashboard_response_for_user(response, user)
+}
+
+fn normalize_dashboard_refresh_sections(
+    requested_sections: &[String],
+    user: &AuthUser,
+) -> Result<Vec<&'static str>, &'static str> {
+    let raw_sections = if requested_sections.is_empty() {
+        vec![
+            "summary",
+            "loads",
+            "exceptions",
+            "tasks",
+            "health",
+            "activity",
+            "preferences",
+        ]
+    } else {
+        requested_sections.iter().map(String::as_str).collect()
+    };
+
+    let mut sections = Vec::<&'static str>::new();
+    for section in raw_sections {
+        let Some(section) = dashboard_refresh_section_id(section) else {
+            return Err("invalid_dashboard_refresh_section");
+        };
+        if matches!(section, "health" | "operational-health")
+            && !has_permission(user, "search.admin")
+        {
+            continue;
+        }
+        if !sections.contains(&section) {
+            sections.push(section);
+        }
+    }
+
+    Ok(sections)
+}
+
+fn dashboard_refresh_section_id(value: &str) -> Option<&'static str> {
+    match value.trim() {
+        "summary" => Some("summary"),
+        "loads" | "load-console" => Some("loads"),
+        "exceptions" => Some("exceptions"),
+        "tasks" | "my-work" => Some("tasks"),
+        "health" | "operational-health" => Some("health"),
+        "activity" => Some("activity"),
+        "preferences" => Some("preferences"),
+        _ => None,
+    }
+}
+
+fn dashboard_stale_section_warning(section: &'static str) -> DashboardWarning {
+    DashboardWarning {
+        code: "stale_section".to_string(),
+        section: Some(section.to_string()),
+        message: "Section unavailable".to_string(),
+    }
+}
+
+fn dashboard_correlation_id(headers: &HeaderMap) -> String {
+    headers
+        .get(CORRELATION_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().to_string())
+}
+
+fn dashboard_json_response_with_correlation(
+    response: DashboardResponse,
+    correlation_id: &str,
+) -> Response {
+    let mut response = Json(response).into_response();
+    if let Ok(value) = HeaderValue::from_str(correlation_id) {
+        response.headers_mut().insert(CORRELATION_ID_HEADER, value);
     }
     response
 }
@@ -568,31 +1006,263 @@ fn provider_health(
 async fn dashboard_activity(
     db: &PgPool,
     company_name: Option<&str>,
-) -> Result<Vec<DashboardActivity>, sqlx::Error> {
+    query: &DashboardActivityQuerySpec,
+) -> Result<(Vec<DashboardActivity>, Option<String>), sqlx::Error> {
+    let limit_plus_one = query.limit + 1;
     let rows = sqlx::query_as::<_, DashboardActivityRow>(
         r#"
-        select
-            load_events.id,
-            load_events.event_type as activity_type,
-            users.email as actor,
-            load_events.load_id as source_record_id,
-            'load'::text as source_record_kind,
-            load_events.event_type as message,
-            load_events.created_at as occurred_at
-        from load_events
-        join loads on loads.id = load_events.load_id
-        left join users on users.id = load_events.actor_user_id
-        where ($1::text is null or loads.company_name = $1)
-        order by load_events.created_at desc
-        limit $2
+        select *
+        from (
+            select
+                load_events.id,
+                'load'::text as activity_type,
+                users.email as actor,
+                load_events.load_id as source_record_id,
+                'load'::text as source_record_kind,
+                load_events.event_type as message,
+                load_events.created_at as occurred_at
+            from load_events
+            join loads on loads.id = load_events.load_id
+            left join users on users.id = load_events.actor_user_id
+            where ($1::text is null or loads.company_name = $1)
+              and load_events.event_type not ilike '%loadboard%'
+              and load_events.event_type not ilike '%stloads%'
+
+            union all
+
+            select
+                load_events.id,
+                'loadboard'::text as activity_type,
+                users.email as actor,
+                load_events.load_id as source_record_id,
+                'load'::text as source_record_kind,
+                load_events.event_type as message,
+                load_events.created_at as occurred_at
+            from load_events
+            join loads on loads.id = load_events.load_id
+            left join users on users.id = load_events.actor_user_id
+            where ($1::text is null or loads.company_name = $1)
+              and (
+                  load_events.event_type ilike '%loadboard%'
+                  or load_events.event_type ilike '%stloads%'
+              )
+
+            union all
+
+            select
+                tasks.id,
+                'task'::text as activity_type,
+                users.email as actor,
+                tasks.id as source_record_id,
+                'task'::text as source_record_kind,
+                tasks.title as message,
+                tasks.updated_at as occurred_at
+            from tasks
+            left join users on users.id = tasks.assigned_user_id
+            where ($1::text is null or tasks.company_name = $1)
+
+            union all
+
+            select
+                documents.id,
+                'document'::text as activity_type,
+                null::text as actor,
+                documents.id as source_record_id,
+                'document'::text as source_record_kind,
+                documents.file_name as message,
+                documents.updated_at as occurred_at
+            from documents
+            where ($1::text is null or documents.company_name = $1)
+
+            union all
+
+            select
+                messages.id,
+                'message'::text as activity_type,
+                null::text as actor,
+                messages.id as source_record_id,
+                'message'::text as source_record_kind,
+                messages.subject as message,
+                messages.updated_at as occurred_at
+            from messages
+            where ($1::text is null or messages.company_name = $1)
+
+            union all
+
+            select
+                invoices.id,
+                'accounting'::text as activity_type,
+                null::text as actor,
+                invoices.id as source_record_id,
+                'invoice'::text as source_record_kind,
+                invoices.invoice_number || ' ' || invoices.status as message,
+                invoices.updated_at as occurred_at
+            from invoices
+            where ($1::text is null or invoices.company_name = $1)
+        ) activity
+        where ($2::text is null or activity.activity_type ilike $2 escape '\')
+          and ($3::text is null or (
+              activity.activity_type ilike $3 escape '\'
+              or activity.message ilike $3 escape '\'
+              or activity.actor ilike $3 escape '\'
+              or activity.source_record_kind ilike $3 escape '\'
+          ))
+        order by activity.occurred_at desc, activity.id asc
+        limit $4
+        offset $5
         "#,
     )
     .bind(company_name)
-    .bind(DASHBOARD_LIMIT)
+    .bind(query.activity_type_pattern.as_deref())
+    .bind(query.query_pattern.as_deref())
+    .bind(limit_plus_one)
+    .bind(query.cursor)
     .fetch_all(db)
     .await?;
 
-    Ok(rows.into_iter().map(DashboardActivity::from).collect())
+    let mut activity: Vec<DashboardActivity> =
+        rows.into_iter().map(DashboardActivity::from).collect();
+    let next_cursor = if activity.len() > query.limit as usize {
+        activity.truncate(query.limit as usize);
+        Some((query.cursor + query.limit).to_string())
+    } else {
+        None
+    };
+
+    Ok((activity, next_cursor))
+}
+
+async fn dashboard_preferences_from_db(
+    db: &PgPool,
+    user: &AuthUser,
+) -> Result<DashboardPreferences, sqlx::Error> {
+    let Some(row) = sqlx::query_as::<_, DashboardPreferencesRow>(
+        r#"
+        select
+            layout,
+            density,
+            columns as columns_json,
+            open_sections,
+            inspector_width_px,
+            inspector_pinned,
+            inspector_collapsed,
+            active_layout_id,
+            saved_layouts
+        from dashboard_preferences
+        where user_id = $1
+        limit 1
+        "#,
+    )
+    .bind(user.id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(DashboardPreferences::default());
+    };
+
+    Ok(row.into())
+}
+
+async fn upsert_dashboard_preferences(
+    db: &PgPool,
+    user: &AuthUser,
+    preferences: DashboardPreferences,
+) -> Result<DashboardPreferences, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardPreferencesRow>(
+        r#"
+        insert into dashboard_preferences (
+            user_id,
+            company_name,
+            layout,
+            density,
+            columns,
+            open_sections,
+            inspector_width_px,
+            inspector_pinned,
+            inspector_collapsed,
+            active_layout_id,
+            saved_layouts
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        on conflict (user_id) do update
+        set company_name = excluded.company_name,
+            layout = excluded.layout,
+            density = excluded.density,
+            columns = excluded.columns,
+            open_sections = excluded.open_sections,
+            inspector_width_px = excluded.inspector_width_px,
+            inspector_pinned = excluded.inspector_pinned,
+            inspector_collapsed = excluded.inspector_collapsed,
+            active_layout_id = excluded.active_layout_id,
+            saved_layouts = excluded.saved_layouts,
+            updated_at = now()
+        returning
+            layout,
+            density,
+            columns as columns_json,
+            open_sections,
+            inspector_width_px,
+            inspector_pinned,
+            inspector_collapsed,
+            active_layout_id,
+            saved_layouts
+        "#,
+    )
+    .bind(user.id)
+    .bind(user.company_name.as_deref())
+    .bind(json_value(&preferences.layout))
+    .bind(preferences.density.as_deref())
+    .bind(json_value(&preferences.columns))
+    .bind(json_value(&preferences.open_sections))
+    .bind(preferences.inspector_width_px.map(i32::from))
+    .bind(preferences.inspector_pinned)
+    .bind(preferences.inspector_collapsed)
+    .bind(preferences.active_layout_id.as_deref())
+    .bind(json_value(&preferences.saved_layouts))
+    .fetch_one(db)
+    .await?;
+
+    Ok(row.into())
+}
+
+async fn upsert_dashboard_saved_layout(
+    db: &PgPool,
+    user: &AuthUser,
+    layout: DashboardSavedLayoutContract,
+) -> Result<DashboardPreferences, sqlx::Error> {
+    let mut preferences = dashboard_preferences_from_db(db, user).await?;
+    preferences
+        .saved_layouts
+        .retain(|saved_layout| saved_layout.id != layout.id);
+    preferences.saved_layouts.push(layout);
+    upsert_dashboard_preferences(db, user, preferences).await
+}
+
+async fn delete_dashboard_saved_layout(
+    db: &PgPool,
+    user: &AuthUser,
+    layout_id: &str,
+) -> Result<DashboardPreferences, sqlx::Error> {
+    let mut preferences = dashboard_preferences_from_db(db, user).await?;
+    preferences
+        .saved_layouts
+        .retain(|saved_layout| saved_layout.id != layout_id);
+    if preferences.active_layout_id.as_deref() == Some(layout_id) {
+        preferences.active_layout_id = Some("default".to_string());
+    }
+    upsert_dashboard_preferences(db, user, preferences).await
+}
+
+fn dashboard_saved_layout_is_mutable(layout_id: &str, label: &str) -> bool {
+    let layout_id = layout_id.trim();
+    let label = label.trim();
+    !layout_id.is_empty()
+        && !label.is_empty()
+        && !(layout_id == "default" || layout_id == "workspace")
+}
+
+fn json_value<T: serde::Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
 }
 
 #[derive(Debug, FromRow)]
@@ -604,6 +1274,44 @@ struct DashboardSummaryCounts {
     open_exceptions: i64,
     overdue_tasks: i64,
     last_refreshed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardPreferencesRow {
+    layout: serde_json::Value,
+    density: Option<String>,
+    columns_json: serde_json::Value,
+    open_sections: serde_json::Value,
+    inspector_width_px: Option<i32>,
+    inspector_pinned: Option<bool>,
+    inspector_collapsed: Option<bool>,
+    active_layout_id: Option<String>,
+    saved_layouts: serde_json::Value,
+}
+
+impl From<DashboardPreferencesRow> for DashboardPreferences {
+    fn from(row: DashboardPreferencesRow) -> Self {
+        Self {
+            layout: json_vec_strings(row.layout),
+            density: row.density,
+            columns: json_vec_strings(row.columns_json),
+            open_sections: json_vec_strings(row.open_sections),
+            inspector_width_px: row
+                .inspector_width_px
+                .and_then(|value| u16::try_from(value).ok()),
+            inspector_pinned: row.inspector_pinned,
+            inspector_collapsed: row.inspector_collapsed,
+            active_layout_id: row.active_layout_id,
+            saved_layouts: serde_json::from_value::<Vec<DashboardSavedLayoutContract>>(
+                row.saved_layouts,
+            )
+            .unwrap_or_default(),
+        }
+    }
+}
+
+fn json_vec_strings(value: serde_json::Value) -> Vec<String> {
+    serde_json::from_value::<Vec<String>>(value).unwrap_or_default()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -851,6 +1559,44 @@ fn normalize_dashboard_tasks_query(
     })
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct DashboardActivityQuery {
+    q: Option<String>,
+    activity_type: Option<String>,
+    limit: Option<String>,
+    cursor: Option<String>,
+}
+
+#[derive(Debug)]
+struct DashboardActivityQuerySpec {
+    query_pattern: Option<String>,
+    activity_type_pattern: Option<String>,
+    limit: i64,
+    cursor: i64,
+}
+
+impl Default for DashboardActivityQuerySpec {
+    fn default() -> Self {
+        Self {
+            query_pattern: None,
+            activity_type_pattern: None,
+            limit: DASHBOARD_LIMIT,
+            cursor: 0,
+        }
+    }
+}
+
+fn normalize_dashboard_activity_query(
+    query: DashboardActivityQuery,
+) -> Result<DashboardActivityQuerySpec, &'static str> {
+    Ok(DashboardActivityQuerySpec {
+        query_pattern: like_filter(query.q.as_deref()),
+        activity_type_pattern: like_filter(query.activity_type.as_deref()),
+        limit: parse_dashboard_limit(query.limit.as_deref())?,
+        cursor: parse_dashboard_cursor(query.cursor.as_deref())?,
+    })
+}
+
 #[derive(Debug, FromRow)]
 struct DashboardLoadRow {
     id: Uuid,
@@ -1022,6 +1768,86 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_activity_route_is_activity_get() {
+        assert_eq!(DASHBOARD_ACTIVITY_ROUTE, "/activity");
+    }
+
+    #[test]
+    fn dashboard_preferences_routes_are_preferences_get_and_put() {
+        assert_eq!(DASHBOARD_PREFERENCES_ROUTE, "/preferences");
+    }
+
+    #[test]
+    fn dashboard_layout_routes_cover_saved_layout_crud() {
+        let source = include_str!("dashboard.rs");
+
+        assert_eq!(DASHBOARD_LAYOUTS_ROUTE, "/layouts");
+        assert_eq!(DASHBOARD_LAYOUT_ROUTE, "/layouts/:layout_id");
+        assert!(
+            source.contains("get(dashboard_layouts_endpoint).post(post_dashboard_layout_endpoint)")
+        );
+        assert!(source.contains(
+            "put(put_dashboard_layout_endpoint).delete(delete_dashboard_layout_endpoint)"
+        ));
+    }
+
+    #[test]
+    fn dashboard_refresh_route_is_post_and_attaches_correlation() {
+        let source = include_str!("dashboard.rs");
+
+        assert_eq!(DASHBOARD_REFRESH_ROUTE, "/refresh");
+        assert!(
+            source.contains(".route(DASHBOARD_REFRESH_ROUTE, post(dashboard_refresh_endpoint))")
+        );
+        assert!(source.contains("dashboard_json_response_with_correlation"));
+        assert!(source.contains("CORRELATION_ID_HEADER"));
+        assert!(source.contains("HeaderValue::from_str(correlation_id)"));
+    }
+
+    #[test]
+    fn dashboard_refresh_sections_normalize_and_gate_admin_health() {
+        let operator = user(vec!["search.read"]);
+        let admin = user(vec!["search.read", "search.admin"]);
+
+        assert_eq!(
+            normalize_dashboard_refresh_sections(&[], &operator).unwrap(),
+            vec![
+                "summary",
+                "loads",
+                "exceptions",
+                "tasks",
+                "activity",
+                "preferences"
+            ]
+        );
+        assert_eq!(
+            normalize_dashboard_refresh_sections(
+                &[
+                    "load-console".to_string(),
+                    "my-work".to_string(),
+                    "operational-health".to_string()
+                ],
+                &admin,
+            )
+            .unwrap(),
+            vec!["loads", "tasks", "health"]
+        );
+        assert_eq!(
+            normalize_dashboard_refresh_sections(&["unknown".to_string()], &admin),
+            Err("invalid_dashboard_refresh_section")
+        );
+    }
+
+    #[test]
+    fn dashboard_refresh_returns_stale_section_warnings() {
+        let warning = dashboard_stale_section_warning("loads");
+
+        assert_eq!(warning.code, "stale_section");
+        assert_eq!(warning.section.as_deref(), Some("loads"));
+        assert_eq!(warning.message, "Section unavailable");
+    }
+
+    #[test]
     fn dashboard_queries_are_company_scoped() {
         let source = include_str!("dashboard.rs");
 
@@ -1135,6 +1961,69 @@ mod tests {
         ] {
             assert!(health_query.contains(provider), "{provider}");
         }
+    }
+
+    #[test]
+    fn dashboard_activity_query_covers_required_domains_and_backend_timestamps() {
+        let source = include_str!("dashboard.rs");
+        let activity_query = source
+            .split("async fn dashboard_activity(")
+            .nth(1)
+            .and_then(|body| body.split("#[derive(Debug, FromRow)]").next())
+            .expect("activity query section");
+
+        assert!(source.contains("struct DashboardActivityQuery"));
+        assert!(source.contains("fn normalize_dashboard_activity_query"));
+        for table in ["load_events", "tasks", "documents", "messages", "invoices"] {
+            assert!(activity_query.contains(table), "{table}");
+        }
+        for kind in [
+            "load",
+            "task",
+            "document",
+            "message",
+            "accounting",
+            "loadboard",
+        ] {
+            assert!(activity_query.contains(kind), "{kind}");
+        }
+        assert!(activity_query.contains("created_at as occurred_at"));
+        assert!(activity_query.contains("updated_at as occurred_at"));
+        assert!(activity_query.contains("limit $"));
+        assert!(activity_query.contains("offset $"));
+    }
+
+    #[test]
+    fn dashboard_preferences_are_user_scoped_and_upserted() {
+        let source = include_str!("dashboard.rs");
+        let migration = include_str!("../../migrations/0018_dashboard_preferences.sql");
+
+        assert!(source.contains(
+            "get(dashboard_preferences_endpoint).put(put_dashboard_preferences_endpoint)"
+        ));
+        assert!(source.contains("where user_id = $1"));
+        assert!(source.contains("user.company_name.as_deref()"));
+        assert!(source.contains("on conflict (user_id) do update"));
+        assert!(source.contains("DashboardPreferences"));
+        assert!(migration.contains("create table if not exists dashboard_preferences"));
+        assert!(migration.contains("user_id uuid not null unique references users(id)"));
+        assert!(migration.contains("company_name text"));
+        assert!(migration.contains("saved_layouts jsonb not null default '[]'::jsonb"));
+    }
+
+    #[test]
+    fn dashboard_layout_routes_mutate_saved_layouts_inside_user_preferences() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("async fn dashboard_layouts_endpoint"));
+        assert!(source.contains("async fn post_dashboard_layout_endpoint"));
+        assert!(source.contains("async fn put_dashboard_layout_endpoint"));
+        assert!(source.contains("async fn delete_dashboard_layout_endpoint"));
+        assert!(source.contains("DashboardLayoutPath"));
+        assert!(source.contains("upsert_dashboard_saved_layout"));
+        assert!(source.contains("delete_dashboard_saved_layout"));
+        assert!(source.contains("preferences.saved_layouts.retain"));
+        assert!(source.contains("layout_id == \"default\" || layout_id == \"workspace\""));
     }
 
     #[test]

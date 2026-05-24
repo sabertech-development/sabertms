@@ -96,6 +96,9 @@ const WORK_QUEUE_COLUMNS: &[DashboardColumn] = &[
 const DASHBOARD_INSPECTOR_MIN_WIDTH: u16 = 300;
 const DASHBOARD_INSPECTOR_MAX_WIDTH: u16 = 520;
 const DASHBOARD_INSPECTOR_DEFAULT_WIDTH: u16 = 360;
+const DASHBOARD_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
+const DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS: u32 = 600;
+const DASHBOARD_PREFERENCES_SAVE_FAILURE: &str = "Preferences not saved";
 
 #[derive(Clone, Copy, Debug)]
 struct DashboardSection {
@@ -163,6 +166,68 @@ struct DashboardResetPayload {
     inspector_pane: DashboardInspectorPane,
     inspector_state: DashboardInspectorState,
     active_layout_id: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct DashboardLocalPreferences {
+    panel_state: Option<String>,
+    density: Option<String>,
+    columns: Option<String>,
+    layout: Option<String>,
+    saved_layouts: Option<String>,
+    active_layout_id: Option<String>,
+    inspector_pane: Option<String>,
+    inspector_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DashboardPreferencesResponse {
+    preferences: DashboardPreferencesContract,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct DashboardPreferencesContract {
+    #[serde(default)]
+    layout: Vec<String>,
+    #[serde(default)]
+    density: Option<String>,
+    #[serde(default)]
+    columns: Vec<String>,
+    #[serde(default)]
+    open_sections: Vec<String>,
+    #[serde(default)]
+    inspector_width_px: Option<u16>,
+    #[serde(default)]
+    inspector_pinned: Option<bool>,
+    #[serde(default)]
+    inspector_collapsed: Option<bool>,
+    #[serde(default)]
+    active_layout_id: Option<String>,
+    #[serde(default)]
+    saved_layouts: Vec<DashboardSavedLayoutPreference>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct DashboardSavedLayoutPreference {
+    id: String,
+    label: String,
+    #[serde(default)]
+    sections: Vec<String>,
+    #[serde(default)]
+    immutable: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardPreferenceRestore {
+    panel_state: DashboardPanelState,
+    density: DashboardDensity,
+    columns: DashboardColumnState,
+    layout: DashboardLayoutState,
+    saved_layouts: Vec<DashboardSavedLayout>,
+    active_layout_id: String,
+    active_layout: DashboardLayoutState,
+    inspector_pane: DashboardInspectorPane,
+    inspector_state: DashboardInspectorState,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -434,6 +499,13 @@ impl DashboardInspectorState {
         Self {
             pinned: !tokens.contains(&"unpinned"),
             collapsed: tokens.contains(&"collapsed"),
+        }
+    }
+
+    fn from_flags(pinned: Option<bool>, collapsed: Option<bool>) -> Self {
+        Self {
+            pinned: pinned.unwrap_or(true),
+            collapsed: collapsed.unwrap_or(false),
         }
     }
 
@@ -795,6 +867,136 @@ fn dashboard_reset_storage_keys(user_email: Option<&str>) -> Vec<(String, String
     ]
 }
 
+fn dashboard_preferences_payload(
+    panel_state: &DashboardPanelState,
+    density: DashboardDensity,
+    columns: &DashboardColumnState,
+    layout: &DashboardLayoutState,
+    saved_layouts: &[DashboardSavedLayout],
+    active_layout_id: &str,
+    inspector_pane: DashboardInspectorPane,
+    inspector_state: DashboardInspectorState,
+) -> DashboardPreferencesContract {
+    DashboardPreferencesContract {
+        layout: layout
+            .ordered_section_ids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        density: Some(density.storage_value().to_string()),
+        columns: columns
+            .visible_column_ids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        open_sections: panel_state
+            .open_sections
+            .iter()
+            .map(|section| (*section).to_string())
+            .collect(),
+        inspector_width_px: Some(inspector_pane.width_px),
+        inspector_pinned: Some(inspector_state.pinned),
+        inspector_collapsed: Some(inspector_state.collapsed),
+        active_layout_id: Some(active_layout_id.to_string()),
+        saved_layouts: saved_layouts
+            .iter()
+            .map(|saved_layout| DashboardSavedLayoutPreference {
+                id: saved_layout.id.clone(),
+                label: saved_layout.label.clone(),
+                sections: saved_layout
+                    .layout
+                    .ordered_section_ids()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+                immutable: saved_layout.immutable,
+            })
+            .collect(),
+    }
+}
+
+fn dashboard_restore_preferences(
+    api_preferences: Option<&DashboardPreferencesContract>,
+    local: DashboardLocalPreferences,
+) -> DashboardPreferenceRestore {
+    if let Some(preferences) = api_preferences {
+        let panel_state =
+            DashboardPanelState::from_storage(Some(&preferences.open_sections.join(",")));
+        let density = DashboardDensity::from_storage(preferences.density.as_deref());
+        let columns = DashboardColumnState::from_storage(Some(&preferences.columns.join(",")));
+        let layout = DashboardLayoutState::from_storage(Some(&preferences.layout.join(",")));
+        let saved_layouts =
+            dashboard_saved_layouts_from_contract(&preferences.saved_layouts, &layout);
+        let active_layout_id =
+            dashboard_active_layout_id(preferences.active_layout_id.as_deref(), &saved_layouts);
+        let active_layout = dashboard_layout_for_saved_id(&active_layout_id, &saved_layouts)
+            .unwrap_or_else(|| layout.clone());
+        let inspector_pane = DashboardInspectorPane::from_storage(
+            preferences
+                .inspector_width_px
+                .map(|width| width.to_string())
+                .as_deref(),
+        );
+        let inspector_state = DashboardInspectorState::from_flags(
+            preferences.inspector_pinned,
+            preferences.inspector_collapsed,
+        );
+
+        return DashboardPreferenceRestore {
+            panel_state,
+            density,
+            columns,
+            layout,
+            saved_layouts,
+            active_layout_id,
+            active_layout,
+            inspector_pane,
+            inspector_state,
+        };
+    }
+
+    let panel_state = DashboardPanelState::from_storage(local.panel_state.as_deref());
+    let density = DashboardDensity::from_storage(local.density.as_deref());
+    let columns = DashboardColumnState::from_storage(local.columns.as_deref());
+    let layout = DashboardLayoutState::from_storage(local.layout.as_deref());
+    let saved_layouts = dashboard_saved_layouts(local.saved_layouts.as_deref(), &layout);
+    let active_layout_id =
+        dashboard_active_layout_id(local.active_layout_id.as_deref(), &saved_layouts);
+    let active_layout = dashboard_layout_for_saved_id(&active_layout_id, &saved_layouts)
+        .unwrap_or_else(|| layout.clone());
+    let inspector_pane = DashboardInspectorPane::from_storage(local.inspector_pane.as_deref());
+    let inspector_state = DashboardInspectorState::from_storage(local.inspector_state.as_deref());
+
+    DashboardPreferenceRestore {
+        panel_state,
+        density,
+        columns,
+        layout,
+        saved_layouts,
+        active_layout_id,
+        active_layout,
+        inspector_pane,
+        inspector_state,
+    }
+}
+
+fn dashboard_saved_layouts_from_contract(
+    saved_layouts: &[DashboardSavedLayoutPreference],
+    workspace_layout: &DashboardLayoutState,
+) -> Vec<DashboardSavedLayout> {
+    let stored_layouts = saved_layouts
+        .iter()
+        .map(|layout| DashboardStoredLayout {
+            id: layout.id.clone(),
+            label: layout.label.clone(),
+            sections: layout.sections.clone(),
+        })
+        .collect::<Vec<_>>();
+    let stored_value = serde_json::to_string(&stored_layouts).ok();
+
+    dashboard_saved_layouts(stored_value.as_deref(), workspace_layout)
+}
+
 fn dashboard_reset_confirmation_title() -> &'static str {
     "Reset dashboard"
 }
@@ -863,6 +1065,9 @@ pub fn DashboardPage() -> impl IntoView {
     let section_errors = create_rw_signal(DashboardSectionErrors::new());
     let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
     let bulk_feedback = create_rw_signal(None::<String>);
+    let preference_api_ready = create_rw_signal(false);
+    let preference_save_error = create_rw_signal(None::<String>);
+    let preference_save_generation = create_rw_signal(0_u64);
     let keyboard_help_open = create_rw_signal(false);
     let reset_confirmation_open = create_rw_signal(false);
     let filter_drawer_open = create_rw_signal(false);
@@ -902,34 +1107,26 @@ pub fn DashboardPage() -> impl IntoView {
             let user_active_layout_key = dashboard_active_layout_storage_key(user_email);
             let user_inspector_key = dashboard_inspector_pane_storage_key(user_email);
             let user_inspector_state_key = dashboard_inspector_state_storage_key(user_email);
-            let restored_density = DashboardDensity::from_storage(
-                read_dashboard_density(&user_density_key).as_deref(),
-            );
-            let restored_panel_state =
-                DashboardPanelState::from_storage(read_dashboard_panel_state(&user_key).as_deref());
-            let restored_columns = DashboardColumnState::from_storage(
-                read_dashboard_columns(&user_column_key).as_deref(),
-            );
-            let restored_layout = DashboardLayoutState::from_storage(
-                read_dashboard_layout(&user_layout_key).as_deref(),
-            );
-            let restored_saved_layouts = dashboard_saved_layouts(
-                read_dashboard_saved_layouts(&user_saved_layout_key).as_deref(),
-                &restored_layout,
-            );
-            let restored_active_layout_id = dashboard_active_layout_id(
-                read_dashboard_active_layout(&user_active_layout_key).as_deref(),
-                &restored_saved_layouts,
-            );
-            let restored_active_layout =
-                dashboard_layout_for_saved_id(&restored_active_layout_id, &restored_saved_layouts)
-                    .unwrap_or_else(|| restored_layout.clone());
-            let restored_inspector = DashboardInspectorPane::from_storage(
-                read_dashboard_inspector_pane(&user_inspector_key).as_deref(),
-            );
-            let restored_inspector_state = DashboardInspectorState::from_storage(
-                read_dashboard_inspector_state(&user_inspector_state_key).as_deref(),
-            );
+            let local_preferences = DashboardLocalPreferences {
+                panel_state: read_dashboard_panel_state(&user_key),
+                density: read_dashboard_density(&user_density_key),
+                columns: read_dashboard_columns(&user_column_key),
+                layout: read_dashboard_layout(&user_layout_key),
+                saved_layouts: read_dashboard_saved_layouts(&user_saved_layout_key),
+                active_layout_id: read_dashboard_active_layout(&user_active_layout_key),
+                inspector_pane: read_dashboard_inspector_pane(&user_inspector_key),
+                inspector_state: read_dashboard_inspector_state(&user_inspector_state_key),
+            };
+            let remote_preferences = match Request::get(DASHBOARD_PREFERENCES_ROUTE).send().await {
+                Ok(response) if response.ok() => response
+                    .json::<DashboardPreferencesResponse>()
+                    .await
+                    .ok()
+                    .map(|response| response.preferences),
+                _ => None,
+            };
+            let restored =
+                dashboard_restore_preferences(remote_preferences.as_ref(), local_preferences);
             let permissions = session
                 .user
                 .map(|user| user.permissions)
@@ -942,16 +1139,57 @@ pub fn DashboardPage() -> impl IntoView {
             active_layout_key.set(user_active_layout_key);
             inspector_key.set(user_inspector_key);
             inspector_state_key.set(user_inspector_state_key);
-            panel_state.set(restored_panel_state);
-            density.set(restored_density);
-            columns.set(restored_columns);
-            saved_layouts.set(restored_saved_layouts);
-            active_layout_id.set(restored_active_layout_id);
-            layout.set(restored_active_layout);
-            inspector_pane.set(restored_inspector);
-            inspector_state.set(restored_inspector_state);
+            panel_state.set(restored.panel_state);
+            density.set(restored.density);
+            columns.set(restored.columns);
+            saved_layouts.set(restored.saved_layouts);
+            active_layout_id.set(restored.active_layout_id);
+            layout.set(restored.active_layout);
+            inspector_pane.set(restored.inspector_pane);
+            inspector_state.set(restored.inspector_state);
             user_permissions.set(permissions);
+            preference_save_error.set(None);
+            preference_api_ready.set(remote_preferences.is_some());
         });
+    });
+
+    create_effect(move |_| {
+        if !preference_api_ready.get() {
+            return;
+        }
+
+        let payload = dashboard_preferences_payload(
+            &panel_state.get(),
+            density.get(),
+            &columns.get(),
+            &layout.get(),
+            &saved_layouts.get(),
+            &active_layout_id.get(),
+            inspector_pane.get(),
+            inspector_state.get(),
+        );
+
+        preference_save_generation.update(|generation| *generation += 1);
+        let save_generation = preference_save_generation.get_untracked();
+        Timeout::new(DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS, move || {
+            if preference_save_generation.get_untracked() != save_generation {
+                return;
+            }
+
+            spawn_local(async move {
+                let Ok(request) = Request::put(DASHBOARD_PREFERENCES_ROUTE).json(&payload) else {
+                    preference_save_error.set(Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string()));
+                    return;
+                };
+
+                match request.send().await {
+                    Ok(response) if response.ok() => preference_save_error.set(None),
+                    _ => preference_save_error
+                        .set(Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string())),
+                }
+            });
+        })
+        .forget();
     });
 
     view! {
@@ -1368,6 +1606,10 @@ pub fn DashboardPage() -> impl IntoView {
 
             {move || bulk_feedback.get().map(|message| view! {
                 <div class="dashboard-bulk-feedback" role="status">{message}</div>
+            })}
+
+            {move || preference_save_error.get().map(|message| view! {
+                <div class="dashboard-preference-feedback" role="status">{message}</div>
             })}
 
             {move || bulk_confirmation.get().map(|confirmation| {
@@ -3884,6 +4126,128 @@ mod tests {
 
         assert!(styles.contains(".dashboard-reset-confirmation"));
         assert!(styles.contains(".dashboard-reset-actions"));
+    }
+
+    #[test]
+    fn dashboard_preferences_payload_covers_persisted_dashboard_state() {
+        let workspace = DashboardLayoutState::from_storage(Some("activity,summary"));
+        let saved_layouts = dashboard_saved_layouts(None, &workspace);
+        let payload = dashboard_preferences_payload(
+            &DashboardPanelState::from_storage(Some("summary,my-work")),
+            DashboardDensity::Comfortable,
+            &DashboardColumnState::from_storage(Some("load,status,carrier")),
+            &workspace,
+            &saved_layouts,
+            "workspace",
+            DashboardInspectorPane::from_storage(Some("420")),
+            DashboardInspectorState::from_storage(Some("pinned,collapsed")),
+        );
+
+        assert_eq!(
+            payload.layout,
+            vec![
+                "activity",
+                "summary",
+                "load-console",
+                "exceptions",
+                "my-work",
+                "operational-health"
+            ]
+        );
+        assert_eq!(payload.density.as_deref(), Some("comfortable"));
+        assert_eq!(payload.columns, vec!["load", "status", "carrier"]);
+        assert_eq!(payload.open_sections, vec!["summary", "my-work"]);
+        assert_eq!(payload.inspector_width_px, Some(420));
+        assert_eq!(payload.inspector_pinned, Some(true));
+        assert_eq!(payload.inspector_collapsed, Some(true));
+        assert_eq!(payload.active_layout_id.as_deref(), Some("workspace"));
+        assert_eq!(payload.saved_layouts.len(), 2);
+    }
+
+    #[test]
+    fn dashboard_preferences_restore_prefers_api_over_local_storage() {
+        let local = DashboardLocalPreferences {
+            panel_state: Some("summary".to_string()),
+            density: Some("compact".to_string()),
+            columns: Some("load,status,owner".to_string()),
+            layout: Some("summary,load-console".to_string()),
+            saved_layouts: None,
+            active_layout_id: Some("default".to_string()),
+            inspector_pane: Some("300".to_string()),
+            inspector_state: Some("pinned".to_string()),
+        };
+        let api = DashboardPreferencesContract {
+            layout: vec!["activity".to_string(), "summary".to_string()],
+            density: Some("comfortable".to_string()),
+            columns: vec![
+                "load".to_string(),
+                "status".to_string(),
+                "carrier".to_string(),
+            ],
+            open_sections: vec!["activity".to_string()],
+            inspector_width_px: Some(470),
+            inspector_pinned: Some(false),
+            inspector_collapsed: Some(true),
+            active_layout_id: Some("workspace".to_string()),
+            saved_layouts: Vec::new(),
+        };
+
+        let restored = dashboard_restore_preferences(Some(&api), local);
+
+        assert_eq!(restored.density, DashboardDensity::Comfortable);
+        assert_eq!(
+            restored.columns.visible_column_ids(),
+            vec!["load", "status", "carrier"]
+        );
+        assert_eq!(restored.panel_state.storage_value(), "activity");
+        assert_eq!(
+            restored.layout.storage_value(),
+            "activity,summary,load-console,exceptions,my-work,operational-health"
+        );
+        assert_eq!(restored.inspector_pane.width_px, 470);
+        assert!(!restored.inspector_state.pinned);
+        assert!(restored.inspector_state.collapsed);
+        assert_eq!(restored.active_layout_id, "workspace");
+    }
+
+    #[test]
+    fn dashboard_preferences_restore_uses_local_storage_when_api_unavailable() {
+        let local = DashboardLocalPreferences {
+            panel_state: Some("summary,my-work".to_string()),
+            density: Some("comfortable".to_string()),
+            columns: Some("load,status,owner".to_string()),
+            layout: Some("my-work,summary".to_string()),
+            saved_layouts: None,
+            active_layout_id: Some("workspace".to_string()),
+            inspector_pane: Some("430".to_string()),
+            inspector_state: Some("unpinned,collapsed".to_string()),
+        };
+
+        let restored = dashboard_restore_preferences(None, local);
+
+        assert_eq!(restored.density, DashboardDensity::Comfortable);
+        assert_eq!(restored.panel_state.storage_value(), "summary,my-work");
+        assert_eq!(
+            restored.columns.visible_column_ids(),
+            vec!["load", "status", "owner"]
+        );
+        assert_eq!(
+            restored.layout.storage_value(),
+            "my-work,summary,load-console,exceptions,operational-health,activity"
+        );
+        assert_eq!(restored.inspector_pane.width_px, 430);
+        assert!(!restored.inspector_state.pinned);
+        assert!(restored.inspector_state.collapsed);
+    }
+
+    #[test]
+    fn dashboard_preferences_save_contract_uses_debounce_route_and_terse_failure() {
+        let source = include_str!("dashboard.rs");
+
+        assert_eq!(DASHBOARD_PREFERENCES_ROUTE, "/api/dashboard/preferences");
+        assert_eq!(DASHBOARD_PREFERENCES_SAVE_FAILURE, "Preferences not saved");
+        assert!(source.contains("Timeout::new(DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS"));
+        assert!(source.contains("Request::put(DASHBOARD_PREFERENCES_ROUTE)"));
     }
 
     #[test]

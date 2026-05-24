@@ -647,6 +647,7 @@ tr:focus-visible td {
 }
 
 .dashboard-bulk-feedback,
+.dashboard-preference-feedback,
 .dashboard-bulk-confirmation {
   display: flex;
   align-items: center;
@@ -658,8 +659,14 @@ tr:focus-visible td {
   padding: 10px 12px;
 }
 
-.dashboard-bulk-feedback {
+.dashboard-bulk-feedback,
+.dashboard-preference-feedback {
   margin-bottom: 12px;
+}
+
+.dashboard-preference-feedback {
+  border-color: #604236;
+  color: #ffcfbd;
 }
 
 .dashboard-bulk-confirmation {

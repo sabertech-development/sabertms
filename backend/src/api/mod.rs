@@ -133,6 +133,34 @@ mod route_integration_tests {
             (Method::GET, "/api/dashboard/exceptions".to_string(), None),
             (Method::GET, "/api/dashboard/tasks".to_string(), None),
             (Method::GET, "/api/dashboard/health".to_string(), None),
+            (Method::GET, "/api/dashboard/activity".to_string(), None),
+            (Method::GET, "/api/dashboard/preferences".to_string(), None),
+            (
+                Method::PUT,
+                "/api/dashboard/preferences".to_string(),
+                Some("{}"),
+            ),
+            (Method::GET, "/api/dashboard/layouts".to_string(), None),
+            (
+                Method::POST,
+                "/api/dashboard/layouts".to_string(),
+                Some(r#"{"id":"ops","label":"Ops","sections":["summary"]}"#),
+            ),
+            (
+                Method::PUT,
+                "/api/dashboard/layouts/ops".to_string(),
+                Some(r#"{"id":"ops","label":"Ops","sections":["summary"]}"#),
+            ),
+            (
+                Method::DELETE,
+                "/api/dashboard/layouts/ops".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/refresh".to_string(),
+                Some(r#"{"sections":["summary"]}"#),
+            ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,
