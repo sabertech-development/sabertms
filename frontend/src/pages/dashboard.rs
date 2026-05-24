@@ -1,4 +1,5 @@
 use gloo_net::http::Request;
+use gloo_timers::callback::Timeout;
 use leptos::*;
 use leptos_router::{use_navigate, use_query_map};
 use serde::{Deserialize, Serialize};
@@ -284,7 +285,44 @@ struct DashboardCellValue {
     class_name: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardLoadingKind {
+    CardGrid,
+    Table,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardLoadingPolicy {
+    section_id: &'static str,
+    kind: DashboardLoadingKind,
+    row_count: usize,
+    block_count: usize,
+    min_height_px: u16,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardSectionError {
+    section_id: &'static str,
+    title: &'static str,
+    message: &'static str,
+    retry_label: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardAccessibilityControl {
+    id: &'static str,
+    aria_label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardSectionVisualState {
+    Loading,
+    Error,
+    Empty,
+}
+
 type DashboardSectionCounts = BTreeMap<&'static str, usize>;
+type DashboardSectionErrors = BTreeMap<&'static str, DashboardSectionError>;
 
 impl DashboardFilterChip {
     fn new(key: &str, label: &str, value: &str) -> Self {
@@ -821,6 +859,8 @@ pub fn DashboardPage() -> impl IntoView {
     let dashboard_records = create_rw_signal(Vec::<DashboardInspectorRecord>::new());
     let section_counts = create_rw_signal(DashboardSectionCounts::new());
     let refresh_token = create_rw_signal(0_u64);
+    let loading_sections = create_rw_signal(Vec::<&'static str>::new());
+    let section_errors = create_rw_signal(DashboardSectionErrors::new());
     let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
     let bulk_feedback = create_rw_signal(None::<String>);
     let keyboard_help_open = create_rw_signal(false);
@@ -936,6 +976,8 @@ pub fn DashboardPage() -> impl IntoView {
                     "r" | "R" => {
                         event.prevent_default();
                         refresh_token.update(|token| *token += 1);
+                        section_errors.set(DashboardSectionErrors::new());
+                        dashboard_mark_all_sections_loading(loading_sections);
                     }
                     "Escape" => {
                         match dashboard_escape_action(keyboard_help_open.get_untracked()) {
@@ -1012,7 +1054,12 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="refresh"
-                        on:click=move |_| refresh_token.update(|token| *token += 1)
+                        aria-label=dashboard_accessibility_label("refresh")
+                        on:click=move |_| {
+                            refresh_token.update(|token| *token += 1);
+                            section_errors.set(DashboardSectionErrors::new());
+                            dashboard_mark_all_sections_loading(loading_sections);
+                        }
                     >
                         <span aria-hidden="true">"RF"</span>
                         <strong>"Refresh"</strong>
@@ -1044,6 +1091,7 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="columns"
+                        aria-label=dashboard_accessibility_label("columns")
                         on:click=move |_| {
                             let mut next = panel_state.get_untracked();
                             if !next.is_open("load-console") {
@@ -1060,6 +1108,7 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="filters"
+                        aria-label=dashboard_accessibility_label("filters")
                         aria-expanded=move || filter_drawer_open.get().to_string()
                         on:click=move |_| {
                             let state = dashboard_filter_drawer_state_from_query(&query_map.get_untracked().to_query_string());
@@ -1085,6 +1134,7 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="reset"
+                        aria-label=dashboard_accessibility_label("reset")
                         aria-haspopup="dialog"
                         aria-expanded=move || reset_confirmation_open.get().to_string()
                         on:click=move |_| reset_confirmation_open.set(true)
@@ -1096,6 +1146,7 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="export"
+                        aria-label=dashboard_accessibility_label("export")
                         disabled=move || dashboard_records.get().is_empty()
                         title=move || {
                             dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0))
@@ -1109,6 +1160,7 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="bulk"
+                        aria-label=dashboard_accessibility_label("bulk")
                         disabled=move || selected_record.get().is_none()
                         title=move || {
                             dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0))
@@ -1132,6 +1184,7 @@ pub fn DashboardPage() -> impl IntoView {
                         type="button"
                         class="dashboard-command-button"
                         data-command="help"
+                        aria-label=dashboard_accessibility_label("help")
                         aria-haspopup="dialog"
                         aria-expanded=move || keyboard_help_open.get().to_string()
                         on:click=move |_| keyboard_help_open.set(true)
@@ -1484,7 +1537,12 @@ pub fn DashboardPage() -> impl IntoView {
                                                         type="button"
                                                         data-section-action="refresh"
                                                         data-section=section_id
-                                                        on:click=move |_| refresh_token.update(|token| *token += 1)
+                                                        aria-label=format!("Refresh {section_title}")
+                                                        on:click=move |_| {
+                                                            refresh_token.update(|token| *token += 1);
+                                                            dashboard_clear_section_error(section_errors, section_id);
+                                                            dashboard_mark_section_loading(loading_sections, section_id);
+                                                        }
                                                     >
                                                         {action.label}
                                                     </button>
@@ -1497,6 +1555,7 @@ pub fn DashboardPage() -> impl IntoView {
                                                             type="button"
                                                             data-section-action="filter"
                                                             data-section=section_id
+                                                            aria-label=format!("Filter {section_title}")
                                                             on:click=move |_| filter_navigate(&target, Default::default())
                                                         >
                                                             {action.label}
@@ -1565,7 +1624,7 @@ pub fn DashboardPage() -> impl IntoView {
                                     </div>
                                 </header>
                                 <div id=format!("dashboard-panel-{section_id}") class="dashboard-panel-body">
-                                    {dashboard_section_body(section_id, columns, column_key)}
+                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token)}
                                 </div>
                             </section>
                         }
@@ -1603,6 +1662,7 @@ fn DashboardInspector(
                 <div class="dashboard-inspector-controls">
                     <button
                         type="button"
+                        aria-label=dashboard_accessibility_label("inspector-pin")
                         aria-pressed=move || inspector_state.get().pinned.to_string()
                         on:click=move |_| {
                             let mut next = inspector_state.get_untracked();
@@ -1615,6 +1675,7 @@ fn DashboardInspector(
                     </button>
                     <button
                         type="button"
+                        aria-label=dashboard_accessibility_label("inspector-toggle")
                         aria-controls="dashboard-inspector-body"
                         aria-expanded=move || (!inspector_state.get().collapsed).to_string()
                         on:click=move |_| {
@@ -1629,6 +1690,7 @@ fn DashboardInspector(
                 </div>
                 <button
                     type="button"
+                    aria-label=dashboard_accessibility_label("inspector-close")
                     disabled=move || selected.get().is_none()
                     on:click=move |_| selected.set(None)
                 >
@@ -1641,6 +1703,7 @@ fn DashboardInspector(
                     <span>"Width"</span>
                     <input
                         type="range"
+                        aria-label="Dashboard inspector width"
                         min=DASHBOARD_INSPECTOR_MIN_WIDTH.to_string()
                         max=DASHBOARD_INSPECTOR_MAX_WIDTH.to_string()
                         step="10"
@@ -1686,7 +1749,82 @@ fn dashboard_section_body(
     section_id: &str,
     columns: RwSignal<DashboardColumnState>,
     column_key: RwSignal<String>,
+    loading_sections: RwSignal<Vec<&'static str>>,
+    section_errors: RwSignal<DashboardSectionErrors>,
+    refresh_token: RwSignal<u64>,
 ) -> View {
+    match dashboard_section_visual_state(section_id, &loading_sections.get(), &section_errors.get()) {
+        DashboardSectionVisualState::Loading => return match section_id {
+            "load-console" => view! {
+                <div class="dashboard-column-controls" aria-label="Load console columns">
+                    {WORK_QUEUE_COLUMNS.iter().map(|column| {
+                        let column_id = column.id;
+                        let label = column.label;
+                        let required = column.required;
+                        view! {
+                            <div class="dashboard-column-control">
+                                <button
+                                    type="button"
+                                    class:active=move || columns.get().is_visible(column_id)
+                                    disabled=required
+                                    aria-pressed=move || columns.get().is_visible(column_id).to_string()
+                                    on:click=move |_| {
+                                        let mut next = columns.get_untracked();
+                                        next.toggle(column_id);
+                                        write_dashboard_columns(&column_key.get_untracked(), &next);
+                                        columns.set(next);
+                                    }
+                                >
+                                    {label}
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label=format!("Move {label} left")
+                                    disabled=move || !columns.get().is_visible(column_id)
+                                    on:click=move |_| {
+                                        let mut next = columns.get_untracked();
+                                        next.move_column(column_id, -1);
+                                        write_dashboard_columns(&column_key.get_untracked(), &next);
+                                        columns.set(next);
+                                    }
+                                >
+                                    "Left"
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label=format!("Move {label} right")
+                                    disabled=move || !columns.get().is_visible(column_id)
+                                    on:click=move |_| {
+                                        let mut next = columns.get_untracked();
+                                        next.move_column(column_id, 1);
+                                        write_dashboard_columns(&column_key.get_untracked(), &next);
+                                        columns.set(next);
+                                    }
+                                >
+                                    "Right"
+                                </button>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>
+                {dashboard_loading_table_view(section_id, columns)}
+            }
+            .into_view(),
+            _ => dashboard_loading_card_view(section_id),
+        },
+        DashboardSectionVisualState::Error => {
+            return section_errors
+                .get()
+                .get(section_id)
+                .cloned()
+                .map(|error| {
+                    dashboard_error_state_view(error, section_errors, loading_sections, refresh_token)
+                })
+                .unwrap_or_else(|| dashboard_empty_state_view(section_id));
+        }
+        DashboardSectionVisualState::Empty => {}
+    }
+
     match section_id {
         "summary" | "exceptions" | "my-work" | "operational-health" | "activity" => {
             dashboard_empty_state_view(section_id)
@@ -1763,6 +1901,347 @@ fn dashboard_section_body(
         .into_view(),
         _ => dashboard_empty_state_view(section_id),
     }
+}
+
+fn dashboard_section_visual_state(
+    section_id: &str,
+    loading_sections: &[&'static str],
+    section_errors: &DashboardSectionErrors,
+) -> DashboardSectionVisualState {
+    if dashboard_section_is_loading(loading_sections, section_id) {
+        return DashboardSectionVisualState::Loading;
+    }
+    if section_errors.contains_key(section_id) {
+        return DashboardSectionVisualState::Error;
+    }
+    DashboardSectionVisualState::Empty
+}
+
+fn dashboard_section_is_loading(loading_sections: &[&'static str], section_id: &str) -> bool {
+    loading_sections
+        .iter()
+        .any(|loading_section| *loading_section == section_id)
+}
+
+fn dashboard_mark_all_sections_loading(loading_sections: RwSignal<Vec<&'static str>>) {
+    for section in DASHBOARD_SECTIONS {
+        dashboard_mark_section_loading(loading_sections, section.id);
+    }
+}
+
+fn dashboard_mark_section_loading(
+    loading_sections: RwSignal<Vec<&'static str>>,
+    section_id: &'static str,
+) {
+    loading_sections.update(|sections| {
+        if !sections.contains(&section_id) {
+            sections.push(section_id);
+        }
+    });
+
+    Timeout::new(450, move || {
+        loading_sections.update(|sections| sections.retain(|id| *id != section_id));
+    })
+    .forget();
+}
+
+fn dashboard_clear_section_error(
+    section_errors: RwSignal<DashboardSectionErrors>,
+    section_id: &'static str,
+) {
+    section_errors.update(|errors| {
+        errors.remove(section_id);
+    });
+}
+
+fn dashboard_accessibility_controls() -> Vec<DashboardAccessibilityControl> {
+    vec![
+        DashboardAccessibilityControl {
+            id: "refresh",
+            aria_label: "Refresh dashboard",
+        },
+        DashboardAccessibilityControl {
+            id: "columns",
+            aria_label: "Open load console columns",
+        },
+        DashboardAccessibilityControl {
+            id: "filters",
+            aria_label: "Open dashboard filters",
+        },
+        DashboardAccessibilityControl {
+            id: "reset",
+            aria_label: "Reset dashboard",
+        },
+        DashboardAccessibilityControl {
+            id: "export",
+            aria_label: "Export dashboard records",
+        },
+        DashboardAccessibilityControl {
+            id: "bulk",
+            aria_label: "Run bulk action",
+        },
+        DashboardAccessibilityControl {
+            id: "help",
+            aria_label: "Open dashboard keyboard help",
+        },
+        DashboardAccessibilityControl {
+            id: "inspector-pin",
+            aria_label: "Pin dashboard inspector",
+        },
+        DashboardAccessibilityControl {
+            id: "inspector-toggle",
+            aria_label: "Toggle dashboard inspector",
+        },
+        DashboardAccessibilityControl {
+            id: "inspector-close",
+            aria_label: "Clear dashboard inspector selection",
+        },
+    ]
+}
+
+fn dashboard_accessibility_label(control_id: &str) -> &'static str {
+    dashboard_accessibility_controls()
+        .into_iter()
+        .find(|control| control.id == control_id)
+        .map(|control| control.aria_label)
+        .unwrap_or("Dashboard control")
+}
+
+fn dashboard_accessibility_focus_targets() -> Vec<&'static str> {
+    vec![
+        "dashboard-page",
+        "dashboard-command-button",
+        "dashboard-panel-actions",
+        "dashboard-filter-chip",
+        "dashboard-column-control",
+        "dashboard-inspector-controls",
+        "dashboard-section-error",
+    ]
+}
+
+fn dashboard_section_error(
+    section_id: &'static str,
+    _error_code: &str,
+) -> Option<DashboardSectionError> {
+    match section_id {
+        "summary" => Some(DashboardSectionError {
+            section_id: "summary",
+            title: "Summary unavailable",
+            message: "Retry refresh",
+            retry_label: "Retry summary",
+        }),
+        "load-console" => Some(DashboardSectionError {
+            section_id: "load-console",
+            title: "Loads unavailable",
+            message: "Retry refresh",
+            retry_label: "Retry loads",
+        }),
+        "exceptions" => Some(DashboardSectionError {
+            section_id: "exceptions",
+            title: "Exceptions unavailable",
+            message: "Retry refresh",
+            retry_label: "Retry exceptions",
+        }),
+        "my-work" => Some(DashboardSectionError {
+            section_id: "my-work",
+            title: "Tasks unavailable",
+            message: "Retry refresh",
+            retry_label: "Retry tasks",
+        }),
+        "operational-health" => Some(DashboardSectionError {
+            section_id: "operational-health",
+            title: "Health unavailable",
+            message: "Retry refresh",
+            retry_label: "Retry health",
+        }),
+        "activity" => Some(DashboardSectionError {
+            section_id: "activity",
+            title: "Activity unavailable",
+            message: "Retry refresh",
+            retry_label: "Retry activity",
+        }),
+        _ => None,
+    }
+}
+
+fn dashboard_error_state_view(
+    error: DashboardSectionError,
+    section_errors: RwSignal<DashboardSectionErrors>,
+    loading_sections: RwSignal<Vec<&'static str>>,
+    refresh_token: RwSignal<u64>,
+) -> View {
+    let section_id = error.section_id;
+    view! {
+        <div class="dashboard-section-error" role="alert" data-section=section_id>
+            <strong>{error.title}</strong>
+            <span>{error.message}</span>
+            <div class="dashboard-section-error-actions">
+                <button
+                    type="button"
+                    on:click=move |_| {
+                        refresh_token.update(|token| *token += 1);
+                        dashboard_clear_section_error(section_errors, section_id);
+                        dashboard_mark_section_loading(loading_sections, section_id);
+                    }
+                >
+                    {error.retry_label}
+                </button>
+            </div>
+        </div>
+    }
+    .into_view()
+}
+
+fn dashboard_loading_policy(
+    section_id: &str,
+    visible_column_count: usize,
+) -> Option<DashboardLoadingPolicy> {
+    let visible_column_count = visible_column_count.max(1);
+    match section_id {
+        "summary" => Some(DashboardLoadingPolicy {
+            section_id: "summary",
+            kind: DashboardLoadingKind::CardGrid,
+            row_count: 4,
+            block_count: 2,
+            min_height_px: 112,
+        }),
+        "load-console" => Some(DashboardLoadingPolicy {
+            section_id: "load-console",
+            kind: DashboardLoadingKind::Table,
+            row_count: 6,
+            block_count: visible_column_count,
+            min_height_px: 260,
+        }),
+        "exceptions" => Some(DashboardLoadingPolicy {
+            section_id: "exceptions",
+            kind: DashboardLoadingKind::CardGrid,
+            row_count: 3,
+            block_count: 3,
+            min_height_px: 160,
+        }),
+        "my-work" => Some(DashboardLoadingPolicy {
+            section_id: "my-work",
+            kind: DashboardLoadingKind::CardGrid,
+            row_count: 3,
+            block_count: 3,
+            min_height_px: 160,
+        }),
+        "operational-health" => Some(DashboardLoadingPolicy {
+            section_id: "operational-health",
+            kind: DashboardLoadingKind::CardGrid,
+            row_count: 3,
+            block_count: 2,
+            min_height_px: 160,
+        }),
+        "activity" => Some(DashboardLoadingPolicy {
+            section_id: "activity",
+            kind: DashboardLoadingKind::CardGrid,
+            row_count: 4,
+            block_count: 2,
+            min_height_px: 160,
+        }),
+        _ => None,
+    }
+}
+
+fn dashboard_loading_tokens(section_id: &str, visible_column_count: usize) -> Vec<String> {
+    let Some(policy) = dashboard_loading_policy(section_id, visible_column_count) else {
+        return Vec::new();
+    };
+
+    (0..policy.row_count)
+        .flat_map(|row_index| {
+            (0..policy.block_count).map(move |block_index| {
+                format!("dashboard-skeleton-block dashboard-skeleton-r{row_index}-b{block_index}")
+            })
+        })
+        .collect()
+}
+
+fn dashboard_loading_label(section_id: &str) -> &'static str {
+    match section_id {
+        "summary" => "Loading summary",
+        "load-console" => "Loading loads",
+        "exceptions" => "Loading exceptions",
+        "my-work" => "Loading tasks",
+        "operational-health" => "Loading health",
+        "activity" => "Loading activity",
+        _ => "Loading dashboard",
+    }
+}
+
+fn dashboard_loading_card_view(section_id: &str) -> View {
+    let policy = dashboard_loading_policy(section_id, 0).unwrap_or(DashboardLoadingPolicy {
+        section_id: "dashboard",
+        kind: DashboardLoadingKind::CardGrid,
+        row_count: 3,
+        block_count: 2,
+        min_height_px: 160,
+    });
+    let label = dashboard_loading_label(section_id);
+    let style = format!("min-height: {}px", policy.min_height_px);
+
+    view! {
+        <div class="dashboard-loading dashboard-loading-cards" role="status" aria-label=label style=style>
+            {(0..policy.row_count).map(|_| view! {
+                <div class="dashboard-skeleton-card" aria-hidden="true">
+                    {(0..policy.block_count).map(|block_index| {
+                        let width_class = match block_index % 3 {
+                            0 => "wide",
+                            1 => "medium",
+                            _ => "short",
+                        };
+                        view! { <span class=format!("dashboard-skeleton-block {width_class}")></span> }
+                    }).collect_view()}
+                </div>
+            }).collect_view()}
+        </div>
+    }
+    .into_view()
+}
+
+fn dashboard_loading_table_view(section_id: &str, columns: RwSignal<DashboardColumnState>) -> View {
+    let visible_columns = columns.get_untracked().visible_columns();
+    let column_count = visible_columns.len().max(1);
+    let policy =
+        dashboard_loading_policy(section_id, column_count).unwrap_or(DashboardLoadingPolicy {
+            section_id: "load-console",
+            kind: DashboardLoadingKind::Table,
+            row_count: 6,
+            block_count: column_count,
+            min_height_px: 260,
+        });
+    let label = dashboard_loading_label(section_id);
+    let style = format!("min-height: {}px", policy.min_height_px);
+
+    view! {
+        <div class="table-wrap dashboard-table-wrap dashboard-loading dashboard-loading-table" role="status" aria-label=label style=style>
+            <table>
+                <thead>
+                    <tr>
+                        {visible_columns.into_iter().map(|column| view! { <th>{column.label}</th> }).collect_view()}
+                    </tr>
+                </thead>
+                <tbody>
+                    {(0..policy.row_count).map(|_| view! {
+                        <tr class="dashboard-skeleton-table-row" aria-hidden="true">
+                            {(0..policy.block_count).map(|block_index| {
+                                let width_class = match block_index % 3 {
+                                    0 => "wide",
+                                    1 => "medium",
+                                    _ => "short",
+                                };
+                                view! {
+                                    <td><span class=format!("dashboard-skeleton-block {width_class}")></span></td>
+                                }
+                            }).collect_view()}
+                        </tr>
+                    }).collect_view()}
+                </tbody>
+            </table>
+        </div>
+    }
+    .into_view()
 }
 
 fn dashboard_empty_state_view(section_id: &str) -> View {
@@ -4053,6 +4532,198 @@ mod tests {
         let source = include_str!("dashboard.rs");
 
         assert!(source.contains("class=\"empty-row dashboard-empty-state\""));
+    }
+
+    #[test]
+    fn dashboard_loading_policy_reserves_section_dimensions() {
+        assert_eq!(
+            dashboard_loading_policy("summary", 0),
+            Some(DashboardLoadingPolicy {
+                section_id: "summary",
+                kind: DashboardLoadingKind::CardGrid,
+                row_count: 4,
+                block_count: 2,
+                min_height_px: 112,
+            })
+        );
+        assert_eq!(
+            dashboard_loading_policy("load-console", 7),
+            Some(DashboardLoadingPolicy {
+                section_id: "load-console",
+                kind: DashboardLoadingKind::Table,
+                row_count: 6,
+                block_count: 7,
+                min_height_px: 260,
+            })
+        );
+        assert_eq!(
+            dashboard_loading_policy("activity", 0).map(|policy| policy.min_height_px),
+            Some(160)
+        );
+    }
+
+    #[test]
+    fn dashboard_loading_policy_uses_neutral_blocks_not_placeholder_records() {
+        let tokens = dashboard_loading_tokens("load-console", 7);
+
+        assert!(!tokens.is_empty());
+        for token in &tokens {
+            let lower = token.to_ascii_lowercase();
+            assert!(!lower.contains("sbr-"), "{token}");
+            assert!(!lower.contains("customer"), "{token}");
+            assert!(!lower.contains("carrier"), "{token}");
+            assert!(!lower.contains("demo"), "{token}");
+            assert!(!lower.contains("placeholder"), "{token}");
+        }
+        assert!(tokens
+            .iter()
+            .all(|token| token.starts_with("dashboard-skeleton")));
+    }
+
+    #[test]
+    fn dashboard_loading_css_defines_reserved_skeleton_surfaces() {
+        let styles = include_str!("../../styles.css");
+
+        for selector in [
+            ".dashboard-loading",
+            ".dashboard-skeleton-card",
+            ".dashboard-skeleton-table-row",
+            ".dashboard-skeleton-block",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+        assert!(styles.contains("min-height: 260px"));
+        assert!(styles.contains("animation: dashboard-skeleton-pulse"));
+    }
+
+    #[test]
+    fn dashboard_error_policy_is_section_scoped_and_retryable() {
+        assert_eq!(
+            dashboard_section_error("load-console", "database_unavailable"),
+            Some(DashboardSectionError {
+                section_id: "load-console",
+                title: "Loads unavailable",
+                message: "Retry refresh",
+                retry_label: "Retry loads",
+            })
+        );
+        assert_eq!(
+            dashboard_section_error("exceptions", "timeout"),
+            Some(DashboardSectionError {
+                section_id: "exceptions",
+                title: "Exceptions unavailable",
+                message: "Retry refresh",
+                retry_label: "Retry exceptions",
+            })
+        );
+        assert_eq!(dashboard_section_error("unknown", "timeout"), None);
+    }
+
+    #[test]
+    fn dashboard_error_policy_preserves_other_section_states() {
+        let errors = DashboardSectionErrors::from([(
+            "load-console",
+            DashboardSectionError {
+                section_id: "load-console",
+                title: "Loads unavailable",
+                message: "Retry refresh",
+                retry_label: "Retry loads",
+            },
+        )]);
+        let loading = vec!["summary"];
+
+        assert_eq!(
+            dashboard_section_visual_state("summary", &loading, &errors),
+            DashboardSectionVisualState::Loading
+        );
+        assert_eq!(
+            dashboard_section_visual_state("load-console", &loading, &errors),
+            DashboardSectionVisualState::Error
+        );
+        assert_eq!(
+            dashboard_section_visual_state("exceptions", &loading, &errors),
+            DashboardSectionVisualState::Empty
+        );
+    }
+
+    #[test]
+    fn dashboard_error_css_keeps_retry_control_inside_section() {
+        let styles = include_str!("../../styles.css");
+
+        for selector in [
+            ".dashboard-section-error",
+            ".dashboard-section-error-actions",
+            ".dashboard-section-error button",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+        assert!(
+            styles.contains("role=\"alert\"")
+                || include_str!("dashboard.rs").contains("role=\"alert\"")
+        );
+    }
+
+    #[test]
+    fn dashboard_accessibility_controls_have_stable_labels() {
+        let controls = dashboard_accessibility_controls();
+
+        for required in [
+            ("refresh", "Refresh dashboard"),
+            ("columns", "Open load console columns"),
+            ("filters", "Open dashboard filters"),
+            ("reset", "Reset dashboard"),
+            ("export", "Export dashboard records"),
+            ("bulk", "Run bulk action"),
+            ("help", "Open dashboard keyboard help"),
+            ("inspector-pin", "Pin dashboard inspector"),
+            ("inspector-toggle", "Toggle dashboard inspector"),
+            ("inspector-close", "Clear dashboard inspector selection"),
+        ] {
+            assert!(
+                controls
+                    .iter()
+                    .any(|control| control.id == required.0 && control.aria_label == required.1),
+                "missing accessibility control {required:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_accessibility_focus_targets_cover_workflow_surfaces() {
+        let targets = dashboard_accessibility_focus_targets();
+
+        for required in [
+            "dashboard-page",
+            "dashboard-command-button",
+            "dashboard-panel-actions",
+            "dashboard-filter-chip",
+            "dashboard-column-control",
+            "dashboard-inspector-controls",
+            "dashboard-section-error",
+        ] {
+            assert!(
+                targets.contains(&required),
+                "missing dashboard focus target {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_accessibility_css_keeps_dark_theme_focus_visible() {
+        let styles = include_str!("../../styles.css");
+
+        for selector in [
+            ".dashboard-page:focus-visible",
+            ".dashboard-command-button:focus-visible",
+            ".dashboard-panel-actions button:focus-visible",
+            ".dashboard-filter-chip:focus-visible",
+            ".dashboard-column-control button:focus-visible",
+            ".dashboard-inspector-controls button:focus-visible",
+            ".dashboard-section-error button:focus-visible",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+        assert!(styles.contains("outline: 2px solid #8ed7ff"));
     }
 
     #[test]

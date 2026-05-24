@@ -887,18 +887,23 @@ Dashboard section count badges are rendered only when live dashboard data suppli
 `/dashboard` defines compact table cell formatting for future load-console rows. Location cells render `City, ST` while retaining the full location as the title value; timestamp cells use the dashboard timestamp formatter; money cells use grouped currency with tabular numerals; owner cells show the mailbox/user portion while retaining the full owner value. Blank values render `-` with `dashboard-cell-empty`; no placeholder rows are created.
 `/dashboard` normalizes backend timestamp strings before display. Near-term timestamps for the current dashboard date render as `Today HH:MM`; historical timestamps render as `YYYY-MM-DD HH:MM`; blank timestamps render `-`. Late durations render as `Due now`, `45m late`, `2h late`, `3h 5m late`, or `1d 1h late` depending on duration.
 No demo rows or placeholder records are written for dashboard panel state; empty dashboard sections render section-owned empty states until real dashboard APIs are implemented: `No summary records`, `No load records`, `No exception records`, `No task records`, `No health records`, and `No activity records`. Dashboard panel and load-console table empty states share the same `dashboard-empty-state` surface for spacing, border, color, and terse production copy; no onboarding, demo, placeholder, or marketing language is rendered.
+`/dashboard` renders frontend-only loading skeletons when the dashboard or an individual section is refreshed. Loading skeletons reserve section dimensions with neutral blocks only: card-grid sections use `dashboard-skeleton-card` surfaces, and the load-console table preserves its header/column widths while rendering `dashboard-skeleton-table-row` rows. Skeleton markup contains no fake load ids, customers, carriers, demo rows, placeholder records, or seeded data. No backend route is required for this loading policy.
+`/dashboard` defines section-scoped error states for Summary, Load Console, Exceptions, My Work, Operational Health, and Activity. A failed section renders its own `dashboard-section-error` surface with a retry control inside the same panel; other sections keep their current loading, empty, or loaded state. Retry clears only that section's error and refreshes that section. This visual policy is frontend-only until dashboard data routes are implemented and does not add a backend route.
+`/dashboard` defines frontend accessibility labels for the command bar, panel actions, inspector controls, filter chips, column controls, loading states, and error retry controls. Keyboard entry remains on the dashboard root, `/` focuses dashboard search, `r` refreshes, ArrowUp/ArrowDown move the selected dashboard record, Enter opens the selected record route, and Escape closes keyboard help before clearing inspector selection. Dark-theme focus-visible styling is explicitly applied to dashboard command, panel, filter, column, inspector, and error controls. No backend route is required for this accessibility policy.
+Dashboard API responses use the `dashboard.v1` contract envelope defined in `backend/src/api/dashboard_types.rs`. The envelope fields are `contract_version`, `summary`, `loads`, `exceptions`, `tasks`, `health`, `activity`, `preferences`, nullable `bulk`, nullable `next_cursor`, and `warnings`. Nullable record fields are explicit in the contract: load pickup/delivery/carrier/owner/loadboard source/push status, exception owner/updated timestamp, task owner/due/source links, health latency/last checked/failure reason, activity actor/source links/route target, preference active layout id, and bulk message. Empty and older responses deserialize with default empty collections and null optional values. These are contract types only today; dashboard data routes remain planned below.
 
 Current route usage:
 
 ```text
 GET /api/auth/session
   -> used by /dashboard to scope panel-state persistence to the authenticated user
+GET /api/dashboard
+  -> authenticated dashboard data envelope using dashboard.v1; returns summary, loads, exceptions, tasks, admin-visible health, activity, preferences, nullable bulk, nullable next_cursor, and warnings from PostgreSQL with company scoping
 ```
 
 Planned production preference routes remain tracked in `dashboard.md`:
 
 ```text
-GET /api/dashboard
 GET /api/dashboard/summary
 GET /api/dashboard/loads
 GET /api/dashboard/exceptions

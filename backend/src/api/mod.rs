@@ -3,9 +3,9 @@ use axum::{routing::get, Router};
 use crate::{
     api::{
         auth::auth_routes, carriers::carrier_routes, contacts::contact_routes,
-        customers::customer_routes, documents::document_routes, invoices::invoice_routes,
-        loadboard::loadboard_routes, locations::location_routes, messages::message_routes,
-        recent_searches::recent_search_routes, search::search_routes,
+        customers::customer_routes, dashboard::dashboard_routes, documents::document_routes,
+        invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
+        messages::message_routes, recent_searches::recent_search_routes, search::search_routes,
         search_alerts::search_alert_routes, search_quality::search_quality_routes,
         search_views::search_view_routes, tasks::task_routes,
     },
@@ -16,6 +16,8 @@ pub mod auth;
 pub mod carriers;
 pub mod contacts;
 pub mod customers;
+pub mod dashboard;
+pub mod dashboard_types;
 pub mod documents;
 pub mod invoices;
 pub mod loadboard;
@@ -43,6 +45,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
         .nest("/loadboard", loadboard_routes())
+        .nest("/dashboard", dashboard_routes())
         .nest("/search/recent", recent_search_routes())
         .nest("/search/alerts", search_alert_routes())
         .nest("/search/quality", search_quality_routes())
@@ -124,6 +127,7 @@ mod route_integration_tests {
             (Method::POST, "/api/search/alerts/run-due".to_string(), None),
             (Method::DELETE, format!("/api/search/alerts/{id}"), None),
             (Method::GET, "/api/search/quality".to_string(), None),
+            (Method::GET, "/api/dashboard".to_string(), None),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,

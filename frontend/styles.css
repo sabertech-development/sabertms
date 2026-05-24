@@ -1170,6 +1170,113 @@ tr:focus-visible td {
   text-align: center;
 }
 
+.dashboard-loading {
+  min-height: 160px;
+  border: 1px solid #202a33;
+  background: #0c1218;
+}
+
+.dashboard-loading-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+
+.dashboard-loading-table {
+  min-height: 260px;
+}
+
+.dashboard-skeleton-card {
+  display: grid;
+  align-content: center;
+  min-height: 96px;
+  gap: 10px;
+  border: 1px solid #1b2731;
+  background: #101720;
+  padding: 12px;
+}
+
+.dashboard-skeleton-table-row td {
+  height: 40px;
+}
+
+.dashboard-skeleton-block {
+  display: block;
+  width: 100%;
+  height: 12px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #17222c 0%, #22313d 45%, #17222c 100%);
+  background-size: 180% 100%;
+  animation: dashboard-skeleton-pulse 1.1s ease-in-out infinite;
+}
+
+.dashboard-skeleton-block.wide {
+  width: 82%;
+}
+
+.dashboard-skeleton-block.medium {
+  width: 58%;
+}
+
+.dashboard-skeleton-block.short {
+  width: 34%;
+}
+
+.dashboard-section-error {
+  display: grid;
+  min-height: 112px;
+  align-content: center;
+  gap: 8px;
+  border: 1px solid #5f2f34;
+  background: #160f12;
+  color: #f1d5d8;
+  padding: 14px;
+}
+
+.dashboard-section-error strong {
+  color: #ffe5e8;
+  font-size: 0.94rem;
+}
+
+.dashboard-section-error span {
+  color: #c89da4;
+  font-size: 0.82rem;
+  font-weight: 720;
+}
+
+.dashboard-section-error-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.dashboard-section-error button {
+  min-height: 32px;
+  border: 1px solid #784149;
+  background: #241419;
+  color: #ffe9ec;
+  padding: 0 10px;
+  font-weight: 760;
+}
+
+.dashboard-section-error button:hover {
+  border-color: #9e5964;
+  background: #301b21;
+}
+
+.dashboard-page:focus-visible,
+.dashboard-command-button:focus-visible,
+.dashboard-panel-actions button:focus-visible,
+.dashboard-panel-overflow summary:focus-visible,
+.dashboard-filter-chip:focus-visible,
+.dashboard-column-control button:focus-visible,
+.dashboard-inspector-controls button:focus-visible,
+.dashboard-section-error button:focus-visible {
+  outline: 2px solid #8ed7ff;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(77, 159, 189, 0.28);
+}
+
 .dashboard-density-comfortable .dashboard-empty {
   min-height: 120px;
 }
@@ -2157,6 +2264,22 @@ tr.active-row td {
 
   50% {
     background-position: 100% 50%;
+  }
+}
+
+@keyframes dashboard-skeleton-pulse {
+  0% {
+    background-position: 100% 0;
+    opacity: 0.62;
+  }
+
+  50% {
+    opacity: 0.95;
+  }
+
+  100% {
+    background-position: -100% 0;
+    opacity: 0.62;
   }
 }
 
