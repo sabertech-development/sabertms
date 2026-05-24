@@ -372,9 +372,6 @@ async fn dashboard_tasks_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-    if let Err(response) = dashboard_require_csrf(&headers) {
-        return response;
-    }
     if let Err(response) = dashboard_require_view_permission(&user) {
         return response;
     }
@@ -448,9 +445,6 @@ async fn dashboard_activity_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-    if let Err(response) = dashboard_require_csrf(&headers) {
-        return response;
-    }
     if let Err(response) = dashboard_require_view_permission(&user) {
         return response;
     }
@@ -495,9 +489,6 @@ async fn dashboard_preferences_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-    if let Err(response) = dashboard_require_csrf(&headers) {
-        return response;
-    }
     if let Err(response) = dashboard_require_view_permission(&user) {
         return response;
     }
@@ -533,9 +524,6 @@ async fn put_dashboard_preferences_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-    if let Err(response) = dashboard_require_csrf(&headers) {
-        return response;
-    }
     if let Err(response) = dashboard_require_view_permission(&user) {
         return response;
     }
@@ -579,9 +567,6 @@ async fn dashboard_layouts_endpoint(State(state): State<AppState>, headers: Head
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-    if let Err(response) = dashboard_require_csrf(&headers) {
-        return response;
-    }
     if let Err(response) = dashboard_require_view_permission(&user) {
         return response;
     }
@@ -998,6 +983,9 @@ async fn dashboard_create_task_endpoint(
     if let Err(response) = dashboard_require_csrf(&headers) {
         return response;
     }
+    if let Err(code) = validate_dashboard_create_task_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
     if let Err(response) = dashboard_action_requires_permission(&user, "create-task", "task") {
         return response;
     }
@@ -1117,6 +1105,9 @@ async fn dashboard_assign_endpoint(
     if let Err(response) = dashboard_require_csrf(&headers) {
         return response;
     }
+    if let Err(code) = validate_dashboard_assign_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
 
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -1208,6 +1199,9 @@ async fn dashboard_status_endpoint(
     if let Err(response) = dashboard_require_csrf(&headers) {
         return response;
     }
+    if let Err(code) = validate_dashboard_status_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
 
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -1278,6 +1272,9 @@ async fn dashboard_bulk_endpoint(
     if let Err(response) = dashboard_require_csrf(&headers) {
         return response;
     }
+    if let Err(code) = validate_dashboard_bulk_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
 
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -1294,10 +1291,8 @@ async fn dashboard_bulk_endpoint(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let (record_ids, skipped) = match dashboard_bulk_record_ids(&request.record_ids) {
-        Ok(selection) => selection,
-        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
-    };
+    let (record_ids, skipped) = dashboard_bulk_record_ids(&request.record_ids)
+        .expect("dashboard bulk request validation rejects malformed selections");
 
     let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let bulk = match action {
@@ -1898,6 +1893,125 @@ fn dashboard_record_kind(record_kind: &str) -> Option<&'static str> {
 
 fn dashboard_action_record_kind(record_kind: &str) -> Option<&'static str> {
     dashboard_record_kind(record_kind)
+}
+
+fn validate_dashboard_create_task_request(
+    request: &DashboardCreateTaskRequest,
+) -> Result<(), &'static str> {
+    if request.title.trim().is_empty() {
+        return Err("invalid_dashboard_action");
+    }
+
+    let source_kind = request
+        .source_record_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let source_id = request
+        .source_record_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    match (source_kind, source_id) {
+        (Some(kind), Some(id)) => {
+            if dashboard_action_record_kind(kind).is_none() {
+                return Err("invalid_dashboard_record_kind");
+            }
+            dashboard_record_uuid(id).map_err(|_| "invalid_dashboard_record_id")?;
+        }
+        (Some(_), None) | (None, Some(_)) => return Err("invalid_dashboard_action"),
+        (None, None) => {}
+    }
+
+    if !dashboard_optional_email_is_valid(request.assignee_email.as_deref()) {
+        return Err("invalid_dashboard_assignee");
+    }
+
+    Ok(())
+}
+
+fn validate_dashboard_assign_request(request: &DashboardAssignRequest) -> Result<(), &'static str> {
+    if dashboard_action_record_kind(&request.record_kind).is_none() {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+    if !dashboard_required_email_is_valid(&request.assignee_email) {
+        return Err("invalid_dashboard_assignee");
+    }
+    Ok(())
+}
+
+fn validate_dashboard_status_request(request: &DashboardStatusRequest) -> Result<(), &'static str> {
+    if dashboard_action_record_kind(&request.record_kind).is_none() {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+    if request.status.trim().is_empty() {
+        return Err("invalid_dashboard_action");
+    }
+    Ok(())
+}
+
+fn validate_dashboard_bulk_request(request: &DashboardBulkRequest) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    dashboard_bulk_record_ids(&request.record_ids)
+        .map_err(|_| "invalid_dashboard_bulk_selection")?;
+
+    match request.action.trim() {
+        "status" => {
+            if request
+                .status
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                return Err("invalid_dashboard_action");
+            }
+        }
+        "assign" => {
+            if !matches!(record_kind, "task" | "exception")
+                || !dashboard_optional_email_is_valid(request.assignee_email.as_deref())
+                || request
+                    .assignee_email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .is_none()
+            {
+                return Err("invalid_dashboard_assignee");
+            }
+        }
+        _ => return Err("invalid_dashboard_action"),
+    }
+
+    Ok(())
+}
+
+fn dashboard_optional_email_is_valid(raw: Option<&str>) -> bool {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => dashboard_email_is_valid(value),
+        None => true,
+    }
+}
+
+fn dashboard_required_email_is_valid(raw: &str) -> bool {
+    let value = raw.trim();
+    !value.is_empty() && dashboard_email_is_valid(value)
+}
+
+fn dashboard_email_is_valid(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.trim().is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
 }
 
 #[cfg(test)]
@@ -4104,10 +4218,12 @@ fn parse_dashboard_limit(raw: Option<&str>) -> Result<i64, &'static str> {
     raw.map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| {
-            value
-                .parse::<i64>()
-                .map(|limit| limit.clamp(1, DASHBOARD_MAX_LIMIT))
-                .map_err(|_| "invalid_limit")
+            let limit = value.parse::<i64>().map_err(|_| "invalid_limit")?;
+            if (1..=DASHBOARD_MAX_LIMIT).contains(&limit) {
+                Ok(limit)
+            } else {
+                Err("invalid_limit")
+            }
         })
         .transpose()
         .map(|limit| limit.unwrap_or(DASHBOARD_LIMIT))
@@ -4117,10 +4233,12 @@ fn parse_dashboard_cursor(raw: Option<&str>) -> Result<i64, &'static str> {
     raw.map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| {
-            value
-                .parse::<i64>()
-                .map(|cursor| cursor.clamp(0, DASHBOARD_MAX_CURSOR))
-                .map_err(|_| "invalid_cursor")
+            let cursor = value.parse::<i64>().map_err(|_| "invalid_cursor")?;
+            if (0..=DASHBOARD_MAX_CURSOR).contains(&cursor) {
+                Ok(cursor)
+            } else {
+                Err("invalid_cursor")
+            }
         })
         .transpose()
         .map(|cursor| cursor.unwrap_or(0))
@@ -4818,6 +4936,106 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_input_validation_rejects_malformed_paging_ids_and_sort() {
+        assert_eq!(parse_dashboard_limit(Some("0")), Err("invalid_limit"));
+        assert_eq!(parse_dashboard_limit(Some("101")), Err("invalid_limit"));
+        assert_eq!(parse_dashboard_cursor(Some("-1")), Err("invalid_cursor"));
+        assert_eq!(parse_dashboard_cursor(Some("5001")), Err("invalid_cursor"));
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                sort: Some("customer;drop".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_sort"
+        );
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                selected_id: Some("not-a-uuid".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_selected_id"
+        );
+    }
+
+    #[test]
+    fn dashboard_input_validation_ignores_unknown_optional_filters_safely() {
+        let query = normalize_dashboard_loads_query(DashboardLoadsQuery {
+            customer: Some("not-a-uuid customer".to_string()),
+            carrier: Some("not-a-uuid carrier".to_string()),
+            ..DashboardLoadsQuery::default()
+        })
+        .unwrap();
+
+        assert!(query.customer_id.is_none());
+        assert_eq!(
+            query.customer_pattern.as_deref(),
+            Some("%not-a-uuid customer%")
+        );
+        assert!(query.carrier_id.is_none());
+        assert_eq!(
+            query.carrier_pattern.as_deref(),
+            Some("%not-a-uuid carrier%")
+        );
+    }
+
+    #[test]
+    fn dashboard_input_validation_rejects_malformed_action_payloads() {
+        assert_eq!(
+            validate_dashboard_create_task_request(&DashboardCreateTaskRequest {
+                title: "Dispatch follow up".to_string(),
+                source_record_kind: Some("unknown".to_string()),
+                source_record_id: Some(Uuid::new_v4().to_string()),
+                assignee_email: None,
+                due_at: None,
+            })
+            .unwrap_err(),
+            "invalid_dashboard_record_kind"
+        );
+        assert_eq!(
+            validate_dashboard_create_task_request(&DashboardCreateTaskRequest {
+                title: "Dispatch follow up".to_string(),
+                source_record_kind: Some("load".to_string()),
+                source_record_id: None,
+                assignee_email: None,
+                due_at: None,
+            })
+            .unwrap_err(),
+            "invalid_dashboard_action"
+        );
+        assert_eq!(
+            validate_dashboard_assign_request(&DashboardAssignRequest {
+                record_kind: "task".to_string(),
+                record_id: Uuid::new_v4().to_string(),
+                assignee_email: "not-an-email".to_string(),
+            })
+            .unwrap_err(),
+            "invalid_dashboard_assignee"
+        );
+        assert_eq!(
+            validate_dashboard_status_request(&DashboardStatusRequest {
+                record_kind: "load".to_string(),
+                record_id: Uuid::new_v4().to_string(),
+                status: "   ".to_string(),
+            })
+            .unwrap_err(),
+            "invalid_dashboard_action"
+        );
+        assert_eq!(
+            validate_dashboard_bulk_request(&DashboardBulkRequest {
+                action: "status".to_string(),
+                record_kind: "load".to_string(),
+                record_ids: vec![],
+                status: Some("covered".to_string()),
+                assignee_email: None,
+            })
+            .unwrap_err(),
+            "invalid_dashboard_bulk_selection"
+        );
+    }
+
+    #[test]
     fn dashboard_export_route_supports_loads_and_exceptions_with_audit() {
         let source = include_str!("dashboard.rs");
 
@@ -5087,6 +5305,37 @@ mod tests {
             assert!(
                 section.contains("dashboard_require_csrf(&headers)"),
                 "{function} must require CSRF"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_csrf_is_not_required_for_read_endpoints() {
+        let source = include_str!("dashboard.rs");
+
+        for function in [
+            "dashboard_summary_endpoint",
+            "dashboard_loads_endpoint",
+            "dashboard_exceptions_endpoint",
+            "dashboard_tasks_endpoint",
+            "dashboard_health_endpoint",
+            "dashboard_activity_endpoint",
+            "dashboard_preferences_endpoint",
+            "dashboard_layouts_endpoint",
+            "dashboard_record_endpoint",
+            "dashboard_stream_endpoint",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                !section.contains("dashboard_require_csrf(&headers)"),
+                "{function} should not require CSRF"
             );
         }
     }
