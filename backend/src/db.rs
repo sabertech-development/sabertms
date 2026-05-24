@@ -1189,6 +1189,544 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_retention_compliance_doc_covers_data_classes_and_cleanup() {
+        let document =
+            include_str!("../../docs/dashboard-retention-compliance.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard audit events",
+            "exports",
+            "activity rows",
+            "health snapshots",
+            "search_audit_log",
+            "dashboard_audit_events",
+            "load_events",
+            "dashboard_health_snapshots",
+            "cleanup task",
+            "scheduled cleanup",
+            "company and regulatory requirements",
+            "retention hold",
+            "get /api/dashboard/activity",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+            "get /api/dashboard/stream",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard retention compliance note {required}"
+            );
+        }
+
+        for required in [
+            "dashboard retention compliance",
+            "docs/dashboard-retention-compliance.md",
+            "get /api/dashboard/activity",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+            "get /api/dashboard/stream",
+            "dashboard_audit_events",
+            "search_audit_log",
+            "load_events",
+            "dashboard_health_snapshots",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing retention compliance route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_disaster_recovery_validation_doc_covers_restore_rollback_and_gaps() {
+        let document = include_str!("../../docs/dashboard-disaster-recovery-validation.md")
+            .to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "database restore",
+            "code engine rollback",
+            "preference recovery",
+            "audit data recovery",
+            "recovery gaps",
+            "production signoff",
+            "restore point",
+            "last known good revision",
+            "last known good image",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/activity",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard disaster recovery validation note {required}"
+            );
+        }
+
+        for required in [
+            "dashboard disaster recovery validation",
+            "docs/dashboard-disaster-recovery-validation.md",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/activity",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+            "code engine rollback",
+            "database restore",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing disaster recovery route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_task_dependency_labels_cover_release_ordering() {
+        let document =
+            include_str!("../../docs/dashboard-task-dependencies.md").to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard task dependency labels",
+            "api prerequisites",
+            "migration prerequisites",
+            "ui tasks",
+            "release controls",
+            "depends on: dashboard task dependency map",
+            "depends on: dependency labels",
+            "depends on: owner labels",
+            "depends on: risk labels",
+            "depends on: v1 scope",
+            "depends on: production blockers",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard dependency label note {required}"
+            );
+        }
+
+        let no_open_tasks = dashboard_tasks.contains("no open dashboard completion tasks");
+
+        for required in ["depends on: production blockers"] {
+            assert!(
+                no_open_tasks || dashboard_tasks.contains(required),
+                "missing dashboard task dependency label {required}"
+            );
+        }
+
+        for required in [
+            "dashboard task dependency labels",
+            "docs/dashboard-task-dependencies.md",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard dependency route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_owner_labels_cover_release_accountability() {
+        let document = include_str!("../../docs/dashboard-owner-labels.md").to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard owner labels",
+            "frontend owner",
+            "backend owner",
+            "middleware owner",
+            "database owner",
+            "docs owner",
+            "qa owner",
+            "devops owner",
+            "release owner",
+            "owner: release",
+            "owner: qa",
+            "owner: devops",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard owner label note {required}"
+            );
+        }
+
+        let no_open_tasks = dashboard_tasks.contains("no open dashboard completion tasks");
+
+        for required in [
+            "owner: release",
+            "owner: qa",
+            "owner: devops",
+            "owner: engineering",
+        ] {
+            assert!(
+                no_open_tasks || dashboard_tasks.contains(required),
+                "missing dashboard task owner label {required}"
+            );
+        }
+
+        for required in [
+            "dashboard owner labels",
+            "docs/dashboard-owner-labels.md",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard owner route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_risk_labels_cover_release_hazards_and_extra_verification() {
+        let document = include_str!("../../docs/dashboard-risk-labels.md").to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard risk labels",
+            "risk: migration",
+            "risk: security",
+            "risk: performance",
+            "risk: production deploy",
+            "risk: external dependency",
+            "extra verification",
+            "high-risk tasks",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard risk label note {required}"
+            );
+        }
+
+        let no_open_tasks = dashboard_tasks.contains("no open dashboard completion tasks");
+
+        for required in [
+            "risk: security",
+            "risk: production deploy",
+            "risk: external dependency",
+            "risk: migration",
+        ] {
+            assert!(
+                no_open_tasks || dashboard_tasks.contains(required),
+                "missing dashboard task risk label {required}"
+            );
+        }
+
+        for required in [
+            "dashboard risk labels",
+            "docs/dashboard-risk-labels.md",
+            "risk: security",
+            "risk: production deploy",
+            "risk: external dependency",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard risk route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_v1_scope_marker_separates_release_blockers_from_later_hardening() {
+        let document =
+            include_str!("../../docs/dashboard-v1-production-scope.md").to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard v1 production scope",
+            "v1 required",
+            "later hardening",
+            "safety issue",
+            "release blocker",
+            "not a release blocker",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard v1 scope note {required}"
+            );
+        }
+
+        let no_open_tasks = dashboard_tasks.contains("no open dashboard completion tasks");
+
+        for required in ["scope: v1 required", "scope: later hardening"] {
+            assert!(
+                no_open_tasks || dashboard_tasks.contains(required),
+                "missing dashboard task v1 scope label {required}"
+            );
+        }
+
+        for required in [
+            "dashboard v1 production scope",
+            "docs/dashboard-v1-production-scope.md",
+            "scope: v1 required",
+            "scope: later hardening",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard v1 scope route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_production_blockers_cover_release_stop_conditions() {
+        let document =
+            include_str!("../../docs/dashboard-production-blockers.md").to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard production blockers",
+            "failed tests",
+            "missing route docs",
+            "unverified migrations",
+            "demo data",
+            "broken auth",
+            "cross-company leak",
+            "code engine smoke test",
+            "explicit resolution",
+            "release documentation",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+            "post /api/loadboard/stloads/push",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard production blocker note {required}"
+            );
+        }
+
+        let no_open_tasks = dashboard_tasks.contains("no open dashboard completion tasks");
+
+        for required in [
+            "depends on: production blockers",
+            "scope: v1 required",
+            "risk: security",
+            "risk: production deploy",
+        ] {
+            assert!(
+                no_open_tasks || dashboard_tasks.contains(required),
+                "missing remaining dashboard release task label {required}"
+            );
+        }
+
+        for required in [
+            "dashboard production blockers",
+            "docs/dashboard-production-blockers.md",
+            "failed tests",
+            "missing route docs",
+            "broken auth",
+            "cross-company leak",
+            "code engine smoke test",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard production blocker route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_manual_qa_credential_policy_covers_secret_handling_and_rotation() {
+        let document = include_str!("../../docs/dashboard-manual-qa-credential-policy.md")
+            .to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard manual qa credential policy",
+            "credentials are never stored in the repo",
+            "environment variables",
+            "secret manager",
+            "smoke tests",
+            "rotate",
+            "accidentally exposed",
+            "developer admin",
+            "manual qa",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard manual QA credential note {required}"
+            );
+        }
+
+        let no_open_tasks = dashboard_tasks.contains("no open dashboard completion tasks");
+
+        for required in [
+            "depends on: production blockers",
+            "owner: release",
+            "owner: engineering",
+            "owner: qa",
+            "owner: devops",
+            "risk: security",
+            "scope: v1 required",
+        ] {
+            assert!(
+                no_open_tasks || dashboard_tasks.contains(required),
+                "missing remaining dashboard signoff task label {required}"
+            );
+        }
+
+        for required in [
+            "dashboard manual qa credential policy",
+            "docs/dashboard-manual-qa-credential-policy.md",
+            "credentials are never stored in the repo",
+            "environment variables",
+            "secret manager",
+            "rotate",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard manual QA credential route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_production_signoff_checklist_covers_required_release_approvals() {
+        let document = include_str!("../../docs/dashboard-production-signoff-checklist.md")
+            .to_ascii_lowercase();
+        let dashboard_tasks = include_str!("../../dashboard.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "dashboard production signoff checklist",
+            "engineering signoff",
+            "ops signoff",
+            "business signoff",
+            "dispatcher signoff",
+            "tests",
+            "migrations",
+            "route contracts",
+            "rollback",
+            "code engine",
+            "secrets",
+            "monitoring",
+            "smoke tests",
+            "release documentation",
+            "before deployment",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+            "get /api/dashboard/health",
+            "get /api/dashboard/export",
+            "post /api/loadboard/stloads/push",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard production signoff note {required}"
+            );
+        }
+
+        assert!(
+            dashboard_tasks.contains("no open dashboard completion tasks"),
+            "dashboard task list should show no open dashboard completion tasks"
+        );
+
+        for required in [
+            "dashboard production signoff checklist",
+            "docs/dashboard-production-signoff-checklist.md",
+            "engineering signoff",
+            "ops signoff",
+            "business signoff",
+            "dispatcher signoff",
+            "route contracts",
+            "rollback",
+            "code engine",
+            "secrets",
+            "monitoring",
+            "smoke tests",
+            "get /api/auth/session",
+            "get /api/dashboard",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/preferences",
+            "put /api/dashboard/preferences",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing dashboard production signoff route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_indexes_migration_covers_dashboard_predicates() {
         let migration =
             include_str!("../migrations/0020_dashboard_indexes.sql").to_ascii_lowercase();
