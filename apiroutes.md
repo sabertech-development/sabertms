@@ -361,6 +361,72 @@ Detail route:  /loads/:load_id
 
 The Loads inspector Messages and Tasks sections render recent message count, unread count, latest safe message state, message route, open task count, overdue task count, next task state, create-task route, and task record routes. Message rows read optional list-row message indicators when present, hide message body and subject text from the inspector, and require `search.documents` before exposing message routes. Task rows read optional list-row task payloads when present, link open tasks to `/tasks/:task_id`, and expose the create-task browser route only when the operator has `search.read`. Empty states remain terse (`No messages`, `No tasks`) and no placeholder records are created. This section adds no backend mutation route yet; task creation persistence remains behind the existing task workflow/API work.
 
+Loads accounting inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Accounting route: /loads/:load_id/accounting
+Invoice route: /accounting/invoices/:invoice_id
+Task route:    /tasks/:task_id
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Accounting section renders rate, cost, margin, billing state, invoice readiness, accounting holds, and accounting record routes. It is hidden unless the operator has `search.accounting`. When optional accounting payloads are present on the selected list row, invoice links target `/accounting/invoices/:invoice_id`; otherwise the section falls back to existing list-row rate and margin values and links operators to `/loads/:load_id/accounting`. Missing rate, cost, and margin render `Missing`; missing invoice prerequisites render `Not ready`; billing issues render terse hold/review labels. This section introduces no backend mutation route yet and does not expose financial data to users without accounting permission.
+
+Loads STLoads inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Push route:    POST /api/loadboard/stloads/push?load_id={load_id}
+Portal route:  /load-boards/stloads
+Handoff route: GET /api/loadboard/loads/:id/stloads
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector STLoads section renders publish state, last push time, last response, sync state, portal link, and push action state. It reads optional STLoads handoff payloads from the selected list row when present and falls back to the existing list-row `stloads_state`. Operators without `search.loads` see `Not permitted` for push actions. Terminal, closed, withdrawn, or cancelled loads render `Not eligible`; already posted/published/synced loads render `Already posted`; queued loads render `Queued`; rate-limited or unavailable states render `Retry later`; failed, rejected, partial, or internal eligible states route to `POST /api/loadboard/stloads/push?load_id=:load_id`. The section uses terse sync labels for unavailable, rate-limited, and partial-failure states and links to `/load-boards/stloads` when no specific portal route is supplied.
+
+Loads audit timeline inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Audit route:   GET /api/loadboard/loads/:id/events
+Detail route:  /loads/:load_id/audit
+```
+
+The Loads inspector Audit section renders selected load audit records from optional list-row or detail hydration payloads and falls back to the selected row `updated_at` timestamp when no audit records are available. Timeline rows are sorted by backend `occurred_at` timestamp newest first and cover status changes, assignment changes, document events, tracking events, accounting events, STLoads handoffs, and user actions. Rows include actor and source when available, route to the supplied audit/event target or `/loads/:load_id/audit`, and suppress sensitive values such as passwords, tokens, cookies, bearer material, credentials, API keys, and authorization strings. This adds no mutation route; deeper hydration can use the existing `GET /api/loadboard/loads/:id/events` route.
+
+Loads inspector action buttons:
+
+```text
+Browser route:        /loads?selected_id={load_id}&inspector=open
+Assign route:         POST /api/dashboard/actions/assign
+Status route:         POST /api/dashboard/actions/status
+Create task route:    POST /api/dashboard/actions/create-task
+Upload docs route:    /loads/:load_id/documents/attach
+STLoads push route:   POST /api/loadboard/stloads/push?load_id={load_id}
+Audit route:          /loads/:load_id/audit
+Required header:      idempotency-key for POST mutation actions
+Required audit scope: loads.{operation}
+```
+
+The Loads inspector renders compact action buttons for assign carrier, update status, create task, upload documents, push to STLoads, cancel, hold, and close. Buttons are disabled with terse reasons when the operator lacks permission, the load is terminal or closed, documents are already complete, STLoads is already posted/queued/rate-limited/unavailable, or the load is not ready to close. Retryable mutation actions carry stable idempotency metadata derived from the selected load id and action operation, and each mutation maps to an audit operation under the `loads.*` namespace. Existing dashboard action routes provide CSRF, idempotency, permission, company scope, and audit enforcement for assign, status, close/cancel/hold, create-task, and STLoads push workflows.
+
+Loads optimistic update handling:
+
+```text
+Browser route:      /loads?selected_id={load_id}&inspector=open
+Status route:       POST /api/dashboard/actions/status
+Assign route:       POST /api/dashboard/actions/assign
+Create task route:  POST /api/dashboard/actions/create-task
+Audit route:        /loads/:load_id/audit
+Required header:    idempotency-key for retryable POST actions
+```
+
+The Loads frontend applies optimistic state only to safe status and create-task actions. Status actions temporarily update the selected row to a pending label such as `Hold pending`, `Cancel pending`, `Close pending`, `Assignment pending`, or `Update pending` while preserving row identity, selected load context, customer fields, and current table contents. Create-task actions insert a pending task row with an `optimistic:{load_id}:{operation}` id until the backend returns the real task. Successful backend responses replace the optimistic load or task with the returned record. Backend rejection rolls the affected selected load back to its previous snapshot and shows the terse failure state `Action failed` without clearing the table, filters, selection, or inspector context.
+
 Current database scaffold:
 
 ```text

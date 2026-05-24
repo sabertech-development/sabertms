@@ -4055,6 +4055,44 @@ dd {
   text-transform: uppercase;
 }
 
+.loads-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #21313d;
+  background: #0b1219;
+}
+
+.loads-action-button {
+  min-height: 30px;
+  border: 1px solid #31566c;
+  background: #122232;
+  color: #e7f6ff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  font-size: 0.66rem;
+  font-weight: 900;
+  text-decoration: none;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.loads-action-button:hover {
+  border-color: #58afd2;
+  background: #17364b;
+}
+
+.loads-action-button.disabled-action {
+  border-color: #26333d;
+  background: #101820;
+  color: #6f8491;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .loads-inspector-body {
   min-height: 0;
   overflow: auto;

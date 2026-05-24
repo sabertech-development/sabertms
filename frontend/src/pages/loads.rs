@@ -303,6 +303,12 @@ struct LoadRecord {
     message_records: Vec<LoadMessageRecord>,
     #[serde(default)]
     task_records: Vec<LoadTaskRecord>,
+    #[serde(default)]
+    accounting_records: Vec<LoadAccountingRecord>,
+    #[serde(default)]
+    stloads_records: Vec<LoadStloadsRecord>,
+    #[serde(default)]
+    audit_records: Vec<LoadAuditRecord>,
     updated_at: String,
 }
 
@@ -397,6 +403,83 @@ struct LoadTaskRecord {
     route_target: Option<String>,
     #[serde(default)]
     overdue: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadAccountingRecord {
+    #[serde(default)]
+    rate: Option<String>,
+    #[serde(default)]
+    cost: Option<String>,
+    #[serde(default)]
+    margin: Option<String>,
+    #[serde(default)]
+    billing_state: Option<String>,
+    #[serde(default)]
+    invoice_readiness: Option<String>,
+    #[serde(default)]
+    invoice_id: Option<String>,
+    #[serde(default)]
+    invoice_route: Option<String>,
+    #[serde(default)]
+    hold: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadStloadsRecord {
+    #[serde(default)]
+    publish_state: Option<String>,
+    #[serde(default)]
+    last_push_at: Option<String>,
+    #[serde(default)]
+    last_response: Option<String>,
+    #[serde(default)]
+    sync_error: Option<String>,
+    #[serde(default)]
+    portal_route: Option<String>,
+    #[serde(default)]
+    push_status: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadAuditRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    event_type: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    occurred_at: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadAuditRow {
+    when: String,
+    label: String,
+    detail: String,
+    actor: String,
+    source: String,
+    route_target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadActionButton {
+    label: &'static str,
+    route: String,
+    method: &'static str,
+    enabled: bool,
+    disabled_reason: String,
+    idempotency_key: String,
+    audit_operation: &'static str,
 }
 
 #[component]
@@ -1185,6 +1268,7 @@ fn load_inspector_view(load: &LoadRecord, permissions: &[String]) -> View {
                 </div>
                 <a href=format!("/loads/{}", load.id)>"Open"</a>
             </header>
+            {load_action_strip(load_action_buttons(load, permissions))}
             <div class="loads-inspector-body">
                 {load_inspector_section("Summary", load_summary_items(load, permissions))}
                 {load_inspector_section("Stops", load_stop_items(load))}
@@ -1194,13 +1278,44 @@ fn load_inspector_view(load: &LoadRecord, permissions: &[String]) -> View {
                 {load_inspector_section("Messages", load_message_items(load, permissions))}
                 {load_inspector_section("Tasks", load_task_items(load, permissions))}
                 {if has_load_permission(permissions, "search.accounting") {
-                    load_inspector_section("Accounting", load_accounting_items(load))
+                    load_inspector_section("Accounting", load_accounting_items(load, permissions))
                 } else {
                     view! {}.into_view()
                 }}
-                {load_inspector_section("STLoads", load_stloads_items(load))}
+                {load_inspector_section("STLoads", load_stloads_items(load, permissions))}
                 {load_inspector_section("Audit", load_audit_items(load))}
             </div>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_action_strip(actions: Vec<LoadActionButton>) -> View {
+    view! {
+        <div class="loads-inspector-actions" aria-label="Load actions">
+            {actions.into_iter().map(|action| {
+                let label = action.label;
+                let reason = action.disabled_reason.clone();
+                let title = if action.enabled {
+                    format!("{} {}", action.method, action.route)
+                } else {
+                    reason.clone()
+                };
+                view! {
+                    <a
+                        href=if action.enabled { action.route.clone() } else { "#".to_string() }
+                        class="loads-action-button"
+                        class:disabled-action=!action.enabled
+                        aria-disabled=(!action.enabled).to_string()
+                        data-method=action.method
+                        data-idempotency-key=action.idempotency_key.clone()
+                        data-audit-operation=action.audit_operation
+                        title=title
+                    >
+                        {label}
+                    </a>
+                }
+            }).collect_view()}
         </div>
     }
     .into_view()
@@ -1221,6 +1336,320 @@ fn load_inspector_section(title: &'static str, items: Vec<(String, String)>) -> 
         </section>
     }
     .into_view()
+}
+
+fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadActionButton> {
+    vec![
+        load_action_button(
+            load,
+            "Assign carrier",
+            "/api/dashboard/actions/assign".to_string(),
+            "POST",
+            "loads.assign_carrier",
+            load_can_mutate_load(load, permissions),
+            load_mutation_disabled_reason(load, permissions),
+        ),
+        load_action_button(
+            load,
+            "Update status",
+            "/api/dashboard/actions/status".to_string(),
+            "POST",
+            "loads.update_status",
+            load_can_mutate_load(load, permissions),
+            load_mutation_disabled_reason(load, permissions),
+        ),
+        load_action_button(
+            load,
+            "Create task",
+            "/api/dashboard/actions/create-task".to_string(),
+            "POST",
+            "loads.create_task",
+            has_load_permission(permissions, "search.read"),
+            if has_load_permission(permissions, "search.read") {
+                String::new()
+            } else {
+                "Not permitted".to_string()
+            },
+        ),
+        load_action_button(
+            load,
+            "Upload docs",
+            format!("/loads/{}/documents/attach", urlencoding::encode(&load.id)),
+            "GET",
+            "loads.upload_documents",
+            load_can_upload_documents(load, permissions),
+            load_upload_documents_disabled_reason(load, permissions),
+        ),
+        load_action_button(
+            load,
+            "Push STLoads",
+            format!(
+                "/api/loadboard/stloads/push?load_id={}",
+                urlencoding::encode(&load.id)
+            ),
+            "POST",
+            "loads.push_stloads",
+            load_can_push_stloads_action(load, permissions),
+            load_push_stloads_disabled_reason(load, permissions),
+        ),
+        load_action_button(
+            load,
+            "Cancel",
+            "/api/dashboard/actions/status".to_string(),
+            "POST",
+            "loads.cancel",
+            load_can_mutate_load(load, permissions),
+            load_mutation_disabled_reason(load, permissions),
+        ),
+        load_action_button(
+            load,
+            "Hold",
+            "/api/dashboard/actions/status".to_string(),
+            "POST",
+            "loads.hold",
+            load_can_hold_load(load, permissions),
+            load_hold_disabled_reason(load, permissions),
+        ),
+        load_action_button(
+            load,
+            "Close",
+            "/api/dashboard/actions/status".to_string(),
+            "POST",
+            "loads.close",
+            load_can_close_load(load, permissions),
+            load_close_disabled_reason(load, permissions),
+        ),
+    ]
+}
+
+fn load_action_button(
+    load: &LoadRecord,
+    label: &'static str,
+    route: String,
+    method: &'static str,
+    audit_operation: &'static str,
+    enabled: bool,
+    disabled_reason: String,
+) -> LoadActionButton {
+    LoadActionButton {
+        label,
+        route,
+        method,
+        enabled,
+        disabled_reason,
+        idempotency_key: load_action_idempotency_key(load, audit_operation),
+        audit_operation,
+    }
+}
+
+fn load_action_idempotency_key(load: &LoadRecord, operation: &str) -> String {
+    format!("{}:{}", load.id, operation.trim_start_matches("loads."))
+}
+
+fn load_can_mutate_load(load: &LoadRecord, permissions: &[String]) -> bool {
+    has_load_permission(permissions, "search.loads") && !is_terminal_load_status(&load.status)
+}
+
+fn load_mutation_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        "Not permitted".to_string()
+    } else if is_terminal_load_status(&load.status) {
+        "Closed load".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn load_can_upload_documents(load: &LoadRecord, permissions: &[String]) -> bool {
+    has_load_permission(permissions, "search.documents") && load_documents_blocked(load)
+}
+
+fn load_upload_documents_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.documents") {
+        "Not permitted".to_string()
+    } else if !load_documents_blocked(load) {
+        "Docs complete".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn load_can_push_stloads_action(load: &LoadRecord, permissions: &[String]) -> bool {
+    load_push_stloads_disabled_reason(load, permissions).is_empty()
+}
+
+fn load_push_stloads_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    if !load_stloads_is_push_eligible(load) {
+        return "Not eligible".to_string();
+    }
+
+    let state = load
+        .stloads_records
+        .first()
+        .and_then(|record| record.push_status.as_deref())
+        .or(load.stloads_state.as_deref());
+
+    if text_has_any(state, &["posted", "published", "synced", "accepted"]) {
+        "Already posted".to_string()
+    } else if text_has_any(state, &["queued", "pending"]) {
+        "Queued".to_string()
+    } else if text_has_any(state, &["rate limit", "unavailable"]) {
+        "Retry later".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn load_can_hold_load(load: &LoadRecord, permissions: &[String]) -> bool {
+    load_can_mutate_load(load, permissions) && !text_has_any(Some(&load.status), &["hold"])
+}
+
+fn load_hold_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
+    let mutation_reason = load_mutation_disabled_reason(load, permissions);
+    if !mutation_reason.is_empty() {
+        mutation_reason
+    } else if text_has_any(Some(&load.status), &["hold"]) {
+        "Already held".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn load_can_close_load(load: &LoadRecord, permissions: &[String]) -> bool {
+    load_can_mutate_load(load, permissions)
+        && text_has_any(
+            Some(&load.status),
+            &["delivered", "complete", "completed", "ready to close"],
+        )
+}
+
+fn load_close_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
+    let mutation_reason = load_mutation_disabled_reason(load, permissions);
+    if !mutation_reason.is_empty() {
+        mutation_reason
+    } else if !load_can_close_load(load, permissions) {
+        "Not ready".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn load_apply_optimistic_status(
+    mut loads: Vec<LoadRecord>,
+    load_id: &str,
+    action: &str,
+    actor: &str,
+) -> Vec<LoadRecord> {
+    if let Some(load) = loads.iter_mut().find(|load| load.id == load_id) {
+        load.status = load_optimistic_status_label(action);
+        if !actor.trim().is_empty() {
+            load.owner = Some(actor.trim().to_string());
+        }
+        load.audit_records.insert(
+            0,
+            LoadAuditRecord {
+                id: Some(load_action_idempotency_key(load, action)),
+                event_type: Some("user_action".to_string()),
+                label: Some(load.status.clone()),
+                occurred_at: Some(load.updated_at.clone()),
+                actor: load.owner.clone(),
+                source: Some("operator".to_string()),
+                route_target: Some(load_audit_route(load)),
+                summary: Some("Pending backend confirmation".to_string()),
+            },
+        );
+    }
+    loads
+}
+
+fn load_optimistic_status_label(action: &str) -> String {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "cancel" | "cancelled" | "canceled" => "Cancel pending",
+        "close" | "closed" => "Close pending",
+        "hold" | "held" => "Hold pending",
+        "assign" | "assign_carrier" => "Assignment pending",
+        "dispatch" | "dispatched" => "Dispatch pending",
+        _ => "Update pending",
+    }
+    .to_string()
+}
+
+fn load_reconcile_optimistic_load(
+    mut loads: Vec<LoadRecord>,
+    load_id: &str,
+    backend_load: Option<LoadRecord>,
+) -> Vec<LoadRecord> {
+    if let Some(backend_load) = backend_load {
+        if let Some(position) = loads.iter().position(|load| load.id == load_id) {
+            loads[position] = backend_load;
+        }
+    }
+    loads
+}
+
+fn load_apply_optimistic_task(
+    mut loads: Vec<LoadRecord>,
+    load_id: &str,
+    title: &str,
+    operation_key: &str,
+) -> Vec<LoadRecord> {
+    if let Some(load) = loads.iter_mut().find(|load| load.id == load_id) {
+        let pending_id = load_optimistic_task_id(load_id, operation_key);
+        load.task_records.insert(
+            0,
+            LoadTaskRecord {
+                id: Some(pending_id),
+                title: Some(title.trim().to_string()),
+                status: Some("pending".to_string()),
+                due_at: None,
+                route_target: Some(format!("/tasks?entity_type=load&entity_id={}", load.id)),
+                overdue: Some(false),
+            },
+        );
+    }
+    loads
+}
+
+fn load_optimistic_task_id(load_id: &str, operation_key: &str) -> String {
+    format!(
+        "optimistic:{}:{}",
+        load_id.trim(),
+        operation_key.trim().replace(' ', "_")
+    )
+}
+
+fn load_reconcile_optimistic_task(
+    mut loads: Vec<LoadRecord>,
+    load_id: &str,
+    optimistic_id: &str,
+    backend_task: Option<LoadTaskRecord>,
+) -> Vec<LoadRecord> {
+    if let Some(load) = loads.iter_mut().find(|load| load.id == load_id) {
+        load.task_records
+            .retain(|task| task.id.as_deref() != Some(optimistic_id));
+        if let Some(task) = backend_task {
+            load.task_records.insert(0, task);
+        }
+    }
+    loads
+}
+
+fn load_rollback_optimistic_load(
+    mut loads: Vec<LoadRecord>,
+    original: &LoadRecord,
+) -> Vec<LoadRecord> {
+    if let Some(position) = loads.iter().position(|load| load.id == original.id) {
+        loads[position] = original.clone();
+    }
+    loads
+}
+
+fn load_optimistic_failure_message(_reason: &str) -> &'static str {
+    "Action failed"
 }
 
 fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
@@ -1990,30 +2419,421 @@ fn load_task_records_route(load: &LoadRecord) -> String {
     )
 }
 
-fn load_accounting_items(load: &LoadRecord) -> Vec<(String, String)> {
+fn load_accounting_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    if !has_load_permission(permissions, "search.accounting") {
+        return vec![("State".to_string(), "Not permitted".to_string())];
+    }
+
     vec![
+        ("Rate".to_string(), load_accounting_rate(load)),
+        ("Cost".to_string(), load_accounting_cost(load)),
+        ("Margin".to_string(), load_accounting_margin(load)),
+        ("Billing".to_string(), load_accounting_billing_state(load)),
         (
-            "Rate".to_string(),
-            load.rate.clone().unwrap_or_else(empty_cell),
+            "Invoice".to_string(),
+            load_accounting_invoice_readiness(load),
         ),
-        (
-            "Margin".to_string(),
-            load.margin.clone().unwrap_or_else(empty_cell),
-        ),
+        ("Holds".to_string(), load_accounting_holds(load)),
+        ("Records".to_string(), load_accounting_records_route(load)),
     ]
 }
 
-fn load_stloads_items(load: &LoadRecord) -> Vec<(String, String)> {
-    vec![(
-        "State".to_string(),
-        load.stloads_state
-            .clone()
-            .unwrap_or_else(|| "Internal".to_string()),
-    )]
+fn load_primary_accounting_record(load: &LoadRecord) -> Option<&LoadAccountingRecord> {
+    load.accounting_records.first()
+}
+
+fn load_accounting_rate(load: &LoadRecord) -> String {
+    load_primary_accounting_record(load)
+        .and_then(|record| nonempty_owned(record.rate.as_deref()))
+        .or_else(|| nonempty_owned(load.rate.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_accounting_cost(load: &LoadRecord) -> String {
+    load_primary_accounting_record(load)
+        .and_then(|record| nonempty_owned(record.cost.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_accounting_margin(load: &LoadRecord) -> String {
+    load_primary_accounting_record(load)
+        .and_then(|record| nonempty_owned(record.margin.as_deref()))
+        .or_else(|| nonempty_owned(load.margin.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_accounting_billing_state(load: &LoadRecord) -> String {
+    load_primary_accounting_record(load)
+        .and_then(|record| nonempty_owned(record.billing_state.as_deref()))
+        .or_else(|| {
+            if text_has_any(load.rate.as_deref(), &["hold", "review"])
+                || text_has_any(load.margin.as_deref(), &["hold", "review", "negative"])
+            {
+                Some("Needs review".to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "Needs review".to_string())
+}
+
+fn load_accounting_invoice_readiness(load: &LoadRecord) -> String {
+    load_primary_accounting_record(load)
+        .and_then(|record| nonempty_owned(record.invoice_readiness.as_deref()))
+        .unwrap_or_else(|| {
+            if text_has_any(load.documents.as_deref(), &["ready", "complete"]) {
+                "Ready".to_string()
+            } else {
+                "Not ready".to_string()
+            }
+        })
+}
+
+fn load_accounting_holds(load: &LoadRecord) -> String {
+    let mut holds = Vec::new();
+    for record in &load.accounting_records {
+        if let Some(hold) = nonempty_owned(record.hold.as_deref()) {
+            push_unique(&mut holds, hold);
+        }
+    }
+
+    if holds.is_empty() {
+        if text_has_any(load.rate.as_deref(), &["hold", "review"]) {
+            push_unique(&mut holds, "Rate review".to_string());
+        }
+        if text_has_any(load.margin.as_deref(), &["hold", "review", "negative"]) {
+            push_unique(&mut holds, "Margin review".to_string());
+        }
+    }
+
+    join_or_value(&holds, "None")
+}
+
+fn load_accounting_records_route(load: &LoadRecord) -> String {
+    let mut routes = Vec::new();
+    for record in &load.accounting_records {
+        if let Some(route) = record
+            .invoice_route
+            .as_deref()
+            .filter(|route| !route.trim().is_empty())
+        {
+            push_unique(&mut routes, route.trim().to_string());
+        } else if let Some(id) = record
+            .invoice_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        {
+            push_unique(
+                &mut routes,
+                format!("/accounting/invoices/{}", urlencoding::encode(id.trim())),
+            );
+        }
+    }
+
+    join_or_value(
+        &routes,
+        &format!("/loads/{}/accounting", urlencoding::encode(&load.id)),
+    )
+}
+
+fn nonempty_owned(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "-")
+        .map(ToString::to_string)
+}
+
+fn load_stloads_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    vec![
+        ("Publish".to_string(), load_stloads_publish_state(load)),
+        ("Last Push".to_string(), load_stloads_last_push(load)),
+        ("Response".to_string(), load_stloads_response(load)),
+        ("Sync".to_string(), load_stloads_sync_state(load)),
+        ("Portal".to_string(), load_stloads_portal_route(load)),
+        ("Action".to_string(), load_stloads_action(load, permissions)),
+    ]
+}
+
+fn load_primary_stloads_record(load: &LoadRecord) -> Option<&LoadStloadsRecord> {
+    load.stloads_records.first()
+}
+
+fn load_stloads_publish_state(load: &LoadRecord) -> String {
+    load_primary_stloads_record(load)
+        .and_then(|record| nonempty_owned(record.publish_state.as_deref()))
+        .unwrap_or_else(|| {
+            let raw = load
+                .stloads_state
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("Internal");
+            if text_has_any(Some(raw), &["rate limit"]) {
+                "Rate limited".to_string()
+            } else if text_has_any(Some(raw), &["partial"]) {
+                "Partial failure".to_string()
+            } else {
+                raw.to_string()
+            }
+        })
+}
+
+fn load_stloads_last_push(load: &LoadRecord) -> String {
+    load_primary_stloads_record(load)
+        .and_then(|record| record.last_push_at.as_deref())
+        .map(compact_timestamp)
+        .unwrap_or_else(empty_cell)
+}
+
+fn load_stloads_response(load: &LoadRecord) -> String {
+    load_primary_stloads_record(load)
+        .and_then(|record| nonempty_owned(record.last_response.as_deref()))
+        .unwrap_or_else(|| {
+            if text_has_any(load.stloads_state.as_deref(), &["partial"]) {
+                "Partial failure".to_string()
+            } else if text_has_any(load.stloads_state.as_deref(), &["rate limit"]) {
+                "Rate limited".to_string()
+            } else if text_has_any(
+                load.stloads_state.as_deref(),
+                &["fail", "error", "rejected"],
+            ) {
+                "Failed".to_string()
+            } else {
+                "No response".to_string()
+            }
+        })
+}
+
+fn load_stloads_sync_state(load: &LoadRecord) -> String {
+    if let Some(error) = load_primary_stloads_record(load)
+        .and_then(|record| nonempty_owned(record.sync_error.as_deref()))
+    {
+        return if text_has_any(Some(&error), &["rate limit"]) {
+            "Rate limited".to_string()
+        } else {
+            "Sync issue".to_string()
+        };
+    }
+
+    if text_has_any(
+        load.stloads_state.as_deref(),
+        &[
+            "fail",
+            "error",
+            "partial",
+            "rate limit",
+            "rejected",
+            "unavailable",
+        ],
+    ) {
+        "Sync issue".to_string()
+    } else {
+        "Synced".to_string()
+    }
+}
+
+fn load_stloads_portal_route(load: &LoadRecord) -> String {
+    load_primary_stloads_record(load)
+        .and_then(|record| nonempty_owned(record.portal_route.as_deref()))
+        .unwrap_or_else(|| "/load-boards/stloads".to_string())
+}
+
+fn load_stloads_action(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    if !load_stloads_is_push_eligible(load) {
+        return "Not eligible".to_string();
+    }
+
+    let state = load
+        .stloads_records
+        .first()
+        .and_then(|record| record.push_status.as_deref())
+        .or(load.stloads_state.as_deref());
+
+    if text_has_any(state, &["posted", "published", "synced", "accepted"]) {
+        "Already posted".to_string()
+    } else if text_has_any(state, &["queued", "pending"]) {
+        "Queued".to_string()
+    } else if text_has_any(state, &["rate limit", "unavailable"]) {
+        "Retry later".to_string()
+    } else if text_has_any(state, &["partial", "fail", "error", "rejected"]) {
+        format!(
+            "/api/loadboard/stloads/push?load_id={}",
+            urlencoding::encode(&load.id)
+        )
+    } else {
+        format!(
+            "/api/loadboard/stloads/push?load_id={}",
+            urlencoding::encode(&load.id)
+        )
+    }
+}
+
+fn load_stloads_is_push_eligible(load: &LoadRecord) -> bool {
+    !is_terminal_load_status(&load.status)
+        && !text_has_any(
+            load.stloads_state.as_deref(),
+            &["closed", "cancelled", "canceled", "withdrawn"],
+        )
 }
 
 fn load_audit_items(load: &LoadRecord) -> Vec<(String, String)> {
-    vec![("Updated".to_string(), compact_timestamp(&load.updated_at))]
+    let rows = load_audit_rows(load);
+    if rows.is_empty() {
+        return vec![
+            ("Latest".to_string(), compact_timestamp(&load.updated_at)),
+            ("Timeline".to_string(), "No audit events".to_string()),
+            ("Route".to_string(), load_audit_route(load)),
+        ];
+    }
+
+    let latest = rows
+        .first()
+        .map(|row| format!("{} {}", row.when, row.label))
+        .unwrap_or_else(|| compact_timestamp(&load.updated_at));
+    let timeline = rows
+        .iter()
+        .take(8)
+        .map(load_audit_row_summary)
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    vec![
+        ("Latest".to_string(), latest),
+        ("Count".to_string(), rows.len().to_string()),
+        ("Timeline".to_string(), timeline),
+        ("Route".to_string(), load_audit_route(load)),
+    ]
+}
+
+fn load_audit_rows(load: &LoadRecord) -> Vec<LoadAuditRow> {
+    let mut records = load.audit_records.clone();
+    records.sort_by(|left, right| {
+        right
+            .occurred_at
+            .as_deref()
+            .unwrap_or("")
+            .cmp(left.occurred_at.as_deref().unwrap_or(""))
+    });
+
+    records
+        .iter()
+        .map(|record| LoadAuditRow {
+            when: compact_timestamp(
+                record
+                    .occurred_at
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or(&load.updated_at),
+            ),
+            label: load_audit_family_label(record.event_type.as_deref()),
+            detail: load_audit_detail(record),
+            actor: load_audit_meta(record.actor.as_deref()),
+            source: record
+                .source
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(|| "System".to_string()),
+            route_target: record
+                .route_target
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    record
+                        .id
+                        .as_deref()
+                        .filter(|id| !id.trim().is_empty())
+                        .map(|id| format!("{}/{}", load_audit_route(load), id))
+                })
+                .unwrap_or_else(|| load_audit_route(load)),
+        })
+        .collect()
+}
+
+fn load_audit_row_summary(row: &LoadAuditRow) -> String {
+    format!(
+        "{} {}: {} by {} via {} -> {}",
+        row.when, row.label, row.detail, row.actor, row.source, row.route_target
+    )
+}
+
+fn load_audit_family_label(event_type: Option<&str>) -> String {
+    let normalized = event_type.unwrap_or("").trim().to_ascii_lowercase();
+    if normalized.contains("status") {
+        "Status"
+    } else if normalized.contains("assignment") || normalized.contains("carrier") {
+        "Assignment"
+    } else if normalized.contains("document") {
+        "Document"
+    } else if normalized.contains("tracking") {
+        "Tracking"
+    } else if normalized.contains("accounting")
+        || normalized.contains("billing")
+        || normalized.contains("invoice")
+    {
+        "Accounting"
+    } else if normalized.contains("stloads") || normalized.contains("loadboard") {
+        "STLoads"
+    } else if normalized.contains("user") || normalized.contains("action") {
+        "Action"
+    } else {
+        "Event"
+    }
+    .to_string()
+}
+
+fn load_audit_detail(record: &LoadAuditRecord) -> String {
+    let label = record.label.as_deref().unwrap_or("");
+    let summary = record.summary.as_deref().unwrap_or("");
+    if load_audit_is_sensitive(label) || load_audit_is_sensitive(summary) {
+        return "Sensitive update".to_string();
+    }
+
+    let detail = [label, summary]
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+
+    if detail.is_empty() {
+        "Recorded".to_string()
+    } else {
+        detail
+    }
+}
+
+fn load_audit_meta(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "System".to_string())
+}
+
+fn load_audit_is_sensitive(value: &str) -> bool {
+    text_has_any(
+        Some(value),
+        &[
+            "password",
+            "secret",
+            "token",
+            "bearer",
+            "cookie",
+            "credential",
+            "apikey",
+            "api key",
+            "authorization",
+        ],
+    )
+}
+
+fn load_audit_route(load: &LoadRecord) -> String {
+    format!("/loads/{}/audit", load.id)
 }
 
 impl Default for LoadColumnState {
@@ -4159,6 +4979,497 @@ mod tests {
             .any(|(label, value)| label == "Records" && value == "/loads/load-1/tasks"));
     }
 
+    #[test]
+    fn load_accounting_inspector_shows_rate_cost_margin_billing_invoice_holds_and_routes() {
+        let mut load = test_load_record();
+        load.accounting_records = vec![LoadAccountingRecord {
+            rate: Some("$1,800".to_string()),
+            cost: Some("$1,450".to_string()),
+            margin: Some("$350".to_string()),
+            billing_state: Some("Billing hold".to_string()),
+            invoice_readiness: Some("Needs POD".to_string()),
+            invoice_id: Some("invoice-1".to_string()),
+            invoice_route: Some("/accounting/invoices/invoice-1".to_string()),
+            hold: Some("Missing POD".to_string()),
+        }];
+
+        let items = load_accounting_items(&load, &["search.accounting".to_string()]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Rate", "Cost", "Margin", "Billing", "Invoice", "Holds", "Records"]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Rate" && value == "$1,800"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Cost" && value == "$1,450"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Margin" && value == "$350"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Billing" && value == "Billing hold"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Invoice" && value == "Needs POD"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Holds" && value == "Missing POD"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Records" && value == "/accounting/invoices/invoice-1"
+        }));
+    }
+
+    #[test]
+    fn load_accounting_inspector_hides_denied_data_and_marks_missing_billing_fields() {
+        let mut load = test_load_record();
+        load.rate = None;
+        load.margin = None;
+        load.documents = None;
+        load.accounting_records = Vec::new();
+
+        let denied = load_accounting_items(&load, &[]);
+        let permitted = load_accounting_items(&load, &["search.accounting".to_string()]);
+
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Not permitted"));
+        assert!(denied
+            .iter()
+            .all(|(label, _)| { label != "Rate" && label != "Cost" && label != "Margin" }));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Rate" && value == "Missing"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Cost" && value == "Missing"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Margin" && value == "Missing"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Billing" && value == "Needs review"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Invoice" && value == "Not ready"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Records" && value == "/loads/load-1/accounting"));
+    }
+
+    #[test]
+    fn load_stloads_inspector_shows_publish_sync_portal_and_push_action() {
+        let mut load = test_load_record();
+        load.stloads_records = vec![LoadStloadsRecord {
+            publish_state: Some("Posted".to_string()),
+            last_push_at: Some("2026-05-24T11:30:00Z".to_string()),
+            last_response: Some("Accepted".to_string()),
+            sync_error: None,
+            portal_route: Some("/load-boards/stloads/load-1".to_string()),
+            push_status: Some("posted".to_string()),
+        }];
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Publish",
+                "Last Push",
+                "Response",
+                "Sync",
+                "Portal",
+                "Action"
+            ]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Publish" && value == "Posted"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Last Push" && value == "2026-05-24 11:30"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Response" && value == "Accepted"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Sync" && value == "Synced"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Portal" && value == "/load-boards/stloads/load-1" }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Already posted"));
+    }
+
+    #[test]
+    fn load_stloads_inspector_handles_errors_rate_limits_partial_failures_and_denied_push() {
+        let mut load = test_load_record();
+        load.stloads_state = Some("Rate limited partial failure".to_string());
+        load.stloads_records = Vec::new();
+
+        let denied = load_stloads_items(&load, &[]);
+        let permitted = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Not permitted"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Publish" && value == "Rate limited"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Response" && value == "Partial failure"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Sync" && value == "Sync issue"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Portal" && value == "/load-boards/stloads"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Retry later"));
+    }
+
+    #[test]
+    fn load_stloads_inspector_disables_push_when_load_is_not_eligible() {
+        let mut load = test_load_record();
+        load.status = "Delivered".to_string();
+        load.stloads_state = Some("Internal".to_string());
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Not eligible"));
+    }
+
+    #[test]
+    fn load_audit_timeline_sorts_backend_events_and_covers_required_families() {
+        let mut load = test_load_record();
+        load.audit_records = vec![
+            LoadAuditRecord {
+                id: Some("audit-status".to_string()),
+                event_type: Some("status_change".to_string()),
+                label: Some("Status changed".to_string()),
+                occurred_at: Some("2026-05-24T09:10:00Z".to_string()),
+                actor: Some("ops@saber.test".to_string()),
+                source: Some("api".to_string()),
+                route_target: None,
+                summary: Some("Covered".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-assignment".to_string()),
+                event_type: Some("assignment_change".to_string()),
+                label: Some("Assigned carrier".to_string()),
+                occurred_at: Some("2026-05-24T09:20:00Z".to_string()),
+                actor: Some("carrier@saber.test".to_string()),
+                source: Some("dispatch".to_string()),
+                route_target: Some("/loads/load-1/carrier-assignment".to_string()),
+                summary: Some("Blue Line".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-document".to_string()),
+                event_type: Some("document_event".to_string()),
+                label: Some("Document received".to_string()),
+                occurred_at: Some("2026-05-24T09:30:00Z".to_string()),
+                actor: Some("docs@saber.test".to_string()),
+                source: Some("documents".to_string()),
+                route_target: Some("/documents/doc-1".to_string()),
+                summary: Some("BOL".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-tracking".to_string()),
+                event_type: Some("tracking_event".to_string()),
+                label: Some("Tracking update".to_string()),
+                occurred_at: Some("2026-05-24T09:40:00Z".to_string()),
+                actor: Some("system".to_string()),
+                source: Some("tracking".to_string()),
+                route_target: Some("/tracking?load_id=load-1".to_string()),
+                summary: Some("Arrived pickup".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-accounting".to_string()),
+                event_type: Some("accounting_event".to_string()),
+                label: Some("Billing hold".to_string()),
+                occurred_at: Some("2026-05-24T09:50:00Z".to_string()),
+                actor: Some("billing@saber.test".to_string()),
+                source: Some("accounting".to_string()),
+                route_target: Some("/loads/load-1/accounting".to_string()),
+                summary: Some("Needs POD".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-stloads".to_string()),
+                event_type: Some("stloads_handoff".to_string()),
+                label: Some("STLoads push queued".to_string()),
+                occurred_at: Some("2026-05-24T10:00:00Z".to_string()),
+                actor: Some("ops@saber.test".to_string()),
+                source: Some("stloads".to_string()),
+                route_target: Some("/load-boards/stloads/load-1".to_string()),
+                summary: Some("Queued".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-user".to_string()),
+                event_type: Some("user_action".to_string()),
+                label: Some("Note added".to_string()),
+                occurred_at: Some("2026-05-24T10:10:00Z".to_string()),
+                actor: Some("ops@saber.test".to_string()),
+                source: Some("operator".to_string()),
+                route_target: Some("/loads/load-1/audit/audit-user".to_string()),
+                summary: Some("Called carrier".to_string()),
+            },
+        ];
+
+        let rows = load_audit_rows(&load);
+        let items = load_audit_items(&load);
+
+        assert_eq!(rows.first().map(|row| row.label.as_str()), Some("Action"));
+        assert_eq!(
+            rows.first().map(|row| row.when.as_str()),
+            Some("2026-05-24 10:10")
+        );
+        assert_eq!(rows.last().map(|row| row.label.as_str()), Some("Status"));
+        assert_eq!(rows.len(), 7);
+        assert!(rows.iter().any(|row| row.label == "Assignment"));
+        assert!(rows.iter().any(|row| row.label == "Document"));
+        assert!(rows.iter().any(|row| row.label == "Tracking"));
+        assert!(rows.iter().any(|row| row.label == "Accounting"));
+        assert!(rows.iter().any(|row| row.label == "STLoads"));
+        assert!(rows
+            .iter()
+            .any(|row| row.actor == "ops@saber.test" && row.source == "Operator"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Timeline" && value.contains("Action")));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "/loads/load-1/audit"));
+    }
+
+    #[test]
+    fn load_audit_timeline_omits_sensitive_values_and_uses_updated_fallback() {
+        let mut load = test_load_record();
+        load.audit_records = vec![LoadAuditRecord {
+            id: Some("audit-secret".to_string()),
+            event_type: Some("user_action".to_string()),
+            label: Some("Token changed".to_string()),
+            occurred_at: Some("2026-05-24T10:10:00Z".to_string()),
+            actor: Some("ops@saber.test".to_string()),
+            source: Some("operator".to_string()),
+            route_target: None,
+            summary: Some("secret bearer token abc123".to_string()),
+        }];
+
+        let items = load_audit_items(&load);
+        let rendered = items
+            .iter()
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        assert!(rendered.contains("Sensitive update"));
+        assert!(!rendered.contains("abc123"));
+        assert!(!rendered.to_ascii_lowercase().contains("bearer"));
+
+        load.audit_records = Vec::new();
+        let fallback = load_audit_items(&load);
+
+        assert_eq!(
+            fallback,
+            vec![
+                ("Latest".to_string(), "2026-05-24 09:00".to_string()),
+                ("Timeline".to_string(), "No audit events".to_string()),
+                ("Route".to_string(), "/loads/load-1/audit".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn load_action_buttons_cover_core_mutations_with_idempotency_and_audit_metadata() {
+        let load = test_load_record();
+        let permissions = vec![
+            "search.loads".to_string(),
+            "search.read".to_string(),
+            "search.documents".to_string(),
+        ];
+
+        let actions = load_action_buttons(&load, &permissions);
+
+        assert_eq!(
+            actions
+                .iter()
+                .map(|action| action.label)
+                .collect::<Vec<_>>(),
+            vec![
+                "Assign carrier",
+                "Update status",
+                "Create task",
+                "Upload docs",
+                "Push STLoads",
+                "Cancel",
+                "Hold",
+                "Close",
+            ]
+        );
+        assert!(actions
+            .iter()
+            .all(|action| action.audit_operation.starts_with("loads.")));
+        assert!(actions
+            .iter()
+            .filter(|action| action.method == "POST" || action.method == "PATCH")
+            .all(|action| action.idempotency_key.starts_with("load-1:")));
+        assert!(actions.iter().any(|action| {
+            action.label == "Assign carrier"
+                && action.route == "/api/dashboard/actions/assign"
+                && action.enabled
+        }));
+        assert!(actions.iter().any(|action| {
+            action.label == "Push STLoads"
+                && action.route == "/api/loadboard/stloads/push?load_id=load-1"
+                && action.enabled
+        }));
+        assert!(actions.iter().any(|action| {
+            action.label == "Upload docs"
+                && action.route == "/loads/load-1/documents/attach"
+                && action.method == "GET"
+        }));
+    }
+
+    #[test]
+    fn load_action_buttons_disable_unsafe_or_unpermitted_actions_with_reasons() {
+        let mut load = test_load_record();
+        load.status = "Delivered".to_string();
+        load.documents = Some("Ready".to_string());
+
+        let denied = load_action_buttons(&load, &[]);
+        let permitted = load_action_buttons(
+            &load,
+            &[
+                "search.loads".to_string(),
+                "search.read".to_string(),
+                "search.documents".to_string(),
+            ],
+        );
+
+        assert!(denied.iter().all(|action| !action.enabled));
+        assert!(denied
+            .iter()
+            .any(|action| action.label == "Assign carrier"
+                && action.disabled_reason == "Not permitted"));
+        assert!(permitted.iter().any(|action| {
+            action.label == "Cancel" && !action.enabled && action.disabled_reason == "Closed load"
+        }));
+        assert!(permitted.iter().any(|action| {
+            action.label == "Upload docs"
+                && !action.enabled
+                && action.disabled_reason == "Docs complete"
+        }));
+
+        let mut posted = test_load_record();
+        posted.stloads_state = Some("Posted".to_string());
+        let posted_actions = load_action_buttons(&posted, &["search.loads".to_string()]);
+        assert!(posted_actions.iter().any(|action| {
+            action.label == "Push STLoads"
+                && !action.enabled
+                && action.disabled_reason == "Already posted"
+        }));
+    }
+
+    #[test]
+    fn load_optimistic_status_update_reconciles_backend_load_without_losing_context() {
+        let original = test_load_record();
+        let mut backend = test_load_record();
+        backend.status = "On Hold".to_string();
+        backend.updated_at = "2026-05-24T10:30:00Z".to_string();
+
+        let pending = load_apply_optimistic_status(
+            vec![original.clone()],
+            &original.id,
+            "hold",
+            "ops@saber.test",
+        );
+
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, original.id);
+        assert_eq!(pending[0].status, "Hold pending");
+        assert_eq!(pending[0].owner.as_deref(), Some("ops@saber.test"));
+        assert_eq!(pending[0].customer, original.customer);
+
+        let reconciled = load_reconcile_optimistic_load(pending, &original.id, Some(backend));
+
+        assert_eq!(reconciled.len(), 1);
+        assert_eq!(reconciled[0].id, original.id);
+        assert_eq!(reconciled[0].status, "On Hold");
+        assert_eq!(reconciled[0].updated_at, "2026-05-24T10:30:00Z");
+    }
+
+    #[test]
+    fn load_optimistic_task_update_reconciles_or_rolls_back_with_terse_feedback() {
+        let original = test_load_record();
+        let pending_task_id = load_optimistic_task_id(&original.id, "confirm_pickup");
+
+        let pending = load_apply_optimistic_task(
+            vec![original.clone()],
+            &original.id,
+            "Confirm pickup",
+            "confirm_pickup",
+        );
+
+        let pending_load = pending.iter().find(|load| load.id == original.id).unwrap();
+        assert_eq!(pending_load.task_records.len(), 1);
+        assert_eq!(
+            pending_load.task_records[0].id.as_deref(),
+            Some(pending_task_id.as_str())
+        );
+        assert_eq!(
+            pending_load.task_records[0].status.as_deref(),
+            Some("pending")
+        );
+
+        let reconciled_task = LoadTaskRecord {
+            id: Some("task-99".to_string()),
+            title: Some("Confirm pickup".to_string()),
+            status: Some("open".to_string()),
+            due_at: Some("2026-05-24T12:00:00Z".to_string()),
+            route_target: Some("/tasks/task-99".to_string()),
+            overdue: Some(false),
+        };
+
+        let reconciled = load_reconcile_optimistic_task(
+            pending.clone(),
+            &original.id,
+            &pending_task_id,
+            Some(reconciled_task),
+        );
+        let reconciled_load = reconciled
+            .iter()
+            .find(|load| load.id == original.id)
+            .unwrap();
+        assert!(reconciled_load
+            .task_records
+            .iter()
+            .any(|task| task.id.as_deref() == Some("task-99")));
+        assert!(!reconciled_load
+            .task_records
+            .iter()
+            .any(|task| task.id.as_deref() == Some(pending_task_id.as_str())));
+
+        let rolled_back = load_rollback_optimistic_load(pending, &original);
+        assert_eq!(rolled_back[0].task_records.len(), 0);
+        assert_eq!(
+            load_optimistic_failure_message("backend rejected token abc123"),
+            "Action failed"
+        );
+    }
+
     fn test_load_record() -> LoadRecord {
         LoadRecord {
             id: "load-1".to_string(),
@@ -4185,6 +5496,9 @@ mod tests {
             document_records: Vec::new(),
             message_records: Vec::new(),
             task_records: Vec::new(),
+            accounting_records: Vec::new(),
+            stloads_records: Vec::new(),
+            audit_records: Vec::new(),
             updated_at: "2026-05-24T09:00:00Z".to_string(),
         }
     }
