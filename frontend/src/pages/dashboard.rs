@@ -153,6 +153,17 @@ struct DashboardStoredLayout {
     sections: Vec<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardResetPayload {
+    panel_state: DashboardPanelState,
+    density: DashboardDensity,
+    columns: DashboardColumnState,
+    layout: DashboardLayoutState,
+    inspector_pane: DashboardInspectorPane,
+    inspector_state: DashboardInspectorState,
+    active_layout_id: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DashboardInspectorKind {
     Load,
@@ -178,6 +189,29 @@ struct DashboardFilterChip {
     key: String,
     label: String,
     value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardActiveFilterSummary {
+    count: usize,
+    label: String,
+    clear_url: String,
+    chips: Vec<DashboardFilterChip>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct DashboardFilterDrawerState {
+    section: String,
+    status: String,
+    owner: String,
+    exception: String,
+    date_range: String,
+    date_field: String,
+    date_from: String,
+    date_to: String,
+    customer: String,
+    carrier: String,
+    loadboard_scope: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -676,11 +710,67 @@ fn dashboard_active_layout_id(
         .unwrap_or_else(|| "default".to_string())
 }
 
+fn dashboard_reset_payload() -> DashboardResetPayload {
+    DashboardResetPayload {
+        panel_state: DashboardPanelState::default_open(),
+        density: DashboardDensity::Compact,
+        columns: DashboardColumnState::default_visible(),
+        layout: DashboardLayoutState::default_order(),
+        inspector_pane: DashboardInspectorPane::from_storage(None),
+        inspector_state: DashboardInspectorState::from_storage(None),
+        active_layout_id: "default".to_string(),
+    }
+}
+
+fn dashboard_reset_storage_keys(user_email: Option<&str>) -> Vec<(String, String)> {
+    let payload = dashboard_reset_payload();
+
+    vec![
+        (
+            dashboard_panel_state_storage_key(user_email),
+            payload.panel_state.storage_value(),
+        ),
+        (
+            dashboard_density_storage_key(user_email),
+            payload.density.storage_value().to_string(),
+        ),
+        (
+            dashboard_column_storage_key(user_email),
+            payload.columns.storage_value(),
+        ),
+        (
+            dashboard_layout_storage_key(user_email),
+            payload.layout.storage_value(),
+        ),
+        (
+            dashboard_active_layout_storage_key(user_email),
+            payload.active_layout_id,
+        ),
+        (
+            dashboard_inspector_pane_storage_key(user_email),
+            payload.inspector_pane.storage_value(),
+        ),
+        (
+            dashboard_inspector_state_storage_key(user_email),
+            payload.inspector_state.storage_value(),
+        ),
+    ]
+}
+
+fn dashboard_reset_confirmation_title() -> &'static str {
+    "Reset dashboard"
+}
+
+fn dashboard_reset_confirmation_action() -> &'static str {
+    "Reset"
+}
+
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let navigate = use_navigate();
     let keyboard_navigate = navigate.clone();
     let filter_bar_navigate = navigate.clone();
+    let filter_drawer_navigate = navigate.clone();
     let section_header_navigate = navigate.clone();
     let query_map = use_query_map();
     let dashboard_search_input = create_node_ref::<html::Input>();
@@ -734,6 +824,20 @@ pub fn DashboardPage() -> impl IntoView {
     let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
     let bulk_feedback = create_rw_signal(None::<String>);
     let keyboard_help_open = create_rw_signal(false);
+    let reset_confirmation_open = create_rw_signal(false);
+    let filter_drawer_open = create_rw_signal(false);
+    let filter_section = create_rw_signal(String::new());
+    let filter_status = create_rw_signal(String::new());
+    let filter_owner = create_rw_signal(String::new());
+    let filter_exception = create_rw_signal(String::new());
+    let filter_date_range = create_rw_signal(String::new());
+    let filter_date_field = create_rw_signal(String::new());
+    let filter_date_from = create_rw_signal(String::new());
+    let filter_date_to = create_rw_signal(String::new());
+    let filter_date_error = create_rw_signal(None::<String>);
+    let filter_customer = create_rw_signal(String::new());
+    let filter_carrier = create_rw_signal(String::new());
+    let filter_loadboard_scope = create_rw_signal(String::new());
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -955,6 +1059,42 @@ pub fn DashboardPage() -> impl IntoView {
                     <button
                         type="button"
                         class="dashboard-command-button"
+                        data-command="filters"
+                        aria-expanded=move || filter_drawer_open.get().to_string()
+                        on:click=move |_| {
+                            let state = dashboard_filter_drawer_state_from_query(&query_map.get_untracked().to_query_string());
+                            filter_section.set(state.section);
+                            filter_status.set(state.status);
+                            filter_owner.set(state.owner);
+                            filter_exception.set(state.exception);
+                            filter_date_range.set(state.date_range);
+                            filter_date_field.set(state.date_field);
+                            filter_date_from.set(state.date_from);
+                            filter_date_to.set(state.date_to);
+                            filter_date_error.set(None);
+                            filter_customer.set(state.customer);
+                            filter_carrier.set(state.carrier);
+                            filter_loadboard_scope.set(state.loadboard_scope);
+                            filter_drawer_open.set(true);
+                        }
+                    >
+                        <span aria-hidden="true">"FL"</span>
+                        <strong>"Filters"</strong>
+                    </button>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
+                        data-command="reset"
+                        aria-haspopup="dialog"
+                        aria-expanded=move || reset_confirmation_open.get().to_string()
+                        on:click=move |_| reset_confirmation_open.set(true)
+                    >
+                        <span aria-hidden="true">"RS"</span>
+                        <strong>"Reset"</strong>
+                    </button>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
                         data-command="export"
                         disabled=move || dashboard_records.get().is_empty()
                         title=move || {
@@ -1032,6 +1172,147 @@ pub fn DashboardPage() -> impl IntoView {
                 </div>
             })}
 
+            {move || filter_drawer_open.get().then(|| {
+                let apply_navigate = filter_drawer_navigate.clone();
+                view! {
+                    <section class="dashboard-filter-drawer" aria-label="Dashboard filters">
+                        <header>
+                            <div>
+                                <p class="eyebrow">"Filters"</p>
+                                <h2>"Dashboard"</h2>
+                            </div>
+                            <button
+                                type="button"
+                                aria-label="Close dashboard filters"
+                                on:click=move |_| filter_drawer_open.set(false)
+                            >
+                                "Close"
+                            </button>
+                        </header>
+                        <div class="dashboard-filter-drawer-grid">
+                            <label>
+                                <span>"Section"</span>
+                                <select prop:value=move || filter_section.get() on:change=move |event| filter_section.set(event_target_value(&event))>
+                                    <option value="">"Any"</option>
+                                    {DASHBOARD_SECTIONS.iter().map(|section| view! {
+                                        <option value=section.id>{section.title}</option>
+                                    }).collect_view()}
+                                </select>
+                            </label>
+                            <label>
+                                <span>"Status"</span>
+                                <input type="text" prop:value=move || filter_status.get() on:input=move |event| filter_status.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"Owner"</span>
+                                <input type="text" prop:value=move || filter_owner.get() on:input=move |event| filter_owner.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"Exception"</span>
+                                <input type="text" prop:value=move || filter_exception.get() on:input=move |event| filter_exception.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"Date range"</span>
+                                <select prop:value=move || filter_date_range.get() on:change=move |event| filter_date_range.set(event_target_value(&event))>
+                                    <option value="">"Any"</option>
+                                    <option value="today">"Today"</option>
+                                    <option value="tomorrow">"Tomorrow"</option>
+                                    <option value="this_week">"This week"</option>
+                                    <option value="custom">"Custom"</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>"Date field"</span>
+                                <select prop:value=move || filter_date_field.get() on:change=move |event| filter_date_field.set(event_target_value(&event))>
+                                    <option value="">"Any"</option>
+                                    <option value="pickup">"Pickup"</option>
+                                    <option value="delivery">"Delivery"</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>"From"</span>
+                                <input type="date" prop:value=move || filter_date_from.get() on:input=move |event| filter_date_from.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"To"</span>
+                                <input type="date" prop:value=move || filter_date_to.get() on:input=move |event| filter_date_to.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"Customer"</span>
+                                <input type="text" prop:value=move || filter_customer.get() on:input=move |event| filter_customer.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"Carrier"</span>
+                                <input type="text" prop:value=move || filter_carrier.get() on:input=move |event| filter_carrier.set(event_target_value(&event)) />
+                            </label>
+                            <label>
+                                <span>"Load board"</span>
+                                <select prop:value=move || filter_loadboard_scope.get() on:change=move |event| filter_loadboard_scope.set(event_target_value(&event))>
+                                    <option value="">"Any"</option>
+                                    <option value="posted">"Posted"</option>
+                                    <option value="queued">"Queued"</option>
+                                    <option value="withdrawn">"Withdrawn"</option>
+                                    <option value="closed">"Closed"</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="dashboard-filter-drawer-actions">
+                            <button
+                                type="button"
+                                on:click=move |_| {
+                                    filter_section.set(String::new());
+                                    filter_status.set(String::new());
+                                    filter_owner.set(String::new());
+                                    filter_exception.set(String::new());
+                                    filter_date_range.set(String::new());
+                                    filter_date_field.set(String::new());
+                                    filter_date_from.set(String::new());
+                                    filter_date_to.set(String::new());
+                                    filter_date_error.set(None);
+                                    filter_customer.set(String::new());
+                                    filter_carrier.set(String::new());
+                                    filter_loadboard_scope.set(String::new());
+                                }
+                            >
+                                "Clear"
+                            </button>
+                            <button
+                                type="button"
+                                class="primary-action"
+                                on:click=move |_| {
+                                    let state = DashboardFilterDrawerState {
+                                        section: filter_section.get_untracked(),
+                                        status: filter_status.get_untracked(),
+                                        owner: filter_owner.get_untracked(),
+                                        exception: filter_exception.get_untracked(),
+                                        date_range: filter_date_range.get_untracked(),
+                                        date_field: filter_date_field.get_untracked(),
+                                        date_from: filter_date_from.get_untracked(),
+                                        date_to: filter_date_to.get_untracked(),
+                                        customer: filter_customer.get_untracked(),
+                                        carrier: filter_carrier.get_untracked(),
+                                        loadboard_scope: filter_loadboard_scope.get_untracked(),
+                                    };
+                                    if let Some(error) = dashboard_filter_drawer_date_error(&state) {
+                                        filter_date_error.set(Some(error.to_string()));
+                                        return;
+                                    }
+                                    filter_date_error.set(None);
+                                    let url = dashboard_filter_drawer_apply_url(&query_map.get_untracked().to_query_string(), &state);
+                                    filter_drawer_open.set(false);
+                                    apply_navigate(&url, Default::default());
+                                }
+                            >
+                                "Apply"
+                            </button>
+                        </div>
+                        {move || filter_date_error.get().map(|error| view! {
+                            <p class="dashboard-filter-error" role="alert">{error}</p>
+                        })}
+                    </section>
+                }
+            })}
+
             {move || bulk_feedback.get().map(|message| view! {
                 <div class="dashboard-bulk-feedback" role="status">{message}</div>
             })}
@@ -1075,17 +1356,64 @@ pub fn DashboardPage() -> impl IntoView {
                 }
             })}
 
+            {move || reset_confirmation_open.get().then(|| view! {
+                <div class="dashboard-reset-confirmation" role="dialog" aria-modal="true" aria-label=dashboard_reset_confirmation_title()>
+                    <div>
+                        <strong>{dashboard_reset_confirmation_title()}</strong>
+                        <span>"Restore defaults"</span>
+                    </div>
+                    <div class="dashboard-reset-actions">
+                        <button
+                            type="button"
+                            on:click=move |_| reset_confirmation_open.set(false)
+                        >
+                            "Cancel"
+                        </button>
+                        <button
+                            type="button"
+                            class="primary-action"
+                            on:click=move |_| {
+                                let payload = dashboard_reset_payload();
+                                write_dashboard_panel_state(&storage_key.get_untracked(), &payload.panel_state);
+                                write_dashboard_density(&density_key.get_untracked(), payload.density);
+                                write_dashboard_columns(&column_key.get_untracked(), &payload.columns);
+                                write_dashboard_layout(&layout_key.get_untracked(), &payload.layout);
+                                write_dashboard_active_layout(&active_layout_key.get_untracked(), &payload.active_layout_id);
+                                write_dashboard_inspector_pane(&inspector_key.get_untracked(), payload.inspector_pane);
+                                write_dashboard_inspector_state(&inspector_state_key.get_untracked(), payload.inspector_state);
+                                let restored_saved_layouts = dashboard_saved_layouts(
+                                    read_dashboard_saved_layouts(&saved_layout_key.get_untracked()).as_deref(),
+                                    &payload.layout,
+                                );
+                                panel_state.set(payload.panel_state);
+                                density.set(payload.density);
+                                columns.set(payload.columns);
+                                saved_layouts.set(restored_saved_layouts);
+                                active_layout_id.set(payload.active_layout_id);
+                                layout.set(payload.layout);
+                                inspector_pane.set(payload.inspector_pane);
+                                inspector_state.set(payload.inspector_state);
+                                selected_record.set(None);
+                                selected_index.set(None);
+                                reset_confirmation_open.set(false);
+                            }
+                        >
+                            {dashboard_reset_confirmation_action()}
+                        </button>
+                    </div>
+                </div>
+            })}
+
             <div class="dashboard-filter-bar" aria-label="Active dashboard filters">
                 {move || {
                     let query = query_map.get().to_query_string();
-                    let chips = dashboard_filter_chips(&query);
-                    if chips.is_empty() {
-                        view! { <span class="dashboard-filter-empty">"No filters"</span> }.into_view()
-                    } else {
+                    if let Some(summary) = dashboard_active_filter_summary(&query) {
                         let clear_navigate = filter_bar_navigate.clone();
+                        let clear_url = summary.clear_url.clone();
                         view! {
-                            <>
-                                {chips.into_iter().map(|chip| {
+                            <div class="dashboard-filter-summary">
+                                <span class="dashboard-filter-summary-count">{summary.label}</span>
+                                {summary.chips.into_iter().map(|chip| {
                                     let chip_key = chip.key.clone();
                                     let chip_query = query.clone();
                                     let chip_navigate = filter_bar_navigate.clone();
@@ -1111,15 +1439,17 @@ pub fn DashboardPage() -> impl IntoView {
                                     class="dashboard-clear-filters"
                                     on:click=move |_| {
                                         clear_navigate(
-                                            &dashboard_clear_filters_url(&query),
+                                            &clear_url,
                                             Default::default(),
                                         );
                                     }
                                 >
                                     "Clear all"
                                 </button>
-                            </>
+                            </div>
                         }.into_view()
+                    } else {
+                        view! {}.into_view()
                     }
                 }}
             </div>
@@ -1422,7 +1752,7 @@ fn dashboard_section_body(
                     </thead>
                     <tbody>
                         <tr>
-                            <td colspan=move || columns.get().visible_columns().len().to_string() class="empty-row">
+                            <td colspan=move || columns.get().visible_columns().len().to_string() class="empty-row dashboard-empty-state">
                                 {dashboard_section_empty_state("load-console").unwrap_or("No records")}
                             </td>
                         </tr>
@@ -1437,7 +1767,7 @@ fn dashboard_section_body(
 
 fn dashboard_empty_state_view(section_id: &str) -> View {
     let label = dashboard_section_empty_state(section_id).unwrap_or("No records");
-    view! { <div class="dashboard-empty">{label}</div> }.into_view()
+    view! { <div class="dashboard-empty dashboard-empty-state">{label}</div> }.into_view()
 }
 
 fn dashboard_section_empty_state(section_id: &str) -> Option<&'static str> {
@@ -1891,15 +2221,17 @@ fn dashboard_command_bar_state(
     record_count: usize,
     selected_count: usize,
 ) -> Vec<DashboardCommandState> {
-    ["refresh", "density", "columns", "export", "bulk", "help"]
-        .into_iter()
-        .map(|id| DashboardCommandState {
-            id,
-            label: dashboard_command_label(id),
-            disabled: dashboard_command_reason(id, record_count, selected_count).is_some(),
-            reason: dashboard_command_reason(id, record_count, selected_count),
-        })
-        .collect()
+    [
+        "refresh", "density", "columns", "filters", "reset", "export", "bulk", "help",
+    ]
+    .into_iter()
+    .map(|id| DashboardCommandState {
+        id,
+        label: dashboard_command_label(id),
+        disabled: dashboard_command_reason(id, record_count, selected_count).is_some(),
+        reason: dashboard_command_reason(id, record_count, selected_count),
+    })
+    .collect()
 }
 
 fn dashboard_command_label(id: &str) -> &'static str {
@@ -1907,6 +2239,8 @@ fn dashboard_command_label(id: &str) -> &'static str {
         "refresh" => "Refresh",
         "density" => "Density",
         "columns" => "Columns",
+        "filters" => "Filters",
+        "reset" => "Reset",
         "export" => "Export",
         "bulk" => "Bulk",
         "help" => "Help",
@@ -1992,6 +2326,13 @@ fn dashboard_filter_chips(query: &str) -> Vec<DashboardFilterChip> {
         ("status", "Status"),
         ("owner", "Owner"),
         ("exception", "Exception"),
+        ("date_range", "Range"),
+        ("date_field", "Date field"),
+        ("date_from", "From"),
+        ("date_to", "To"),
+        ("customer", "Customer"),
+        ("carrier", "Carrier"),
+        ("loadboard_scope", "Load board"),
     ]
     .into_iter()
     .filter_map(|(key, label)| {
@@ -2001,6 +2342,112 @@ fn dashboard_filter_chips(query: &str) -> Vec<DashboardFilterChip> {
             .map(|(_, value)| DashboardFilterChip::new(key, label, value))
     })
     .collect()
+}
+
+fn dashboard_active_filter_summary(query: &str) -> Option<DashboardActiveFilterSummary> {
+    let chips = dashboard_filter_chips(query);
+    if chips.is_empty() {
+        return None;
+    }
+
+    let count = chips.len();
+    Some(DashboardActiveFilterSummary {
+        count,
+        label: if count == 1 {
+            "1 filter".to_string()
+        } else {
+            format!("{count} filters")
+        },
+        clear_url: dashboard_clear_filters_url(query),
+        chips,
+    })
+}
+
+fn dashboard_filter_drawer_state_from_query(query: &str) -> DashboardFilterDrawerState {
+    let pairs = dashboard_query_pairs(query);
+    let value_for = |key: &str| {
+        pairs
+            .iter()
+            .find(|(pair_key, value)| pair_key == key && !value.trim().is_empty())
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default()
+    };
+
+    DashboardFilterDrawerState {
+        section: value_for("section"),
+        status: value_for("status"),
+        owner: value_for("owner"),
+        exception: value_for("exception"),
+        date_range: value_for("date_range"),
+        date_field: value_for("date_field"),
+        date_from: value_for("date_from"),
+        date_to: value_for("date_to"),
+        customer: value_for("customer"),
+        carrier: value_for("carrier"),
+        loadboard_scope: value_for("loadboard_scope"),
+    }
+}
+
+fn dashboard_filter_drawer_apply_url(
+    current_query: &str,
+    state: &DashboardFilterDrawerState,
+) -> String {
+    dashboard_filter_drawer_apply_url_with_base(current_query, state, &dashboard_current_date())
+}
+
+fn dashboard_filter_drawer_apply_url_with_base(
+    current_query: &str,
+    state: &DashboardFilterDrawerState,
+    base_date: &str,
+) -> String {
+    let filter_keys = dashboard_filter_keys();
+    let mut pairs = dashboard_query_pairs(current_query)
+        .into_iter()
+        .filter(|(key, _)| !filter_keys.contains(&key.as_str()) || key == "q")
+        .collect::<Vec<_>>();
+
+    let mut resolved_state = state.clone();
+    let date_range = resolved_state.date_range.trim();
+    if matches!(date_range, "today" | "tomorrow" | "this_week") {
+        if let Some((date_from, date_to)) = dashboard_date_range_for_preset(date_range, base_date) {
+            resolved_state.date_from = date_from;
+            resolved_state.date_to = date_to;
+        }
+    }
+
+    for (key, value) in [
+        ("section", state.section.trim()),
+        ("status", state.status.trim()),
+        ("owner", state.owner.trim()),
+        ("exception", state.exception.trim()),
+        ("date_range", resolved_state.date_range.trim()),
+        ("date_field", resolved_state.date_field.trim()),
+        ("date_from", resolved_state.date_from.trim()),
+        ("date_to", resolved_state.date_to.trim()),
+        ("customer", state.customer.trim()),
+        ("carrier", state.carrier.trim()),
+        ("loadboard_scope", state.loadboard_scope.trim()),
+    ] {
+        if !value.is_empty() {
+            pairs.push((key.to_string(), value.to_string()));
+        }
+    }
+
+    dashboard_url_from_pairs(pairs)
+}
+
+fn dashboard_filter_drawer_date_error(state: &DashboardFilterDrawerState) -> Option<&'static str> {
+    let range = state.date_range.trim();
+    let from = state.date_from.trim();
+    let to = state.date_to.trim();
+
+    if range != "custom" || from.is_empty() || to.is_empty() {
+        return None;
+    }
+
+    let from_days = dashboard_date_to_days(from)?;
+    let to_days = dashboard_date_to_days(to)?;
+    (from_days > to_days).then_some("Invalid date range")
 }
 
 fn dashboard_filter_url_without(query: &str, filter_key: &str) -> String {
@@ -2013,13 +2460,29 @@ fn dashboard_filter_url_without(query: &str, filter_key: &str) -> String {
 }
 
 fn dashboard_clear_filters_url(query: &str) -> String {
-    let filter_keys = ["q", "section", "status", "owner", "exception"];
     dashboard_url_from_pairs(
         dashboard_query_pairs(query)
             .into_iter()
-            .filter(|(key, _)| !filter_keys.contains(&key.as_str()))
+            .filter(|(key, _)| !dashboard_filter_keys().contains(&key.as_str()))
             .collect(),
     )
+}
+
+fn dashboard_filter_keys() -> [&'static str; 12] {
+    [
+        "q",
+        "section",
+        "status",
+        "owner",
+        "exception",
+        "date_range",
+        "date_field",
+        "date_from",
+        "date_to",
+        "customer",
+        "carrier",
+        "loadboard_scope",
+    ]
 }
 
 fn dashboard_url_from_pairs(pairs: Vec<(String, String)>) -> String {
@@ -2029,7 +2492,13 @@ fn dashboard_url_from_pairs(pairs: Vec<(String, String)>) -> String {
 
     let query = pairs
         .into_iter()
-        .map(|(key, value)| format!("{key}={value}"))
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                dashboard_encode_query_value(&key),
+                dashboard_encode_query_value(&value)
+            )
+        })
         .collect::<Vec<_>>()
         .join("&");
 
@@ -2054,6 +2523,95 @@ fn dashboard_decode_query_value(value: &str) -> String {
     urlencoding::decode(value)
         .map(|decoded| decoded.into_owned())
         .unwrap_or_else(|_| value.to_string())
+}
+
+fn dashboard_encode_query_value(value: &str) -> String {
+    urlencoding::encode(value).into_owned()
+}
+
+fn dashboard_date_range_for_preset(preset: &str, base_date: &str) -> Option<(String, String)> {
+    let base_days = dashboard_date_to_days(base_date)?;
+    match preset {
+        "today" => {
+            let date = dashboard_days_to_date(base_days);
+            Some((date.clone(), date))
+        }
+        "tomorrow" => {
+            let date = dashboard_days_to_date(base_days + 1);
+            Some((date.clone(), date))
+        }
+        "this_week" => {
+            let weekday = (base_days + 3).rem_euclid(7);
+            Some((
+                dashboard_days_to_date(base_days - weekday),
+                dashboard_days_to_date(base_days + (6 - weekday)),
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dashboard_current_date() -> String {
+    let date = js_sys::Date::new_0();
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date()
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dashboard_current_date() -> String {
+    "2026-05-23".to_string()
+}
+
+fn dashboard_date_to_days(value: &str) -> Option<i32> {
+    let mut parts = value.split('-');
+    let year = parts.next()?.parse::<i32>().ok()?;
+    let month = parts.next()?.parse::<u32>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    Some(dashboard_days_from_civil(year, month, day))
+}
+
+fn dashboard_days_to_date(days: i32) -> String {
+    let (year, month, day) = dashboard_civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn dashboard_days_from_civil(year: i32, month: u32, day: u32) -> i32 {
+    let year = year - (month <= 2) as i32;
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = (year - era * 400) as u32;
+    let month_prime = month as i32 + if month > 2 { -3 } else { 9 };
+    let day_of_year = ((153 * month_prime + 2) / 5) as u32 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146097 + day_of_era as i32 - 719468
+}
+
+fn dashboard_civil_from_days(days: i32) -> (i32, u32, u32) {
+    let days = days + 719468;
+    let era = if days >= 0 { days } else { days - 146096 } / 146097;
+    let day_of_era = (days - era * 146097) as u32;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    let year = year_of_era as i32 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = year + (month <= 2) as i32;
+
+    (year, month, day)
 }
 
 fn event_target_is_editable(event: &ev::KeyboardEvent) -> bool {
@@ -2777,6 +3335,79 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_reset_payload_restores_production_defaults() {
+        let payload = dashboard_reset_payload();
+
+        assert_eq!(payload.panel_state, DashboardPanelState::default_open());
+        assert_eq!(payload.density, DashboardDensity::Compact);
+        assert_eq!(payload.columns, DashboardColumnState::default_visible());
+        assert_eq!(payload.layout, DashboardLayoutState::default_order());
+        assert_eq!(
+            payload.inspector_pane,
+            DashboardInspectorPane::from_storage(None)
+        );
+        assert_eq!(
+            payload.inspector_state,
+            DashboardInspectorState::from_storage(None)
+        );
+        assert_eq!(payload.active_layout_id, "default");
+    }
+
+    #[test]
+    fn dashboard_reset_storage_writes_user_scoped_keys() {
+        let keys = dashboard_reset_storage_keys(Some(" Operator@SaberTechLogistics.com "));
+
+        assert_eq!(
+            keys,
+            vec![
+                (
+                    "sabertms.dashboard.panels.operator@sabertechlogistics.com".to_string(),
+                    DashboardPanelState::default_open().storage_value()
+                ),
+                (
+                    "sabertms.dashboard.density.operator@sabertechlogistics.com".to_string(),
+                    "compact".to_string()
+                ),
+                (
+                    "sabertms.dashboard.columns.operator@sabertechlogistics.com".to_string(),
+                    DashboardColumnState::default_visible().storage_value()
+                ),
+                (
+                    "sabertms.dashboard.layout.operator@sabertechlogistics.com".to_string(),
+                    DashboardLayoutState::default_order().storage_value()
+                ),
+                (
+                    "sabertms.dashboard.active-layout.operator@sabertechlogistics.com".to_string(),
+                    "default".to_string()
+                ),
+                (
+                    "sabertms.dashboard.inspector.operator@sabertechlogistics.com".to_string(),
+                    DashboardInspectorPane::from_storage(None).storage_value()
+                ),
+                (
+                    "sabertms.dashboard.inspector-state.operator@sabertechlogistics.com"
+                        .to_string(),
+                    DashboardInspectorState::from_storage(None).storage_value()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_reset_command_requires_confirmation() {
+        assert_eq!(dashboard_reset_confirmation_title(), "Reset dashboard");
+        assert_eq!(dashboard_reset_confirmation_action(), "Reset");
+    }
+
+    #[test]
+    fn dashboard_reset_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-reset-confirmation"));
+        assert!(styles.contains(".dashboard-reset-actions"));
+    }
+
+    #[test]
     fn dashboard_inspector_empty_state_is_terse() {
         assert_eq!(dashboard_inspector_title(None), "No selection");
         assert!(dashboard_inspector_detail_rows(None).is_empty());
@@ -2893,6 +3524,229 @@ mod tests {
             dashboard_clear_filters_url("?q=SBR&status=late"),
             "/dashboard"
         );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_reads_advanced_filters_from_query() {
+        let state = dashboard_filter_drawer_state_from_query(
+            "?section=exceptions&status=late&owner=dispatch%40sabertechlogistics.com&exception=missing_pod&date=2026-05-23&customer=Saber%20Retail&carrier=ACME%20Transport&loadboard_scope=posted",
+        );
+
+        assert_eq!(
+            state,
+            DashboardFilterDrawerState {
+                section: "exceptions".to_string(),
+                status: "late".to_string(),
+                owner: "dispatch@sabertechlogistics.com".to_string(),
+                exception: "missing_pod".to_string(),
+                date_range: String::new(),
+                date_field: String::new(),
+                date_from: String::new(),
+                date_to: String::new(),
+                customer: "Saber Retail".to_string(),
+                carrier: "ACME Transport".to_string(),
+                loadboard_scope: "posted".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_apply_url_preserves_unrelated_query_params() {
+        let state = DashboardFilterDrawerState {
+            section: "load-console".to_string(),
+            status: "covered".to_string(),
+            owner: "ops@sabertechlogistics.com".to_string(),
+            exception: "late_delivery".to_string(),
+            date_range: String::new(),
+            date_field: String::new(),
+            date_from: String::new(),
+            date_to: String::new(),
+            customer: "Saber Retail".to_string(),
+            carrier: "ACME Transport".to_string(),
+            loadboard_scope: "posted".to_string(),
+        };
+
+        assert_eq!(
+            dashboard_filter_drawer_apply_url("?panel=saved&q=SBR&status=late", &state),
+            "/dashboard?panel=saved&q=SBR&section=load-console&status=covered&owner=ops%40sabertechlogistics.com&exception=late_delivery&customer=Saber%20Retail&carrier=ACME%20Transport&loadboard_scope=posted"
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_apply_url_removes_blank_filters() {
+        let state = DashboardFilterDrawerState {
+            section: String::new(),
+            status: "covered".to_string(),
+            owner: String::new(),
+            exception: String::new(),
+            date_range: String::new(),
+            date_field: String::new(),
+            date_from: String::new(),
+            date_to: String::new(),
+            customer: String::new(),
+            carrier: String::new(),
+            loadboard_scope: String::new(),
+        };
+
+        assert_eq!(
+            dashboard_filter_drawer_apply_url(
+                "?panel=saved&section=exceptions&owner=dispatch&status=late",
+                &state,
+            ),
+            "/dashboard?panel=saved&status=covered"
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_chips_include_filter_drawer_fields() {
+        let chips = dashboard_filter_chips(
+            "?date_from=2026-05-23&date_to=2026-05-24&customer=Saber%20Retail&carrier=ACME&loadboard_scope=posted",
+        );
+
+        assert_eq!(
+            chips,
+            vec![
+                DashboardFilterChip::new("date_from", "From", "2026-05-23"),
+                DashboardFilterChip::new("date_to", "To", "2026-05-24"),
+                DashboardFilterChip::new("customer", "Customer", "Saber Retail"),
+                DashboardFilterChip::new("carrier", "Carrier", "ACME"),
+                DashboardFilterChip::new("loadboard_scope", "Load board", "posted"),
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_active_filter_summary_is_hidden_without_filters() {
+        assert_eq!(dashboard_active_filter_summary("?panel=saved"), None);
+        assert_eq!(dashboard_active_filter_summary("?q=&status="), None);
+    }
+
+    #[test]
+    fn dashboard_active_filter_summary_counts_current_filter_chips() {
+        let summary = dashboard_active_filter_summary(
+            "?q=SBR&status=covered&date_from=2026-05-23&date_to=2026-05-24&panel=saved",
+        )
+        .unwrap();
+
+        assert_eq!(summary.count, 4);
+        assert_eq!(summary.label, "4 filters");
+        assert_eq!(summary.clear_url, "/dashboard?panel=saved");
+        assert_eq!(
+            summary.chips,
+            vec![
+                DashboardFilterChip::new("q", "Search", "SBR"),
+                DashboardFilterChip::new("status", "Status", "covered"),
+                DashboardFilterChip::new("date_from", "From", "2026-05-23"),
+                DashboardFilterChip::new("date_to", "To", "2026-05-24"),
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_active_filter_summary_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-filter-summary"));
+        assert!(styles.contains(".dashboard-filter-summary-count"));
+    }
+
+    #[test]
+    fn dashboard_date_range_presets_build_expected_windows() {
+        assert_eq!(
+            dashboard_date_range_for_preset("today", "2026-05-23"),
+            Some(("2026-05-23".to_string(), "2026-05-23".to_string()))
+        );
+        assert_eq!(
+            dashboard_date_range_for_preset("tomorrow", "2026-05-23"),
+            Some(("2026-05-24".to_string(), "2026-05-24".to_string()))
+        );
+        assert_eq!(
+            dashboard_date_range_for_preset("this_week", "2026-05-23"),
+            Some(("2026-05-18".to_string(), "2026-05-24".to_string()))
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_applies_date_presets_to_url() {
+        let mut state = DashboardFilterDrawerState::default();
+        state.date_range = "tomorrow".to_string();
+        state.date_field = "pickup".to_string();
+
+        assert_eq!(
+            dashboard_filter_drawer_apply_url_with_base("?panel=saved", &state, "2026-05-23"),
+            "/dashboard?panel=saved&date_range=tomorrow&date_field=pickup&date_from=2026-05-24&date_to=2026-05-24"
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_applies_custom_delivery_window_to_url() {
+        let mut state = DashboardFilterDrawerState::default();
+        state.date_range = "custom".to_string();
+        state.date_field = "delivery".to_string();
+        state.date_from = "2026-05-20".to_string();
+        state.date_to = "2026-05-24".to_string();
+
+        assert_eq!(
+            dashboard_filter_drawer_apply_url_with_base("?panel=saved", &state, "2026-05-23"),
+            "/dashboard?panel=saved&date_range=custom&date_field=delivery&date_from=2026-05-20&date_to=2026-05-24"
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_rejects_invalid_custom_date_ranges() {
+        let mut state = DashboardFilterDrawerState::default();
+        state.date_range = "custom".to_string();
+        state.date_from = "2026-05-24".to_string();
+        state.date_to = "2026-05-20".to_string();
+
+        assert_eq!(
+            dashboard_filter_drawer_date_error(&state),
+            Some("Invalid date range")
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-filter-drawer"));
+        assert!(styles.contains(".dashboard-filter-drawer-grid"));
+        assert!(styles.contains(".dashboard-filter-drawer-actions"));
+        assert!(styles.contains(".dashboard-filter-error"));
+    }
+
+    #[test]
+    fn dashboard_mobile_css_keeps_left_navigation_usable() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains("@media (max-width: 1120px)"));
+        assert!(styles.contains("max-height: 42vh"));
+        assert!(styles.contains(".nav-group {\n    display: flex;"));
+        assert!(styles.contains("scroll-snap-type: x proximity"));
+        assert!(styles.contains(".nav-group a {\n    min-width: max-content;"));
+    }
+
+    #[test]
+    fn dashboard_mobile_css_opens_inspector_as_full_height_sheet() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains("@media (max-width: 980px)"));
+        assert!(styles.contains(".dashboard-inspector.inspector-open"));
+        assert!(styles.contains("height: calc(100dvh - 24px)"));
+        assert!(styles.contains("overflow-y: auto"));
+        assert!(styles.contains("z-index: 18"));
+    }
+
+    #[test]
+    fn dashboard_mobile_css_preserves_dashboard_scrolling_axes() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-page {\n  display: grid;"));
+        assert!(styles.contains("overflow-y: auto"));
+        assert!(styles.contains(".dashboard-table-wrap {\n    overflow-x: auto;"));
+        assert!(styles.contains("min-width: 1120px;"));
+        assert!(styles.contains(".dashboard-table-wrap table {\n    display: table;"));
+        assert!(styles.contains(".dashboard-table-wrap td {\n    display: table-cell;"));
     }
 
     #[test]
@@ -3166,6 +4020,42 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_empty_state_labels_are_terse_and_production_safe() {
+        for section in DASHBOARD_SECTIONS {
+            let label = dashboard_section_empty_state(section.id).unwrap();
+            assert!(label.len() <= 24, "{label}");
+            assert!(!label.to_ascii_lowercase().contains("demo"), "{label}");
+            assert!(
+                !label.to_ascii_lowercase().contains("placeholder"),
+                "{label}"
+            );
+            assert!(
+                !label.to_ascii_lowercase().contains("onboarding"),
+                "{label}"
+            );
+            assert!(!label.to_ascii_lowercase().contains("try"), "{label}");
+        }
+    }
+
+    #[test]
+    fn dashboard_empty_state_css_uses_shared_surface() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-empty-state"));
+        assert!(styles.contains(".dashboard-empty-state,\n.empty-row.dashboard-empty-state"));
+        assert!(styles.contains("border: 1px solid #202a33"));
+        assert!(styles.contains("background: #0c1218"));
+        assert!(styles.contains("min-height: 96px"));
+    }
+
+    #[test]
+    fn dashboard_load_console_empty_cell_uses_shared_empty_class() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("class=\"empty-row dashboard-empty-state\""));
+    }
+
+    #[test]
     fn dashboard_activity_section_is_part_of_production_layout() {
         let layout = DashboardLayoutState::from_storage(None);
 
@@ -3247,14 +4137,14 @@ mod tests {
                 .iter()
                 .map(|command| command.id)
                 .collect::<Vec<_>>(),
-            vec!["refresh", "density", "columns", "export", "bulk", "help"]
+            vec!["refresh", "density", "columns", "filters", "reset", "export", "bulk", "help",]
         );
         assert_eq!(
             commands
                 .iter()
                 .map(|command| command.label)
                 .collect::<Vec<_>>(),
-            vec!["Refresh", "Density", "Columns", "Export", "Bulk", "Help"]
+            vec!["Refresh", "Density", "Columns", "Filters", "Reset", "Export", "Bulk", "Help",]
         );
     }
 
