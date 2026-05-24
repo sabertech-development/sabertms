@@ -250,6 +250,117 @@ Storage key:   sabertms-loads-sort-{user-or-workspace}
 
 Supported Loads sort keys are `updated_desc`, `updated_asc`, `load_asc`, `load_desc`, `status_asc`, `status_desc`, `customer_asc`, `customer_desc`, `pickup_asc`, `pickup_desc`, `delivery_asc`, `delivery_desc`, `carrier_asc`, `carrier_desc`, `rate_asc`, `rate_desc`, `margin_asc`, `margin_desc`, `owner_asc`, `owner_desc`, `stloads_asc`, and `stloads_desc`. The `/loads` browser route persists the selected sort in the URL, saved filters, and the user-scoped Loads sort preference. `GET /api/loadboard/loads` and `GET /api/loadboard/loads/export` normalize the incoming sort token against the whitelist before building SQL and use `loads.id` as the deterministic tie breaker. Invalid or missing sort tokens fall back to `updated_desc`.
 
+Loads pagination:
+
+```text
+Browser route: /loads?limit={1-100}&cursor={offset}
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+```
+
+The `/loads` browser route keeps the Loads table paged with Previous and Next controls. `limit` defaults to 25 and is capped at 100; `cursor` is a bounded numeric offset capped at 5000. Filter, search, and sort changes reset `cursor` so operators do not land on stale pages. `GET /api/loadboard/loads` returns `{ loads, next_cursor, limit, cursor }`, fetches one extra row to determine whether a next page exists, and keeps the existing stable sort order with `loads.id` as the tie breaker so rows do not shuffle between pages. The frontend preserves current rows while a page refresh is in flight and reserves a stable pagination footer height to avoid layout jumps.
+
+Loads selection:
+
+```text
+Browser route: /loads?selected_id={load_id}
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+```
+
+The `/loads` browser route stores the selected visible load id in `selected_id` so row selection survives refresh, deep links, and filter-preserving navigation. Selection is frontend state backed by the browser route; it does not add a backend mutation route. After each `GET /api/loadboard/loads` response, the frontend preserves `selected_id` only when the returned page still contains that load and clears it when the load disappears from the current result set. The Loads table supports mouse selection and ArrowUp/ArrowDown movement through visible rows, marks the selected row with `aria-selected`, and uses focus-visible styling for keyboard operators.
+
+Loads keyboard navigation:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Detail route:  /loads/:load_id
+```
+
+The `/loads` browser route handles keyboard operations when focus is not inside an editable control: ArrowUp and ArrowDown move the selected visible load, Enter opens the load inspector state for the selected row with `inspector=open`, and Escape closes the inspector by removing the `inspector` query parameter while preserving the selected row. Escape remains available from editable controls so an open inspector can be dismissed without leaving the current field. The keyboard state is frontend browser-route state and adds no backend mutation route. `GET /api/loadboard/loads` remains the list data source, and `/loads/:load_id` remains the stable load detail route for direct navigation.
+
+Loads inspector drawer:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Detail route:  /loads/:load_id
+```
+
+The `/loads` route renders a right-side inspector drawer when `inspector=open` and the selected row exists in the current `GET /api/loadboard/loads` page. The drawer is frontend-owned and uses the selected list row for its first production shell: Summary, Stops, Carrier, Tracking, Documents, Messages, Tasks, Accounting, STLoads, and Audit sections. Accounting is permission-gated by `search.accounting`. Missing related messages, tasks, or documents render terse empty states only; no demo or placeholder records are created. If the selected load is absent from the current list response, the drawer renders `No selection` and selection cleanup removes stale inspector state. The drawer is scroll-contained on desktop and stacks below the table at tablet/mobile widths. This adds no backend mutation route; later detail sections can hydrate from existing `GET /api/loadboard/loads/:id`, `GET /api/loadboard/loads/:id/events`, and related document/task routes.
+
+Loads summary inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Summary section is populated from the selected row in `GET /api/loadboard/loads` and shows terse fields for Load, Status, Cust, Orig, Dest, Pickup, Delivery, permitted Owner, and Updated. Required summary values render `Missing` when absent rather than using placeholder records or blank cells. Owner is hidden when the operator lacks `search.loads`. This remains frontend rendering over the existing list response and introduces no new backend route.
+
+Loads stops inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Stop route:    /loads/:load_id/stops/:stop_id
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Stops section renders pickup and delivery rows from the selected list row origin/destination and pickup/delivery appointment fields. Optional additional stop rows are supported when the list response includes stop records. Stop rows expose terse labels, location, appointment window, state, and a stable route target under `/loads/:load_id/stops/:stop_id`. Missing appointments render `Missing appt`, late or missed statuses render `Late`, and completed/delivered states render `Done`; otherwise stops render `Scheduled`. This section is frontend-owned over the existing list response and introduces no new backend route.
+
+Loads carrier assignment inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Action route:  /loads/:load_id/carrier-assignment
+Carrier route: /carriers/:carrier_id
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Carrier section renders assigned carrier, driver/contact, equipment, accounting-permitted rate, assignment state, and assignment/update action route targets from the selected list row. Missing carrier on a non-terminal load renders `Needs carrier` as the operational risk state; assigned loads render `Assigned`, and terminal loads without a carrier render `Unassigned`. Assignment and update actions are available only to operators with `search.loads` and point to `/loads/:load_id/carrier-assignment`; denied operators see `Not permitted`. Rate is hidden unless the operator has `search.accounting`. This section adds no backend mutation route yet; a later carrier-assignment workflow can bind the action route to the carrier assignment API.
+
+Loads tracking inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Timeline route: /tracking?load_id={load_id}&event_id={event_id}&indicator={indicator}
+Events route:  GET /api/loadboard/loads/:id/events
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Tracking section renders latest event, next expected update, route progress, tracking state, and timeline route target. It reads the selected list row tracking state and optional tracking event payloads when present. Tracking gaps, stale/missing updates, provider failure text, or missing in-transit updates render the terse state `Tracking gap` and next update `Carrier update needed`; sensitive provider failure details are not shown. Timeline links target `/tracking?load_id=:load_id`, include `event_id` when backed by an event, and include `indicator` for current state or inferred gaps. This section introduces no new mutation route and can hydrate deeper timelines from the existing `GET /api/loadboard/loads/:id/events` route.
+
+Loads documents inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Documents route: /loads/:load_id/documents
+Attach route: /loads/:load_id/documents/attach
+Document route: /documents/:document_id
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Documents section renders required documents, received documents, missing documents, readiness, permitted attach/upload route, related document record routes, and dispatch/delivery/billing blockers. It reads optional document readiness payloads from the selected list row when present and falls back to the existing list-row document state without creating placeholder records. Operators without `search.documents` see `Not permitted` for attach actions. Missing POD, BOL, rate confirmation, tender, and invoice states map to terse blocker labels and route operators to `/loads/:load_id/documents` or specific `/documents/:document_id` records. This section introduces no backend mutation yet; the attach route is a browser workflow target for a later document upload API.
+
+Loads messages and tasks inspector section:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+Data route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Messages route: /loads/:load_id/messages
+Message route: /messages/:message_id
+Tasks route:   /loads/:load_id/tasks
+Task route:    /tasks/:task_id
+Create route:  /tasks?entity_type=load&entity_id={load_id}&title=Follow%20up
+Detail route:  /loads/:load_id
+```
+
+The Loads inspector Messages and Tasks sections render recent message count, unread count, latest safe message state, message route, open task count, overdue task count, next task state, create-task route, and task record routes. Message rows read optional list-row message indicators when present, hide message body and subject text from the inspector, and require `search.documents` before exposing message routes. Task rows read optional list-row task payloads when present, link open tasks to `/tasks/:task_id`, and expose the create-task browser route only when the operator has `search.read`. Empty states remain terse (`No messages`, `No tasks`) and no placeholder records are created. This section adds no backend mutation route yet; task creation persistence remains behind the existing task workflow/API work.
+
 Current database scaffold:
 
 ```text

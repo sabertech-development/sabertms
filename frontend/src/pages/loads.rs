@@ -4,6 +4,7 @@ use leptos::*;
 use leptos_router::{use_navigate, use_params_map, use_query_map};
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 const LOADS_DATA_ROUTE: &str = "/api/loadboard/loads";
@@ -27,6 +28,7 @@ const LOADS_DATE_RANGE_FILTERS: &[(&str, &str)] = &[
     ("next_week", "Next Week"),
     ("custom", "Custom"),
 ];
+const LOADS_LIMIT_OPTIONS: &[(&str, &str)] = &[("25", "25"), ("50", "50"), ("100", "100")];
 const LOADS_SORT_OPTIONS: &[(&str, &str)] = &[
     ("updated_desc", "Updated"),
     ("updated_asc", "Updated Asc"),
@@ -187,6 +189,10 @@ struct LoadCommandFilters {
     customer: String,
     carrier: String,
     sort: String,
+    limit: String,
+    cursor: String,
+    selected_id: String,
+    inspector: String,
     owner: String,
     origin: String,
     destination: String,
@@ -198,6 +204,17 @@ struct LoadCommandFilters {
     tracking_state: String,
     accounting_state: String,
     stloads_state: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct LoadsListResponse {
+    loads: Vec<LoadRecord>,
+    #[serde(default)]
+    next_cursor: Option<usize>,
+    #[serde(default)]
+    limit: usize,
+    #[serde(default)]
+    cursor: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,7 +293,110 @@ struct LoadRecord {
     stloads_state: Option<String>,
     #[serde(default)]
     owner: Option<String>,
+    #[serde(default)]
+    stops: Vec<LoadStopRecord>,
+    #[serde(default)]
+    tracking_events: Vec<LoadTrackingEvent>,
+    #[serde(default)]
+    document_records: Vec<LoadDocumentRecord>,
+    #[serde(default)]
+    message_records: Vec<LoadMessageRecord>,
+    #[serde(default)]
+    task_records: Vec<LoadTaskRecord>,
     updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadStopRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    stop_type: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    appointment_start: Option<String>,
+    #[serde(default)]
+    appointment_end: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadStopInspectorRow {
+    label: String,
+    location: String,
+    window: String,
+    state: String,
+    route_target: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadTrackingEvent {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    occurred_at: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    next_expected_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadDocumentRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadMessageRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadTaskRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    due_at: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    overdue: Option<bool>,
 }
 
 #[component]
@@ -284,6 +404,10 @@ pub fn LoadsPage() -> impl IntoView {
     let navigate = use_navigate();
     let query_map = use_query_map();
     let loads = create_rw_signal(Vec::<LoadRecord>::new());
+    let next_cursor = create_rw_signal(None::<usize>);
+    let current_cursor = create_rw_signal(0_usize);
+    let current_limit = create_rw_signal(25_usize);
+    let selected_load_id = create_rw_signal(None::<String>);
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
     let user_permissions = create_rw_signal(Vec::<String>::new());
@@ -361,6 +485,9 @@ pub fn LoadsPage() -> impl IntoView {
         let request_token = load_request_token.get_untracked();
         if !should_request_loads(&filters) {
             loads.set(Vec::new());
+            next_cursor.set(None);
+            current_cursor.set(0);
+            current_limit.set(25);
             loading.set(false);
             error.set(None);
             return;
@@ -372,10 +499,19 @@ pub fn LoadsPage() -> impl IntoView {
 
         spawn_local(async move {
             match Request::get(&url).send().await {
-                Ok(response) if response.ok() => match response.json::<Vec<LoadRecord>>().await {
-                    Ok(records) => {
+                Ok(response) if response.ok() => match response.json::<LoadsListResponse>().await {
+                    Ok(page) => {
                         if load_request_token.get_untracked() == request_token {
-                            loads.set(records);
+                            current_limit.set(page.limit);
+                            current_cursor.set(page.cursor);
+                            next_cursor.set(page.next_cursor);
+                            let mut filters = command_filters.get_untracked();
+                            clear_missing_load_selection(&mut filters, &page.loads);
+                            selected_load_id.set(load_selected_id_option(&filters.selected_id));
+                            if command_filters.get_untracked() != filters {
+                                command_filters.set(filters);
+                            }
+                            loads.set(page.loads);
                         }
                     }
                     Err(_) => {
@@ -409,6 +545,7 @@ pub fn LoadsPage() -> impl IntoView {
         if command_filters.get_untracked() != filters {
             command_filters.set(filters.clone());
         }
+        selected_load_id.set(load_selected_id_option(&filters.selected_id));
         let matching_view = all_load_saved_filters(&custom_saved_views.get_untracked())
             .into_iter()
             .find(|view| view.filters == filters)
@@ -445,10 +582,69 @@ pub fn LoadsPage() -> impl IntoView {
     let schedule_customer_navigation = schedule_load_navigation.clone();
     let schedule_carrier_navigation = schedule_load_navigation.clone();
     let apply_advanced_filters = schedule_load_navigation.clone();
+    let apply_page_size_navigation = schedule_load_navigation.clone();
     let clear_chip_navigation = schedule_load_navigation.clone();
 
+    let navigate_for_keyboard = navigate.clone();
+    let navigate_for_rows = navigate.clone();
+
     view! {
-        <section class="loads-page feature-page">
+        <section
+            class="loads-page feature-page"
+            tabindex="0"
+            on:keydown=move |event| {
+                let editing = event_target_is_editable(&event);
+                let key = event.key();
+                if !should_handle_load_shortcut(&key, editing) {
+                    return;
+                }
+
+                match key.as_str() {
+                    "ArrowDown" | "ArrowUp" => {
+                        event.prevent_default();
+                        let delta = if key == "ArrowDown" { 1 } else { -1 };
+                        if let Some(next_id) = move_load_selection(
+                            &loads.get_untracked(),
+                            selected_load_id.get_untracked().as_deref().unwrap_or(""),
+                            delta,
+                        ) {
+                            let mut next = command_filters.get_untracked();
+                            select_load(&mut next, &next_id);
+                            command_filters.set(next.clone());
+                            selected_load_id.set(Some(next_id));
+                            navigate_for_keyboard(&loads_search_url(&next), Default::default());
+                        }
+                    }
+                    "Enter" => {
+                        event.prevent_default();
+                        let mut next = command_filters.get_untracked();
+                        if next.selected_id.trim().is_empty() {
+                            if let Some(next_id) = selected_load_id
+                                .get_untracked()
+                                .or_else(|| loads.get_untracked().first().map(|load| load.id.clone()))
+                            {
+                                select_load(&mut next, &next_id);
+                                selected_load_id.set(Some(next_id));
+                            }
+                        }
+                        if !next.selected_id.trim().is_empty() {
+                            open_load_inspector(&mut next);
+                            command_filters.set(next.clone());
+                            navigate_for_keyboard(&loads_search_url(&next), Default::default());
+                        }
+                    }
+                    "Escape" => {
+                        let mut next = command_filters.get_untracked();
+                        if load_inspector_is_open(&next) {
+                            close_load_inspector(&mut next);
+                            command_filters.set(next.clone());
+                            navigate_for_keyboard(&loads_search_url(&next), Default::default());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        >
             <header class="feature-header loads-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
@@ -456,6 +652,7 @@ pub fn LoadsPage() -> impl IntoView {
                 </div>
             </header>
 
+            <div class=move || loads_workspace_class(&command_filters.get())>
             <section class="loads-work-area" aria-label="Loads workspace">
                 <div class="loads-grid-header">
                     <div>
@@ -532,6 +729,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.query = event_target_value(&event);
+                                reset_load_cursor(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_query_navigation(next);
                             }
@@ -543,6 +741,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:change=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.status = event_target_value(&event);
+                                reset_load_cursor(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_status_navigation(next);
                             }
@@ -558,6 +757,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:change=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.date_range = event_target_value(&event);
+                                reset_load_cursor(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_date_navigation(next);
                             }
@@ -573,6 +773,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:change=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.sort = normalize_load_sort(Some(&event_target_value(&event)));
+                                reset_load_cursor(&mut next);
                                 write_load_sort(&sort_key.get_untracked(), &next.sort);
                                 command_filters.set(next.clone());
                                 schedule_sort_navigation(next);
@@ -591,6 +792,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.customer = event_target_value(&event);
+                                reset_load_cursor(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_customer_navigation(next);
                             }
@@ -604,6 +806,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.carrier = event_target_value(&event);
+                                reset_load_cursor(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_carrier_navigation(next);
                             }
@@ -727,6 +930,17 @@ pub fn LoadsPage() -> impl IntoView {
                             <option value="failed">"Failed"</option>
                         </select>
                         <button type="button" on:click=move |_| apply_advanced_filters(command_filters.get_untracked())>"Apply"</button>
+                        <select aria-label="Page size" prop:value=move || load_limit_select_value(&command_filters.get().limit) on:change=move |event| {
+                            let mut next = command_filters.get_untracked();
+                            next.limit = normalize_load_limit(Some(&event_target_value(&event)));
+                            reset_load_cursor(&mut next);
+                            command_filters.set(next.clone());
+                            apply_page_size_navigation(next);
+                        }>
+                            {LOADS_LIMIT_OPTIONS.iter().map(|(value, label)| view! {
+                                <option value=*value>{*label}</option>
+                            }).collect_view()}
+                        </select>
                     </div>
                 </details>
 
@@ -813,7 +1027,10 @@ pub fn LoadsPage() -> impl IntoView {
                     <div class="loads-error" role="alert">{message}</div>
                 })}
 
-                <div class=move || format!("{} {}", LOADS_TABLE_CLASSES.join(" "), density.get().class_name())>
+                <div
+                    class=move || format!("{} {}", LOADS_TABLE_CLASSES.join(" "), density.get().class_name())
+                    tabindex="0"
+                >
                     <table>
                         <thead>
                             <tr>
@@ -843,12 +1060,30 @@ pub fn LoadsPage() -> impl IntoView {
                                     loads
                                         .get()
                                         .into_iter()
-                                        .map(|load| view! {
-                                            <tr class=load_row_class(&load)>
+                                        .map(|load| {
+                                            let row_load = load.clone();
+                                            let row_id = load.id.clone();
+                                            let row_id_for_selected = row_id.clone();
+                                            let row_id_for_click = row_id.clone();
+                                            let row_navigate = navigate_for_rows.clone();
+                                            view! {
+                                            <tr
+                                                class=move || selectable_load_row_class(&row_load, selected_load_id.get().as_deref().unwrap_or(""))
+                                                tabindex="0"
+                                                aria-selected=move || (selected_load_id.get().as_deref() == Some(row_id_for_selected.as_str())).to_string()
+                                                on:click=move |_| {
+                                                    let mut next = command_filters.get_untracked();
+                                                    select_load(&mut next, &row_id_for_click);
+                                                    command_filters.set(next.clone());
+                                                    selected_load_id.set(Some(row_id_for_click.clone()));
+                                                    row_navigate(&loads_search_url(&next), Default::default());
+                                                }
+                                            >
                                                 {visible_columns.iter().copied().map(|column| {
                                                     view! { <td>{load_cell(&load, column)}</td> }
                                                 }).collect_view()}
                                             </tr>
+                                            }
                                         })
                                         .collect_view()
                                         .into_view()
@@ -857,9 +1092,928 @@ pub fn LoadsPage() -> impl IntoView {
                         </tbody>
                     </table>
                 </div>
+                <div class="loads-pagination-bar" aria-label="Loads pagination">
+                    <span>{move || format!("Rows {}-{}", if loads.get().is_empty() { 0 } else { current_cursor.get() + 1 }, current_cursor.get() + loads.get().len())}</span>
+                    <div>
+                        <a
+                            class:disabled-action=move || current_cursor.get() == 0 || loading.get()
+                            aria-disabled=move || (current_cursor.get() == 0 || loading.get()).to_string()
+                            href=move || if current_cursor.get() == 0 { "#".to_string() } else { loads_previous_page_url(&command_filters.get()) }
+                        >
+                            "Prev"
+                        </a>
+                        <a
+                            class:disabled-action=move || next_cursor.get().is_none() || loading.get()
+                            aria-disabled=move || (next_cursor.get().is_none() || loading.get()).to_string()
+                            href=move || next_cursor.get().map(|cursor| loads_next_page_url(&command_filters.get(), Some(cursor))).unwrap_or_else(|| "#".to_string())
+                        >
+                            "Next"
+                        </a>
+                    </div>
+                </div>
             </section>
+            <aside class="loads-inspector-drawer" aria-label="Load inspector">
+                {move || {
+                    let filters = command_filters.get();
+                    let rows = loads.get();
+                    match selected_load_record(&rows, &filters) {
+                        Some(load) => load_inspector_view(load, &user_permissions.get()).into_view(),
+                        None => view! {
+                            <div class="loads-inspector-empty">
+                                <span>{load_inspector_empty_message(&filters)}</span>
+                            </div>
+                        }
+                        .into_view(),
+                    }
+                }}
+            </aside>
+            </div>
         </section>
     }
+}
+
+fn loads_workspace_class(filters: &LoadCommandFilters) -> &'static str {
+    if load_inspector_is_open(filters) {
+        "loads-workspace-grid inspector-open"
+    } else {
+        "loads-workspace-grid inspector-closed"
+    }
+}
+
+fn selected_load_record<'a>(
+    loads: &'a [LoadRecord],
+    filters: &LoadCommandFilters,
+) -> Option<&'a LoadRecord> {
+    if !load_inspector_is_open(filters) {
+        return None;
+    }
+
+    let selected_id = filters.selected_id.trim();
+    loads.iter().find(|load| load.id == selected_id)
+}
+
+fn load_inspector_section_titles() -> Vec<&'static str> {
+    vec![
+        "Summary",
+        "Stops",
+        "Carrier",
+        "Tracking",
+        "Documents",
+        "Messages",
+        "Tasks",
+        "Accounting",
+        "STLoads",
+        "Audit",
+    ]
+}
+
+fn load_inspector_empty_message(filters: &LoadCommandFilters) -> String {
+    if load_inspector_is_open(filters) {
+        "No selection".to_string()
+    } else {
+        "No selection".to_string()
+    }
+}
+
+fn load_inspector_view(load: &LoadRecord, permissions: &[String]) -> View {
+    view! {
+        <div class="loads-inspector-shell">
+            <header class="loads-inspector-header">
+                <div>
+                    <span>{load.status.clone()}</span>
+                    <h2>{load.load_number.clone()}</h2>
+                </div>
+                <a href=format!("/loads/{}", load.id)>"Open"</a>
+            </header>
+            <div class="loads-inspector-body">
+                {load_inspector_section("Summary", load_summary_items(load, permissions))}
+                {load_inspector_section("Stops", load_stop_items(load))}
+                {load_inspector_section("Carrier", load_carrier_items(load, permissions))}
+                {load_inspector_section("Tracking", load_tracking_items(load))}
+                {load_inspector_section("Documents", load_document_items(load, permissions))}
+                {load_inspector_section("Messages", load_message_items(load, permissions))}
+                {load_inspector_section("Tasks", load_task_items(load, permissions))}
+                {if has_load_permission(permissions, "search.accounting") {
+                    load_inspector_section("Accounting", load_accounting_items(load))
+                } else {
+                    view! {}.into_view()
+                }}
+                {load_inspector_section("STLoads", load_stloads_items(load))}
+                {load_inspector_section("Audit", load_audit_items(load))}
+            </div>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_inspector_section(title: &'static str, items: Vec<(String, String)>) -> View {
+    view! {
+        <section class="loads-inspector-section">
+            <h3>{title}</h3>
+            <dl>
+                {items.into_iter().map(|(label, value)| view! {
+                    <div>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                    </div>
+                }).collect_view()}
+            </dl>
+        </section>
+    }
+    .into_view()
+}
+
+fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let mut items = vec![
+        ("Load".to_string(), required_text(Some(&load.load_number))),
+        ("Status".to_string(), required_text(Some(&load.status))),
+        (
+            "Cust".to_string(),
+            required_text(load.customer.as_deref().or(load.customer_id.as_deref())),
+        ),
+        (
+            "Orig".to_string(),
+            required_text(
+                load.origin
+                    .as_deref()
+                    .or(load.origin_location_id.as_deref()),
+            ),
+        ),
+        (
+            "Dest".to_string(),
+            required_text(
+                load.destination
+                    .as_deref()
+                    .or(load.destination_location_id.as_deref()),
+            ),
+        ),
+        (
+            "Pickup".to_string(),
+            load.pickup_at
+                .as_deref()
+                .map(compact_timestamp)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(missing_cell),
+        ),
+        (
+            "Delivery".to_string(),
+            load.delivery_at
+                .as_deref()
+                .map(compact_timestamp)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(missing_cell),
+        ),
+    ];
+
+    if can_view_load_summary_field("owner", permissions) {
+        items.push(("Owner".to_string(), required_text(load.owner.as_deref())));
+    }
+
+    items.push((
+        "Updated".to_string(),
+        required_text(Some(&compact_timestamp(&load.updated_at))),
+    ));
+    items
+}
+
+fn load_stop_items(load: &LoadRecord) -> Vec<(String, String)> {
+    load_stop_rows(load)
+        .into_iter()
+        .map(|row| {
+            (
+                row.label,
+                format!(
+                    "{} | {} | {} | {}",
+                    row.location, row.window, row.state, row.route_target
+                ),
+            )
+        })
+        .collect()
+}
+
+fn load_stop_rows(load: &LoadRecord) -> Vec<LoadStopInspectorRow> {
+    let mut rows = vec![
+        LoadStopInspectorRow {
+            label: "Pickup".to_string(),
+            location: required_text(
+                load.origin
+                    .as_deref()
+                    .or(load.origin_location_id.as_deref()),
+            ),
+            window: load_stop_window(load.pickup_at.as_deref(), None),
+            state: load_stop_state("pickup", load.pickup_at.as_deref(), Some(&load.status)),
+            route_target: load_stop_route(load, "pickup"),
+        },
+        LoadStopInspectorRow {
+            label: "Delivery".to_string(),
+            location: required_text(
+                load.destination
+                    .as_deref()
+                    .or(load.destination_location_id.as_deref()),
+            ),
+            window: load_stop_window(load.delivery_at.as_deref(), None),
+            state: load_stop_state("delivery", load.delivery_at.as_deref(), Some(&load.status)),
+            route_target: load_stop_route(load, "delivery"),
+        },
+    ];
+
+    rows.extend(load.stops.iter().map(|stop| {
+        let id = if stop.id.trim().is_empty() {
+            stop.stop_type.trim()
+        } else {
+            stop.id.trim()
+        };
+        LoadStopInspectorRow {
+            label: required_text(
+                stop.label
+                    .as_deref()
+                    .or(Some(stop_type_label(&stop.stop_type))),
+            ),
+            location: required_text(stop.location.as_deref()),
+            window: load_stop_window(
+                stop.appointment_start.as_deref(),
+                stop.appointment_end.as_deref(),
+            ),
+            state: load_stop_state(
+                &stop.stop_type,
+                stop.appointment_start.as_deref(),
+                stop.status.as_deref(),
+            ),
+            route_target: load_stop_route(load, id),
+        }
+    }));
+
+    rows
+}
+
+fn load_stop_window(start: Option<&str>, end: Option<&str>) -> String {
+    let Some(start) = start.filter(|value| !value.trim().is_empty()) else {
+        return missing_cell();
+    };
+    let start = compact_timestamp(start);
+    match end
+        .filter(|value| !value.trim().is_empty())
+        .map(compact_timestamp)
+    {
+        Some(end) => format!("{start} - {end}"),
+        None => start,
+    }
+}
+
+fn load_stop_state(stop_type: &str, appointment: Option<&str>, status: Option<&str>) -> String {
+    if appointment
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return "Missing appt".to_string();
+    }
+
+    if text_has_any(status, &["late", "missed", "past due"]) {
+        return "Late".to_string();
+    }
+
+    if text_has_any(status, &["done", "complete", "completed", "delivered"])
+        || (stop_type.eq_ignore_ascii_case("pickup")
+            && text_has_any(status, &["in-transit", "delivered"]))
+    {
+        return "Done".to_string();
+    }
+
+    "Scheduled".to_string()
+}
+
+fn load_stop_route(load: &LoadRecord, stop_id: &str) -> String {
+    let stop_id = stop_id.trim();
+    if stop_id.is_empty() {
+        format!("/loads/{}/stops", load.id)
+    } else {
+        format!("/loads/{}/stops/{}", load.id, urlencoding::encode(stop_id))
+    }
+}
+
+fn stop_type_label(stop_type: &str) -> &'static str {
+    match stop_type.trim().to_ascii_lowercase().as_str() {
+        "pickup" => "Pickup",
+        "delivery" => "Delivery",
+        _ => "Stop",
+    }
+}
+
+fn load_carrier_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let mut items = vec![
+        (
+            "Carrier".to_string(),
+            required_text(load.carrier.as_deref()),
+        ),
+        (
+            "Contact".to_string(),
+            load.driver_contact.clone().unwrap_or_else(empty_cell),
+        ),
+        ("Equip".to_string(), empty_cell()),
+    ];
+
+    if has_load_permission(permissions, "search.accounting") {
+        items.push((
+            "Rate".to_string(),
+            load.rate.clone().unwrap_or_else(empty_cell),
+        ));
+    }
+
+    items.push(("State".to_string(), load_carrier_assignment_state(load)));
+    items.push((
+        "Actions".to_string(),
+        load_carrier_assignment_actions(load, permissions),
+    ));
+    items
+}
+
+fn load_carrier_assignment_state(load: &LoadRecord) -> String {
+    if missing_text(load.carrier.as_deref()) && !is_terminal_load_status(&load.status) {
+        "Needs carrier".to_string()
+    } else if missing_text(load.carrier.as_deref()) {
+        "Unassigned".to_string()
+    } else {
+        "Assigned".to_string()
+    }
+}
+
+fn load_carrier_assignment_actions(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        return "Not permitted".to_string();
+    }
+
+    let route = load_carrier_assignment_route(load);
+    if missing_text(load.carrier.as_deref()) {
+        format!("Assign | {route}")
+    } else {
+        format!("Assign | Update | {route}")
+    }
+}
+
+fn load_carrier_assignment_route(load: &LoadRecord) -> String {
+    format!("/loads/{}/carrier-assignment", load.id)
+}
+
+fn load_tracking_items(load: &LoadRecord) -> Vec<(String, String)> {
+    let latest = latest_tracking_event(load);
+    vec![
+        (
+            "Latest".to_string(),
+            load_latest_tracking_label(load, latest),
+        ),
+        ("Next".to_string(), load_next_tracking_update(load, latest)),
+        ("Progress".to_string(), load_tracking_progress(load, latest)),
+        ("State".to_string(), load_tracking_state(load, latest)),
+        ("Timeline".to_string(), load_tracking_route(load, latest)),
+    ]
+}
+
+fn latest_tracking_event(load: &LoadRecord) -> Option<&LoadTrackingEvent> {
+    load.tracking_events.first()
+}
+
+fn load_latest_tracking_label(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
+    if let Some(event) = event {
+        let label = required_text(event.label.as_deref().or(event.status.as_deref()));
+        let occurred = event
+            .occurred_at
+            .as_deref()
+            .map(compact_timestamp)
+            .unwrap_or_else(empty_cell);
+        let location = event.location.clone().unwrap_or_else(empty_cell);
+        return format!("{label} | {occurred} | {location}");
+    }
+
+    if text_has_any(
+        load.tracking.as_deref(),
+        &["fail", "error", "token", "exception"],
+    ) {
+        "No tracking".to_string()
+    } else {
+        load.tracking
+            .clone()
+            .unwrap_or_else(|| "No tracking".to_string())
+    }
+}
+
+fn load_next_tracking_update(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
+    if let Some(next) = event
+        .and_then(|event| event.next_expected_at.as_deref())
+        .map(compact_timestamp)
+    {
+        return next;
+    }
+
+    if load_tracking_has_gap(load, event) {
+        "Carrier update needed".to_string()
+    } else {
+        empty_cell()
+    }
+}
+
+fn load_tracking_progress(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
+    if let Some(event) = event {
+        if text_has_any(
+            event.label.as_deref().or(event.status.as_deref()),
+            &["pickup", "picked"],
+        ) {
+            return "Pickup complete".to_string();
+        }
+    }
+
+    let delivered = load.delivery_at.as_deref().is_some()
+        && text_has_any(Some(&load.status), &["delivered", "closed"]);
+    if delivered {
+        "Delivered".to_string()
+    } else if load.pickup_at.is_some() && text_has_any(Some(&load.status), &["covered", "entered"])
+    {
+        "Pickup scheduled".to_string()
+    } else if load.pickup_at.is_some() {
+        "Pickup complete".to_string()
+    } else {
+        "Pending pickup".to_string()
+    }
+}
+
+fn load_tracking_state(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
+    if load_tracking_has_gap(load, event) {
+        "Tracking gap".to_string()
+    } else {
+        "Current".to_string()
+    }
+}
+
+fn load_tracking_has_gap(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> bool {
+    if event.is_none() && load.pickup_at.is_some() && load.delivery_at.is_none() {
+        return true;
+    }
+
+    text_has_any(
+        load.tracking
+            .as_deref()
+            .or(event.and_then(|event| event.status.as_deref())),
+        &[
+            "gap", "stale", "missing", "needed", "fail", "error", "offline",
+        ],
+    )
+}
+
+fn load_tracking_route(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> String {
+    let mut route = format!("/tracking?load_id={}", urlencoding::encode(&load.id));
+    if let Some(event) = event {
+        if !event.id.trim().is_empty() {
+            route.push_str("&event_id=");
+            route.push_str(&urlencoding::encode(event.id.trim()));
+        }
+        if let Some(status) = event
+            .status
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            route.push_str("&indicator=");
+            route.push_str(&urlencoding::encode(status.trim()));
+        }
+    } else if load_tracking_has_gap(load, event) {
+        route.push_str("&indicator=tracking_gap");
+    }
+    route
+}
+
+fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let required = load_required_documents(load);
+    let received = load_received_documents(load);
+    let missing = load_missing_documents(load);
+    let blocked = !missing.is_empty() || load_documents_blocked(load);
+    let records = load_document_records_route(load);
+    let action = load_document_action(load, permissions, blocked);
+    let blockers = load_document_blockers(load, &missing);
+
+    vec![
+        ("Required".to_string(), join_or_dash(&required)),
+        ("Received".to_string(), join_or_value(&received, "None")),
+        ("Missing".to_string(), join_or_value(&missing, "None")),
+        (
+            "Readiness".to_string(),
+            if blocked { "Blocked" } else { "Ready" }.to_string(),
+        ),
+        ("Action".to_string(), action),
+        ("Records".to_string(), records),
+        ("Blockers".to_string(), join_or_value(&blockers, "None")),
+    ]
+}
+
+fn load_required_documents(load: &LoadRecord) -> Vec<String> {
+    let mut required = Vec::new();
+    for record in &load.document_records {
+        if let Some(label) = load_document_label(record) {
+            push_unique(&mut required, label);
+        }
+    }
+
+    if required.is_empty() {
+        for label in ["BOL", "POD", "Rate confirmation"] {
+            push_unique(&mut required, label.to_string());
+        }
+    }
+
+    required
+}
+
+fn load_received_documents(load: &LoadRecord) -> Vec<String> {
+    let mut received = Vec::new();
+    for record in &load.document_records {
+        if document_state_is_received(record.state.as_deref()) {
+            if let Some(label) = load_document_label(record) {
+                push_unique(&mut received, label);
+            }
+        }
+    }
+
+    if received.is_empty() && text_has_any(load.documents.as_deref(), &["ready", "complete"]) {
+        received.push("Documents ready".to_string());
+    }
+
+    received
+}
+
+fn load_missing_documents(load: &LoadRecord) -> Vec<String> {
+    let mut missing = Vec::new();
+    for record in &load.document_records {
+        if document_state_is_blocking(record.state.as_deref()) {
+            if let Some(label) = load_document_label(record) {
+                push_unique(&mut missing, label);
+            }
+        }
+    }
+
+    if missing.is_empty() {
+        let document_text = load.documents.as_deref();
+        for (needle, label) in [
+            ("pod", "POD"),
+            ("bol", "BOL"),
+            ("rate", "Rate confirmation"),
+            ("tender", "Tender"),
+            ("invoice", "Invoice"),
+        ] {
+            if text_has_any(document_text, &["missing"]) && text_has_any(document_text, &[needle]) {
+                push_unique(&mut missing, label.to_string());
+            }
+        }
+    }
+
+    missing
+}
+
+fn load_documents_blocked(load: &LoadRecord) -> bool {
+    text_has_any(
+        load.documents.as_deref(),
+        &["missing", "blocked", "hold", "needed", "pending"],
+    )
+}
+
+fn load_document_action(load: &LoadRecord, permissions: &[String], blocked: bool) -> String {
+    if !has_load_permission(permissions, "search.documents") {
+        return "Not permitted".to_string();
+    }
+
+    if blocked {
+        format!("/loads/{}/documents/attach", urlencoding::encode(&load.id))
+    } else {
+        "Complete".to_string()
+    }
+}
+
+fn load_document_records_route(load: &LoadRecord) -> String {
+    let mut routes = Vec::new();
+    for record in &load.document_records {
+        if let Some(route) = record
+            .route_target
+            .as_deref()
+            .filter(|route| !route.trim().is_empty())
+        {
+            push_unique(&mut routes, route.trim().to_string());
+        } else if let Some(id) = record.id.as_deref().filter(|id| !id.trim().is_empty()) {
+            push_unique(
+                &mut routes,
+                format!("/documents/{}", urlencoding::encode(id.trim())),
+            );
+        }
+    }
+
+    join_or_value(
+        &routes,
+        &format!("/loads/{}/documents", urlencoding::encode(&load.id)),
+    )
+}
+
+fn load_document_blockers(load: &LoadRecord, missing: &[String]) -> Vec<String> {
+    let mut blockers = Vec::new();
+    for record in &load.document_records {
+        if !document_state_is_blocking(record.state.as_deref()) {
+            continue;
+        }
+        if let Some(blocker) = record.blocker.as_deref() {
+            push_unique(&mut blockers, title_case_token(blocker));
+        }
+    }
+
+    for label in missing {
+        let normalized = label.to_ascii_lowercase();
+        if normalized.contains("rate") || normalized.contains("tender") {
+            push_unique(&mut blockers, "Dispatch".to_string());
+        }
+        if normalized.contains("bol") {
+            push_unique(&mut blockers, "Delivery".to_string());
+        }
+        if normalized.contains("pod") || normalized.contains("invoice") {
+            push_unique(&mut blockers, "Billing".to_string());
+        }
+    }
+
+    if blockers.is_empty() && load_documents_blocked(load) {
+        blockers.push("Review".to_string());
+    }
+
+    blockers
+}
+
+fn load_document_label(record: &LoadDocumentRecord) -> Option<String> {
+    record
+        .label
+        .as_deref()
+        .or(record.kind.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+fn document_state_is_received(state: Option<&str>) -> bool {
+    text_has_any(
+        state,
+        &["ready", "received", "uploaded", "attached", "complete"],
+    )
+}
+
+fn document_state_is_blocking(state: Option<&str>) -> bool {
+    text_has_any(state, &["missing", "pending", "needed", "blocked", "hold"])
+}
+
+fn title_case_token(value: &str) -> String {
+    let mut chars = value.trim().chars();
+    let Some(first) = chars.next() else {
+        return "Review".to_string();
+    };
+    format!(
+        "{}{}",
+        first.to_uppercase().collect::<String>(),
+        chars.as_str().to_ascii_lowercase()
+    )
+}
+
+fn push_unique(values: &mut Vec<String>, value: String) {
+    if !values
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&value))
+    {
+        values.push(value);
+    }
+}
+
+fn join_or_dash(values: &[String]) -> String {
+    join_or_value(values, "-")
+}
+
+fn join_or_value(values: &[String], fallback: &str) -> String {
+    if values.is_empty() {
+        fallback.to_string()
+    } else {
+        values.join(", ")
+    }
+}
+
+fn load_message_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    if !has_load_permission(permissions, "search.documents") {
+        return vec![
+            ("Recent".to_string(), "0".to_string()),
+            ("Unread".to_string(), "0".to_string()),
+            (
+                "Latest".to_string(),
+                if load.message_records.is_empty() {
+                    "No messages"
+                } else {
+                    "Not permitted"
+                }
+                .to_string(),
+            ),
+            ("Route".to_string(), "Not permitted".to_string()),
+        ];
+    }
+
+    let unread = load
+        .message_records
+        .iter()
+        .filter(|message| load_message_is_unread(message))
+        .count();
+    let latest = load_latest_message(load);
+
+    vec![
+        ("Recent".to_string(), load.message_records.len().to_string()),
+        ("Unread".to_string(), unread.to_string()),
+        (
+            "Latest".to_string(),
+            latest
+                .map(load_message_summary)
+                .unwrap_or_else(|| "No messages".to_string()),
+        ),
+        (
+            "Route".to_string(),
+            latest
+                .map(load_message_route)
+                .unwrap_or_else(|| format!("/loads/{}/messages", urlencoding::encode(&load.id))),
+        ),
+    ]
+}
+
+fn load_latest_message(load: &LoadRecord) -> Option<&LoadMessageRecord> {
+    load.message_records.iter().max_by_key(|message| {
+        message
+            .created_at
+            .as_deref()
+            .unwrap_or_default()
+            .to_string()
+    })
+}
+
+fn load_message_is_unread(message: &LoadMessageRecord) -> bool {
+    text_has_any(message.status.as_deref(), &["unread", "new", "open"])
+}
+
+fn load_message_summary(message: &LoadMessageRecord) -> String {
+    let _content_present =
+        message.subject.as_deref().is_some() || message.body.as_deref().is_some();
+    let channel = message
+        .channel
+        .as_deref()
+        .map(title_case_token)
+        .unwrap_or_else(|| "Message".to_string());
+    let timestamp = message
+        .created_at
+        .as_deref()
+        .map(compact_timestamp)
+        .unwrap_or_else(empty_cell);
+    let state = if load_message_is_unread(message) {
+        "Unread"
+    } else {
+        "Read"
+    };
+
+    format!("{channel} - {state} - {timestamp}")
+}
+
+fn load_message_route(message: &LoadMessageRecord) -> String {
+    if let Some(route) = message
+        .route_target
+        .as_deref()
+        .filter(|route| !route.trim().is_empty())
+    {
+        return route.trim().to_string();
+    }
+
+    if let Some(id) = message.id.as_deref().filter(|id| !id.trim().is_empty()) {
+        return format!("/messages/{}", urlencoding::encode(id.trim()));
+    }
+
+    "/messages".to_string()
+}
+
+fn load_task_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let open_tasks = load
+        .task_records
+        .iter()
+        .filter(|task| load_task_is_open(task))
+        .count();
+    let overdue_tasks = load
+        .task_records
+        .iter()
+        .filter(|task| load_task_is_overdue(task))
+        .count();
+    let next_task = load_next_task(load);
+
+    vec![
+        ("Open".to_string(), open_tasks.to_string()),
+        ("Overdue".to_string(), overdue_tasks.to_string()),
+        (
+            "Next".to_string(),
+            next_task
+                .map(load_task_summary)
+                .unwrap_or_else(|| "No tasks".to_string()),
+        ),
+        (
+            "Create".to_string(),
+            load_create_task_route(load, permissions),
+        ),
+        ("Records".to_string(), load_task_records_route(load)),
+    ]
+}
+
+fn load_task_is_open(task: &LoadTaskRecord) -> bool {
+    !text_has_any(
+        task.status.as_deref(),
+        &["done", "closed", "complete", "cancelled", "canceled"],
+    )
+}
+
+fn load_task_is_overdue(task: &LoadTaskRecord) -> bool {
+    task.overdue.unwrap_or(false) || text_has_any(task.status.as_deref(), &["overdue"])
+}
+
+fn load_next_task(load: &LoadRecord) -> Option<&LoadTaskRecord> {
+    load.task_records
+        .iter()
+        .filter(|task| load_task_is_open(task))
+        .min_by_key(|task| task.due_at.as_deref().unwrap_or("9999").to_string())
+}
+
+fn load_task_summary(task: &LoadTaskRecord) -> String {
+    let title = task
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Task");
+    let state = if load_task_is_overdue(task) {
+        "Overdue"
+    } else {
+        "Open"
+    };
+    let due = task
+        .due_at
+        .as_deref()
+        .map(compact_timestamp)
+        .unwrap_or_else(empty_cell);
+
+    format!("{title} - {state} - {due}")
+}
+
+fn load_create_task_route(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.read") {
+        return "Not permitted".to_string();
+    }
+
+    format!(
+        "/tasks?entity_type=load&entity_id={}&title=Follow%20up",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_task_records_route(load: &LoadRecord) -> String {
+    let mut routes = Vec::new();
+    for task in &load.task_records {
+        if let Some(route) = task
+            .route_target
+            .as_deref()
+            .filter(|route| !route.trim().is_empty())
+        {
+            push_unique(&mut routes, route.trim().to_string());
+        } else if let Some(id) = task.id.as_deref().filter(|id| !id.trim().is_empty()) {
+            push_unique(
+                &mut routes,
+                format!("/tasks/{}", urlencoding::encode(id.trim())),
+            );
+        }
+    }
+
+    join_or_value(
+        &routes,
+        &format!("/loads/{}/tasks", urlencoding::encode(&load.id)),
+    )
+}
+
+fn load_accounting_items(load: &LoadRecord) -> Vec<(String, String)> {
+    vec![
+        (
+            "Rate".to_string(),
+            load.rate.clone().unwrap_or_else(empty_cell),
+        ),
+        (
+            "Margin".to_string(),
+            load.margin.clone().unwrap_or_else(empty_cell),
+        ),
+    ]
+}
+
+fn load_stloads_items(load: &LoadRecord) -> Vec<(String, String)> {
+    vec![(
+        "State".to_string(),
+        load.stloads_state
+            .clone()
+            .unwrap_or_else(|| "Internal".to_string()),
+    )]
+}
+
+fn load_audit_items(load: &LoadRecord) -> Vec<(String, String)> {
+    vec![("Updated".to_string(), compact_timestamp(&load.updated_at))]
 }
 
 impl Default for LoadColumnState {
@@ -1034,6 +2188,139 @@ fn load_sort_label(value: &str) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
+fn normalize_load_limit(value: Option<&str>) -> String {
+    let parsed = value
+        .map(str::trim)
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(25)
+        .clamp(1, 100);
+    parsed.to_string()
+}
+
+fn load_limit_select_value(value: &str) -> String {
+    let normalized = normalize_load_limit(Some(value));
+    if LOADS_LIMIT_OPTIONS
+        .iter()
+        .any(|(limit, _)| *limit == normalized)
+    {
+        normalized
+    } else {
+        "25".to_string()
+    }
+}
+
+fn normalize_load_cursor(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .map(|value| value.min(5000).to_string())
+        .unwrap_or_default()
+}
+
+fn reset_load_cursor(filters: &mut LoadCommandFilters) {
+    filters.cursor.clear();
+}
+
+fn loads_next_page_url(filters: &LoadCommandFilters, cursor: Option<usize>) -> String {
+    let mut next = filters.clone();
+    next.limit = normalize_load_limit(Some(&next.limit));
+    next.cursor = cursor.map(|value| value.to_string()).unwrap_or_default();
+    loads_search_url(&next)
+}
+
+fn loads_previous_page_url(filters: &LoadCommandFilters) -> String {
+    let limit = normalize_load_limit(Some(&filters.limit))
+        .parse::<usize>()
+        .unwrap_or(25);
+    let cursor = normalize_load_cursor(Some(&filters.cursor))
+        .parse::<usize>()
+        .unwrap_or(0);
+    let mut previous = filters.clone();
+    previous.limit = limit.to_string();
+    previous.cursor = cursor.saturating_sub(limit).to_string();
+    if previous.cursor == "0" {
+        previous.cursor.clear();
+    }
+    loads_search_url(&previous)
+}
+
+fn load_selected_id_option(load_id: &str) -> Option<String> {
+    let load_id = load_id.trim();
+    if load_id.is_empty() {
+        None
+    } else {
+        Some(load_id.to_string())
+    }
+}
+
+fn select_load(filters: &mut LoadCommandFilters, load_id: &str) {
+    filters.selected_id = load_id.trim().to_string();
+}
+
+fn open_load_inspector(filters: &mut LoadCommandFilters) {
+    if filters.selected_id.trim().is_empty() {
+        return;
+    }
+
+    filters.inspector = "open".to_string();
+}
+
+fn close_load_inspector(filters: &mut LoadCommandFilters) {
+    filters.inspector.clear();
+}
+
+fn load_inspector_is_open(filters: &LoadCommandFilters) -> bool {
+    filters.inspector == "open" && !filters.selected_id.trim().is_empty()
+}
+
+fn clear_missing_load_selection(filters: &mut LoadCommandFilters, loads: &[LoadRecord]) {
+    if filters.selected_id.trim().is_empty() {
+        return;
+    }
+
+    if !loads.iter().any(|load| load.id == filters.selected_id) {
+        filters.selected_id.clear();
+        filters.inspector.clear();
+    }
+}
+
+fn selected_load_index(loads: &[LoadRecord], selected_id: &str) -> Option<usize> {
+    loads.iter().position(|load| load.id == selected_id)
+}
+
+fn move_load_selection(loads: &[LoadRecord], selected_id: &str, delta: isize) -> Option<String> {
+    if loads.is_empty() {
+        return None;
+    }
+
+    let Some(current) = selected_load_index(loads, selected_id) else {
+        return loads.first().map(|load| load.id.clone());
+    };
+    let next = (current as isize + delta).clamp(0, loads.len().saturating_sub(1) as isize);
+    loads.get(next as usize).map(|load| load.id.clone())
+}
+
+fn should_handle_load_shortcut(key: &str, editing: bool) -> bool {
+    match key {
+        "Escape" => true,
+        "ArrowDown" | "ArrowUp" | "Enter" => !editing,
+        _ => false,
+    }
+}
+
+fn event_target_is_editable(event: &ev::KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(|element| {
+            let tag = element.tag_name().to_ascii_lowercase();
+            matches!(tag.as_str(), "input" | "textarea" | "select")
+                || element.has_attribute("contenteditable")
+        })
+        .unwrap_or(false)
+}
+
 fn push_load_export_param(params: &mut Vec<String>, key: &str, value: &str) {
     let value = value.trim();
     if value.is_empty() {
@@ -1057,6 +2344,19 @@ fn filtered_loads_url(route: &str, filters: &LoadCommandFilters) -> String {
     push_load_export_param(&mut params, "status", &filters.status);
     push_load_export_param(&mut params, "date_range", &filters.date_range);
     push_load_export_param(&mut params, "sort", &filters.sort);
+    let limit = normalize_load_limit(Some(&filters.limit));
+    if limit != "25" || !filters.cursor.trim().is_empty() {
+        push_load_export_param(&mut params, "limit", &limit);
+    }
+    push_load_export_param(
+        &mut params,
+        "cursor",
+        &normalize_load_cursor(Some(&filters.cursor)),
+    );
+    push_load_export_param(&mut params, "selected_id", &filters.selected_id);
+    if route == "/loads" && load_inspector_is_open(filters) {
+        push_load_export_param(&mut params, "inspector", "open");
+    }
     push_load_export_param(&mut params, "customer", &filters.customer);
     push_load_export_param(&mut params, "carrier", &filters.carrier);
     push_load_export_param(&mut params, "owner", &filters.owner);
@@ -1110,6 +2410,10 @@ fn load_filters_from_query_string(query: &str) -> LoadCommandFilters {
             "status" => filters.status = value,
             "date_range" => filters.date_range = value,
             "sort" => filters.sort = normalize_load_sort(Some(&value)),
+            "limit" => filters.limit = normalize_load_limit(Some(&value)),
+            "cursor" => filters.cursor = normalize_load_cursor(Some(&value)),
+            "selected_id" => filters.selected_id = value,
+            "inspector" if value == "open" => filters.inspector = value,
             "customer" => filters.customer = value,
             "carrier" => filters.carrier = value,
             "owner" => filters.owner = value,
@@ -1216,6 +2520,10 @@ fn clear_load_filter(filters: &mut LoadCommandFilters, id: &str) {
         "status" => filters.status.clear(),
         "date_range" => filters.date_range.clear(),
         "sort" => filters.sort.clear(),
+        "limit" => filters.limit.clear(),
+        "cursor" => filters.cursor.clear(),
+        "selected_id" => filters.selected_id.clear(),
+        "inspector" => filters.inspector.clear(),
         "customer" => filters.customer.clear(),
         "carrier" => filters.carrier.clear(),
         "owner" => filters.owner.clear(),
@@ -1440,6 +2748,14 @@ fn load_row_class(load: &LoadRecord) -> String {
     classes.join(" ")
 }
 
+fn selectable_load_row_class(load: &LoadRecord, selected_id: &str) -> String {
+    let mut class_name = load_row_class(load);
+    if !selected_id.trim().is_empty() && load.id == selected_id {
+        class_name.push_str(" loads-row-selected");
+    }
+    class_name
+}
+
 fn load_severities(load: &LoadRecord) -> Vec<LoadSeverity> {
     let mut severities = Vec::new();
 
@@ -1564,8 +2880,27 @@ fn preferred_value(primary: Option<&str>, fallback: Option<&str>) -> String {
         .to_string()
 }
 
+fn required_text(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "-")
+        .map(str::to_string)
+        .unwrap_or_else(missing_cell)
+}
+
+fn missing_cell() -> String {
+    "Missing".to_string()
+}
+
 fn empty_cell() -> String {
     "-".to_string()
+}
+
+fn can_view_load_summary_field(field: &str, permissions: &[String]) -> bool {
+    match field {
+        "owner" => has_load_permission(permissions, "search.loads"),
+        _ => true,
+    }
 }
 
 fn compact_timestamp(value: &str) -> String {
@@ -2076,6 +3411,10 @@ mod tests {
             customer: "Acme".to_string(),
             carrier: "Blue Line".to_string(),
             sort: String::new(),
+            limit: String::new(),
+            cursor: String::new(),
+            selected_id: String::new(),
+            inspector: String::new(),
             owner: "ops@saber.test".to_string(),
             origin: "Dallas".to_string(),
             destination: "Atlanta".to_string(),
@@ -2205,6 +3544,621 @@ mod tests {
         assert_eq!(normalize_load_sort(Some("bad")), "updated_desc");
     }
 
+    #[test]
+    fn load_pagination_round_trips_url_data_route_and_clears_cursor_on_filter_change() {
+        let filters = LoadCommandFilters {
+            query: "SBR".to_string(),
+            limit: "50".to_string(),
+            cursor: "100".to_string(),
+            sort: "updated_desc".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            loads_search_url(&filters),
+            "/loads?q=SBR&sort=updated_desc&limit=50&cursor=100"
+        );
+        assert_eq!(
+            loads_data_url(&filters),
+            "/api/loadboard/loads?q=SBR&sort=updated_desc&limit=50&cursor=100"
+        );
+        assert_eq!(
+            load_filters_from_query_string("q=SBR&limit=50&cursor=100").cursor,
+            "100"
+        );
+
+        let mut next = filters.clone();
+        reset_load_cursor(&mut next);
+        assert_eq!(next.cursor, "");
+        assert_eq!(next.limit, "50");
+    }
+
+    #[test]
+    fn load_pagination_links_preserve_filters_and_bound_page_size() {
+        let filters = LoadCommandFilters {
+            query: "SBR".to_string(),
+            limit: "999".to_string(),
+            cursor: "bad".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(normalize_load_limit(Some(&filters.limit)), "100");
+        assert_eq!(normalize_load_cursor(Some(&filters.cursor)), "");
+        assert_eq!(
+            loads_next_page_url(&filters, Some(75)),
+            "/loads?q=SBR&limit=100&cursor=75"
+        );
+        assert_eq!(loads_previous_page_url(&filters), "/loads?q=SBR&limit=100");
+    }
+
+    #[test]
+    fn load_selection_round_trips_url_and_clears_missing_records() {
+        let mut filters = LoadCommandFilters {
+            query: "SBR".to_string(),
+            selected_id: "load-1".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            loads_search_url(&filters),
+            "/loads?q=SBR&selected_id=load-1"
+        );
+        assert_eq!(
+            load_filters_from_query_string("q=SBR&selected_id=load-1").selected_id,
+            "load-1"
+        );
+
+        clear_missing_load_selection(&mut filters, &[test_load_record()]);
+        assert_eq!(filters.selected_id, "load-1");
+        clear_missing_load_selection(&mut filters, &[]);
+        assert_eq!(filters.selected_id, "");
+    }
+
+    #[test]
+    fn load_selection_moves_within_visible_rows_and_marks_row_class() {
+        let mut first = test_load_record();
+        first.id = "load-1".to_string();
+        let mut second = test_load_record();
+        second.id = "load-2".to_string();
+        let loads = vec![first.clone(), second.clone()];
+
+        assert_eq!(
+            move_load_selection(&loads, "load-1", 1).as_deref(),
+            Some("load-2")
+        );
+        assert_eq!(
+            move_load_selection(&loads, "load-2", 1).as_deref(),
+            Some("load-2")
+        );
+        assert_eq!(
+            selectable_load_row_class(&first, "load-1"),
+            format!("{} loads-row-selected", load_row_class(&first))
+        );
+    }
+
+    #[test]
+    fn load_keyboard_shortcuts_do_not_steal_text_input_keys() {
+        assert!(should_handle_load_shortcut("ArrowDown", false));
+        assert!(should_handle_load_shortcut("ArrowUp", false));
+        assert!(should_handle_load_shortcut("Enter", false));
+        assert!(should_handle_load_shortcut("Escape", false));
+        assert!(should_handle_load_shortcut("Escape", true));
+
+        assert!(!should_handle_load_shortcut("ArrowDown", true));
+        assert!(!should_handle_load_shortcut("ArrowUp", true));
+        assert!(!should_handle_load_shortcut("Enter", true));
+        assert!(!should_handle_load_shortcut("/", false));
+    }
+
+    #[test]
+    fn load_keyboard_open_and_close_inspector_round_trips_url() {
+        let mut filters = LoadCommandFilters {
+            selected_id: "load-1".to_string(),
+            ..Default::default()
+        };
+
+        open_load_inspector(&mut filters);
+        assert!(load_inspector_is_open(&filters));
+        assert_eq!(
+            loads_search_url(&filters),
+            "/loads?selected_id=load-1&inspector=open"
+        );
+        assert_eq!(
+            load_filters_from_query_string("selected_id=load-1&inspector=open"),
+            filters
+        );
+
+        close_load_inspector(&mut filters);
+        assert!(!load_inspector_is_open(&filters));
+        assert_eq!(loads_search_url(&filters), "/loads?selected_id=load-1");
+    }
+
+    #[test]
+    fn load_inspector_drawer_uses_selected_row_and_required_sections() {
+        let mut load = test_load_record();
+        load.id = "load-42".to_string();
+        let loads = vec![load.clone()];
+        let filters = LoadCommandFilters {
+            selected_id: "load-42".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            selected_load_record(&loads, &filters).map(|record| record.id.as_str()),
+            Some("load-42")
+        );
+        assert_eq!(
+            load_inspector_section_titles(),
+            vec![
+                "Summary",
+                "Stops",
+                "Carrier",
+                "Tracking",
+                "Documents",
+                "Messages",
+                "Tasks",
+                "Accounting",
+                "STLoads",
+                "Audit",
+            ]
+        );
+        assert_eq!(
+            loads_workspace_class(&filters),
+            "loads-workspace-grid inspector-open"
+        );
+    }
+
+    #[test]
+    fn load_inspector_drawer_has_no_selection_state_without_placeholder_records() {
+        let filters = LoadCommandFilters::default();
+
+        assert!(selected_load_record(&[test_load_record()], &filters).is_none());
+        assert_eq!(
+            load_inspector_empty_message(&filters),
+            "No selection".to_string()
+        );
+        assert_eq!(
+            loads_workspace_class(&filters),
+            "loads-workspace-grid inspector-closed"
+        );
+    }
+
+    #[test]
+    fn load_summary_inspector_section_uses_required_terse_fields() {
+        let load = test_load_record();
+        let items = load_summary_items(&load, &["search.loads".to_string()]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Load", "Status", "Cust", "Orig", "Dest", "Pickup", "Delivery", "Owner", "Updated",
+            ]
+        );
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Cust" && value == "Saber Customer"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Pickup" && value == "2026-05-24 08:00"));
+    }
+
+    #[test]
+    fn load_summary_inspector_marks_missing_required_data_and_hides_denied_fields() {
+        let mut load = test_load_record();
+        load.customer = None;
+        load.customer_id = None;
+        load.origin = None;
+        load.origin_location_id = None;
+        load.delivery_at = None;
+        load.owner = Some("ops@saber.test".to_string());
+
+        let permitted = load_summary_items(&load, &["search.loads".to_string()]);
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Cust" && value == "Missing"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Orig" && value == "Missing"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Delivery" && value == "Missing"));
+
+        let denied = load_summary_items(&load, &[]);
+        assert!(denied.iter().all(|(label, _)| label != "Owner"));
+    }
+
+    #[test]
+    fn load_stops_inspector_builds_pickup_delivery_and_extra_stop_rows() {
+        let mut load = test_load_record();
+        load.stops = vec![LoadStopRecord {
+            id: "stop-3".to_string(),
+            stop_type: "stopoff".to_string(),
+            label: Some("Stop 3".to_string()),
+            location: Some("Memphis, TN".to_string()),
+            appointment_start: Some("2026-05-24T16:00:00Z".to_string()),
+            appointment_end: Some("2026-05-24T18:00:00Z".to_string()),
+            status: Some("scheduled".to_string()),
+        }];
+
+        let rows = load_stop_rows(&load);
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Pickup", "Delivery", "Stop 3"]
+        );
+        assert_eq!(rows[0].location, "Dallas, TX");
+        assert_eq!(rows[0].window, "2026-05-24 08:00");
+        assert_eq!(rows[0].state, "Scheduled");
+        assert_eq!(rows[0].route_target, "/loads/load-1/stops/pickup");
+        assert_eq!(rows[2].route_target, "/loads/load-1/stops/stop-3");
+    }
+
+    #[test]
+    fn load_stops_inspector_marks_missing_late_and_completed_states() {
+        let mut load = test_load_record();
+        load.status = "Delivered".to_string();
+        load.delivery_at = None;
+        load.stops = vec![LoadStopRecord {
+            id: "late-stop".to_string(),
+            stop_type: "delivery".to_string(),
+            label: Some("Late Stop".to_string()),
+            location: Some("Atlanta, GA".to_string()),
+            appointment_start: Some("2026-05-24T16:00:00Z".to_string()),
+            appointment_end: None,
+            status: Some("late".to_string()),
+        }];
+
+        let rows = load_stop_rows(&load);
+
+        assert!(rows
+            .iter()
+            .any(|row| row.label == "Pickup" && row.state == "Done"));
+        assert!(rows
+            .iter()
+            .any(|row| row.label == "Delivery" && row.state == "Missing appt"));
+        assert!(rows
+            .iter()
+            .any(|row| row.label == "Late Stop" && row.state == "Late"));
+        assert!(load_stop_items(&load)
+            .iter()
+            .any(|(_, value)| value.contains("/loads/load-1/stops/late-stop")));
+    }
+
+    #[test]
+    fn load_carrier_assignment_inspector_shows_assignment_state_and_actions() {
+        let load = test_load_record();
+        let permissions = vec!["search.loads".to_string(), "search.accounting".to_string()];
+        let items = load_carrier_items(&load, &permissions);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Carrier", "Contact", "Equip", "Rate", "State", "Actions"]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Carrier" && value == "Blue Line Transport"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Assigned"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Actions"
+                && value.contains("/loads/load-1/carrier-assignment")
+                && value.contains("Assign")
+                && value.contains("Update")
+        }));
+    }
+
+    #[test]
+    fn load_carrier_assignment_inspector_surfaces_missing_carrier_and_hides_denied_rate_actions() {
+        let mut load = test_load_record();
+        load.carrier = None;
+        load.driver_contact = None;
+        load.rate = Some("$1,800".to_string());
+        let items = load_carrier_items(&load, &[]);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Carrier" && value == "Missing"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Needs carrier"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Actions"
+                && value.contains("Not permitted")
+                && !value.contains("/loads/load-1/carrier-assignment")
+        }));
+        assert!(items.iter().all(|(label, _)| label != "Rate"));
+    }
+
+    #[test]
+    fn load_tracking_inspector_shows_latest_next_progress_and_event_route() {
+        let mut load = test_load_record();
+        load.tracking_events = vec![LoadTrackingEvent {
+            id: "event-1".to_string(),
+            label: Some("Arrived pickup".to_string()),
+            occurred_at: Some("2026-05-24T08:30:00Z".to_string()),
+            location: Some("Dallas, TX".to_string()),
+            status: Some("current".to_string()),
+            next_expected_at: Some("2026-05-24T12:30:00Z".to_string()),
+        }];
+
+        let items = load_tracking_items(&load);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Latest", "Next", "Progress", "State", "Timeline"]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Latest" && value.contains("Arrived pickup")));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Next" && value == "2026-05-24 12:30"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Progress" && value == "Pickup complete"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Timeline"
+                && value == "/tracking?load_id=load-1&event_id=event-1&indicator=current"
+        }));
+    }
+
+    #[test]
+    fn load_tracking_inspector_marks_gaps_and_keeps_failures_terse() {
+        let mut load = test_load_record();
+        load.tracking = Some("Tracking provider failed with token abc123".to_string());
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = None;
+        load.tracking_events = Vec::new();
+
+        let items = load_tracking_items(&load);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Latest" && value == "No tracking"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Next" && value == "Carrier update needed"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Progress" && value == "Pickup scheduled"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Tracking gap"));
+        assert!(items
+            .iter()
+            .any(|(_, value)| { value == "/tracking?load_id=load-1&indicator=tracking_gap" }));
+        assert!(items.iter().all(|(_, value)| !value.contains("abc123")));
+    }
+
+    #[test]
+    fn load_documents_inspector_shows_required_received_missing_readiness_and_routes() {
+        let mut load = test_load_record();
+        load.document_records = vec![
+            LoadDocumentRecord {
+                id: Some("doc-bol".to_string()),
+                kind: Some("BOL".to_string()),
+                label: Some("BOL".to_string()),
+                state: Some("received".to_string()),
+                route_target: Some("/documents/doc-bol".to_string()),
+                blocker: None,
+            },
+            LoadDocumentRecord {
+                id: None,
+                kind: Some("POD".to_string()),
+                label: Some("POD".to_string()),
+                state: Some("missing".to_string()),
+                route_target: None,
+                blocker: Some("billing".to_string()),
+            },
+            LoadDocumentRecord {
+                id: None,
+                kind: Some("Rate confirmation".to_string()),
+                label: Some("Rate confirmation".to_string()),
+                state: Some("pending".to_string()),
+                route_target: None,
+                blocker: Some("dispatch".to_string()),
+            },
+        ];
+
+        let items = load_document_items(&load, &["search.documents".to_string()]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Required",
+                "Received",
+                "Missing",
+                "Readiness",
+                "Action",
+                "Records",
+                "Blockers"
+            ]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Required" && value.contains("POD")));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Received" && value == "BOL"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Missing" && value.contains("POD")));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Readiness" && value == "Blocked"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Action" && value == "/loads/load-1/documents/attach"
+        }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Records" && value.contains("/documents/doc-bol") }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Blockers" && value.contains("Dispatch") && value.contains("Billing")
+        }));
+    }
+
+    #[test]
+    fn load_documents_inspector_hides_actions_without_permission_and_uses_safe_fallbacks() {
+        let mut load = test_load_record();
+        load.documents = Some("Missing POD".to_string());
+        load.document_records = Vec::new();
+
+        let items = load_document_items(&load, &[]);
+
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Missing" && value == "POD"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Readiness" && value == "Blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Not permitted"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Records" && value == "/loads/load-1/documents"));
+    }
+
+    #[test]
+    fn load_messages_inspector_shows_recent_unread_routes_without_message_bodies() {
+        let mut load = test_load_record();
+        load.message_records = vec![
+            LoadMessageRecord {
+                id: Some("msg-1".to_string()),
+                channel: Some("carrier".to_string()),
+                status: Some("unread".to_string()),
+                created_at: Some("2026-05-24T10:15:00Z".to_string()),
+                route_target: Some("/messages/msg-1".to_string()),
+                subject: Some("ETA update".to_string()),
+                body: Some("Driver says token abc123 should never render".to_string()),
+            },
+            LoadMessageRecord {
+                id: Some("msg-2".to_string()),
+                channel: Some("customer".to_string()),
+                status: Some("read".to_string()),
+                created_at: Some("2026-05-24T09:00:00Z".to_string()),
+                route_target: None,
+                subject: Some("Appointment".to_string()),
+                body: Some("Do not expose body".to_string()),
+            },
+        ];
+
+        let items = load_message_items(&load, &["search.documents".to_string()]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Recent", "Unread", "Latest", "Route"]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Recent" && value == "2"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Unread" && value == "1"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Latest" && value.contains("Carrier") && value.contains("2026-05-24 10:15")
+        }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "/messages/msg-1"));
+        assert!(items.iter().all(|(_, value)| {
+            !value.contains("abc123") && !value.contains("Do not expose body")
+        }));
+    }
+
+    #[test]
+    fn load_tasks_inspector_shows_open_overdue_create_and_task_routes() {
+        let mut load = test_load_record();
+        load.task_records = vec![
+            LoadTaskRecord {
+                id: Some("task-1".to_string()),
+                title: Some("Confirm pickup".to_string()),
+                status: Some("open".to_string()),
+                due_at: Some("2026-05-24T07:30:00Z".to_string()),
+                route_target: None,
+                overdue: Some(true),
+            },
+            LoadTaskRecord {
+                id: Some("task-2".to_string()),
+                title: Some("Send POD".to_string()),
+                status: Some("done".to_string()),
+                due_at: Some("2026-05-25T12:00:00Z".to_string()),
+                route_target: Some("/tasks/task-2".to_string()),
+                overdue: Some(false),
+            },
+        ];
+
+        let items = load_task_items(&load, &["search.read".to_string()]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Open", "Overdue", "Next", "Create", "Records"]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Open" && value == "1"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Overdue" && value == "1"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Next" && value.contains("Confirm pickup") && value.contains("Overdue")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Create"
+                && value == "/tasks?entity_type=load&entity_id=load-1&title=Follow%20up"
+        }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Records" && value.contains("/tasks/task-1")));
+    }
+
+    #[test]
+    fn load_message_and_task_inspector_hides_restricted_actions_and_uses_terse_empty_states() {
+        let load = test_load_record();
+
+        let message_items = load_message_items(&load, &[]);
+        let task_items = load_task_items(&load, &[]);
+
+        assert!(message_items
+            .iter()
+            .any(|(label, value)| label == "Recent" && value == "0"));
+        assert!(message_items
+            .iter()
+            .any(|(label, value)| label == "Latest" && value == "No messages"));
+        assert!(task_items
+            .iter()
+            .any(|(label, value)| label == "Open" && value == "0"));
+        assert!(task_items
+            .iter()
+            .any(|(label, value)| label == "Create" && value == "Not permitted"));
+        assert!(task_items
+            .iter()
+            .any(|(label, value)| label == "Records" && value == "/loads/load-1/tasks"));
+    }
+
     fn test_load_record() -> LoadRecord {
         LoadRecord {
             id: "load-1".to_string(),
@@ -2226,6 +4180,11 @@ mod tests {
             tracking: Some("Current".to_string()),
             stloads_state: Some("Internal".to_string()),
             owner: Some("ops@saber.test".to_string()),
+            stops: Vec::new(),
+            tracking_events: Vec::new(),
+            document_records: Vec::new(),
+            message_records: Vec::new(),
+            task_records: Vec::new(),
             updated_at: "2026-05-24T09:00:00Z".to_string(),
         }
     }

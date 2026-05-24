@@ -57,6 +57,14 @@ pub struct LoadRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct LoadListResponse {
+    pub loads: Vec<LoadRecord>,
+    pub next_cursor: Option<usize>,
+    pub limit: usize,
+    pub cursor: usize,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateLoadRequest {
     pub load_number: String,
@@ -85,6 +93,8 @@ pub struct LoadListQuery {
     pub customer: Option<String>,
     pub carrier: Option<String>,
     pub sort: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<usize>,
     pub owner: Option<String>,
     pub origin: Option<String>,
     pub destination: Option<String>,
@@ -267,7 +277,13 @@ async fn list_loads(
     };
 
     if !should_query_loads(&query) {
-        return Json(Vec::<LoadRecord>::new()).into_response();
+        return Json(LoadListResponse {
+            loads: Vec::new(),
+            next_cursor: None,
+            limit: load_page_limit(query.limit),
+            cursor: load_page_cursor(query.cursor),
+        })
+        .into_response();
     }
 
     let q = normalized_filter(query.q.as_deref());
@@ -287,6 +303,9 @@ async fn list_loads(
     let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
     let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
     let order_by = load_sort_order_sql(query.sort.as_deref());
+    let limit = load_page_limit(query.limit);
+    let cursor = load_page_cursor(query.cursor);
+    let fetch_limit = limit + 1;
 
     let sql = r#"
         select
@@ -491,7 +510,7 @@ async fn list_loads(
           and ($15::text is null or financial_event.margin ilike '%' || $15 || '%' or financial_event.rate ilike '%' || $15 || '%')
           and ($16::text is null or loadboard_event.stloads_state ilike '%' || $16 || '%')
         order by __ORDER_BY__
-        limit 250
+        limit $17 offset $18
         "#
     .replace("__ORDER_BY__", order_by);
 
@@ -512,10 +531,22 @@ async fn list_loads(
         .bind(tracking_state_filter.as_deref())
         .bind(accounting_state_filter.as_deref())
         .bind(stloads_state_filter.as_deref())
+        .bind(fetch_limit as i64)
+        .bind(cursor as i64)
         .fetch_all(db)
         .await
     {
-        Ok(loads) => Json(loads).into_response(),
+        Ok(mut loads) => {
+            let next_cursor = load_next_cursor(cursor, limit, loads.len());
+            loads.truncate(limit);
+            Json(LoadListResponse {
+                loads,
+                next_cursor,
+                limit,
+                cursor,
+            })
+            .into_response()
+        }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
 }
@@ -1044,6 +1075,22 @@ fn has_filter(value: Option<&str>) -> bool {
     value.map(str::trim).is_some_and(|value| !value.is_empty())
 }
 
+fn load_page_limit(value: Option<usize>) -> usize {
+    value.unwrap_or(25).clamp(1, 100)
+}
+
+fn load_page_cursor(value: Option<usize>) -> usize {
+    value.unwrap_or(0).min(5000)
+}
+
+fn load_next_cursor(cursor: usize, limit: usize, fetched_count: usize) -> Option<usize> {
+    if fetched_count > limit {
+        Some((cursor + limit).min(5000))
+    } else {
+        None
+    }
+}
+
 fn normalized_filter(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -1493,6 +1540,32 @@ mod tests {
             "order by {order_by}",
             "(case when nullif(regexp_replace(financial_event.rate",
             "loadboard_event.stloads_state",
+        ] {
+            assert!(source.contains(field), "missing {field}");
+        }
+    }
+
+    #[test]
+    fn load_pagination_bounds_limit_cursor_and_next_cursor() {
+        assert_eq!(load_page_limit(None), 25);
+        assert_eq!(load_page_limit(Some(0)), 1);
+        assert_eq!(load_page_limit(Some(500)), 100);
+        assert_eq!(load_page_cursor(None), 0);
+        assert_eq!(load_page_cursor(Some(9999)), 5000);
+        assert_eq!(load_next_cursor(25, 25, 26), Some(50));
+        assert_eq!(load_next_cursor(25, 25, 25), None);
+    }
+
+    #[test]
+    fn load_pagination_is_in_list_route_contract() {
+        let source = include_str!("loadboard.rs");
+
+        for field in [
+            "pub limit: Option<usize>",
+            "pub cursor: Option<usize>",
+            "limit $17 offset $18",
+            "LoadListResponse",
+            "next_cursor",
         ] {
             assert!(source.contains(field), "missing {field}");
         }
