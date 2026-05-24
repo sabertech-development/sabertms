@@ -10,6 +10,12 @@ const DEFAULT_EXPORT_BURST: u32 = 12;
 const DEFAULT_ALERT_TEST_BURST: u32 = 20;
 const DEFAULT_SAVED_VIEW_MUTATION_BURST: u32 = 30;
 const DEFAULT_REMOTE_STLOADS_BURST: u32 = 40;
+const DEFAULT_DASHBOARD_REFRESH_BURST: u32 = 90;
+const DEFAULT_DASHBOARD_SEARCH_BURST: u32 = 150;
+const DEFAULT_DASHBOARD_BULK_BURST: u32 = 20;
+const DEFAULT_DASHBOARD_ACTION_BURST: u32 = 60;
+const DEFAULT_DASHBOARD_STREAM_BURST: u32 = 240;
+const DEFAULT_DASHBOARD_EXPORT_BURST: u32 = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateLimitTier {
@@ -18,6 +24,12 @@ pub enum RateLimitTier {
     AlertTest,
     SavedViewMutation,
     RemoteStloads,
+    DashboardRefresh,
+    DashboardSearch,
+    DashboardBulk,
+    DashboardAction,
+    DashboardStream,
+    DashboardExport,
 }
 
 impl RateLimitTier {
@@ -28,6 +40,12 @@ impl RateLimitTier {
             Self::AlertTest => "alert_test",
             Self::SavedViewMutation => "saved_view_mutation",
             Self::RemoteStloads => "remote_stloads",
+            Self::DashboardRefresh => "dashboard_refresh",
+            Self::DashboardSearch => "dashboard_search",
+            Self::DashboardBulk => "dashboard_bulk",
+            Self::DashboardAction => "dashboard_action",
+            Self::DashboardStream => "dashboard_stream",
+            Self::DashboardExport => "dashboard_export",
         }
     }
 }
@@ -104,6 +122,12 @@ impl RateLimiter {
             RateLimitTier::AlertTest => DEFAULT_ALERT_TEST_BURST,
             RateLimitTier::SavedViewMutation => DEFAULT_SAVED_VIEW_MUTATION_BURST,
             RateLimitTier::RemoteStloads => DEFAULT_REMOTE_STLOADS_BURST,
+            RateLimitTier::DashboardRefresh => DEFAULT_DASHBOARD_REFRESH_BURST,
+            RateLimitTier::DashboardSearch => DEFAULT_DASHBOARD_SEARCH_BURST,
+            RateLimitTier::DashboardBulk => DEFAULT_DASHBOARD_BULK_BURST,
+            RateLimitTier::DashboardAction => DEFAULT_DASHBOARD_ACTION_BURST,
+            RateLimitTier::DashboardStream => DEFAULT_DASHBOARD_STREAM_BURST,
+            RateLimitTier::DashboardExport => DEFAULT_DASHBOARD_EXPORT_BURST,
         }
     }
 

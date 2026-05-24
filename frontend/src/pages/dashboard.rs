@@ -165,12 +165,18 @@ const DASHBOARD_INSPECTOR_MAX_WIDTH: u16 = 520;
 const DASHBOARD_INSPECTOR_DEFAULT_WIDTH: u16 = 360;
 const DASHBOARD_DATA_ROUTE: &str = "/api/dashboard";
 const DASHBOARD_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
+const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
+const DASHBOARD_CSRF_TOKEN: &str = "dashboard.v1";
 const DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS: u32 = 600;
 const DASHBOARD_PREFERENCES_SAVE_FAILURE: &str = "Preferences not saved";
 const DASHBOARD_LOAD_PAGE_LIMIT: i64 = 25;
 const DASHBOARD_LOAD_PAGE_MAX_LIMIT: i64 = 100;
 const DASHBOARD_STALE_AFTER_MINUTES: i64 = 60;
 const DASHBOARD_INSPECTOR_HISTORY_LIMIT: usize = 8;
+
+fn dashboard_csrf_header() -> (&'static str, &'static str) {
+    (DASHBOARD_CSRF_HEADER, DASHBOARD_CSRF_TOKEN)
+}
 
 #[derive(Clone, Copy, Debug)]
 struct DashboardSection {
@@ -2347,7 +2353,11 @@ pub fn DashboardPage() -> impl IntoView {
             }
 
             spawn_local(async move {
-                let Ok(request) = Request::put(DASHBOARD_PREFERENCES_ROUTE).json(&payload) else {
+                let (csrf_header, csrf_token) = dashboard_csrf_header();
+                let Ok(request) = Request::put(DASHBOARD_PREFERENCES_ROUTE)
+                    .header(csrf_header, csrf_token)
+                    .json(&payload)
+                else {
                     preference_save_error.set(Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string()));
                     return;
                 };
@@ -3440,7 +3450,9 @@ fn DashboardInspector(
                                         }
                                         action_feedback.set(Some("Creating task".to_string()));
                                         spawn_local(async move {
+                                            let (csrf_header, csrf_token) = dashboard_csrf_header();
                                             let request = Request::post("/api/dashboard/actions/create-task")
+                                                .header(csrf_header, csrf_token)
                                                 .json(&payload);
                                             let result = match request {
                                                 Ok(request) => request.send().await,
@@ -7509,6 +7521,18 @@ mod tests {
         assert_eq!(DASHBOARD_PREFERENCES_SAVE_FAILURE, "Preferences not saved");
         assert!(source.contains("Timeout::new(DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS"));
         assert!(source.contains("Request::put(DASHBOARD_PREFERENCES_ROUTE)"));
+    }
+
+    #[test]
+    fn dashboard_mutation_requests_send_csrf_header() {
+        let source = include_str!("dashboard.rs");
+        let (header, token) = dashboard_csrf_header();
+
+        assert_eq!(header, "x-sabertms-csrf");
+        assert_eq!(token, "dashboard.v1");
+        assert!(source.contains(".header(csrf_header, csrf_token)"));
+        assert!(source.contains("Request::put(DASHBOARD_PREFERENCES_ROUTE)"));
+        assert!(source.contains("Request::post(\"/api/dashboard/actions/create-task\")"));
     }
 
     #[test]

@@ -23,6 +23,7 @@ use crate::{
         },
         permissions::{has_permission, SEARCH_LOADS, SEARCH_READ},
     },
+    middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_for_request, write_search_audit, SearchAuditEvent,
     },
@@ -51,7 +52,28 @@ const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
 const DASHBOARD_MAX_CURSOR: i64 = 5_000;
+const DASHBOARD_ADMIN_PERMISSION: &str = "search.admin";
 const DASHBOARD_EXPORT_PERMISSION: &str = "search.export";
+const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
+const DASHBOARD_CSRF_TOKEN: &str = "dashboard.v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardRateLimitBucket {
+    Refresh,
+    Search,
+    Bulk,
+    Action,
+    Stream,
+    Export,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DashboardPermissionPolicyRoute {
+    route: &'static str,
+    permission: &'static str,
+    purpose: &'static str,
+}
 
 #[derive(Debug, Serialize)]
 struct DashboardErrorBody {
@@ -108,6 +130,12 @@ async fn dashboard(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -129,12 +157,18 @@ async fn dashboard_summary_endpoint(State(state): State<AppState>, headers: Head
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    match dashboard_summary(db, user.company_name.as_deref()).await {
+    match dashboard_summary(db, dashboard_company_scope(&user).unwrap_or_default()).await {
         Ok(summary) => Json(summary).into_response(),
         Err(_) => dashboard_section_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -153,6 +187,12 @@ async fn dashboard_loads_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -163,7 +203,13 @@ async fn dashboard_loads_endpoint(
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
 
-    match dashboard_loads(db, user.company_name.as_deref(), &query).await {
+    match dashboard_loads(
+        db,
+        dashboard_company_scope(&user).unwrap_or_default(),
+        &query,
+    )
+    .await
+    {
         Ok((loads, next_cursor)) => {
             let mut response = empty_dashboard_response_for_user(&user);
             response.loads = loads;
@@ -186,6 +232,12 @@ async fn dashboard_exceptions_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -196,7 +248,13 @@ async fn dashboard_exceptions_endpoint(
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
 
-    match dashboard_exceptions(db, user.company_name.as_deref(), &query).await {
+    match dashboard_exceptions(
+        db,
+        dashboard_company_scope(&user).unwrap_or_default(),
+        &query,
+    )
+    .await
+    {
         Ok((exceptions, next_cursor)) => {
             let mut response = empty_dashboard_response_for_user(&user);
             response.exceptions = exceptions;
@@ -221,6 +279,18 @@ async fn dashboard_export_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_export_permission(&user) {
+        if let Some(db) = &state.db {
+            dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
+        }
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Export).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -231,12 +301,7 @@ async fn dashboard_export_endpoint(
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_export_section");
     };
 
-    if !dashboard_has_export_permission(&user) {
-        dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
-        return api_error(StatusCode::FORBIDDEN, "dashboard_export_forbidden");
-    }
-
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let export = match section {
         "loads" | "load-console" => {
             let export_query = DashboardLoadsQuery {
@@ -307,6 +372,15 @@ async fn dashboard_tasks_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -317,7 +391,14 @@ async fn dashboard_tasks_endpoint(
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
 
-    match dashboard_tasks(db, user.company_name.as_deref(), &user, &query).await {
+    match dashboard_tasks(
+        db,
+        dashboard_company_scope(&user).unwrap_or_default(),
+        &user,
+        &query,
+    )
+    .await
+    {
         Ok((tasks, next_cursor)) => {
             let mut response = empty_dashboard_response_for_user(&user);
             response.tasks = tasks;
@@ -337,8 +418,8 @@ async fn dashboard_health_endpoint(State(state): State<AppState>, headers: Heade
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
-    if !has_permission(&user, "search.admin") {
-        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    if let Err(response) = dashboard_require_admin_permission(&user) {
+        return response;
     }
 
     let Some(db) = &state.db else {
@@ -367,6 +448,15 @@ async fn dashboard_activity_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -377,7 +467,13 @@ async fn dashboard_activity_endpoint(
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
 
-    match dashboard_activity(db, user.company_name.as_deref(), &query).await {
+    match dashboard_activity(
+        db,
+        dashboard_company_scope(&user).unwrap_or_default(),
+        &query,
+    )
+    .await
+    {
         Ok((activity, next_cursor)) => {
             let mut response = empty_dashboard_response_for_user(&user);
             response.activity = activity;
@@ -399,6 +495,15 @@ async fn dashboard_preferences_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -428,6 +533,15 @@ async fn put_dashboard_preferences_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -465,6 +579,15 @@ async fn dashboard_layouts_endpoint(State(state): State<AppState>, headers: Head
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -494,6 +617,15 @@ async fn post_dashboard_layout_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -547,6 +679,15 @@ async fn put_dashboard_layout_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -596,6 +737,15 @@ async fn delete_dashboard_layout_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -654,6 +804,12 @@ async fn dashboard_refresh_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Refresh).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -693,6 +849,12 @@ async fn dashboard_stream_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Stream).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -737,6 +899,12 @@ async fn dashboard_record_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -827,21 +995,26 @@ async fn dashboard_create_task_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_action_requires_permission(&user, "create-task", "task") {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
-
-    if let Err(response) = dashboard_action_requires_permission(&user, "create-task", "task") {
-        return response;
-    }
 
     let title = request.title.trim();
     if title.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_action");
     }
 
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let source_kind = request
         .source_record_kind
         .as_deref()
@@ -941,10 +1114,9 @@ async fn dashboard_assign_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
 
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -952,12 +1124,20 @@ async fn dashboard_assign_endpoint(
     if let Err(response) = dashboard_action_requires_permission(&user, "assign", record_kind) {
         return response;
     }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
     let record_id = match dashboard_record_uuid(&request.record_id) {
         Ok(id) => id,
         Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
     };
 
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let assignee_id =
         match dashboard_company_user_id(db, company_name, &request.assignee_email).await {
             Ok(Some(id)) => id,
@@ -1025,10 +1205,9 @@ async fn dashboard_status_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
 
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -1036,6 +1215,14 @@ async fn dashboard_status_endpoint(
     if let Err(response) = dashboard_action_requires_permission(&user, "status", record_kind) {
         return response;
     }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
     let record_id = match dashboard_record_uuid(&request.record_id) {
         Ok(id) => id,
         Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
@@ -1045,7 +1232,7 @@ async fn dashboard_status_endpoint(
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_action");
     }
 
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     match dashboard_update_record_status(db, company_name, record_kind, record_id, status).await {
         Ok(Some(response)) => {
             dashboard_write_audit(
@@ -1088,10 +1275,9 @@ async fn dashboard_bulk_endpoint(
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
-
-    let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
-    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
 
     let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -1100,13 +1286,20 @@ async fn dashboard_bulk_endpoint(
     if let Err(response) = dashboard_action_requires_permission(&user, action, record_kind) {
         return response;
     }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Bulk).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
 
     let (record_ids, skipped) = match dashboard_bulk_record_ids(&request.record_ids) {
         Ok(selection) => selection,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let bulk = match action {
         "status" => {
             let Some(status) = request
@@ -1194,7 +1387,7 @@ async fn dashboard_response_from_db(
     user: &AuthUser,
     loads_query: &DashboardLoadsQuerySpec,
 ) -> Result<DashboardResponse, sqlx::Error> {
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let mut response = empty_dashboard_response_for_user(user);
 
     response.summary = dashboard_summary(db, company_name).await?;
@@ -1240,7 +1433,7 @@ async fn dashboard_refresh_response_from_db(
     user: &AuthUser,
     sections: &[&'static str],
 ) -> DashboardResponse {
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let mut response = empty_dashboard_response_for_user(user);
 
     for section in sections {
@@ -1510,6 +1703,83 @@ fn dashboard_route_error(
     response
 }
 
+fn dashboard_rate_limit_tier(bucket: DashboardRateLimitBucket) -> RateLimitTier {
+    match bucket {
+        DashboardRateLimitBucket::Refresh => RateLimitTier::DashboardRefresh,
+        DashboardRateLimitBucket::Search => RateLimitTier::DashboardSearch,
+        DashboardRateLimitBucket::Bulk => RateLimitTier::DashboardBulk,
+        DashboardRateLimitBucket::Action => RateLimitTier::DashboardAction,
+        DashboardRateLimitBucket::Stream => RateLimitTier::DashboardStream,
+        DashboardRateLimitBucket::Export => RateLimitTier::DashboardExport,
+    }
+}
+
+fn dashboard_rate_limit_label(bucket: DashboardRateLimitBucket) -> &'static str {
+    match bucket {
+        DashboardRateLimitBucket::Refresh => "refresh",
+        DashboardRateLimitBucket::Search => "search",
+        DashboardRateLimitBucket::Bulk => "bulk",
+        DashboardRateLimitBucket::Action => "action",
+        DashboardRateLimitBucket::Stream => "stream",
+        DashboardRateLimitBucket::Export => "export",
+    }
+}
+
+async fn dashboard_check_rate_limit(
+    state: &AppState,
+    user: &AuthUser,
+    bucket: DashboardRateLimitBucket,
+) -> bool {
+    let tier = dashboard_rate_limit_tier(bucket);
+    let allowed = state
+        .search_rate_limiter
+        .check_user_tier(tier, &user.id.to_string())
+        && state
+            .search_rate_limiter
+            .check_company_tier(tier, user.company_name.as_deref());
+
+    if !allowed {
+        dashboard_record_rate_limit_event(state, user, bucket).await;
+    }
+
+    allowed
+}
+
+async fn dashboard_record_rate_limit_event(
+    state: &AppState,
+    user: &AuthUser,
+    bucket: DashboardRateLimitBucket,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+    let bucket_label = dashboard_rate_limit_label(bucket);
+    let event = SearchAuditEvent::rejected(
+        Some(user.id),
+        Some("rate_limited"),
+        "dashboard",
+        audit_filters(&[
+            ("event_type", Some("rate_limited")),
+            ("tier", Some(bucket_label)),
+        ]),
+        0,
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("dashboard_rate_limit")
+    .with_operation("rate_limited")
+    .with_source("saber_tms");
+    let _ = write_search_audit(db, event).await;
+}
+
+fn dashboard_rate_limited(correlation_id: Option<&str>) -> Response {
+    dashboard_route_error_with_correlation(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        None,
+        correlation_id.unwrap_or_default(),
+    )
+}
+
 fn dashboard_error_message(code: &str) -> &'static str {
     match code {
         "authentication_required" => "Sign in required",
@@ -1560,7 +1830,7 @@ async fn dashboard_record_response_from_db(
     record_kind: &'static str,
     record_id: &str,
 ) -> Result<Option<DashboardResponse>, DashboardRecordHydrationError> {
-    let company_name = user.company_name.as_deref();
+    let company_name = dashboard_company_scope(&user).unwrap_or_default();
     let mut response = empty_dashboard_response_for_user(user);
 
     match record_kind {
@@ -1630,6 +1900,174 @@ fn dashboard_action_record_kind(record_kind: &str) -> Option<&'static str> {
     dashboard_record_kind(record_kind)
 }
 
+#[cfg(test)]
+fn dashboard_permission_policy_routes() -> Vec<DashboardPermissionPolicyRoute> {
+    vec![
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard",
+            permission: SEARCH_READ,
+            purpose: "view",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/summary",
+            permission: SEARCH_READ,
+            purpose: "view",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/loads",
+            permission: SEARCH_READ,
+            purpose: "view",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/exceptions",
+            permission: SEARCH_READ,
+            purpose: "view",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/tasks",
+            permission: SEARCH_READ,
+            purpose: "view",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/health",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "admin health",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/activity",
+            permission: SEARCH_READ,
+            purpose: "view",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/preferences",
+            permission: SEARCH_READ,
+            purpose: "view preferences",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "PUT /api/dashboard/preferences",
+            permission: SEARCH_READ,
+            purpose: "write preferences",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/layouts",
+            permission: SEARCH_READ,
+            purpose: "view layouts",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/layouts",
+            permission: SEARCH_READ,
+            purpose: "write layouts",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "PUT /api/dashboard/layouts/:layout_id",
+            permission: SEARCH_READ,
+            purpose: "write layouts",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "DELETE /api/dashboard/layouts/:layout_id",
+            permission: SEARCH_READ,
+            purpose: "write layouts",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/refresh",
+            permission: SEARCH_READ,
+            purpose: "view refresh",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/stream",
+            permission: SEARCH_READ,
+            purpose: "view stream",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/records/:record_kind/:record_id",
+            permission: SEARCH_READ,
+            purpose: "record hydration",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/create-task",
+            permission: SEARCH_READ,
+            purpose: "create task",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/assign",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "assignment",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/status",
+            permission: SEARCH_LOADS,
+            purpose: "load status change",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/status",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "task or exception status change",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/bulk",
+            permission: SEARCH_LOADS,
+            purpose: "bulk load status change",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/bulk",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "bulk assignment or task/exception status change",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/export",
+            permission: DASHBOARD_EXPORT_PERMISSION,
+            purpose: "export",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/export",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "admin export",
+        },
+    ]
+}
+
+fn dashboard_company_scope(user: &AuthUser) -> Result<&str, Response> {
+    user.company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|company_name| !company_name.is_empty())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "dashboard_company_scope_required"))
+}
+
+fn dashboard_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(DASHBOARD_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == DASHBOARD_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "dashboard_csrf_required"))
+}
+
+fn dashboard_require_view_permission(user: &AuthUser) -> Result<(), Response> {
+    if !has_permission(user, SEARCH_READ) {
+        return Err(api_error(StatusCode::FORBIDDEN, "dashboard_view_forbidden"));
+    }
+    dashboard_company_scope(user).map(|_| ())
+}
+
+fn dashboard_require_admin_permission(user: &AuthUser) -> Result<(), Response> {
+    if !has_permission(user, DASHBOARD_ADMIN_PERMISSION) {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    dashboard_company_scope(user).map(|_| ())
+}
+
+fn dashboard_require_export_permission(user: &AuthUser) -> Result<(), Response> {
+    if !dashboard_has_export_permission(user) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "dashboard_export_forbidden",
+        ));
+    }
+    dashboard_company_scope(user).map(|_| ())
+}
+
 fn dashboard_action_requires_permission(
     user: &AuthUser,
     action: &str,
@@ -1637,17 +2075,21 @@ fn dashboard_action_requires_permission(
 ) -> Result<(), Response> {
     let allowed = match action {
         "create-task" => has_permission(user, SEARCH_READ),
-        "assign" => has_permission(user, "search.admin"),
+        "assign" => has_permission(user, DASHBOARD_ADMIN_PERMISSION),
         "status" if record_kind == "load" => has_permission(user, SEARCH_LOADS),
         "status" if matches!(record_kind, "task" | "exception") => {
-            has_permission(user, "search.admin")
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
         }
         _ => false,
     };
 
-    allowed
-        .then_some(())
-        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "dashboard_action_forbidden"))
+    if !allowed {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "dashboard_action_forbidden",
+        ));
+    }
+    dashboard_company_scope(user).map(|_| ())
 }
 
 fn dashboard_action_bulk(message: &str) -> DashboardBulkResponse {
@@ -1717,7 +2159,8 @@ fn dashboard_export_section(section: Option<&str>) -> Option<&'static str> {
 }
 
 fn dashboard_has_export_permission(user: &AuthUser) -> bool {
-    has_permission(user, DASHBOARD_EXPORT_PERMISSION) || has_permission(user, "search.admin")
+    has_permission(user, DASHBOARD_EXPORT_PERMISSION)
+        || has_permission(user, DASHBOARD_ADMIN_PERMISSION)
 }
 
 fn dashboard_audit_event(
@@ -1746,7 +2189,7 @@ fn dashboard_audit_event(
     };
 
     event
-        .for_company(user.company_name.as_deref())
+        .for_company(Some(dashboard_company_scope(&user).unwrap_or_default()))
         .with_route(route)
         .with_operation(operation)
         .with_record(result_type, record_id)
@@ -1874,7 +2317,7 @@ async fn dashboard_export_audit(
             started.elapsed().as_millis(),
         )
     }
-    .for_company(user.company_name.as_deref())
+    .for_company(Some(dashboard_company_scope(&user).unwrap_or_default()))
     .with_route("GET /api/dashboard/export")
     .with_operation("export")
     .with_source("saber_tms")
@@ -1885,7 +2328,7 @@ async fn dashboard_export_audit(
 
 async fn dashboard_loads_export_csv(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     query: &DashboardLoadsQuerySpec,
 ) -> Result<(String, usize, String), sqlx::Error> {
     let (loads, _) = dashboard_loads(db, company_name, query).await?;
@@ -1930,7 +2373,7 @@ async fn dashboard_loads_export_csv(
 
 async fn dashboard_exceptions_export_csv(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     query: &DashboardExceptionsQuerySpec,
 ) -> Result<(String, usize, String), sqlx::Error> {
     let (exceptions, _) = dashboard_exceptions(db, company_name, query).await?;
@@ -2010,7 +2453,7 @@ fn dashboard_safe_export_filename(filename: &str) -> String {
 
 async fn dashboard_company_user_id(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     email: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     sqlx::query_scalar::<_, Uuid>(
@@ -2019,7 +2462,7 @@ async fn dashboard_company_user_id(
         from users
         where lower(email) = lower($2)
           and disabled = false
-          and ($1::text is null or company_name = $1)
+          and company_name = $1
         limit 1
         "#,
     )
@@ -2031,14 +2474,14 @@ async fn dashboard_company_user_id(
 
 async fn dashboard_source_record_exists(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_kind: &str,
     record_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     let exists = match record_kind {
         "load" => {
             sqlx::query_scalar::<_, bool>(
-                "select exists(select 1 from loads where id = $2 and ($1::text is null or company_name = $1))",
+                "select exists(select 1 from loads where id = $2 and company_name = $1)",
             )
             .bind(company_name)
             .bind(record_id)
@@ -2052,7 +2495,7 @@ async fn dashboard_source_record_exists(
                 ""
             };
             let sql = format!(
-                "select exists(select 1 from tasks where id = $2 and ($1::text is null or company_name = $1){entity_guard})"
+                "select exists(select 1 from tasks where id = $2 and company_name = $1{entity_guard})"
             );
             sqlx::query_scalar::<_, bool>(&sql)
                 .bind(company_name)
@@ -2067,7 +2510,7 @@ async fn dashboard_source_record_exists(
                     select 1 from load_events
                     join loads on loads.id = load_events.load_id
                     where load_events.id = $2
-                      and ($1::text is null or loads.company_name = $1)
+                      and loads.company_name = $1
                 )
                 "#,
             )
@@ -2084,7 +2527,7 @@ async fn dashboard_source_record_exists(
 
 async fn dashboard_insert_task(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     title: &str,
     entity_type: &str,
     entity_id: Option<Uuid>,
@@ -2122,7 +2565,7 @@ async fn dashboard_insert_task(
 
 async fn dashboard_assign_record(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_kind: &str,
     record_id: Uuid,
     assignee_id: Uuid,
@@ -2142,7 +2585,7 @@ async fn dashboard_assign_record(
         set assigned_user_id = $3,
             updated_at = now()
         where tasks.id = $2
-          and ($1::text is null or tasks.company_name = $1)
+          and tasks.company_name = $1
           {entity_guard}
         returning id, title, status, null::text as owner, due_at, entity_id as source_record_id, entity_type as source_record_kind
         "#
@@ -2160,7 +2603,7 @@ async fn dashboard_assign_record(
 
 async fn dashboard_bulk_assign_records(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_kind: &str,
     record_ids: &[Uuid],
     assignee_id: Uuid,
@@ -2198,7 +2641,7 @@ async fn dashboard_bulk_assign_records(
 
 async fn dashboard_bulk_update_status(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_kind: &str,
     record_ids: &[Uuid],
     status: &str,
@@ -2216,7 +2659,7 @@ async fn dashboard_bulk_update_status(
                     set status = $3,
                         updated_at = now()
                     where id = $2
-                      and ($1::text is null or company_name = $1)
+                      and company_name = $1
                     returning true
                     "#,
                 )
@@ -2238,7 +2681,7 @@ async fn dashboard_bulk_update_status(
                     set status = $3,
                         updated_at = now()
                     where id = $2
-                      and ($1::text is null or company_name = $1)
+                      and company_name = $1
                       {entity_guard}
                     returning true
                     "#
@@ -2271,7 +2714,7 @@ async fn dashboard_bulk_update_status(
 
 async fn dashboard_update_record_status(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_kind: &str,
     record_id: Uuid,
     status: &str,
@@ -2287,7 +2730,7 @@ async fn dashboard_update_record_status(
                 set status = $3,
                     updated_at = now()
                 where id = $2
-                  and ($1::text is null or company_name = $1)
+                  and company_name = $1
                 returning true
                 "#,
             )
@@ -2315,7 +2758,7 @@ async fn dashboard_update_record_status(
                 set status = $3,
                     updated_at = now()
                 where id = $2
-                  and ($1::text is null or company_name = $1)
+                  and company_name = $1
                   {entity_guard}
                 returning true
                 "#
@@ -2342,7 +2785,7 @@ async fn dashboard_update_record_status(
                     id: Uuid::nil(),
                     email: String::new(),
                     display_name: String::new(),
-                    company_name: company_name.map(str::to_string),
+                    company_name: Some(company_name.to_string()),
                     permissions: vec!["search.admin".to_string()],
                 },
                 record_id,
@@ -2360,7 +2803,7 @@ async fn dashboard_update_record_status(
 
 async fn dashboard_summary(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
 ) -> Result<DashboardSummary, sqlx::Error> {
     let counts = sqlx::query_as::<_, DashboardSummaryCounts>(
         r#"
@@ -2372,21 +2815,21 @@ async fn dashboard_summary(
                 from tasks
                 where status not in ('done', 'closed', 'cancelled')
                   and lower(title) like '%late pickup%'
-                  and ($1::text is null or company_name = $1)
+                  and company_name = $1
             ) as late_pickups,
             (
                 select count(*)::bigint
                 from tasks
                 where status not in ('done', 'closed', 'cancelled')
                   and lower(title) like '%late delivery%'
-                  and ($1::text is null or company_name = $1)
+                  and company_name = $1
             ) as late_deliveries,
             (
                 select count(*)::bigint
                 from tasks
                 where status not in ('done', 'closed', 'cancelled')
                   and entity_type in ('load', 'exception', 'health')
-                  and ($1::text is null or company_name = $1)
+                  and company_name = $1
             ) as open_exceptions,
             (
                 select count(*)::bigint
@@ -2394,11 +2837,11 @@ async fn dashboard_summary(
                 where status not in ('done', 'closed', 'cancelled')
                   and due_at is not null
                   and due_at < now()
-                  and ($1::text is null or company_name = $1)
+                  and company_name = $1
             ) as overdue_tasks,
             max(updated_at) as last_refreshed_at
         from loads
-        where ($1::text is null or company_name = $1)
+        where company_name = $1
         "#,
     )
     .bind(company_name)
@@ -2418,7 +2861,7 @@ async fn dashboard_summary(
 
 async fn dashboard_loads(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     query: &DashboardLoadsQuerySpec,
 ) -> Result<(Vec<DashboardLoad>, Option<String>), sqlx::Error> {
     let limit_plus_one = query.limit + 1;
@@ -2518,7 +2961,7 @@ async fn dashboard_loads(
             order by load_events.created_at desc
             limit 1
         ) loadboard_event on true
-        where ($1::text is null or loads.company_name = $1)
+        where loads.company_name = $1
           and ($2::text is null or loads.status ilike $2 escape '\')
           and (
               ($10::uuid is not null and loads.customer_id = $10)
@@ -2616,7 +3059,7 @@ async fn dashboard_loads(
 
 async fn dashboard_load_record(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_id: Uuid,
 ) -> Result<Option<DashboardLoad>, sqlx::Error> {
     let row = sqlx::query_as::<_, DashboardLoadRow>(
@@ -2716,7 +3159,7 @@ async fn dashboard_load_record(
             limit 1
         ) loadboard_event on true
         where loads.id = $2
-          and ($1::text is null or loads.company_name = $1)
+          and loads.company_name = $1
         limit 1
         "#,
     )
@@ -2730,7 +3173,7 @@ async fn dashboard_load_record(
 
 async fn dashboard_exceptions(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     query: &DashboardExceptionsQuerySpec,
 ) -> Result<(Vec<DashboardException>, Option<String>), sqlx::Error> {
     let limit_plus_one = query.limit + 1;
@@ -2756,7 +3199,7 @@ async fn dashboard_exceptions(
         left join users on users.id = tasks.assigned_user_id
         where tasks.status not in ('done', 'closed', 'cancelled')
           and tasks.entity_type in ('load', 'exception', 'health')
-          and ($1::text is null or tasks.company_name = $1)
+          and tasks.company_name = $1
           and ($2::text is null or tasks.status ilike $2 escape '\')
           and ($3::text is null or users.email ilike $3 escape '\')
           and ($4::text is null or lower(tasks.title) like $4 escape '\')
@@ -2795,7 +3238,7 @@ async fn dashboard_exceptions(
 
 async fn dashboard_exception_record(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_id: Uuid,
 ) -> Result<Option<DashboardException>, sqlx::Error> {
     let row = sqlx::query_as::<_, DashboardExceptionRow>(
@@ -2821,7 +3264,7 @@ async fn dashboard_exception_record(
         where tasks.id = $2
           and tasks.status not in ('done', 'closed', 'cancelled')
           and tasks.entity_type in ('load', 'exception', 'health')
-          and ($1::text is null or tasks.company_name = $1)
+          and tasks.company_name = $1
         limit 1
         "#,
     )
@@ -2835,7 +3278,7 @@ async fn dashboard_exception_record(
 
 async fn dashboard_tasks(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     user: &AuthUser,
     query: &DashboardTasksQuerySpec,
 ) -> Result<(Vec<DashboardTask>, Option<String>), sqlx::Error> {
@@ -2863,7 +3306,7 @@ async fn dashboard_tasks(
               or users.email ilike $6 escape '\'
               or tasks.entity_type ilike $6 escape '\'
           ))
-          and ($1::text is null or tasks.company_name = $1)
+          and tasks.company_name = $1
         order by tasks.due_at asc nulls last, tasks.updated_at desc
         limit $7
         offset $8
@@ -2893,7 +3336,7 @@ async fn dashboard_tasks(
 
 async fn dashboard_task_record(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     user: &AuthUser,
     record_id: Uuid,
 ) -> Result<Option<DashboardTask>, sqlx::Error> {
@@ -2913,7 +3356,7 @@ async fn dashboard_task_record(
         where tasks.id = $3
           and tasks.status not in ('done', 'closed', 'cancelled')
           and (tasks.assigned_user_id = $2 or $4::bool)
-          and ($1::text is null or tasks.company_name = $1)
+          and tasks.company_name = $1
         limit 1
         "#,
     )
@@ -2979,7 +3422,7 @@ fn provider_health(
 
 async fn dashboard_activity(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     query: &DashboardActivityQuerySpec,
 ) -> Result<(Vec<DashboardActivity>, Option<String>), sqlx::Error> {
     let limit_plus_one = query.limit + 1;
@@ -2998,7 +3441,7 @@ async fn dashboard_activity(
             from load_events
             join loads on loads.id = load_events.load_id
             left join users on users.id = load_events.actor_user_id
-            where ($1::text is null or loads.company_name = $1)
+            where loads.company_name = $1
               and load_events.event_type not ilike '%loadboard%'
               and load_events.event_type not ilike '%stloads%'
 
@@ -3015,7 +3458,7 @@ async fn dashboard_activity(
             from load_events
             join loads on loads.id = load_events.load_id
             left join users on users.id = load_events.actor_user_id
-            where ($1::text is null or loads.company_name = $1)
+            where loads.company_name = $1
               and (
                   load_events.event_type ilike '%loadboard%'
                   or load_events.event_type ilike '%stloads%'
@@ -3033,7 +3476,7 @@ async fn dashboard_activity(
                 tasks.updated_at as occurred_at
             from tasks
             left join users on users.id = tasks.assigned_user_id
-            where ($1::text is null or tasks.company_name = $1)
+            where tasks.company_name = $1
 
             union all
 
@@ -3046,7 +3489,7 @@ async fn dashboard_activity(
                 documents.file_name as message,
                 documents.updated_at as occurred_at
             from documents
-            where ($1::text is null or documents.company_name = $1)
+            where documents.company_name = $1
 
             union all
 
@@ -3059,7 +3502,7 @@ async fn dashboard_activity(
                 messages.subject as message,
                 messages.updated_at as occurred_at
             from messages
-            where ($1::text is null or messages.company_name = $1)
+            where messages.company_name = $1
 
             union all
 
@@ -3072,7 +3515,7 @@ async fn dashboard_activity(
                 invoices.invoice_number || ' ' || invoices.status as message,
                 invoices.updated_at as occurred_at
             from invoices
-            where ($1::text is null or invoices.company_name = $1)
+            where invoices.company_name = $1
         ) activity
         where ($2::text is null or activity.activity_type ilike $2 escape '\')
           and ($3::text is null or (
@@ -3108,7 +3551,7 @@ async fn dashboard_activity(
 
 async fn dashboard_activity_record(
     db: &PgPool,
-    company_name: Option<&str>,
+    company_name: &str,
     record_id: Uuid,
 ) -> Result<Option<DashboardActivity>, sqlx::Error> {
     let row = sqlx::query_as::<_, DashboardActivityRow>(
@@ -3126,7 +3569,7 @@ async fn dashboard_activity_record(
             from load_events
             join loads on loads.id = load_events.load_id
             left join users on users.id = load_events.actor_user_id
-            where ($1::text is null or loads.company_name = $1)
+            where loads.company_name = $1
               and load_events.event_type not ilike '%loadboard%'
               and load_events.event_type not ilike '%stloads%'
 
@@ -3143,7 +3586,7 @@ async fn dashboard_activity_record(
             from load_events
             join loads on loads.id = load_events.load_id
             left join users on users.id = load_events.actor_user_id
-            where ($1::text is null or loads.company_name = $1)
+            where loads.company_name = $1
               and (
                   load_events.event_type ilike '%loadboard%'
                   or load_events.event_type ilike '%stloads%'
@@ -3161,7 +3604,7 @@ async fn dashboard_activity_record(
                 tasks.updated_at as occurred_at
             from tasks
             left join users on users.id = tasks.assigned_user_id
-            where ($1::text is null or tasks.company_name = $1)
+            where tasks.company_name = $1
 
             union all
 
@@ -3174,7 +3617,7 @@ async fn dashboard_activity_record(
                 documents.file_name as message,
                 documents.updated_at as occurred_at
             from documents
-            where ($1::text is null or documents.company_name = $1)
+            where documents.company_name = $1
 
             union all
 
@@ -3187,7 +3630,7 @@ async fn dashboard_activity_record(
                 messages.subject as message,
                 messages.updated_at as occurred_at
             from messages
-            where ($1::text is null or messages.company_name = $1)
+            where messages.company_name = $1
 
             union all
 
@@ -3200,7 +3643,7 @@ async fn dashboard_activity_record(
                 invoices.invoice_number || ' ' || invoices.status as message,
                 invoices.updated_at as occurred_at
             from invoices
-            where ($1::text is null or invoices.company_name = $1)
+            where invoices.company_name = $1
         ) activity
         where activity.id = $2
         order by activity.occurred_at desc
@@ -3292,7 +3735,7 @@ async fn upsert_dashboard_preferences(
         "#,
     )
     .bind(user.id)
-    .bind(user.company_name.as_deref())
+    .bind(dashboard_company_scope(&user).unwrap_or_default())
     .bind(json_value(&preferences.layout))
     .bind(preferences.density.as_deref())
     .bind(json_value(&preferences.columns))
@@ -4180,6 +4623,132 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_rate_limit_buckets_are_route_specific() {
+        assert_eq!(
+            dashboard_rate_limit_tier(DashboardRateLimitBucket::Refresh),
+            RateLimitTier::DashboardRefresh
+        );
+        assert_eq!(
+            dashboard_rate_limit_tier(DashboardRateLimitBucket::Search),
+            RateLimitTier::DashboardSearch
+        );
+        assert_eq!(
+            dashboard_rate_limit_tier(DashboardRateLimitBucket::Bulk),
+            RateLimitTier::DashboardBulk
+        );
+        assert_eq!(
+            dashboard_rate_limit_tier(DashboardRateLimitBucket::Action),
+            RateLimitTier::DashboardAction
+        );
+        assert_eq!(
+            dashboard_rate_limit_tier(DashboardRateLimitBucket::Stream),
+            RateLimitTier::DashboardStream
+        );
+        assert_eq!(
+            dashboard_rate_limit_tier(DashboardRateLimitBucket::Export),
+            RateLimitTier::DashboardExport
+        );
+
+        let limiter =
+            crate::middleware::rate_limit::RateLimiter::new(1, std::time::Duration::from_secs(60));
+        let actor = Uuid::new_v4().to_string();
+        assert!(limiter.check_user_tier(RateLimitTier::DashboardRefresh, &actor));
+        assert!(!limiter.check_user_tier(RateLimitTier::DashboardRefresh, &actor));
+        assert!(limiter.check_user_tier(RateLimitTier::DashboardSearch, &actor));
+        assert!(!limiter.check_user_tier(RateLimitTier::DashboardSearch, &actor));
+    }
+
+    #[test]
+    fn dashboard_rate_limited_response_is_safe_and_retryable() {
+        let response = dashboard_rate_limited(Some("dashboard-123"));
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(CORRELATION_ID_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("dashboard-123")
+        );
+    }
+
+    #[test]
+    fn dashboard_rate_limit_is_wired_to_required_route_families_and_audit() {
+        let source = include_str!("dashboard.rs");
+
+        for (function_name, bucket) in [
+            ("async fn dashboard", "DashboardRateLimitBucket::Search"),
+            (
+                "async fn dashboard_loads_endpoint",
+                "DashboardRateLimitBucket::Search",
+            ),
+            (
+                "async fn dashboard_exceptions_endpoint",
+                "DashboardRateLimitBucket::Search",
+            ),
+            (
+                "async fn dashboard_tasks_endpoint",
+                "DashboardRateLimitBucket::Search",
+            ),
+            (
+                "async fn dashboard_activity_endpoint",
+                "DashboardRateLimitBucket::Search",
+            ),
+            (
+                "async fn dashboard_record_endpoint",
+                "DashboardRateLimitBucket::Search",
+            ),
+            (
+                "async fn dashboard_refresh_endpoint",
+                "DashboardRateLimitBucket::Refresh",
+            ),
+            (
+                "async fn dashboard_stream_endpoint",
+                "DashboardRateLimitBucket::Stream",
+            ),
+            (
+                "async fn dashboard_export_endpoint",
+                "DashboardRateLimitBucket::Export",
+            ),
+            (
+                "async fn dashboard_create_task_endpoint",
+                "DashboardRateLimitBucket::Action",
+            ),
+            (
+                "async fn dashboard_assign_endpoint",
+                "DashboardRateLimitBucket::Action",
+            ),
+            (
+                "async fn dashboard_status_endpoint",
+                "DashboardRateLimitBucket::Action",
+            ),
+            (
+                "async fn dashboard_bulk_endpoint",
+                "DashboardRateLimitBucket::Bulk",
+            ),
+        ] {
+            let section = source
+                .split(function_name)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{function_name} missing"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains(&format!(
+                    "dashboard_check_rate_limit(&state, &user, {bucket})"
+                )),
+                "{function_name} should check {bucket}"
+            );
+        }
+
+        assert!(source.contains("async fn dashboard_record_rate_limit_event"));
+        assert!(source.contains("\"rate_limited\""));
+        assert!(source.contains("\"dashboard_rate_limit\""));
+    }
+
+    #[test]
     fn dashboard_record_route_is_selected_record_get() {
         let source = include_str!("dashboard.rs");
 
@@ -4347,9 +4916,72 @@ mod tests {
         assert!(source.contains("dashboard_action_requires_permission"));
         assert!(source.contains("dashboard_source_record_exists"));
         assert!(source.contains("dashboard_company_user_id"));
-        assert!(source.contains("user.company_name.as_deref()"));
+        assert!(source.contains("dashboard_company_scope(&user).unwrap_or_default()"));
         assert!(source.contains("dashboard_action_forbidden"));
         assert!(source.contains("dashboard_action_scope_mismatch"));
+    }
+
+    #[test]
+    fn dashboard_permission_policy_names_every_route_and_permission() {
+        let routes = dashboard_permission_policy_routes();
+
+        for route in [
+            "GET /api/dashboard",
+            "GET /api/dashboard/summary",
+            "GET /api/dashboard/loads",
+            "GET /api/dashboard/exceptions",
+            "GET /api/dashboard/tasks",
+            "GET /api/dashboard/health",
+            "GET /api/dashboard/activity",
+            "GET /api/dashboard/preferences",
+            "PUT /api/dashboard/preferences",
+            "GET /api/dashboard/layouts",
+            "POST /api/dashboard/layouts",
+            "PUT /api/dashboard/layouts/:layout_id",
+            "DELETE /api/dashboard/layouts/:layout_id",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/stream",
+            "GET /api/dashboard/records/:record_kind/:record_id",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/dashboard/actions/assign",
+            "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/bulk",
+            "GET /api/dashboard/export",
+        ] {
+            assert!(routes.iter().any(|entry| entry.route == route), "{route}");
+        }
+
+        assert!(routes.iter().any(|entry| entry.permission == SEARCH_READ));
+        assert!(routes
+            .iter()
+            .any(|entry| entry.permission == DASHBOARD_ADMIN_PERMISSION));
+        assert!(routes
+            .iter()
+            .any(|entry| entry.permission == DASHBOARD_EXPORT_PERMISSION));
+        assert!(routes.iter().any(|entry| entry.permission == SEARCH_LOADS));
+    }
+
+    #[test]
+    fn dashboard_permission_policy_enforces_view_admin_export_and_action_roles() {
+        let operator = user(vec!["search.read"]);
+        let loads = user(vec!["search.read", "search.loads"]);
+        let admin = user(vec!["search.admin"]);
+        let export = user(vec!["search.export"]);
+
+        assert!(dashboard_require_view_permission(&operator).is_ok());
+        assert!(dashboard_require_view_permission(&admin).is_err());
+        assert!(dashboard_require_admin_permission(&admin).is_ok());
+        assert!(dashboard_require_admin_permission(&operator).is_err());
+        assert!(dashboard_require_export_permission(&export).is_ok());
+        assert!(dashboard_require_export_permission(&admin).is_ok());
+        assert!(dashboard_require_export_permission(&operator).is_err());
+
+        assert!(dashboard_action_requires_permission(&operator, "create-task", "task").is_ok());
+        assert!(dashboard_action_requires_permission(&loads, "status", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "status", "load").is_err());
+        assert!(dashboard_action_requires_permission(&admin, "assign", "task").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "assign", "task").is_err());
+        assert!(dashboard_action_requires_permission(&admin, "status", "exception").is_ok());
     }
 
     #[test]
@@ -4370,8 +5002,93 @@ mod tests {
     fn dashboard_queries_are_company_scoped() {
         let source = include_str!("dashboard.rs");
 
-        assert!(source.contains("user.company_name.as_deref()"));
+        assert!(source.contains("dashboard_company_scope(&user).unwrap_or_default()"));
         assert!(source.matches("company_name = $1").count() >= 5);
+    }
+
+    #[test]
+    fn dashboard_company_scope_fails_closed_without_null_bypass() {
+        let scoped = user(vec!["search.read"]);
+        let unscoped = AuthUser {
+            company_name: None,
+            ..user(vec!["search.read"])
+        };
+
+        assert_eq!(dashboard_company_scope(&scoped).unwrap(), "Saber");
+        assert!(dashboard_company_scope(&unscoped).is_err());
+        let production_source = include_str!("dashboard.rs")
+            .split("mod tests")
+            .next()
+            .expect("production dashboard source");
+        assert!(!production_source.contains("($1::text is null or"));
+    }
+
+    #[test]
+    fn dashboard_record_hydration_and_actions_require_company_scope() {
+        let source = include_str!("dashboard.rs");
+
+        for function in [
+            "dashboard_load_record",
+            "dashboard_task_record",
+            "dashboard_exception_record",
+            "dashboard_activity_record",
+            "dashboard_source_record_exists",
+            "dashboard_assign_record",
+            "dashboard_update_record_status",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"));
+            assert!(
+                section.contains("company_name: &str"),
+                "{function} must require a non-optional company scope"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_csrf_header_accepts_only_dashboard_token() {
+        let mut headers = HeaderMap::new();
+
+        assert!(dashboard_require_csrf(&headers).is_err());
+        headers.insert(
+            DASHBOARD_CSRF_HEADER,
+            HeaderValue::from_static("wrong-token"),
+        );
+        assert!(dashboard_require_csrf(&headers).is_err());
+        headers.insert(
+            DASHBOARD_CSRF_HEADER,
+            HeaderValue::from_static(DASHBOARD_CSRF_TOKEN),
+        );
+        assert!(dashboard_require_csrf(&headers).is_ok());
+    }
+
+    #[test]
+    fn dashboard_csrf_is_wired_to_mutations_and_export() {
+        let source = include_str!("dashboard.rs");
+
+        for function in [
+            "put_dashboard_preferences_endpoint",
+            "post_dashboard_layout_endpoint",
+            "put_dashboard_layout_endpoint",
+            "delete_dashboard_layout_endpoint",
+            "dashboard_refresh_endpoint",
+            "dashboard_create_task_endpoint",
+            "dashboard_assign_endpoint",
+            "dashboard_status_endpoint",
+            "dashboard_bulk_endpoint",
+            "dashboard_export_endpoint",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"));
+            assert!(
+                section.contains("dashboard_require_csrf(&headers)"),
+                "{function} must require CSRF"
+            );
+        }
     }
 
     #[test]
@@ -4605,8 +5322,8 @@ mod tests {
             .and_then(|body| body.split("async fn dashboard_activity").next())
             .expect("health query section");
 
-        assert!(health_route.contains("has_permission(&user, \"search.admin\")"));
-        assert!(health_route.contains("StatusCode::FORBIDDEN"));
+        assert!(health_route.contains("dashboard_require_admin_permission(&user)"));
+        assert!(source.contains("DASHBOARD_ADMIN_PERMISSION"));
         for provider in [
             "database",
             "loadboard",
@@ -4659,7 +5376,7 @@ mod tests {
             "get(dashboard_preferences_endpoint).put(put_dashboard_preferences_endpoint)"
         ));
         assert!(source.contains("where user_id = $1"));
-        assert!(source.contains("user.company_name.as_deref()"));
+        assert!(source.contains("dashboard_company_scope(&user).unwrap_or_default()"));
         assert!(source.contains("on conflict (user_id) do update"));
         assert!(source.contains("DashboardPreferences"));
         assert!(migration.contains("create table if not exists dashboard_preferences"));

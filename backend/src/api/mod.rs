@@ -67,7 +67,7 @@ async fn health(
 mod route_integration_tests {
     use super::*;
     use axum::{
-        body::Body,
+        body::{to_bytes, Body},
         http::{header, Method, Request, StatusCode},
     };
     use std::{net::SocketAddr, time::Duration};
@@ -224,6 +224,108 @@ mod route_integration_tests {
         for (method, uri, body) in routes {
             let status = response_status(method, &uri, body, 120).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_api_routes_return_json_auth_errors_before_data_access() {
+        let id = Uuid::from_u128(1);
+        let routes = [
+            (Method::GET, "/api/dashboard".to_string(), None),
+            (Method::GET, "/api/dashboard/summary".to_string(), None),
+            (Method::GET, "/api/dashboard/loads".to_string(), None),
+            (Method::GET, "/api/dashboard/exceptions".to_string(), None),
+            (Method::GET, "/api/dashboard/tasks".to_string(), None),
+            (Method::GET, "/api/dashboard/health".to_string(), None),
+            (Method::GET, "/api/dashboard/activity".to_string(), None),
+            (Method::GET, "/api/dashboard/preferences".to_string(), None),
+            (
+                Method::PUT,
+                "/api/dashboard/preferences".to_string(),
+                Some("{}"),
+            ),
+            (Method::GET, "/api/dashboard/layouts".to_string(), None),
+            (
+                Method::POST,
+                "/api/dashboard/layouts".to_string(),
+                Some(r#"{"id":"ops","label":"Ops","sections":["summary"]}"#),
+            ),
+            (
+                Method::PUT,
+                "/api/dashboard/layouts/ops".to_string(),
+                Some(r#"{"id":"ops","label":"Ops","sections":["summary"]}"#),
+            ),
+            (
+                Method::DELETE,
+                "/api/dashboard/layouts/ops".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/refresh".to_string(),
+                Some(r#"{"sections":["summary"]}"#),
+            ),
+            (
+                Method::GET,
+                format!("/api/dashboard/records/load/{id}"),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/actions/create-task".to_string(),
+                Some(
+                    r#"{"title":"Call carrier","source_record_kind":"load","source_record_id":"00000000-0000-0000-0000-000000000120"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/actions/assign".to_string(),
+                Some(
+                    r#"{"record_kind":"task","record_id":"00000000-0000-0000-0000-000000000120","assignee_email":"ops@saber.test"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/actions/status".to_string(),
+                Some(
+                    r#"{"record_kind":"load","record_id":"00000000-0000-0000-0000-000000000120","status":"covered"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/bulk".to_string(),
+                Some(
+                    r#"{"action":"status","record_kind":"load","record_ids":["00000000-0000-0000-0000-000000000120"],"status":"covered"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/dashboard/export?section=loads".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/dashboard/stream?sections=summary,loads".to_string(),
+                None,
+            ),
+        ];
+
+        for (method, uri, body) in routes {
+            let response = test_api_app(120)
+                .oneshot(route_request(method, &uri, body))
+                .await
+                .expect("dashboard auth response");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE),
+                Some(&header::HeaderValue::from_static("application/json"))
+            );
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("dashboard auth body");
+            let json: serde_json::Value =
+                serde_json::from_slice(&body).expect("dashboard auth json body");
+            assert_eq!(json["error"], "authentication_required", "{uri}");
         }
     }
 

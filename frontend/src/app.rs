@@ -28,6 +28,11 @@ struct TopSearchResponse {
     next_cursor: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct AppSessionResponse {
+    authenticated: bool,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum SearchResultType {
@@ -196,11 +201,25 @@ mod tests {
         assert!(!is_public_route("/search"));
         assert!(!is_public_route("/loads/123"));
     }
+
+    #[test]
+    fn protected_browser_routes_redirect_to_login_without_open_redirects() {
+        assert_eq!(protected_auth_redirect_target("/dashboard"), "/login");
+        assert_eq!(protected_auth_redirect_target("/search?q=SBR"), "/login");
+        assert_eq!(
+            protected_auth_redirect_target("//evil.example/login"),
+            "/login"
+        );
+    }
 }
 
 fn is_public_route(path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     matches!(path, "/" | "/login" | "/signup")
+}
+
+fn protected_auth_redirect_target(_path: &str) -> &'static str {
+    "/login"
 }
 
 #[allow(dead_code)]
@@ -232,6 +251,30 @@ pub fn App() -> impl IntoView {
 #[component]
 fn ShellRoutes() -> impl IntoView {
     let location = use_location();
+    let navigate = use_navigate();
+
+    create_effect(move |_| {
+        let path = location.pathname.get();
+        if is_public_route(&path) {
+            return;
+        }
+
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            let Ok(response) = Request::get("/api/auth/session").send().await else {
+                return;
+            };
+            if !response.ok() {
+                return;
+            }
+            let Ok(session) = response.json::<AppSessionResponse>().await else {
+                return;
+            };
+            if !session.authenticated {
+                navigate(protected_auth_redirect_target(&path), Default::default());
+            }
+        });
+    });
 
     view! {
         {move || {
