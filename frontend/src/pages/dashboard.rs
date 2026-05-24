@@ -299,6 +299,10 @@ struct DashboardDataState {
     summary_metrics: Vec<DashboardSummaryMetric>,
     summary_updated_at: Option<String>,
     load_rows: Vec<DashboardLoadRow>,
+    exception_rows: Vec<DashboardExceptionRow>,
+    task_rows: Vec<DashboardTaskRow>,
+    health_rows: Vec<DashboardHealthRow>,
+    activity_rows: Vec<DashboardActivityRow>,
     records: Vec<DashboardInspectorRecord>,
     counts: DashboardSectionCounts,
     errors: DashboardSectionErrors,
@@ -325,6 +329,70 @@ struct DashboardLoadRow {
     owner: Option<String>,
     updated_at: String,
     route_target: String,
+    inspector_record: DashboardInspectorRecord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardExceptionRow {
+    id: String,
+    exception_type: String,
+    severity: String,
+    severity_label: &'static str,
+    status: String,
+    source_record_id: String,
+    source_record_kind: String,
+    source_label: String,
+    source_href: String,
+    owner: Option<String>,
+    updated_at: Option<String>,
+    route_target: String,
+    inspector_record: DashboardInspectorRecord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardTaskRow {
+    id: String,
+    title: String,
+    status: String,
+    owner: Option<String>,
+    due_at: Option<String>,
+    overdue: bool,
+    due_label: String,
+    source_record_id: Option<String>,
+    source_record_kind: Option<String>,
+    source_label: Option<String>,
+    source_href: Option<String>,
+    route_target: String,
+    inspector_record: DashboardInspectorRecord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardHealthRow {
+    provider: String,
+    provider_label: String,
+    state: String,
+    state_label: String,
+    latency_label: String,
+    last_checked_label: String,
+    failure_reason: Option<String>,
+    stale: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardActivityRow {
+    id: String,
+    activity_type: String,
+    type_label: String,
+    actor: Option<String>,
+    source_record_id: Option<String>,
+    source_record_kind: Option<String>,
+    source_label: Option<String>,
+    source_href: Option<String>,
+    message: String,
+    occurred_at: String,
+    occurred_label: String,
+    recency_group: &'static str,
+    route_target: Option<String>,
     inspector_record: DashboardInspectorRecord,
 }
 
@@ -539,6 +607,10 @@ impl DashboardDataState {
             summary_metrics: Vec::new(),
             summary_updated_at: None,
             load_rows: Vec::new(),
+            exception_rows: Vec::new(),
+            task_rows: Vec::new(),
+            health_rows: Vec::new(),
+            activity_rows: Vec::new(),
             records: Vec::new(),
             counts: DashboardSectionCounts::new(),
             errors: DashboardSectionErrors::new(),
@@ -1169,6 +1241,7 @@ fn dashboard_apply_data_response(
         dashboard_set_section_count(&mut next.counts, "load-console", response.loads.len());
     }
     if !stale_sections.contains(&"exceptions") {
+        next.exception_rows = dashboard_exception_rows(&response.exceptions);
         let exception_records = response
             .exceptions
             .iter()
@@ -1182,6 +1255,7 @@ fn dashboard_apply_data_response(
         dashboard_set_section_count(&mut next.counts, "exceptions", response.exceptions.len());
     }
     if !stale_sections.contains(&"my-work") {
+        next.task_rows = dashboard_task_rows(&response.tasks);
         let task_records = response
             .tasks
             .iter()
@@ -1195,10 +1269,12 @@ fn dashboard_apply_data_response(
         dashboard_set_section_count(&mut next.counts, "my-work", response.tasks.len());
     }
     if !stale_sections.contains(&"operational-health") {
+        next.health_rows = dashboard_health_rows(&response.health);
         let health_count = response.health.len();
         dashboard_set_section_count(&mut next.counts, "operational-health", health_count);
     }
     if !stale_sections.contains(&"activity") {
+        next.activity_rows = dashboard_activity_rows(&response.activity);
         let activity_records = response
             .activity
             .iter()
@@ -1269,6 +1345,223 @@ fn dashboard_summary_metrics(summary: &DashboardSummaryContract) -> Vec<Dashboar
             tone: "danger",
         },
     ]
+}
+
+fn dashboard_exception_rows(
+    exceptions: &[DashboardExceptionContract],
+) -> Vec<DashboardExceptionRow> {
+    let mut rows = exceptions
+        .iter()
+        .map(DashboardExceptionRow::from_contract)
+        .collect::<Vec<_>>();
+    rows.sort_by(|left, right| {
+        dashboard_exception_severity_rank(&left.severity)
+            .cmp(&dashboard_exception_severity_rank(&right.severity))
+            .then_with(|| left.exception_type.cmp(&right.exception_type))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    rows
+}
+
+fn dashboard_exception_severity_rank(severity: &str) -> u8 {
+    match dashboard_normalize_visual_key(severity).as_str() {
+        "critical" => 0,
+        "high" => 1,
+        "medium" => 2,
+        "low" => 3,
+        _ => 4,
+    }
+}
+
+fn dashboard_exception_severity_label(severity: &str) -> &'static str {
+    match dashboard_normalize_visual_key(severity).as_str() {
+        "critical" => "Critical",
+        "high" => "High",
+        "medium" => "Medium",
+        "low" => "Low",
+        _ => "Normal",
+    }
+}
+
+fn dashboard_task_rows(tasks: &[DashboardTaskContract]) -> Vec<DashboardTaskRow> {
+    let mut rows = tasks
+        .iter()
+        .map(DashboardTaskRow::from_contract)
+        .collect::<Vec<_>>();
+    rows.sort_by(|left, right| {
+        right
+            .overdue
+            .cmp(&left.overdue)
+            .then_with(|| left.due_at.cmp(&right.due_at))
+            .then_with(|| left.title.cmp(&right.title))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    rows
+}
+
+fn dashboard_task_is_overdue(due_at: Option<&str>) -> bool {
+    let now = dashboard_now_compact();
+    due_at
+        .map(dashboard_compact_timestamp)
+        .map(|value| !value.is_empty() && value < now)
+        .unwrap_or(false)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dashboard_now_compact() -> String {
+    dashboard_compact_timestamp(
+        &js_sys::Date::new_0()
+            .to_iso_string()
+            .as_string()
+            .unwrap_or_default(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dashboard_now_compact() -> String {
+    "2026-05-24 00:00".to_string()
+}
+
+fn dashboard_task_due_label(due_at: Option<&str>) -> String {
+    due_at
+        .map(|value| dashboard_time_label(value, DashboardTimeKind::NearTerm))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn dashboard_health_rows(health: &[DashboardHealthContract]) -> Vec<DashboardHealthRow> {
+    health
+        .iter()
+        .map(DashboardHealthRow::from_contract)
+        .collect()
+}
+
+fn dashboard_activity_rows(activity: &[DashboardActivityContract]) -> Vec<DashboardActivityRow> {
+    let mut rows = activity
+        .iter()
+        .map(DashboardActivityRow::from_contract)
+        .collect::<Vec<_>>();
+    rows.sort_by(|left, right| {
+        right
+            .occurred_at
+            .cmp(&left.occurred_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let mut seen = Vec::<String>::new();
+    rows.into_iter()
+        .filter(|row| {
+            let key = format!(
+                "{}|{}|{}|{}",
+                row.activity_type,
+                row.source_record_kind.as_deref().unwrap_or_default(),
+                row.source_record_id.as_deref().unwrap_or_default(),
+                row.message
+            );
+            if seen.contains(&key) {
+                false
+            } else {
+                seen.push(key);
+                true
+            }
+        })
+        .collect()
+}
+
+fn dashboard_activity_type_label(activity_type: &str) -> String {
+    dashboard_health_provider_label(activity_type)
+}
+
+fn dashboard_activity_recency_group(occurred_at: &str) -> &'static str {
+    let occurred = dashboard_compact_timestamp(occurred_at);
+    let now = dashboard_now_compact();
+    if occurred.get(0..10) == now.get(0..10) {
+        "Today"
+    } else {
+        "Earlier"
+    }
+}
+
+fn dashboard_health_stale(last_checked_at: Option<&str>) -> bool {
+    let Some(last_checked_at) = last_checked_at else {
+        return true;
+    };
+    let now = dashboard_compact_timestamp_minutes(&dashboard_now_compact());
+    let checked =
+        dashboard_compact_timestamp_minutes(&dashboard_compact_timestamp(last_checked_at));
+    match (now, checked) {
+        (Some(now), Some(checked)) => now.saturating_sub(checked) > 60,
+        _ => true,
+    }
+}
+
+fn dashboard_health_provider_label(provider: &str) -> String {
+    provider
+        .trim()
+        .split(['_', '-', ' '])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn dashboard_health_state_label(state: &str, stale: bool) -> &'static str {
+    if stale {
+        return "Stale";
+    }
+    match dashboard_normalize_visual_key(state).as_str() {
+        "online" => "Online",
+        "degraded" => "Degraded",
+        "offline" => "Offline",
+        "stale" => "Stale",
+        _ => "Unknown",
+    }
+}
+
+fn dashboard_latency_label(latency_ms: Option<i64>) -> String {
+    latency_ms
+        .map(|latency| format!("{latency}ms"))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn dashboard_compact_timestamp_minutes(value: &str) -> Option<i64> {
+    let date_time = value.trim();
+    if date_time.len() < 16 {
+        return None;
+    }
+    let year = date_time.get(0..4)?.parse::<i64>().ok()?;
+    let month = date_time.get(5..7)?.parse::<i64>().ok()?;
+    let day = date_time.get(8..10)?.parse::<i64>().ok()?;
+    let hour = date_time.get(11..13)?.parse::<i64>().ok()?;
+    let minute = date_time.get(14..16)?.parse::<i64>().ok()?;
+    Some((year * 525_600) + (month * 43_200) + (day * 1_440) + (hour * 60) + minute)
+}
+
+fn dashboard_source_label(kind: &str, id: &str) -> String {
+    let label = match kind.trim().to_ascii_lowercase().as_str() {
+        "load" | "loads" => "Load",
+        "task" | "tasks" => "Task",
+        "document" | "documents" => "Document",
+        "invoice" | "invoices" => "Invoice",
+        "health" => "Health",
+        _ => "Source",
+    };
+    format!("{label} {}", id.trim())
+}
+
+fn dashboard_source_href(kind: &str, id: &str) -> String {
+    let id = urlencoding::encode(id.trim());
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "load" | "loads" => format!("/loads/{id}"),
+        "task" | "tasks" => format!("/tasks/{id}"),
+        "document" | "documents" => format!("/documents/{id}"),
+        "invoice" | "invoices" => format!("/accounting/{id}"),
+        _ => String::new(),
+    }
 }
 
 fn dashboard_all_section_errors(code: &str) -> DashboardSectionErrors {
@@ -1411,6 +1704,118 @@ impl DashboardLoadRow {
     }
 }
 
+impl DashboardExceptionRow {
+    fn from_contract(exception: &DashboardExceptionContract) -> Self {
+        Self {
+            id: exception.id.clone(),
+            exception_type: exception.exception_type.clone(),
+            severity: exception.severity.clone(),
+            severity_label: dashboard_exception_severity_label(&exception.severity),
+            status: exception.status.clone(),
+            source_record_id: exception.source_record_id.clone(),
+            source_record_kind: exception.source_record_kind.clone(),
+            source_label: dashboard_source_label(
+                &exception.source_record_kind,
+                &exception.source_record_id,
+            ),
+            source_href: dashboard_source_href(
+                &exception.source_record_kind,
+                &exception.source_record_id,
+            ),
+            owner: exception.owner.clone(),
+            updated_at: exception.updated_at.clone(),
+            route_target: exception.route_target.clone(),
+            inspector_record: DashboardInspectorRecord::from_exception(exception),
+        }
+    }
+}
+
+impl DashboardTaskRow {
+    fn from_contract(task: &DashboardTaskContract) -> Self {
+        let source_label = task
+            .source_record_kind
+            .as_deref()
+            .zip(task.source_record_id.as_deref())
+            .map(|(kind, id)| dashboard_source_label(kind, id));
+        let source_href = task
+            .source_record_kind
+            .as_deref()
+            .zip(task.source_record_id.as_deref())
+            .map(|(kind, id)| dashboard_source_href(kind, id))
+            .filter(|href| !href.is_empty());
+        Self {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            status: task.status.clone(),
+            owner: task.owner.clone(),
+            due_at: task.due_at.clone(),
+            overdue: dashboard_task_is_overdue(task.due_at.as_deref()),
+            due_label: dashboard_task_due_label(task.due_at.as_deref()),
+            source_record_id: task.source_record_id.clone(),
+            source_record_kind: task.source_record_kind.clone(),
+            source_label,
+            source_href,
+            route_target: task.route_target.clone(),
+            inspector_record: DashboardInspectorRecord::from_task(task),
+        }
+    }
+}
+
+impl DashboardHealthRow {
+    fn from_contract(health: &DashboardHealthContract) -> Self {
+        let stale = dashboard_health_stale(health.last_checked_at.as_deref());
+        Self {
+            provider: health.provider.clone(),
+            provider_label: dashboard_health_provider_label(&health.provider),
+            state: health.state.clone(),
+            state_label: dashboard_health_state_label(&health.state, stale).to_string(),
+            latency_label: dashboard_latency_label(health.latency_ms),
+            last_checked_label: health
+                .last_checked_at
+                .as_deref()
+                .map(|value| dashboard_time_label(value, DashboardTimeKind::NearTerm))
+                .unwrap_or_else(|| "-".to_string()),
+            failure_reason: health.failure_reason.clone(),
+            stale,
+        }
+    }
+}
+
+impl DashboardActivityRow {
+    fn from_contract(activity: &DashboardActivityContract) -> Self {
+        let source_label = activity
+            .source_record_kind
+            .as_deref()
+            .zip(activity.source_record_id.as_deref())
+            .map(|(kind, id)| dashboard_source_label(kind, id));
+        let source_href = activity
+            .source_record_kind
+            .as_deref()
+            .zip(activity.source_record_id.as_deref())
+            .map(|(kind, id)| dashboard_source_href(kind, id))
+            .filter(|href| !href.is_empty());
+        Self {
+            id: activity.id.clone(),
+            activity_type: activity.activity_type.clone(),
+            type_label: dashboard_activity_type_label(&activity.activity_type),
+            actor: activity.actor.clone(),
+            source_record_id: activity.source_record_id.clone(),
+            source_record_kind: activity.source_record_kind.clone(),
+            source_label,
+            source_href,
+            message: activity.message.clone(),
+            occurred_at: activity.occurred_at.clone(),
+            occurred_label: dashboard_time_label(
+                &activity.occurred_at,
+                DashboardTimeKind::NearTerm,
+            ),
+            recency_group: dashboard_activity_recency_group(&activity.occurred_at),
+            route_target: activity.route_target.clone(),
+            inspector_record: DashboardInspectorRecord::from_activity(activity),
+        }
+    }
+}
+
 fn dashboard_saved_layouts_from_contract(
     saved_layouts: &[DashboardSavedLayoutPreference],
     workspace_layout: &DashboardLayoutState,
@@ -1443,6 +1848,7 @@ pub fn DashboardPage() -> impl IntoView {
     let filter_bar_navigate = navigate.clone();
     let filter_drawer_navigate = navigate.clone();
     let section_header_navigate = navigate.clone();
+    let dashboard_search_navigate = navigate.clone();
     let query_map = use_query_map();
     let dashboard_search_input = create_node_ref::<html::Input>();
     let storage_key = create_rw_signal(dashboard_panel_state_storage_key(None));
@@ -1492,6 +1898,10 @@ pub fn DashboardPage() -> impl IntoView {
     let summary_metrics = create_rw_signal(Vec::<DashboardSummaryMetric>::new());
     let summary_updated_at = create_rw_signal(None::<String>);
     let load_rows = create_rw_signal(Vec::<DashboardLoadRow>::new());
+    let exception_rows = create_rw_signal(Vec::<DashboardExceptionRow>::new());
+    let task_rows = create_rw_signal(Vec::<DashboardTaskRow>::new());
+    let health_rows = create_rw_signal(Vec::<DashboardHealthRow>::new());
+    let activity_rows = create_rw_signal(Vec::<DashboardActivityRow>::new());
     let dashboard_records = create_rw_signal(Vec::<DashboardInspectorRecord>::new());
     let section_counts = create_rw_signal(DashboardSectionCounts::new());
     let refresh_token = create_rw_signal(0_u64);
@@ -1628,6 +2038,8 @@ pub fn DashboardPage() -> impl IntoView {
 
     create_effect(move |_| {
         let _token = refresh_token.get();
+        let dashboard_data_route =
+            dashboard_data_route_for_query(&query_map.get().to_query_string());
         dashboard_mark_all_sections_loading(loading_sections);
         spawn_local(async move {
             let current = DashboardDataState {
@@ -1635,11 +2047,15 @@ pub fn DashboardPage() -> impl IntoView {
                 summary_metrics: summary_metrics.get_untracked(),
                 summary_updated_at: summary_updated_at.get_untracked(),
                 load_rows: load_rows.get_untracked(),
+                exception_rows: exception_rows.get_untracked(),
+                task_rows: task_rows.get_untracked(),
+                health_rows: health_rows.get_untracked(),
+                activity_rows: activity_rows.get_untracked(),
                 records: dashboard_records.get_untracked(),
                 counts: section_counts.get_untracked(),
                 errors: section_errors.get_untracked(),
             };
-            let response = match Request::get(DASHBOARD_DATA_ROUTE).send().await {
+            let response = match Request::get(&dashboard_data_route).send().await {
                 Ok(response) if response.ok() => response,
                 _ => {
                     section_errors.set(dashboard_all_section_errors("dashboard_unavailable"));
@@ -1667,6 +2083,10 @@ pub fn DashboardPage() -> impl IntoView {
             summary_metrics.set(next.summary_metrics);
             summary_updated_at.set(next.summary_updated_at);
             load_rows.set(next.load_rows);
+            exception_rows.set(next.exception_rows);
+            task_rows.set(next.task_rows);
+            health_rows.set(next.health_rows);
+            activity_rows.set(next.activity_rows);
             dashboard_records.set(next_records);
             section_counts.set(next.counts);
             section_errors.set(next.errors);
@@ -1761,15 +2181,35 @@ pub fn DashboardPage() -> impl IntoView {
                             }).collect_view()}
                         </select>
                     </label>
-                    <label class="dashboard-search">
-                        <span>"Search"</span>
+                    <form
+                        class="dashboard-search"
+                        role="search"
+                        on:submit=move |event| {
+                            event.prevent_default();
+                            if let Some(input) = dashboard_search_input.get() {
+                                let target = dashboard_search_submit_url(
+                                    &query_map.get_untracked().to_query_string(),
+                                    &input.value(),
+                                );
+                                dashboard_search_navigate(&target, Default::default());
+                            }
+                        }
+                    >
+                        <label for="dashboard-search-input">"Search"</label>
                         <input
                             id="dashboard-search-input"
                             type="search"
                             node_ref=dashboard_search_input
+                            prop:value=move || dashboard_query_value(
+                                &query_map.get().to_query_string(),
+                                "q",
+                            ).unwrap_or_default()
                             placeholder="Load, task, exception"
                         />
-                    </label>
+                        <button type="submit" aria-label="Search dashboard">
+                            <span aria-hidden="true">"GO"</span>
+                        </button>
+                    </form>
                     <button
                         type="button"
                         class="dashboard-command-button"
@@ -2348,7 +2788,7 @@ pub fn DashboardPage() -> impl IntoView {
                                     </div>
                                 </header>
                                 <div id=format!("dashboard-panel-{section_id}") class="dashboard-panel-body">
-                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token, summary_metrics, summary_updated_at, load_rows, dashboard_records, selected_record, selected_index)}
+                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token, summary_metrics, summary_updated_at, load_rows, exception_rows, task_rows, health_rows, activity_rows, dashboard_records, selected_record, selected_index)}
                                 </div>
                             </section>
                         }
@@ -2479,6 +2919,10 @@ fn dashboard_section_body(
     summary_metrics: RwSignal<Vec<DashboardSummaryMetric>>,
     summary_updated_at: RwSignal<Option<String>>,
     load_rows: RwSignal<Vec<DashboardLoadRow>>,
+    exception_rows: RwSignal<Vec<DashboardExceptionRow>>,
+    task_rows: RwSignal<Vec<DashboardTaskRow>>,
+    health_rows: RwSignal<Vec<DashboardHealthRow>>,
+    activity_rows: RwSignal<Vec<DashboardActivityRow>>,
     dashboard_records: RwSignal<Vec<DashboardInspectorRecord>>,
     selected_record: RwSignal<Option<DashboardInspectorRecord>>,
     selected_index: RwSignal<Option<usize>>,
@@ -2559,9 +3003,25 @@ fn dashboard_section_body(
         "summary" => {
             dashboard_summary_metrics_view(summary_metrics, summary_updated_at)
         }
-        "exceptions" | "my-work" | "operational-health" | "activity" => {
-             dashboard_empty_state_view(section_id)
-        }
+        "exceptions" => dashboard_exception_queue_view(
+            exception_rows,
+            dashboard_records,
+            selected_record,
+            selected_index,
+        ),
+        "my-work" => dashboard_my_work_queue_view(
+            task_rows,
+            dashboard_records,
+            selected_record,
+            selected_index,
+        ),
+        "operational-health" => dashboard_health_feed_view(health_rows),
+        "activity" => dashboard_activity_feed_view(
+            activity_rows,
+            dashboard_records,
+            selected_record,
+            selected_index,
+        ),
         "load-console" => view! {
             <div class="dashboard-column-controls" aria-label="Load console columns">
                 {WORK_QUEUE_COLUMNS.iter().map(|column| {
@@ -2730,6 +3190,294 @@ fn dashboard_record_index(
     records
         .iter()
         .position(|record| record.kind == target.kind && record.record_id == target.record_id)
+}
+
+fn dashboard_exception_queue_view(
+    exception_rows: RwSignal<Vec<DashboardExceptionRow>>,
+    dashboard_records: RwSignal<Vec<DashboardInspectorRecord>>,
+    selected_record: RwSignal<Option<DashboardInspectorRecord>>,
+    selected_index: RwSignal<Option<usize>>,
+) -> View {
+    view! {
+        {move || {
+            let rows = exception_rows.get();
+            if rows.is_empty() {
+                return dashboard_empty_state_view("exceptions");
+            }
+
+            view! {
+                <div class="dashboard-exception-queue" aria-label="Exception queue">
+                    {rows.into_iter().map(|row| {
+                        let record = row.inspector_record.clone();
+                        let record_for_click = record.clone();
+                        let record_for_keydown = record.clone();
+                        let record_for_class = record.clone();
+                        let severity_class = format!(
+                            "dashboard-exception-severity {}",
+                            dashboard_severity_class(&row.severity),
+                        );
+                        view! {
+                            <article
+                                tabindex="0"
+                                class=move || {
+                                    let selected = selected_record
+                                        .get()
+                                        .map(|selected| {
+                                            selected.kind == record_for_class.kind
+                                                && selected.record_id == record_for_class.record_id
+                                        })
+                                        .unwrap_or(false);
+                                    dashboard_row_state_class(DashboardRowState {
+                                        selected,
+                                        disabled: false,
+                                    })
+                                }
+                                on:click=move |_| {
+                                    selected_index.set(dashboard_record_index(
+                                        &dashboard_records.get_untracked(),
+                                        &record_for_click,
+                                    ));
+                                    selected_record.set(Some(record_for_click.clone()));
+                                }
+                                on:keydown=move |event| {
+                                    let key = event.key();
+                                    if key == "Enter" || key == " " {
+                                        selected_index.set(dashboard_record_index(
+                                            &dashboard_records.get_untracked(),
+                                            &record_for_keydown,
+                                        ));
+                                        selected_record.set(Some(record_for_keydown.clone()));
+                                    }
+                                }
+                            >
+                                <div class="dashboard-exception-main">
+                                    <span class=severity_class>{row.severity_label}</span>
+                                    <strong>{row.exception_type}</strong>
+                                    <span>{row.status}</span>
+                                </div>
+                                <div class="dashboard-exception-meta">
+                                    <a href=row.source_href>{row.source_label}</a>
+                                    <span>{row.owner.as_deref().unwrap_or("-").to_string()}</span>
+                                    <span>{row.updated_at.as_deref().map(|value| dashboard_time_label(value, DashboardTimeKind::NearTerm)).unwrap_or_else(|| "-".to_string())}</span>
+                                    <a href=row.route_target>"Open"</a>
+                                </div>
+                            </article>
+                        }
+                    }).collect_view()}
+                </div>
+            }
+            .into_view()
+        }}
+    }
+    .into_view()
+}
+
+fn dashboard_my_work_queue_view(
+    task_rows: RwSignal<Vec<DashboardTaskRow>>,
+    dashboard_records: RwSignal<Vec<DashboardInspectorRecord>>,
+    selected_record: RwSignal<Option<DashboardInspectorRecord>>,
+    selected_index: RwSignal<Option<usize>>,
+) -> View {
+    view! {
+        {move || {
+            let rows = task_rows.get();
+            if rows.is_empty() {
+                return dashboard_empty_state_view("my-work");
+            }
+
+            view! {
+                <div class="dashboard-my-work-queue" aria-label="My work queue">
+                    {rows.into_iter().map(|row| {
+                        let record = row.inspector_record.clone();
+                        let record_for_click = record.clone();
+                        let record_for_keydown = record.clone();
+                        let record_for_class = record.clone();
+                        view! {
+                            <article
+                                tabindex="0"
+                                class=move || {
+                                    let selected = selected_record
+                                        .get()
+                                        .map(|selected| {
+                                            selected.kind == record_for_class.kind
+                                                && selected.record_id == record_for_class.record_id
+                                        })
+                                        .unwrap_or(false);
+                                    dashboard_row_state_class(DashboardRowState {
+                                        selected,
+                                        disabled: false,
+                                    })
+                                }
+                                on:click=move |_| {
+                                    selected_index.set(dashboard_record_index(
+                                        &dashboard_records.get_untracked(),
+                                        &record_for_click,
+                                    ));
+                                    selected_record.set(Some(record_for_click.clone()));
+                                }
+                                on:keydown=move |event| {
+                                    let key = event.key();
+                                    if key == "Enter" || key == " " {
+                                        selected_index.set(dashboard_record_index(
+                                            &dashboard_records.get_untracked(),
+                                            &record_for_keydown,
+                                        ));
+                                        selected_record.set(Some(record_for_keydown.clone()));
+                                    }
+                                }
+                            >
+                                <div class="dashboard-my-work-main">
+                                    {if row.overdue {
+                                        view! { <span class="dashboard-my-work-overdue">"Overdue"</span> }.into_view()
+                                    } else {
+                                        view! { <span class="dashboard-my-work-due">"Due"</span> }.into_view()
+                                    }}
+                                    <strong>{row.title}</strong>
+                                    <span>{row.status}</span>
+                                </div>
+                                <div class="dashboard-my-work-meta">
+                                    <span>{row.due_label}</span>
+                                    <span>{row.owner.as_deref().unwrap_or("-").to_string()}</span>
+                                    {row.source_href.as_ref().zip(row.source_label.as_ref()).map(|(href, label)| view! {
+                                        <a href=href.clone()>{label.clone()}</a>
+                                    }.into_view()).unwrap_or_else(|| view! { <span>"-"</span> }.into_view())}
+                                    <a href=row.route_target>"Open"</a>
+                                </div>
+                            </article>
+                        }
+                    }).collect_view()}
+                </div>
+            }
+            .into_view()
+        }}
+    }
+    .into_view()
+}
+
+fn dashboard_health_feed_view(health_rows: RwSignal<Vec<DashboardHealthRow>>) -> View {
+    view! {
+        {move || {
+            let rows = health_rows.get();
+            if rows.is_empty() {
+                return dashboard_empty_state_view("operational-health");
+            }
+
+            view! {
+                <div class="dashboard-health-feed" aria-label="Operational health feed">
+                    {rows.into_iter().map(|row| {
+                        let state_class = format!(
+                            "dashboard-health-state {}",
+                            dashboard_provider_state_class(if row.stale { "stale" } else { &row.state }),
+                        );
+                        view! {
+                            <article class="dashboard-health-provider">
+                                <div class="dashboard-health-main">
+                                    <span class=state_class>{row.state_label}</span>
+                                    <strong>{row.provider_label}</strong>
+                                    <span>{row.latency_label}</span>
+                                </div>
+                                <div class="dashboard-health-meta">
+                                    <span>{row.last_checked_label}</span>
+                                    <span>{row.failure_reason.unwrap_or_else(|| "-".to_string())}</span>
+                                </div>
+                            </article>
+                        }
+                    }).collect_view()}
+                </div>
+            }
+            .into_view()
+        }}
+    }
+    .into_view()
+}
+
+fn dashboard_activity_feed_view(
+    activity_rows: RwSignal<Vec<DashboardActivityRow>>,
+    dashboard_records: RwSignal<Vec<DashboardInspectorRecord>>,
+    selected_record: RwSignal<Option<DashboardInspectorRecord>>,
+    selected_index: RwSignal<Option<usize>>,
+) -> View {
+    view! {
+        {move || {
+            let rows = activity_rows.get();
+            if rows.is_empty() {
+                return dashboard_empty_state_view("activity");
+            }
+            let mut last_group = None::<&'static str>;
+
+            view! {
+                <div class="dashboard-activity-feed" aria-label="Activity feed">
+                    {rows.into_iter().map(|row| {
+                        let show_group = last_group != Some(row.recency_group);
+                        last_group = Some(row.recency_group);
+                        let record = row.inspector_record.clone();
+                        let record_for_click = record.clone();
+                        let record_for_keydown = record.clone();
+                        let record_for_class = record.clone();
+                        view! {
+                            <>
+                                {if show_group {
+                                    view! { <h4 class="dashboard-activity-group">{row.recency_group}</h4> }.into_view()
+                                } else {
+                                    view! {}.into_view()
+                                }}
+                                <article
+                                    tabindex="0"
+                                    class=move || {
+                                        let selected = selected_record
+                                            .get()
+                                            .map(|selected| {
+                                                selected.kind == record_for_class.kind
+                                                    && selected.record_id == record_for_class.record_id
+                                            })
+                                            .unwrap_or(false);
+                                        dashboard_row_state_class(DashboardRowState {
+                                            selected,
+                                            disabled: false,
+                                        })
+                                    }
+                                    on:click=move |_| {
+                                        selected_index.set(dashboard_record_index(
+                                            &dashboard_records.get_untracked(),
+                                            &record_for_click,
+                                        ));
+                                        selected_record.set(Some(record_for_click.clone()));
+                                    }
+                                    on:keydown=move |event| {
+                                        let key = event.key();
+                                        if key == "Enter" || key == " " {
+                                            selected_index.set(dashboard_record_index(
+                                                &dashboard_records.get_untracked(),
+                                                &record_for_keydown,
+                                            ));
+                                            selected_record.set(Some(record_for_keydown.clone()));
+                                        }
+                                    }
+                                >
+                                    <div class="dashboard-activity-main">
+                                        <span>{row.type_label}</span>
+                                        <strong>{row.message}</strong>
+                                    </div>
+                                    <div class="dashboard-activity-meta">
+                                        <span>{row.actor.as_deref().unwrap_or("-").to_string()}</span>
+                                        <span>{row.occurred_label}</span>
+                                        {row.source_href.as_ref().zip(row.source_label.as_ref()).map(|(href, label)| view! {
+                                            <a href=href.clone()>{label.clone()}</a>
+                                        }.into_view()).unwrap_or_else(|| view! { <span>"-"</span> }.into_view())}
+                                        {row.route_target.as_ref().filter(|target| !target.is_empty()).map(|target| view! {
+                                            <a href=target.clone()>"Open"</a>
+                                        }.into_view()).unwrap_or_else(|| view! {}.into_view())}
+                                    </div>
+                                </article>
+                            </>
+                        }
+                    }).collect_view()}
+                </div>
+            }
+            .into_view()
+        }}
+    }
+    .into_view()
 }
 
 fn dashboard_summary_metrics_view(
@@ -3825,6 +4573,42 @@ fn dashboard_filter_drawer_date_error(state: &DashboardFilterDrawerState) -> Opt
     (from_days > to_days).then_some("Invalid date range")
 }
 
+fn dashboard_search_submit_url(current_query: &str, search_value: &str) -> String {
+    let trimmed_search = search_value.trim();
+    let mut pairs = dashboard_query_pairs(current_query)
+        .into_iter()
+        .filter(|(key, _)| key != "q" && key != "cursor")
+        .collect::<Vec<_>>();
+
+    if !trimmed_search.is_empty() {
+        pairs.push(("q".to_string(), trimmed_search.to_string()));
+    }
+
+    dashboard_url_from_pairs(pairs)
+}
+
+fn dashboard_data_route_for_query(query: &str) -> String {
+    let pairs = dashboard_query_pairs(query)
+        .into_iter()
+        .filter(|(key, value)| {
+            dashboard_filter_keys().contains(&key.as_str()) && !value.trim().is_empty()
+        })
+        .collect::<Vec<_>>();
+
+    if pairs.is_empty() {
+        DASHBOARD_DATA_ROUTE.to_string()
+    } else {
+        dashboard_url_from_pairs_with_base(DASHBOARD_DATA_ROUTE, pairs)
+    }
+}
+
+fn dashboard_query_value(query: &str, target_key: &str) -> Option<String> {
+    dashboard_query_pairs(query)
+        .into_iter()
+        .find(|(key, value)| key == target_key && !value.trim().is_empty())
+        .map(|(_, value)| value)
+}
+
 fn dashboard_filter_url_without(query: &str, filter_key: &str) -> String {
     dashboard_url_from_pairs(
         dashboard_query_pairs(query)
@@ -3861,8 +4645,12 @@ fn dashboard_filter_keys() -> [&'static str; 12] {
 }
 
 fn dashboard_url_from_pairs(pairs: Vec<(String, String)>) -> String {
+    dashboard_url_from_pairs_with_base("/dashboard", pairs)
+}
+
+fn dashboard_url_from_pairs_with_base(base_path: &str, pairs: Vec<(String, String)>) -> String {
     if pairs.is_empty() {
-        return "/dashboard".to_string();
+        return base_path.to_string();
     }
 
     let query = pairs
@@ -3877,7 +4665,7 @@ fn dashboard_url_from_pairs(pairs: Vec<(String, String)>) -> String {
         .collect::<Vec<_>>()
         .join("&");
 
-    format!("/dashboard?{query}")
+    format!("{base_path}?{query}")
 }
 
 fn dashboard_query_pairs(query: &str) -> Vec<(String, String)> {
@@ -4951,6 +5739,10 @@ mod tests {
             load_rows: vec![DashboardLoadRow::from_contract(
                 &dashboard_test_load_contract("load-1", "SBR-1001"),
             )],
+            exception_rows: Vec::new(),
+            task_rows: Vec::new(),
+            health_rows: Vec::new(),
+            activity_rows: Vec::new(),
             records: vec![dashboard_test_record("load-1", "SBR-1001", "covered")],
             counts: DashboardSectionCounts::from([("load-console", 1)]),
             errors: DashboardSectionErrors::new(),
@@ -5068,6 +5860,280 @@ mod tests {
         assert!(styles.contains(".dashboard-summary-metrics"));
         assert!(styles.contains(".dashboard-summary-metric"));
         assert!(styles.contains(".dashboard-summary-updated"));
+    }
+
+    #[test]
+    fn dashboard_exception_queue_rows_sort_by_severity_and_link_source() {
+        let mut low = dashboard_test_exception_contract("exception-low", "Missing document");
+        low.severity = "low".to_string();
+        low.source_record_kind = "load".to_string();
+        low.source_record_id = "load-low".to_string();
+        low.route_target = "/tasks/exception-low".to_string();
+
+        let mut critical = dashboard_test_exception_contract("exception-critical", "Late pickup");
+        critical.severity = "critical".to_string();
+        critical.source_record_kind = "load".to_string();
+        critical.source_record_id = "load-critical".to_string();
+        critical.route_target = "/tasks/exception-critical".to_string();
+
+        let response = DashboardDataResponse {
+            exceptions: vec![low, critical],
+            ..DashboardDataResponse::default()
+        };
+
+        let state = dashboard_apply_data_response(&DashboardDataState::empty(), &response);
+
+        assert_eq!(state.exception_rows.len(), 2);
+        assert_eq!(state.exception_rows[0].id, "exception-critical");
+        assert_eq!(state.exception_rows[0].severity_label, "Critical");
+        assert_eq!(state.exception_rows[0].source_label, "Load load-critical");
+        assert_eq!(state.exception_rows[0].source_href, "/loads/load-critical");
+        assert_eq!(
+            state.exception_rows[0].route_target,
+            "/tasks/exception-critical"
+        );
+        assert_eq!(
+            state.exception_rows[0].inspector_record.kind,
+            DashboardInspectorKind::Exception
+        );
+    }
+
+    #[test]
+    fn dashboard_exception_queue_hides_empty_state_when_rows_exist() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("dashboard_exception_queue_view"));
+        assert!(source.contains("exception_rows.get().is_empty()"));
+        assert!(source.contains("dashboard_empty_state_view(\"exceptions\")"));
+        assert!(source.contains("exception_rows.set(next.exception_rows)"));
+    }
+
+    #[test]
+    fn dashboard_exception_severity_labels_are_short() {
+        let labels = ["critical", "high", "medium", "low", "unknown"]
+            .into_iter()
+            .map(dashboard_exception_severity_label)
+            .collect::<Vec<_>>();
+
+        assert_eq!(labels, vec!["Critical", "High", "Medium", "Low", "Normal"]);
+        assert!(labels.iter().all(|label| label.len() <= 8));
+    }
+
+    #[test]
+    fn dashboard_exception_queue_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-exception-queue"));
+        assert!(styles.contains(".dashboard-exception-main"));
+        assert!(styles.contains(".dashboard-exception-meta"));
+        assert!(styles.contains(".dashboard-exception-severity"));
+    }
+
+    #[test]
+    fn dashboard_my_work_rows_sort_overdue_first_and_link_source() {
+        let mut future = dashboard_test_task_contract("task-future", "Call carrier");
+        future.due_at = Some("2026-05-25T15:00:00Z".to_string());
+        future.source_record_id = Some("load-future".to_string());
+        future.source_record_kind = Some("load".to_string());
+
+        let mut overdue = dashboard_test_task_contract("task-overdue", "Send POD");
+        overdue.due_at = Some("2026-05-23T08:00:00Z".to_string());
+        overdue.source_record_id = Some("load-overdue".to_string());
+        overdue.source_record_kind = Some("load".to_string());
+
+        let response = DashboardDataResponse {
+            tasks: vec![future, overdue],
+            ..DashboardDataResponse::default()
+        };
+
+        let state = dashboard_apply_data_response(&DashboardDataState::empty(), &response);
+
+        assert_eq!(state.task_rows.len(), 2);
+        assert_eq!(state.task_rows[0].id, "task-overdue");
+        assert!(state.task_rows[0].overdue);
+        assert_eq!(
+            state.task_rows[0].source_label.as_deref(),
+            Some("Load load-overdue")
+        );
+        assert_eq!(
+            state.task_rows[0].source_href.as_deref(),
+            Some("/loads/load-overdue")
+        );
+        assert_eq!(
+            state.task_rows[0].owner.as_deref(),
+            Some("ops@sabertechlogistics.com")
+        );
+        assert_eq!(
+            state.task_rows[0].inspector_record.kind,
+            DashboardInspectorKind::Task
+        );
+    }
+
+    #[test]
+    fn dashboard_my_work_queue_hides_empty_state_when_rows_exist() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("dashboard_my_work_queue_view"));
+        assert!(source.contains("task_rows.get().is_empty()"));
+        assert!(source.contains("dashboard_empty_state_view(\"my-work\")"));
+        assert!(source.contains("task_rows.set(next.task_rows)"));
+    }
+
+    #[test]
+    fn dashboard_my_work_queue_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-my-work-queue"));
+        assert!(styles.contains(".dashboard-my-work-main"));
+        assert!(styles.contains(".dashboard-my-work-meta"));
+        assert!(styles.contains(".dashboard-my-work-overdue"));
+    }
+
+    #[test]
+    fn dashboard_health_rows_render_provider_state_latency_and_failure_reason() {
+        let response = DashboardDataResponse {
+            health: vec![
+                dashboard_test_health_contract(
+                    "database",
+                    "online",
+                    Some(18),
+                    Some("2026-05-24T00:00:00Z"),
+                    None,
+                ),
+                dashboard_test_health_contract(
+                    "loadboard",
+                    "degraded",
+                    Some(1530),
+                    Some("2026-05-23T23:30:00Z"),
+                    Some("Timeout"),
+                ),
+            ],
+            ..DashboardDataResponse::default()
+        };
+
+        let state = dashboard_apply_data_response(&DashboardDataState::empty(), &response);
+
+        assert_eq!(state.health_rows.len(), 2);
+        assert_eq!(state.health_rows[0].provider_label, "Database");
+        assert_eq!(state.health_rows[0].state_label, "Online");
+        assert_eq!(state.health_rows[0].latency_label, "18ms");
+        assert_eq!(state.health_rows[1].provider_label, "Loadboard");
+        assert_eq!(state.health_rows[1].state_label, "Degraded");
+        assert_eq!(
+            state.health_rows[1].failure_reason.as_deref(),
+            Some("Timeout")
+        );
+    }
+
+    #[test]
+    fn dashboard_health_rows_mark_stale_when_last_check_is_old() {
+        let rows = dashboard_health_rows(&[dashboard_test_health_contract(
+            "queue",
+            "online",
+            None,
+            Some("2026-05-23T20:59:00Z"),
+            None,
+        )]);
+
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].stale);
+        assert_eq!(rows[0].state_label, "Stale");
+    }
+
+    #[test]
+    fn dashboard_health_feed_hides_when_permission_missing() {
+        assert_eq!(
+            DashboardLayoutState::default_order()
+                .visible_sections(&[])
+                .into_iter()
+                .any(|section| section.id == "operational-health"),
+            false
+        );
+    }
+
+    #[test]
+    fn dashboard_health_feed_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-health-feed"));
+        assert!(styles.contains(".dashboard-health-provider"));
+        assert!(styles.contains(".dashboard-health-meta"));
+        assert!(styles.contains(".dashboard-health-state"));
+    }
+
+    #[test]
+    fn dashboard_activity_rows_sort_recent_group_and_link_source() {
+        let mut earlier = dashboard_test_activity_contract("activity-old", "Task updated");
+        earlier.activity_type = "task".to_string();
+        earlier.occurred_at = "2026-05-23T15:05:00Z".to_string();
+        earlier.source_record_kind = Some("task".to_string());
+        earlier.source_record_id = Some("task-old".to_string());
+
+        let mut today = dashboard_test_activity_contract("activity-new", "Load covered");
+        today.activity_type = "load".to_string();
+        today.occurred_at = "2026-05-24T00:15:00Z".to_string();
+        today.source_record_kind = Some("load".to_string());
+        today.source_record_id = Some("load-new".to_string());
+
+        let response = DashboardDataResponse {
+            activity: vec![earlier, today],
+            ..DashboardDataResponse::default()
+        };
+
+        let state = dashboard_apply_data_response(&DashboardDataState::empty(), &response);
+
+        assert_eq!(state.activity_rows.len(), 2);
+        assert_eq!(state.activity_rows[0].id, "activity-new");
+        assert_eq!(state.activity_rows[0].type_label, "Load");
+        assert_eq!(state.activity_rows[0].recency_group, "Today");
+        assert_eq!(
+            state.activity_rows[0].source_label.as_deref(),
+            Some("Load load-new")
+        );
+        assert_eq!(
+            state.activity_rows[0].source_href.as_deref(),
+            Some("/loads/load-new")
+        );
+        assert_eq!(state.activity_rows[1].recency_group, "Earlier");
+        assert_eq!(
+            state.activity_rows[0].inspector_record.kind,
+            DashboardInspectorKind::Activity
+        );
+    }
+
+    #[test]
+    fn dashboard_activity_rows_suppress_duplicate_chatter() {
+        let mut first = dashboard_test_activity_contract("activity-1", "Load updated");
+        first.source_record_kind = Some("load".to_string());
+        first.source_record_id = Some("load-1".to_string());
+        let mut duplicate = first.clone();
+        duplicate.id = "activity-2".to_string();
+        duplicate.occurred_at = "2026-05-24T00:20:00Z".to_string();
+
+        let rows = dashboard_activity_rows(&[first, duplicate]);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "activity-2");
+    }
+
+    #[test]
+    fn dashboard_activity_feed_hides_empty_state_when_rows_exist() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("dashboard_activity_feed_view"));
+        assert!(source.contains("activity_rows.get().is_empty()"));
+        assert!(source.contains("dashboard_empty_state_view(\"activity\")"));
+        assert!(source.contains("activity_rows.set(next.activity_rows)"));
+    }
+
+    #[test]
+    fn dashboard_activity_feed_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-activity-feed"));
+        assert!(styles.contains(".dashboard-activity-group"));
+        assert!(styles.contains(".dashboard-activity-main"));
+        assert!(styles.contains(".dashboard-activity-meta"));
     }
 
     #[test]
@@ -5303,6 +6369,41 @@ mod tests {
                 DashboardFilterChip::new("date_to", "To", "2026-05-24"),
             ]
         );
+    }
+
+    #[test]
+    fn dashboard_search_submit_url_writes_query_and_preserves_filters() {
+        assert_eq!(
+            dashboard_search_submit_url(
+                "?section=load-console&status=covered&owner=dispatch%40sabertechlogistics.com",
+                "  SBR 1001  "
+            ),
+            "/dashboard?section=load-console&status=covered&owner=dispatch%40sabertechlogistics.com&q=SBR%201001"
+        );
+    }
+
+    #[test]
+    fn dashboard_search_submit_url_clears_blank_query_and_keeps_filters() {
+        assert_eq!(
+            dashboard_search_submit_url("?q=SBR&status=late&panel=saved", "   "),
+            "/dashboard?status=late&panel=saved"
+        );
+    }
+
+    #[test]
+    fn dashboard_data_route_carries_dashboard_filters_to_backend() {
+        assert_eq!(
+            dashboard_data_route_for_query("?q=SBR&status=late&panel=saved&cursor=opaque"),
+            "/api/dashboard?q=SBR&status=late"
+        );
+    }
+
+    #[test]
+    fn dashboard_search_form_submits_header_input() {
+        let source = include_str!("dashboard.rs");
+        assert!(source.contains("on:submit"));
+        assert!(source.contains("dashboard_search_submit_url"));
+        assert!(source.contains("dashboard_data_route_for_query"));
     }
 
     #[test]
@@ -6519,6 +7620,22 @@ mod tests {
             source_record_id: Some("load-1".to_string()),
             source_record_kind: Some("load".to_string()),
             route_target: format!("/tasks/{id}"),
+        }
+    }
+
+    fn dashboard_test_health_contract(
+        provider: &str,
+        state: &str,
+        latency_ms: Option<i64>,
+        last_checked_at: Option<&str>,
+        failure_reason: Option<&str>,
+    ) -> DashboardHealthContract {
+        DashboardHealthContract {
+            provider: provider.to_string(),
+            state: state.to_string(),
+            latency_ms,
+            last_checked_at: last_checked_at.map(str::to_string),
+            failure_reason: failure_reason.map(str::to_string),
         }
     }
 
