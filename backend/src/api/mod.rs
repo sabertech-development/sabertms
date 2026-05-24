@@ -161,6 +161,44 @@ mod route_integration_tests {
                 "/api/dashboard/refresh".to_string(),
                 Some(r#"{"sections":["summary"]}"#),
             ),
+            (
+                Method::GET,
+                format!("/api/dashboard/records/load/{id}"),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/actions/create-task".to_string(),
+                Some(
+                    r#"{"title":"Call carrier","source_record_kind":"load","source_record_id":"00000000-0000-0000-0000-000000000120"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/actions/assign".to_string(),
+                Some(
+                    r#"{"record_kind":"task","record_id":"00000000-0000-0000-0000-000000000120","assignee_email":"ops@saber.test"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/actions/status".to_string(),
+                Some(
+                    r#"{"record_kind":"load","record_id":"00000000-0000-0000-0000-000000000120","status":"covered"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/dashboard/bulk".to_string(),
+                Some(
+                    r#"{"action":"status","record_kind":"load","record_ids":["00000000-0000-0000-0000-000000000120"],"status":"covered"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/dashboard/export?section=loads".to_string(),
+                None,
+            ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,

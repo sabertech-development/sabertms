@@ -928,18 +928,23 @@ DELETE /api/dashboard/layouts/:layout_id
   -> authenticated dashboard saved layout delete using dashboard.v1; removes the matching mutable saved layout id and resets active_layout_id to default when needed
 POST /api/dashboard/refresh
   -> authenticated dashboard refresh envelope using dashboard.v1; accepts optional body { sections: [] }, refreshes requested dashboard sections, omits admin health for non-admin users, returns stale_section warnings for section-level failures, and echoes/creates x-correlation-id on the response
+GET /api/dashboard/records/:record_kind/:record_id
+  -> authenticated dashboard selected-record hydration envelope using dashboard.v1; supports load, task, exception, health, and activity inspector records, applies company scope and task ownership/admin rules, requires admin for health records, returns 400 for invalid kind/id, and returns 404 {"error":"dashboard_record_not_found"} when the record disappears
+POST /api/dashboard/actions/create-task
+  -> authenticated dashboard action using dashboard.v1; requires search.read, creates a company-scoped task, validates optional source record company scope, optionally assigns to a user in the same company, and returns the created task plus bulk counts
+POST /api/dashboard/actions/assign
+  -> authenticated dashboard action using dashboard.v1; requires search.admin, assigns task or exception records to a user in the same company, validates record company scope, and returns the updated task/exception plus bulk counts
+POST /api/dashboard/actions/status
+  -> authenticated dashboard action using dashboard.v1; requires search.loads for loads or search.admin for task/exception records, validates company scope, updates status, and returns the updated record plus bulk counts
+POST /api/dashboard/bulk
+  -> authenticated dashboard bulk action using dashboard.v1; accepts selected record ids for status or assignment actions, validates ids server-side, applies company scope and permissions per record, skips duplicate ids, and returns succeeded, failed, skipped, and changed counts
+GET /api/dashboard/export
+  -> authenticated dashboard CSV export; supports `section=loads`/`load-console` and `section=exceptions`, applies existing dashboard filters with company scope, requires `search.export` or `search.admin`, writes search_audit_log export events, and returns text/csv attachments
 ```
 
 Planned production preference routes remain tracked in `dashboard.md`:
 
 ```text
-GET /api/dashboard/records/:record_kind/:record_id
-POST /api/dashboard/actions/create-task
-POST /api/dashboard/actions/assign
-POST /api/dashboard/actions/status
-POST /api/dashboard/bulk
-  -> planned selected-record bulk action submission; `/dashboard` requires an exact selected-record count confirmation before submit and expects response counts for succeeded, failed, and skipped records
-GET /api/dashboard/export
 GET /api/dashboard/stream
 ```
 
