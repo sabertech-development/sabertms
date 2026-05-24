@@ -128,6 +128,11 @@ mod route_integration_tests {
             (Method::DELETE, format!("/api/search/alerts/{id}"), None),
             (Method::GET, "/api/search/quality".to_string(), None),
             (Method::GET, "/api/dashboard".to_string(), None),
+            (Method::GET, "/api/dashboard/summary".to_string(), None),
+            (Method::GET, "/api/dashboard/loads".to_string(), None),
+            (Method::GET, "/api/dashboard/exceptions".to_string(), None),
+            (Method::GET, "/api/dashboard/tasks".to_string(), None),
+            (Method::GET, "/api/dashboard/health".to_string(), None),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,

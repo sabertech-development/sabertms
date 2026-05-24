@@ -899,16 +899,21 @@ GET /api/auth/session
   -> used by /dashboard to scope panel-state persistence to the authenticated user
 GET /api/dashboard
   -> authenticated dashboard data envelope using dashboard.v1; returns summary, loads, exceptions, tasks, admin-visible health, activity, preferences, nullable bulk, nullable next_cursor, and warnings from PostgreSQL with company scoping
+GET /api/dashboard/summary
+  -> authenticated dashboard summary; returns active loads, uncovered loads, late pickups, late deliveries, open exceptions, overdue tasks, and last_refreshed_at from PostgreSQL with company scoping
+GET /api/dashboard/loads
+  -> authenticated dashboard load console envelope using dashboard.v1; returns loads and next_cursor from PostgreSQL with company scoping, bounded limit/cursor paging, stable sort values, q/status/customer/carrier filters, and selected_id hydration ordering
+GET /api/dashboard/exceptions
+  -> authenticated dashboard exceptions envelope using dashboard.v1; returns exceptions and next_cursor from PostgreSQL with company scoping, owner/status/query filters, and exception filters for late pickup, late delivery, missing document, billing hold, and carrier issue
+GET /api/dashboard/tasks
+  -> authenticated dashboard my-work envelope using dashboard.v1; returns tasks and next_cursor from PostgreSQL with company scoping, defaults to tasks assigned to the signed-in operator, and allows admin owner filtering when permissioned
+GET /api/dashboard/health
+  -> admin-only authenticated dashboard health envelope using dashboard.v1; returns database, loadboard, search, document, auth, and queue provider states
 ```
 
 Planned production preference routes remain tracked in `dashboard.md`:
 
 ```text
-GET /api/dashboard/summary
-GET /api/dashboard/loads
-GET /api/dashboard/exceptions
-GET /api/dashboard/tasks
-GET /api/dashboard/health
 GET /api/dashboard/activity
 GET /api/dashboard/preferences
 PUT /api/dashboard/preferences
