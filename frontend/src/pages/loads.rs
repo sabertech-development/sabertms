@@ -59,6 +59,16 @@ const LOADS_SORT_OPTIONS: &[(&str, &str)] = &[
     ("stloads_asc", "Board Asc"),
     ("stloads_desc", "Board Desc"),
 ];
+const LOAD_TIMELINE_FILTERS: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("status", "Status"),
+    ("assignment", "Assign"),
+    ("document", "Docs"),
+    ("tracking", "Track"),
+    ("accounting", "Acct"),
+    ("stloads", "STLoads"),
+    ("user_action", "Action"),
+];
 const LOADS_COMMAND_CONTROLS: &[LoadCommandControl] = &[
     LoadCommandControl { id: "q" },
     LoadCommandControl { id: "status" },
@@ -272,6 +282,8 @@ struct LoadPreferences {
     sort: String,
     filters: LoadCommandFilters,
     inspector_width_px: u16,
+    #[serde(default)]
+    timeline_filter: String,
     saved_views: Vec<LoadSavedFilter>,
 }
 
@@ -666,6 +678,12 @@ pub fn LoadsPage() -> impl IntoView {
             .map(|preferences| preferences.inspector_width_px)
             .unwrap_or(LOADS_INSPECTOR_WIDTH_DEFAULT),
     );
+    let timeline_filter = create_rw_signal(
+        initial_preferences
+            .as_ref()
+            .map(|preferences| normalize_load_timeline_filter(Some(&preferences.timeline_filter)))
+            .unwrap_or_else(|| "all".to_string()),
+    );
 
     let restore_navigate = navigate.clone();
     spawn_local(async move {
@@ -741,6 +759,7 @@ pub fn LoadsPage() -> impl IntoView {
                 custom_saved_views.set(preferences.saved_views.clone());
                 selected_saved_view.set(preferences.selected_view.clone());
                 inspector_width.set(preferences.inspector_width_px);
+                timeline_filter.set(preferences.timeline_filter.clone());
                 if query_map
                     .get_untracked()
                     .to_query_string()
@@ -764,6 +783,7 @@ pub fn LoadsPage() -> impl IntoView {
             selected_saved_view.get().as_deref(),
             &command_filters.get(),
             inspector_width.get(),
+            &timeline_filter.get(),
             &custom_saved_views.get(),
         );
         write_load_preferences(&preferences_key.get(), &payload);
@@ -1087,6 +1107,7 @@ pub fn LoadsPage() -> impl IntoView {
                                 custom_saved_views.set(Vec::new());
                                 selected_saved_view.set(None);
                                 inspector_width.set(defaults.inspector_width_px);
+                                timeline_filter.set(defaults.timeline_filter.clone());
                                 command_filters.set(defaults.filters);
                                 reset_preferences_navigation("/loads", Default::default());
                             }
@@ -1581,7 +1602,12 @@ pub fn LoadsPage() -> impl IntoView {
                     let filters = command_filters.get();
                     let rows = loads.get();
                     match selected_load_record(&rows, &filters) {
-                        Some(load) => load_inspector_view(load, &user_permissions.get()).into_view(),
+                        Some(load) => load_inspector_view(
+                            load,
+                            &user_permissions.get(),
+                            &timeline_filter.get(),
+                            timeline_filter.write_only(),
+                        ).into_view(),
                         None if loading.get() && load_inspector_is_open(&filters) => view! {
                             <div class="loads-inspector-empty loads-loading-state" aria-label=load_loading_aria_label(LoadLoadingKind::Inspector)>
                                 <span>{load_loading_label(LoadLoadingKind::Inspector)}</span>
@@ -1645,7 +1671,13 @@ fn load_inspector_empty_message(filters: &LoadCommandFilters) -> String {
     }
 }
 
-fn load_inspector_view(load: &LoadRecord, permissions: &[String]) -> View {
+fn load_inspector_view(
+    load: &LoadRecord,
+    permissions: &[String],
+    timeline_filter: &str,
+    set_timeline_filter: WriteSignal<String>,
+) -> View {
+    let timeline_filter = normalize_load_timeline_filter(Some(timeline_filter));
     view! {
         <div class="loads-inspector-shell">
             <header class="loads-inspector-header">
@@ -1670,7 +1702,7 @@ fn load_inspector_view(load: &LoadRecord, permissions: &[String]) -> View {
                     view! {}.into_view()
                 }}
                 {load_inspector_section("STLoads", load_stloads_items(load, permissions))}
-                {load_inspector_section("Audit", load_audit_items(load))}
+                {load_audit_section(load, &timeline_filter, set_timeline_filter)}
             </div>
         </div>
     }
@@ -1714,6 +1746,47 @@ fn load_inspector_section(title: &'static str, items: Vec<(String, String)>) -> 
     view! {
         <section class="loads-inspector-section">
             <h3>{title}</h3>
+            <dl>
+                {items.into_iter().map(|(label, value)| view! {
+                    <div>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                    </div>
+                }).collect_view()}
+            </dl>
+        </section>
+    }
+    .into_view()
+}
+
+fn load_audit_section(
+    load: &LoadRecord,
+    timeline_filter: &str,
+    set_timeline_filter: WriteSignal<String>,
+) -> View {
+    let selected_filter = normalize_load_timeline_filter(Some(timeline_filter));
+    let items = load_audit_items_for_filter(load, &selected_filter);
+    view! {
+        <section class="loads-inspector-section loads-audit-section">
+            <div class="loads-section-heading-row">
+                <h3>"Audit"</h3>
+                <div class="loads-timeline-filter" aria-label="Timeline filter">
+                    {LOAD_TIMELINE_FILTERS.iter().copied().map(|(value, label)| {
+                        let value_string = value.to_string();
+                        let is_active = selected_filter == value;
+                        view! {
+                            <button
+                                type="button"
+                                class:active=is_active
+                                aria-pressed=is_active.to_string()
+                                on:click=move |_| set_timeline_filter.set(value_string.clone())
+                            >
+                                {label}
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+            </div>
             <dl>
                 {items.into_iter().map(|(label, value)| view! {
                     <div>
@@ -3561,7 +3634,11 @@ fn load_stloads_is_push_eligible(load: &LoadRecord) -> bool {
 }
 
 fn load_audit_items(load: &LoadRecord) -> Vec<(String, String)> {
-    let rows = load_audit_rows(load);
+    load_audit_items_for_filter(load, "all")
+}
+
+fn load_audit_items_for_filter(load: &LoadRecord, timeline_filter: &str) -> Vec<(String, String)> {
+    let rows = load_audit_rows_for_filter(load, timeline_filter);
     if rows.is_empty() {
         return vec![
             ("Latest".to_string(), compact_timestamp(&load.updated_at)),
@@ -3590,6 +3667,11 @@ fn load_audit_items(load: &LoadRecord) -> Vec<(String, String)> {
 }
 
 fn load_audit_rows(load: &LoadRecord) -> Vec<LoadAuditRow> {
+    load_audit_rows_for_filter(load, "all")
+}
+
+fn load_audit_rows_for_filter(load: &LoadRecord, timeline_filter: &str) -> Vec<LoadAuditRow> {
+    let timeline_filter = normalize_load_timeline_filter(Some(timeline_filter));
     let mut records = load.audit_records.clone();
     records.sort_by(|left, right| {
         right
@@ -3601,6 +3683,10 @@ fn load_audit_rows(load: &LoadRecord) -> Vec<LoadAuditRow> {
 
     records
         .iter()
+        .filter(|record| {
+            timeline_filter == "all"
+                || load_audit_family_filter(record.event_type.as_deref()) == timeline_filter
+        })
         .map(|record| LoadAuditRow {
             when: compact_timestamp(
                 record
@@ -3632,6 +3718,19 @@ fn load_audit_rows(load: &LoadRecord) -> Vec<LoadAuditRow> {
                 .unwrap_or_else(|| load_audit_route(load)),
         })
         .collect()
+}
+
+fn load_audit_family_filter(event_type: Option<&str>) -> &'static str {
+    match load_audit_family_label(event_type).as_str() {
+        "Status" => "status",
+        "Assignment" => "assignment",
+        "Document" => "document",
+        "Tracking" => "tracking",
+        "Accounting" => "accounting",
+        "STLoads" => "stloads",
+        "Action" => "user_action",
+        _ => "user_action",
+    }
 }
 
 fn load_audit_row_summary(row: &LoadAuditRow) -> String {
@@ -4452,6 +4551,7 @@ fn load_default_preferences() -> LoadPreferences {
         sort: "updated_desc".to_string(),
         filters: LoadCommandFilters::default(),
         inspector_width_px: LOADS_INSPECTOR_WIDTH_DEFAULT,
+        timeline_filter: "all".to_string(),
         saved_views: Vec::new(),
     }
 }
@@ -4462,6 +4562,7 @@ fn load_preferences_payload(
     selected_view: Option<&str>,
     filters: &LoadCommandFilters,
     inspector_width_px: u16,
+    timeline_filter: &str,
     saved_views: &[LoadSavedFilter],
 ) -> LoadPreferences {
     let mut filters = filters.clone();
@@ -4477,6 +4578,7 @@ fn load_preferences_payload(
         sort: normalize_load_sort(Some(&filters.sort)),
         filters,
         inspector_width_px: normalize_load_inspector_width(inspector_width_px),
+        timeline_filter: normalize_load_timeline_filter(Some(timeline_filter)),
         saved_views: saved_views
             .iter()
             .filter(|view| !view.builtin && !view.label.trim().is_empty())
@@ -4517,6 +4619,8 @@ fn normalize_load_preferences(mut preferences: LoadPreferences) -> LoadPreferenc
     preferences.sort = normalize_load_sort(Some(&preferences.sort));
     preferences.filters.sort = normalize_load_sort(Some(&preferences.filters.sort));
     preferences.inspector_width_px = normalize_load_inspector_width(preferences.inspector_width_px);
+    preferences.timeline_filter =
+        normalize_load_timeline_filter(Some(&preferences.timeline_filter));
     preferences.saved_views = preferences
         .saved_views
         .into_iter()
@@ -4527,6 +4631,20 @@ fn normalize_load_preferences(mut preferences: LoadPreferences) -> LoadPreferenc
 
 fn normalize_load_inspector_width(width: u16) -> u16 {
     width.clamp(LOADS_INSPECTOR_WIDTH_MIN, LOADS_INSPECTOR_WIDTH_MAX)
+}
+
+fn normalize_load_timeline_filter(value: Option<&str>) -> String {
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("status") => "status",
+        Some("assignment") | Some("assign") | Some("carrier") => "assignment",
+        Some("document") | Some("documents") | Some("docs") => "document",
+        Some("tracking") | Some("track") => "tracking",
+        Some("accounting") | Some("acct") | Some("billing") => "accounting",
+        Some("stloads") | Some("loadboard") | Some("board") => "stloads",
+        Some("user_action") | Some("action") | Some("user") => "user_action",
+        _ => "all",
+    }
+    .to_string()
 }
 
 fn encode_load_preferences(preferences: &LoadPreferences) -> String {
@@ -5718,6 +5836,7 @@ mod tests {
             Some("covered"),
             &filters,
             440,
+            "tracking",
             &[custom_load_saved_view("Covered Dallas", &filters)],
         );
 
@@ -5728,6 +5847,7 @@ mod tests {
         assert_eq!(payload.filters.query, "SBR");
         assert_eq!(payload.filters.status, "covered");
         assert_eq!(payload.inspector_width_px, 440);
+        assert_eq!(payload.timeline_filter, "tracking");
         assert_eq!(payload.saved_views.len(), 1);
         assert_eq!(
             decode_load_preferences(&encode_load_preferences(&payload)),
@@ -5735,10 +5855,18 @@ mod tests {
         );
 
         filters.sort = "bad".to_string();
-        let normalized =
-            load_preferences_payload(&columns, LoadDensity::Expanded, None, &filters, 900, &[]);
+        let normalized = load_preferences_payload(
+            &columns,
+            LoadDensity::Expanded,
+            None,
+            &filters,
+            900,
+            "bad",
+            &[],
+        );
         assert_eq!(normalized.sort, "updated_desc");
         assert_eq!(normalized.inspector_width_px, LOADS_INSPECTOR_WIDTH_MAX);
+        assert_eq!(normalized.timeline_filter, "all");
     }
 
     #[test]
@@ -5753,6 +5881,7 @@ mod tests {
                 ..Default::default()
             },
             inspector_width_px: 420,
+            timeline_filter: "document".to_string(),
             saved_views: Vec::new(),
         };
         let backend = LoadPreferences {
@@ -5765,6 +5894,7 @@ mod tests {
                 ..Default::default()
             },
             inspector_width_px: 460,
+            timeline_filter: "stloads".to_string(),
             saved_views: Vec::new(),
         };
 
@@ -5799,6 +5929,7 @@ mod tests {
         assert_eq!(reset.sort, "updated_desc");
         assert_eq!(reset.filters, LoadCommandFilters::default());
         assert_eq!(reset.inspector_width_px, LOADS_INSPECTOR_WIDTH_DEFAULT);
+        assert_eq!(reset.timeline_filter, "all");
 
         assert_eq!(
             load_preferences_storage_key(Some(" Operator@SaberTechLogistics.com ")),
@@ -6877,6 +7008,64 @@ mod tests {
     }
 
     #[test]
+    fn load_audit_timeline_filters_cover_required_event_families() {
+        let mut load = test_load_record();
+        load.audit_records = vec![
+            test_load_audit_record("status", "status_change"),
+            test_load_audit_record("assignment", "carrier_assignment"),
+            test_load_audit_record("document", "document_received"),
+            test_load_audit_record("tracking", "tracking_event"),
+            test_load_audit_record("accounting", "accounting_event"),
+            test_load_audit_record("stloads", "stloads_push_queued"),
+            test_load_audit_record("user", "user_action"),
+        ];
+
+        for (filter, label) in [
+            ("status", "Status"),
+            ("assignment", "Assignment"),
+            ("document", "Document"),
+            ("tracking", "Tracking"),
+            ("accounting", "Accounting"),
+            ("stloads", "STLoads"),
+            ("user_action", "Action"),
+        ] {
+            let rows = load_audit_rows_for_filter(&load, filter);
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0].label, label);
+        }
+
+        assert_eq!(load_audit_rows_for_filter(&load, "all").len(), 7);
+        assert_eq!(
+            normalize_load_timeline_filter(Some("action")),
+            "user_action"
+        );
+        assert_eq!(normalize_load_timeline_filter(Some("bad")), "all");
+    }
+
+    #[test]
+    fn load_preferences_persist_selected_timeline_filter() {
+        let filters = LoadCommandFilters::default();
+        let columns = LoadColumnState::default();
+        let payload = load_preferences_payload(
+            &columns,
+            LoadDensity::Compact,
+            None,
+            &filters,
+            380,
+            "tracking",
+            &[],
+        );
+
+        assert_eq!(payload.timeline_filter, "tracking");
+
+        let mut restored = decode_load_preferences(&encode_load_preferences(&payload)).unwrap();
+        assert_eq!(restored.timeline_filter, "tracking");
+
+        restored.timeline_filter = "not-real".to_string();
+        assert_eq!(normalize_load_preferences(restored).timeline_filter, "all");
+    }
+
+    #[test]
     fn load_action_buttons_cover_core_mutations_with_idempotency_and_audit_metadata() {
         let load = test_load_record();
         let permissions = vec![
@@ -7379,6 +7568,19 @@ mod tests {
             stloads_records: Vec::new(),
             audit_records: Vec::new(),
             updated_at: "2026-05-24T09:00:00Z".to_string(),
+        }
+    }
+
+    fn test_load_audit_record(id: &str, event_type: &str) -> LoadAuditRecord {
+        LoadAuditRecord {
+            id: Some(format!("audit-{id}")),
+            event_type: Some(event_type.to_string()),
+            label: Some(id.to_string()),
+            occurred_at: Some(format!("2026-05-24T09:0{}:00Z", id.len() % 10)),
+            actor: Some("ops@saber.test".to_string()),
+            source: Some("api".to_string()),
+            route_target: None,
+            summary: Some(id.to_string()),
         }
     }
 }

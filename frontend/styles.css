@@ -4329,6 +4329,49 @@ dd {
   overflow-wrap: anywhere;
 }
 
+.loads-inspector-section .loads-section-heading-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 0;
+  border-bottom: 1px solid #21313d;
+}
+
+.loads-inspector-section .loads-section-heading-row h3 {
+  border-bottom: 0;
+  flex: 0 0 auto;
+}
+
+.loads-timeline-filter {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px 7px;
+  overflow-x: auto;
+}
+
+.loads-timeline-filter button {
+  border: 1px solid #2c4050;
+  background: #101b24;
+  color: #95a9b8;
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 0.62rem;
+  font-weight: 900;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.loads-timeline-filter button.active {
+  border-color: #68bee6;
+  background: #173a4b;
+  color: #e7f7ff;
+}
+
 .loads-inspector-empty {
   min-height: 420px;
   display: grid;

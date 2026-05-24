@@ -104,6 +104,12 @@ POST /api/auth/register
 POST /api/auth/logout
 GET  /api/loadboard/loads
 GET  /api/loadboard/loads/:id
+GET  /api/loadboard/loads/:id/events?category={all|status|assignment|document|tracking|accounting|stloads|user_action}
+POST /api/loadboard/loads/:id/tracking/events
+GET  /api/loadboard/loads/:id/documents
+POST /api/loadboard/loads/:id/documents
+PATCH /api/loadboard/loads/:id/documents/:document_id
+DELETE /api/loadboard/loads/:id/documents/:document_id
 GET  /api/loadboard/search?q={query}&limit={limit}
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
@@ -166,6 +172,12 @@ Existing load-owned backend routes used or targeted by the Loads UI:
 GET   /api/auth/session
 GET   /api/loadboard/loads
 GET   /api/loadboard/loads/:id
+GET   /api/loadboard/loads/:id/events?category={all|status|assignment|document|tracking|accounting|stloads|user_action}
+POST  /api/loadboard/loads/:id/tracking/events
+GET   /api/loadboard/loads/:id/documents
+POST  /api/loadboard/loads/:id/documents
+PATCH /api/loadboard/loads/:id/documents/:document_id
+DELETE /api/loadboard/loads/:id/documents/:document_id
 POST  /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
 GET   /api/loadboard/loads/export
@@ -222,20 +234,16 @@ Missing backend routes required to make the Loads UI enterprise-complete:
 ```text
 GET   /api/loadboard/loads/preferences
 PUT   /api/loadboard/loads/preferences
-GET   /api/loadboard/loads/:id/events
 GET   /api/loadboard/loads/:id/stloads
 GET   /api/loadboard/loads/:id/stops
 POST  /api/loadboard/loads/:id/stops
 PATCH /api/loadboard/loads/:id/stops/:stop_id
-GET   /api/loadboard/loads/:id/documents
-POST  /api/loadboard/loads/:id/documents
 GET   /api/loadboard/loads/:id/messages
 GET   /api/loadboard/loads/:id/tasks
 POST  /api/loadboard/loads/:id/tasks
 GET   /api/loadboard/loads/:id/accounting
 PATCH /api/loadboard/loads/:id/accounting
 GET   /api/loadboard/loads/:id/tracking
-POST  /api/loadboard/loads/:id/tracking/events
 PATCH /api/loadboard/loads/:id/carrier-assignment
 POST  /api/loadboard/loads/bulk
 POST  /api/loadboard/stloads/withdraw?load_id={load_id}
@@ -244,6 +252,40 @@ GET   /api/loadboard/stloads/events
 ```
 
 The Loads tab currently uses the loadboard route family for load-owned reads/writes, the dashboard action route family for shared operator actions already implemented there, and browser routes for workflow destinations that do not yet have a dedicated Loads backend API. Backend work should keep `GET /api/loadboard/loads` as the list/read model, move load-owned mutations into `/api/loadboard/loads/*` as they are implemented, keep STLoads handoff calls under `/api/loadboard/stloads/*`, and document every new route here before production deployment.
+
+Load event timeline filters:
+
+```text
+GET /api/loadboard/loads/:id/events?category={category}
+```
+
+Supported `category` values are `all`, `status`, `assignment`, `document`, `tracking`, `accounting`, `stloads`, and `user_action`. Invalid or omitted values return the full permitted event set. The route remains company scoped through the parent load, sorted newest first by backend timestamp, and permission-filters sensitive accounting event data.
+
+Load tracking event ingestion:
+
+```text
+POST /api/loadboard/loads/:id/tracking/events
+```
+
+`POST /api/loadboard/loads/:id/tracking/events` stores a company-scoped load tracking event in `load_events` for manual check calls and external tracking updates. The route requires authentication, `search.loads`, and a valid company-scoped parent load. Request fields are `source`, `status`, `location`, `occurred_at`, `next_expected_at`, `latitude`, `longitude`, and `notes`; at least one of status, location, or notes is required. Supported source values normalize to `manual`, `check_call`, or `external`; manual and check-call events write `event_type=manual_check_call`, while provider/API/ELD/telematics events write `event_type=external_tracking_update`. Timestamps must be RFC3339, coordinates must be valid latitude/longitude ranges, and sensitive credential-bearing text is rejected. Successful ingestion returns `201` with `{ load_id, event_id, event_type, tracking_state, route }`, writes a route-level search audit event, and is visible through `GET /api/loadboard/loads/:id/events?category=tracking` plus the Loads tracking read model.
+
+Load document checklist:
+
+```text
+GET /api/loadboard/loads/:id/documents
+```
+
+Returns required, received, and missing load documents with `readiness`, `close_blocked`, and `billing_blocked`. Default required documents are BOL, POD, and rate confirmation. When load events carry `required_documents` or `document_requirements`, those configured requirements become the checklist source. Received documents are company-scoped `documents` rows for the load with received, ready, complete, completed, approved, or active status. Missing required documents block load close, and POD/BOL/invoice/lumper-style missing documents block billing readiness.
+
+Load document upload and attachment workflow:
+
+```text
+POST   /api/loadboard/loads/:id/documents
+PATCH  /api/loadboard/loads/:id/documents/:document_id
+DELETE /api/loadboard/loads/:id/documents/:document_id
+```
+
+`POST` attaches a load document metadata record with `document_type`, `file_name`, and optional `status`. `PATCH` replaces the existing load document metadata while keeping the document id. `DELETE` marks the document `removed` instead of deleting the row. All three routes require authentication, `search.documents`, non-empty company scope, and a company-scoped parent load. Supported document types are BOL, POD, rate confirmation, invoice, lumper receipt, tender, carrier packet, claim, photo, and other. Invalid types return `invalid_load_document_type`; unsafe or secret-bearing filenames return `invalid_load_document_file_name`. Attach, replace, and remove write load-local audit events `document_attached`, `document_replaced`, and `document_removed`.
 
 Loads frontend contract tests:
 
@@ -267,14 +309,18 @@ Loads backend route contract tests:
 Implemented contract routes:
 GET   /api/loadboard/loads
 GET   /api/loadboard/loads/:id
+GET   /api/loadboard/loads/:id/events?category={all|status|assignment|document|tracking|accounting|stloads|user_action}
+POST  /api/loadboard/loads/:id/tracking/events
+GET   /api/loadboard/loads/:id/documents
+POST  /api/loadboard/loads/:id/documents
+PATCH /api/loadboard/loads/:id/documents/:document_id
+DELETE /api/loadboard/loads/:id/documents/:document_id
 POST  /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
 GET   /api/loadboard/loads/export
 POST  /api/loadboard/stloads/push?load_id={load_id}
 
 Planned route contracts covered by tests and route docs:
-GET   /api/loadboard/loads/:id/events
-GET   /api/loadboard/loads/:id/documents
 GET   /api/loadboard/loads/:id/accounting
 GET   /api/loadboard/loads/:id/tracking
 GET   /api/loadboard/loads/:id/stloads
@@ -465,12 +511,12 @@ Loads user preferences:
 Browser route:       /loads
 Session route:       GET /api/auth/session
 Read route:          GET /api/loadboard/loads/preferences
-Write route needed:  PUT /api/loadboard/loads/preferences
+Write route:         PUT /api/loadboard/loads/preferences
 Storage key:         sabertms-loads-preferences-{user-or-workspace}
 Fallback keys:       sabertms-loads-columns-{user-or-workspace}, sabertms-loads-density-{user-or-workspace}, sabertms-loads-sort-{user-or-workspace}, sabertms-loads-saved-views-{user-or-workspace}, sabertms-loads-selected-view-{user-or-workspace}
 ```
 
-The `/loads` browser route now has one unified user preference payload for column visibility, density, selected saved view, sort, filters, custom saved views, and inspector width. On signed-in load it attempts `GET /api/loadboard/loads/preferences`, then falls back to `sabertms-loads-preferences-{user}` local storage, then legacy per-feature storage keys, then production defaults. Reset returns Loads to required columns, standard density, no custom saved view, default sort, empty filters, and the standard inspector width without rendering demo records. `PUT /api/loadboard/loads/preferences` is still needed so Code Engine can persist this payload server-side per authenticated user and company.
+The `/loads` browser route now has one unified user preference payload for column visibility, density, selected saved view, sort, filters, custom saved views, and inspector width. On signed-in load it attempts `GET /api/loadboard/loads/preferences`, then falls back to `sabertms-loads-preferences-{user}` local storage, then legacy per-feature storage keys, then production defaults. Reset returns Loads to required columns, standard density, no custom saved view, default sort, empty filters, and the standard inspector width without rendering demo records. The backend mounts `GET /api/loadboard/loads/preferences` and `PUT /api/loadboard/loads/preferences` before `/api/loadboard/loads/:id` so the static preference route cannot be parsed as a load UUID. Until persisted load preferences are promoted to a database-backed table, these routes authenticate the operator, require `search.loads`, and return `204 No Content` so the browser uses local preferences without a route-boundary `400`.
 
 Loads advanced filters:
 

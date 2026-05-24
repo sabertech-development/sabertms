@@ -210,6 +210,16 @@ mod route_integration_tests {
                 format!("/api/loadboard/stloads/push?load_id={id}"),
                 None,
             ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/preferences".to_string(),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/loadboard/loads/preferences".to_string(),
+                Some("{}"),
+            ),
             (Method::GET, format!("/api/customers/{id}"), None),
             (Method::GET, format!("/api/carriers/{id}"), None),
             (Method::GET, format!("/api/locations/{id}"), None),
@@ -219,6 +229,36 @@ mod route_integration_tests {
             (Method::GET, format!("/api/tasks/{id}"), None),
             (Method::GET, format!("/api/accounting/invoices/{id}"), None),
             (Method::GET, format!("/api/loadboard/loads/{id}"), None),
+            (
+                Method::GET,
+                format!("/api/loadboard/loads/{id}/events"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/events"),
+                Some(r#"{"source":"manual","status":"current","location":"Dallas, TX"}"#),
+            ),
+            (
+                Method::GET,
+                format!("/api/loadboard/loads/{id}/documents"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/documents"),
+                Some(r#"{"document_type":"pod","file_name":"pod.pdf"}"#),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/loadboard/loads/{id}/documents/{id}"),
+                Some(r#"{"document_type":"pod","file_name":"pod-replaced.pdf"}"#),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/loadboard/loads/{id}/documents/{id}"),
+                None,
+            ),
         ];
 
         for (method, uri, body) in routes {
