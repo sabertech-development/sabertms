@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -99,7 +99,11 @@ pub fn dashboard_routes() -> Router<AppState> {
         .route(DASHBOARD_STREAM_ROUTE, get(dashboard_stream_endpoint))
 }
 
-async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DashboardLoadsQuery>,
+) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -109,7 +113,12 @@ async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Respons
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    match dashboard_response_from_db(&state, db, &user).await {
+    let query = match normalize_dashboard_loads_query(query) {
+        Ok(query) => query,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+
+    match dashboard_response_from_db(&state, db, &user, &query).await {
         Ok(response) => Json(response).into_response(),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "dashboard_query_failed"),
     }
@@ -235,6 +244,10 @@ async fn dashboard_export_endpoint(
                 status: query.status.clone(),
                 customer: query.customer.clone(),
                 carrier: query.carrier.clone(),
+                loadboard_scope: query.loadboard_scope.clone(),
+                date_field: query.date_field.clone(),
+                date_from: query.date_from.clone(),
+                date_to: query.date_to.clone(),
                 limit: Some(DASHBOARD_MAX_LIMIT.to_string()),
                 cursor: Some("0".to_string()),
                 sort: query.sort.clone(),
@@ -689,6 +702,10 @@ struct DashboardExportQuery {
     status: Option<String>,
     customer: Option<String>,
     carrier: Option<String>,
+    loadboard_scope: Option<String>,
+    date_field: Option<String>,
+    date_from: Option<String>,
+    date_to: Option<String>,
     owner: Option<String>,
     exception: Option<String>,
     sort: Option<String>,
@@ -1000,14 +1017,13 @@ async fn dashboard_response_from_db(
     state: &AppState,
     db: &PgPool,
     user: &AuthUser,
+    loads_query: &DashboardLoadsQuerySpec,
 ) -> Result<DashboardResponse, sqlx::Error> {
     let company_name = user.company_name.as_deref();
     let mut response = empty_dashboard_response_for_user(user);
 
     response.summary = dashboard_summary(db, company_name).await?;
-    response.loads = dashboard_loads(db, company_name, &DashboardLoadsQuerySpec::default())
-        .await?
-        .0;
+    response.loads = dashboard_loads(db, company_name, loads_query).await?.0;
     response.exceptions =
         dashboard_exceptions(db, company_name, &DashboardExceptionsQuerySpec::default())
             .await?
@@ -2124,19 +2140,44 @@ async fn dashboard_loads(
             coalesce(customers.name, '') as customer,
             coalesce(origin.city || ', ' || origin.state, origin.name, '') as origin,
             coalesce(destination.city || ', ' || destination.state, destination.name, '') as destination,
-            null::timestamptz as pickup_at,
-            null::timestamptz as delivery_at,
+            schedule_event.pickup_at,
+            schedule_event.delivery_at,
             carrier_event.carrier_id,
             carrier_event.carrier,
             null::text as owner,
             loads.updated_at,
-            null::text as loadboard_source_id,
-            null::text as push_status
+            loadboard_event.loadboard_source_id,
+            loadboard_event.push_status
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'pickup_at'
+                  or load_events.event_data ? 'pickup'
+                  or load_events.event_data ? 'pickup_window_start'
+                  or load_events.event_data ? 'delivery_at'
+                  or load_events.event_data ? 'delivery'
+                  or load_events.event_data ? 'delivery_window_start'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) schedule_event on true
         left join lateral (
             select
                 case
@@ -2151,6 +2192,40 @@ async fn dashboard_loads(
             order by load_events.created_at desc
             limit 1
         ) carrier_event on true
+        left join lateral (
+            select
+                nullif(coalesce(
+                    load_events.event_data->>'loadboard_source_id',
+                    load_events.event_data->>'stloads_id',
+                    load_events.event_data->>'loadboard_post_id',
+                    load_events.event_data->>'remote_load_id'
+                ), '') as loadboard_source_id,
+                nullif(coalesce(
+                    load_events.event_data->>'push_status',
+                    load_events.event_data->>'status',
+                    case
+                        when load_events.event_type ilike '%queued%' then 'queued'
+                        when load_events.event_type ilike '%posted%' then 'posted'
+                        when load_events.event_type ilike '%withdrawn%' then 'withdrawn'
+                        when load_events.event_type ilike '%closed%' then 'closed'
+                        when load_events.event_type ilike '%stloads%' or load_events.event_type ilike '%loadboard%' then 'posted'
+                        else null::text
+                    end
+                ), '') as push_status
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%stloads%'
+                  or load_events.event_type ilike '%loadboard%'
+                  or load_events.event_data ? 'loadboard_source_id'
+                  or load_events.event_data ? 'stloads_id'
+                  or load_events.event_data ? 'loadboard_post_id'
+                  or load_events.event_data ? 'remote_load_id'
+                  or load_events.event_data ? 'push_status'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) loadboard_event on true
         where ($1::text is null or loads.company_name = $1)
           and ($2::text is null or loads.status ilike $2 escape '\')
           and (
@@ -2171,13 +2246,47 @@ async fn dashboard_loads(
               ($11::uuid is not null and carrier_event.carrier_id = $11)
               or ($11::uuid is null and ($9::text is null or carrier_event.carrier ilike $9 escape '\'))
           )
+          and ($12::timestamptz is null or (
+              case
+                  when $14::text = 'delivery' then schedule_event.delivery_at
+                  else schedule_event.pickup_at
+              end
+          ) >= $12)
+          and ($13::timestamptz is null or (
+              case
+                  when $14::text = 'delivery' then schedule_event.delivery_at
+                  else schedule_event.pickup_at
+              end
+          ) < $13)
+          and (
+              $15::text is null
+              or ($15::text = 'internal' and loadboard_event.loadboard_source_id is null and loadboard_event.push_status is null)
+              or ($15::text = 'stloads' and loadboard_event.loadboard_source_id is not null)
+              or ($15::text = 'posted' and lower(loadboard_event.push_status) in ('posted', 'pushed', 'published', 'synced'))
+              or ($15::text = 'queued' and lower(loadboard_event.push_status) = 'queued')
+              or ($15::text = 'withdrawn' and lower(loadboard_event.push_status) = 'withdrawn')
+              or ($15::text = 'closed' and lower(loadboard_event.push_status) = 'closed')
+          )
         order by
             case when $5::uuid is not null and loads.id = $5 then 0 else 1 end,
             case when $8::text = 'load_asc' then loads.load_number end asc,
             case when $8::text = 'load_desc' then loads.load_number end desc,
-            case when $8::text = 'status' then loads.status end asc,
-            case when $8::text = 'customer' then customers.name end asc,
+            case when $8::text = 'status_asc' then loads.status end asc,
+            case when $8::text = 'status_desc' then loads.status end desc,
+            case when $8::text = 'customer_asc' then customers.name end asc,
+            case when $8::text = 'customer_desc' then customers.name end desc,
+            case when $8::text = 'origin_asc' then coalesce(origin.city || ', ' || origin.state, origin.name, '') end asc,
+            case when $8::text = 'origin_desc' then coalesce(origin.city || ', ' || origin.state, origin.name, '') end desc,
+            case when $8::text = 'destination_asc' then coalesce(destination.city || ', ' || destination.state, destination.name, '') end asc,
+            case when $8::text = 'destination_desc' then coalesce(destination.city || ', ' || destination.state, destination.name, '') end desc,
+            case when $8::text = 'pickup_asc' then schedule_event.pickup_at end asc,
+            case when $8::text = 'pickup_desc' then schedule_event.pickup_at end desc,
+            case when $8::text = 'delivery_asc' then schedule_event.delivery_at end asc,
+            case when $8::text = 'delivery_desc' then schedule_event.delivery_at end desc,
+            case when $8::text = 'carrier_asc' then carrier_event.carrier end asc,
+            case when $8::text = 'carrier_desc' then carrier_event.carrier end desc,
             case when $8::text = 'updated_asc' then loads.updated_at end asc,
+            case when $8::text = 'updated_desc' then loads.updated_at end desc,
             loads.updated_at desc,
             loads.id asc
         limit $6
@@ -2195,6 +2304,10 @@ async fn dashboard_loads(
     .bind(query.carrier_pattern.as_deref())
     .bind(query.customer_id)
     .bind(query.carrier_id)
+    .bind(query.date_from)
+    .bind(query.date_to)
+    .bind(query.date_field.as_str())
+    .bind(query.loadboard_scope.map(DashboardLoadboardScope::as_str))
     .fetch_all(db)
     .await?;
 
@@ -2224,19 +2337,44 @@ async fn dashboard_load_record(
             coalesce(customers.name, '') as customer,
             coalesce(origin.city || ', ' || origin.state, origin.name, '') as origin,
             coalesce(destination.city || ', ' || destination.state, destination.name, '') as destination,
-            null::timestamptz as pickup_at,
-            null::timestamptz as delivery_at,
+            schedule_event.pickup_at,
+            schedule_event.delivery_at,
             carrier_event.carrier_id,
             carrier_event.carrier,
             null::text as owner,
             loads.updated_at,
-            null::text as loadboard_source_id,
-            null::text as push_status
+            loadboard_event.loadboard_source_id,
+            loadboard_event.push_status
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'pickup_at'
+                  or load_events.event_data ? 'pickup'
+                  or load_events.event_data ? 'pickup_window_start'
+                  or load_events.event_data ? 'delivery_at'
+                  or load_events.event_data ? 'delivery'
+                  or load_events.event_data ? 'delivery_window_start'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) schedule_event on true
         left join lateral (
             select
                 case
@@ -2251,6 +2389,40 @@ async fn dashboard_load_record(
             order by load_events.created_at desc
             limit 1
         ) carrier_event on true
+        left join lateral (
+            select
+                nullif(coalesce(
+                    load_events.event_data->>'loadboard_source_id',
+                    load_events.event_data->>'stloads_id',
+                    load_events.event_data->>'loadboard_post_id',
+                    load_events.event_data->>'remote_load_id'
+                ), '') as loadboard_source_id,
+                nullif(coalesce(
+                    load_events.event_data->>'push_status',
+                    load_events.event_data->>'status',
+                    case
+                        when load_events.event_type ilike '%queued%' then 'queued'
+                        when load_events.event_type ilike '%posted%' then 'posted'
+                        when load_events.event_type ilike '%withdrawn%' then 'withdrawn'
+                        when load_events.event_type ilike '%closed%' then 'closed'
+                        when load_events.event_type ilike '%stloads%' or load_events.event_type ilike '%loadboard%' then 'posted'
+                        else null::text
+                    end
+                ), '') as push_status
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%stloads%'
+                  or load_events.event_type ilike '%loadboard%'
+                  or load_events.event_data ? 'loadboard_source_id'
+                  or load_events.event_data ? 'stloads_id'
+                  or load_events.event_data ? 'loadboard_post_id'
+                  or load_events.event_data ? 'remote_load_id'
+                  or load_events.event_data ? 'push_status'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) loadboard_event on true
         where loads.id = $2
           and ($1::text is null or loads.company_name = $1)
         limit 1
@@ -2939,6 +3111,10 @@ struct DashboardLoadsQuery {
     status: Option<String>,
     customer: Option<String>,
     carrier: Option<String>,
+    loadboard_scope: Option<String>,
+    date_field: Option<String>,
+    date_from: Option<String>,
+    date_to: Option<String>,
     limit: Option<String>,
     cursor: Option<String>,
     sort: Option<String>,
@@ -2953,6 +3129,10 @@ struct DashboardLoadsQuerySpec {
     customer_pattern: Option<String>,
     carrier_id: Option<Uuid>,
     carrier_pattern: Option<String>,
+    loadboard_scope: Option<DashboardLoadboardScope>,
+    date_field: DashboardDateField,
+    date_from: Option<DateTime<Utc>>,
+    date_to: Option<DateTime<Utc>>,
     limit: i64,
     cursor: i64,
     sort: DashboardLoadsSort,
@@ -2968,6 +3148,10 @@ impl Default for DashboardLoadsQuerySpec {
             customer_pattern: None,
             carrier_id: None,
             carrier_pattern: None,
+            loadboard_scope: None,
+            date_field: DashboardDateField::Pickup,
+            date_from: None,
+            date_to: None,
             limit: DASHBOARD_LIMIT,
             cursor: 0,
             sort: DashboardLoadsSort::UpdatedDesc,
@@ -2982,8 +3166,84 @@ enum DashboardLoadsSort {
     UpdatedAsc,
     LoadAsc,
     LoadDesc,
-    Status,
-    Customer,
+    StatusAsc,
+    StatusDesc,
+    CustomerAsc,
+    CustomerDesc,
+    OriginAsc,
+    OriginDesc,
+    DestinationAsc,
+    DestinationDesc,
+    PickupAsc,
+    PickupDesc,
+    DeliveryAsc,
+    DeliveryDesc,
+    CarrierAsc,
+    CarrierDesc,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardDateField {
+    Pickup,
+    Delivery,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardLoadboardScope {
+    Internal,
+    Stloads,
+    Posted,
+    Queued,
+    Withdrawn,
+    Closed,
+}
+
+impl DashboardLoadboardScope {
+    fn from_raw(raw: Option<&str>) -> Result<Option<Self>, &'static str> {
+        let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+
+        match value.to_ascii_lowercase().as_str() {
+            "internal" => Ok(Some(Self::Internal)),
+            "stloads" | "stloads_originated" | "stloads-originated" => Ok(Some(Self::Stloads)),
+            "posted" | "pushed" | "pushed_to_loadboard" | "pushed-to-loadboard" => {
+                Ok(Some(Self::Posted))
+            }
+            "queued" => Ok(Some(Self::Queued)),
+            "withdrawn" => Ok(Some(Self::Withdrawn)),
+            "closed" => Ok(Some(Self::Closed)),
+            _ => Err("invalid_loadboard_scope"),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::Stloads => "stloads",
+            Self::Posted => "posted",
+            Self::Queued => "queued",
+            Self::Withdrawn => "withdrawn",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+impl DashboardDateField {
+    fn from_raw(raw: Option<&str>) -> Result<Self, &'static str> {
+        match raw.unwrap_or("pickup").trim() {
+            "" | "pickup" => Ok(Self::Pickup),
+            "delivery" => Ok(Self::Delivery),
+            _ => Err("invalid_date_field"),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pickup => "pickup",
+            Self::Delivery => "delivery",
+        }
+    }
 }
 
 impl DashboardLoadsSort {
@@ -2993,8 +3253,20 @@ impl DashboardLoadsSort {
             "updated_asc" => Ok(Self::UpdatedAsc),
             "load_asc" => Ok(Self::LoadAsc),
             "load_desc" => Ok(Self::LoadDesc),
-            "status" => Ok(Self::Status),
-            "customer" => Ok(Self::Customer),
+            "status" | "status_asc" => Ok(Self::StatusAsc),
+            "status_desc" => Ok(Self::StatusDesc),
+            "customer" | "customer_asc" => Ok(Self::CustomerAsc),
+            "customer_desc" => Ok(Self::CustomerDesc),
+            "origin_asc" => Ok(Self::OriginAsc),
+            "origin_desc" => Ok(Self::OriginDesc),
+            "destination_asc" => Ok(Self::DestinationAsc),
+            "destination_desc" => Ok(Self::DestinationDesc),
+            "pickup_asc" => Ok(Self::PickupAsc),
+            "pickup_desc" => Ok(Self::PickupDesc),
+            "delivery_asc" => Ok(Self::DeliveryAsc),
+            "delivery_desc" => Ok(Self::DeliveryDesc),
+            "carrier_asc" => Ok(Self::CarrierAsc),
+            "carrier_desc" => Ok(Self::CarrierDesc),
             _ => Err("invalid_sort"),
         }
     }
@@ -3005,8 +3277,20 @@ impl DashboardLoadsSort {
             Self::UpdatedAsc => "updated_asc",
             Self::LoadAsc => "load_asc",
             Self::LoadDesc => "load_desc",
-            Self::Status => "status",
-            Self::Customer => "customer",
+            Self::StatusAsc => "status_asc",
+            Self::StatusDesc => "status_desc",
+            Self::CustomerAsc => "customer_asc",
+            Self::CustomerDesc => "customer_desc",
+            Self::OriginAsc => "origin_asc",
+            Self::OriginDesc => "origin_desc",
+            Self::DestinationAsc => "destination_asc",
+            Self::DestinationDesc => "destination_desc",
+            Self::PickupAsc => "pickup_asc",
+            Self::PickupDesc => "pickup_desc",
+            Self::DeliveryAsc => "delivery_asc",
+            Self::DeliveryDesc => "delivery_desc",
+            Self::CarrierAsc => "carrier_asc",
+            Self::CarrierDesc => "carrier_desc",
         }
     }
 }
@@ -3016,6 +3300,16 @@ fn normalize_dashboard_loads_query(
 ) -> Result<DashboardLoadsQuerySpec, &'static str> {
     let limit = parse_dashboard_limit(query.limit.as_deref())?;
     let cursor = parse_dashboard_cursor(query.cursor.as_deref())?;
+    let date_field = DashboardDateField::from_raw(query.date_field.as_deref())?;
+    let loadboard_scope = DashboardLoadboardScope::from_raw(query.loadboard_scope.as_deref())?;
+    let date_from =
+        parse_dashboard_date_bound(query.date_from.as_deref(), "invalid_date_from", false)?;
+    let date_to = parse_dashboard_date_bound(query.date_to.as_deref(), "invalid_date_to", true)?;
+    if let (Some(date_from), Some(date_to)) = (date_from, date_to) {
+        if date_from >= date_to {
+            return Err("invalid_date_range");
+        }
+    }
     let selected_id = query
         .selected_id
         .as_deref()
@@ -3031,11 +3325,38 @@ fn normalize_dashboard_loads_query(
         customer_pattern: like_filter(query.customer.as_deref()),
         carrier_id: parse_optional_uuid_filter(query.carrier.as_deref()),
         carrier_pattern: like_filter(query.carrier.as_deref()),
+        loadboard_scope,
+        date_field,
+        date_from,
+        date_to,
         limit,
         cursor,
         sort: DashboardLoadsSort::from_raw(query.sort.as_deref())?,
         selected_id,
     })
+}
+
+fn parse_dashboard_date_bound(
+    raw: Option<&str>,
+    error_code: &'static str,
+    exclusive_end: bool,
+) -> Result<Option<DateTime<Utc>>, &'static str> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    if let Ok(value) = DateTime::parse_from_rfc3339(value) {
+        return Ok(Some(value.with_timezone(&Utc)));
+    }
+
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| error_code)?;
+    let date = if exclusive_end {
+        date.checked_add_days(Days::new(1)).ok_or(error_code)?
+    } else {
+        date
+    };
+    let datetime = date.and_hms_opt(0, 0, 0).ok_or(error_code)?;
+    Ok(Some(DateTime::from_naive_utc_and_offset(datetime, Utc)))
 }
 
 fn parse_optional_uuid_filter(raw: Option<&str>) -> Option<Uuid> {
@@ -3732,7 +4053,141 @@ mod tests {
         assert!(loads_query.contains("customers.company_name = loads.company_name"));
         assert!(loads_query.contains("carrier_event.carrier ilike"));
         assert!(loads_query.contains("carrier_event.carrier_id = $"));
+        assert!(loads_query.contains("schedule_event.pickup_at"));
+        assert!(loads_query.contains("schedule_event.delivery_at"));
+        assert!(loads_query.contains("query.date_field.as_str()"));
+        assert!(loads_query.contains("$8::text = 'customer_desc'"));
+        assert!(loads_query.contains("$8::text = 'origin_asc'"));
+        assert!(loads_query.contains("$8::text = 'delivery_desc'"));
+        assert!(loads_query.contains("$8::text = 'carrier_asc'"));
+        assert!(loads_query.contains("loadboard_event.loadboard_source_id"));
+        assert!(loads_query.contains("loadboard_event.push_status"));
+        assert!(loads_query.contains("$15::text = 'internal'"));
+        assert!(loads_query.contains("$15::text = 'stloads'"));
+        assert!(loads_query.contains("$15::text = 'posted'"));
+        assert!(loads_query.contains("query.loadboard_scope.map(DashboardLoadboardScope::as_str)"));
         assert!(loads_query.contains("loads.id = $"));
+    }
+
+    #[test]
+    fn dashboard_loads_query_normalizes_loadboard_scope_filters() {
+        let internal = normalize_dashboard_loads_query(DashboardLoadsQuery {
+            loadboard_scope: Some("internal".to_string()),
+            ..DashboardLoadsQuery::default()
+        })
+        .unwrap();
+        let stloads = normalize_dashboard_loads_query(DashboardLoadsQuery {
+            loadboard_scope: Some("stloads-originated".to_string()),
+            ..DashboardLoadsQuery::default()
+        })
+        .unwrap();
+        let posted = normalize_dashboard_loads_query(DashboardLoadsQuery {
+            loadboard_scope: Some("pushed-to-loadboard".to_string()),
+            ..DashboardLoadsQuery::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            internal.loadboard_scope,
+            Some(DashboardLoadboardScope::Internal)
+        );
+        assert_eq!(
+            stloads.loadboard_scope,
+            Some(DashboardLoadboardScope::Stloads)
+        );
+        assert_eq!(
+            posted.loadboard_scope,
+            Some(DashboardLoadboardScope::Posted)
+        );
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                loadboard_scope: Some("invalid".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_loadboard_scope"
+        );
+    }
+
+    #[test]
+    fn dashboard_loads_query_normalizes_column_sort_tokens() {
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                sort: Some("customer_desc".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap()
+            .sort,
+            DashboardLoadsSort::CustomerDesc
+        );
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                sort: Some("delivery_asc".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap()
+            .sort,
+            DashboardLoadsSort::DeliveryAsc
+        );
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                sort: Some("invalid".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_sort"
+        );
+    }
+
+    #[test]
+    fn dashboard_loads_query_normalizes_pickup_and_delivery_date_windows() {
+        let query = normalize_dashboard_loads_query(DashboardLoadsQuery {
+            date_field: Some("delivery".to_string()),
+            date_from: Some("2026-05-23".to_string()),
+            date_to: Some("2026-05-24".to_string()),
+            ..DashboardLoadsQuery::default()
+        })
+        .unwrap();
+
+        assert_eq!(query.date_field, DashboardDateField::Delivery);
+        assert_eq!(
+            query.date_from.map(|date| date.to_rfc3339()),
+            Some("2026-05-23T00:00:00+00:00".to_string())
+        );
+        assert_eq!(
+            query.date_to.map(|date| date.to_rfc3339()),
+            Some("2026-05-25T00:00:00+00:00".to_string())
+        );
+    }
+
+    #[test]
+    fn dashboard_loads_query_rejects_invalid_date_filters() {
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                date_from: Some("2026-99-99".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_date_from"
+        );
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                date_field: Some("created".to_string()),
+                date_from: Some("2026-05-23".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_date_field"
+        );
+        assert_eq!(
+            normalize_dashboard_loads_query(DashboardLoadsQuery {
+                date_from: Some("2026-05-24".to_string()),
+                date_to: Some("2026-05-23".to_string()),
+                ..DashboardLoadsQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_date_range"
+        );
     }
 
     #[test]

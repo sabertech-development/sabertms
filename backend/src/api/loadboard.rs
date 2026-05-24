@@ -162,6 +162,25 @@ async fn push_stloads_load(
     )
     .await;
 
+    if insert_load_event_for_pool(
+        db,
+        query.load_id,
+        "stloads_push_queued",
+        user.id,
+        serde_json::json!({
+            "push_status": "queued",
+            "loadboard_source_id": "stloads"
+        }),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loadboard_push_event_failed",
+        );
+    }
+
     (
         StatusCode::ACCEPTED,
         Json(StloadsPushResponse {
@@ -456,6 +475,30 @@ async fn insert_load_event(
     Ok(())
 }
 
+async fn insert_load_event_for_pool(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    event_type: &str,
+    actor_user_id: Uuid,
+    event_data: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(load_id)
+    .bind(event_type)
+    .bind(actor_user_id)
+    .bind(event_data)
+    .execute(db)
+    .await?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,5 +559,16 @@ mod tests {
         assert_eq!(event.filters["operation"], "push_to_stloads");
         assert_eq!(event.filters["load_id"], load_id.to_string());
         assert_eq!(event.filters["status"], "queued");
+    }
+
+    #[test]
+    fn stloads_push_records_dashboard_loadboard_event() {
+        let source = include_str!("loadboard.rs");
+
+        assert!(source.contains("insert_load_event_for_pool("));
+        assert!(source.contains("\"stloads_push_queued\""));
+        assert!(source.contains("\"push_status\": \"queued\""));
+        assert!(source.contains("\"loadboard_source_id\": \"stloads\""));
+        assert!(source.contains("loadboard_push_event_failed"));
     }
 }

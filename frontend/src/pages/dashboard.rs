@@ -44,52 +44,119 @@ const WORK_QUEUE_COLUMNS: &[DashboardColumn] = &[
     DashboardColumn {
         id: "load",
         label: "Load",
+        data_type: DashboardColumnDataType::Identifier,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "load_asc",
+            desc: "load_desc",
+        }),
+        permission: None,
         required: true,
+        identity: true,
     },
     DashboardColumn {
         id: "status",
         label: "Status",
+        data_type: DashboardColumnDataType::Status,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "status_asc",
+            desc: "status_desc",
+        }),
+        permission: None,
         required: true,
+        identity: true,
     },
     DashboardColumn {
         id: "customer",
         label: "Customer",
+        data_type: DashboardColumnDataType::Text,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "customer_asc",
+            desc: "customer_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "origin",
         label: "Origin",
+        data_type: DashboardColumnDataType::Location,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "origin_asc",
+            desc: "origin_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "destination",
         label: "Destination",
+        data_type: DashboardColumnDataType::Location,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "destination_asc",
+            desc: "destination_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "pickup",
         label: "Pickup",
+        data_type: DashboardColumnDataType::Timestamp,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "pickup_asc",
+            desc: "pickup_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "delivery",
         label: "Delivery",
+        data_type: DashboardColumnDataType::Timestamp,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "delivery_asc",
+            desc: "delivery_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "carrier",
         label: "Carrier",
+        data_type: DashboardColumnDataType::Text,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "carrier_asc",
+            desc: "carrier_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "owner",
         label: "Owner",
+        data_type: DashboardColumnDataType::Owner,
+        sort_keys: None,
+        permission: None,
         required: false,
+        identity: false,
     },
     DashboardColumn {
         id: "updated",
         label: "Updated",
+        data_type: DashboardColumnDataType::Timestamp,
+        sort_keys: Some(DashboardColumnSortKeys {
+            asc: "updated_asc",
+            desc: "updated_desc",
+        }),
+        permission: None,
         required: false,
+        identity: false,
     },
 ];
 
@@ -100,6 +167,8 @@ const DASHBOARD_DATA_ROUTE: &str = "/api/dashboard";
 const DASHBOARD_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
 const DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS: u32 = 600;
 const DASHBOARD_PREFERENCES_SAVE_FAILURE: &str = "Preferences not saved";
+const DASHBOARD_LOAD_PAGE_LIMIT: i64 = 25;
+const DASHBOARD_LOAD_PAGE_MAX_LIMIT: i64 = 100;
 
 #[derive(Clone, Copy, Debug)]
 struct DashboardSection {
@@ -112,7 +181,27 @@ struct DashboardSection {
 struct DashboardColumn {
     id: &'static str,
     label: &'static str,
+    data_type: DashboardColumnDataType,
+    sort_keys: Option<DashboardColumnSortKeys>,
+    permission: Option<&'static str>,
     required: bool,
+    identity: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardColumnSortKeys {
+    asc: &'static str,
+    desc: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardColumnDataType {
+    Identifier,
+    Status,
+    Text,
+    Location,
+    Timestamp,
+    Owner,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -204,6 +293,8 @@ struct DashboardDataResponse {
     preferences: DashboardPreferencesContract,
     #[serde(default)]
     warnings: Vec<DashboardWarningContract>,
+    #[serde(default)]
+    next_cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -241,6 +332,10 @@ struct DashboardLoadContract {
     carrier: Option<String>,
     owner: Option<String>,
     updated_at: String,
+    #[serde(default)]
+    loadboard_source_id: Option<String>,
+    #[serde(default)]
+    push_status: Option<String>,
     route_target: String,
 }
 
@@ -303,6 +398,7 @@ struct DashboardDataState {
     summary_metrics: Vec<DashboardSummaryMetric>,
     summary_updated_at: Option<String>,
     load_rows: Vec<DashboardLoadRow>,
+    load_next_cursor: Option<String>,
     exception_rows: Vec<DashboardExceptionRow>,
     task_rows: Vec<DashboardTaskRow>,
     health_rows: Vec<DashboardHealthRow>,
@@ -334,8 +430,25 @@ struct DashboardLoadRow {
     carrier: Option<String>,
     owner: Option<String>,
     updated_at: String,
+    loadboard_source_id: Option<String>,
+    push_status: Option<String>,
     route_target: String,
     inspector_record: DashboardInspectorRecord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardLoadPaginationState {
+    label: String,
+    previous_url: Option<String>,
+    next_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardLoadSortHeader {
+    label: &'static str,
+    next_sort: &'static str,
+    aria_sort: &'static str,
+    url: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -613,6 +726,7 @@ impl DashboardDataState {
             summary_metrics: Vec::new(),
             summary_updated_at: None,
             load_rows: Vec::new(),
+            load_next_cursor: None,
             exception_rows: Vec::new(),
             task_rows: Vec::new(),
             health_rows: Vec::new(),
@@ -881,7 +995,7 @@ impl DashboardColumnState {
         let Some(column) = dashboard_column(id) else {
             return;
         };
-        if column.required {
+        if column.required || column.identity {
             return;
         }
         if let Some(index) = self
@@ -1234,6 +1348,7 @@ fn dashboard_apply_data_response(
             .iter()
             .map(DashboardLoadRow::from_contract)
             .collect();
+        next.load_next_cursor = response.next_cursor.clone();
         let load_records = response
             .loads
             .iter()
@@ -1690,6 +1805,8 @@ impl DashboardLoadRow {
             carrier: load.carrier.clone(),
             owner: load.owner.clone(),
             updated_at: load.updated_at.clone(),
+            loadboard_source_id: load.loadboard_source_id.clone(),
+            push_status: load.push_status.clone(),
             route_target: load.route_target.clone(),
             inspector_record: DashboardInspectorRecord::from_load(load),
         }
@@ -1907,6 +2024,7 @@ pub fn DashboardPage() -> impl IntoView {
     let summary_metrics = create_rw_signal(Vec::<DashboardSummaryMetric>::new());
     let summary_updated_at = create_rw_signal(None::<String>);
     let load_rows = create_rw_signal(Vec::<DashboardLoadRow>::new());
+    let load_next_cursor = create_rw_signal(None::<String>);
     let exception_rows = create_rw_signal(Vec::<DashboardExceptionRow>::new());
     let task_rows = create_rw_signal(Vec::<DashboardTaskRow>::new());
     let health_rows = create_rw_signal(Vec::<DashboardHealthRow>::new());
@@ -2059,6 +2177,7 @@ pub fn DashboardPage() -> impl IntoView {
                 summary_metrics: summary_metrics.get_untracked(),
                 summary_updated_at: summary_updated_at.get_untracked(),
                 load_rows: load_rows.get_untracked(),
+                load_next_cursor: load_next_cursor.get_untracked(),
                 exception_rows: exception_rows.get_untracked(),
                 task_rows: task_rows.get_untracked(),
                 health_rows: health_rows.get_untracked(),
@@ -2095,6 +2214,7 @@ pub fn DashboardPage() -> impl IntoView {
             summary_metrics.set(next.summary_metrics);
             summary_updated_at.set(next.summary_updated_at);
             load_rows.set(next.load_rows);
+            load_next_cursor.set(next.load_next_cursor);
             exception_rows.set(next.exception_rows);
             task_rows.set(next.task_rows);
             health_rows.set(next.health_rows);
@@ -2474,6 +2594,8 @@ pub fn DashboardPage() -> impl IntoView {
                                 <span>"Load board"</span>
                                 <select prop:value=move || filter_loadboard_scope.get() on:change=move |event| filter_loadboard_scope.set(event_target_value(&event))>
                                     <option value="">"Any"</option>
+                                    <option value="internal">"Internal"</option>
+                                    <option value="stloads">"StLoads"</option>
                                     <option value="posted">"Posted"</option>
                                     <option value="queued">"Queued"</option>
                                     <option value="withdrawn">"Withdrawn"</option>
@@ -2806,7 +2928,7 @@ pub fn DashboardPage() -> impl IntoView {
                                     </div>
                                 </header>
                                 <div id=format!("dashboard-panel-{section_id}") class="dashboard-panel-body">
-                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token, summary_metrics, summary_updated_at, load_rows, exception_rows, task_rows, health_rows, activity_rows, dashboard_records, selected_record, selected_index, dashboard_query, current_user_email)}
+                                    {dashboard_section_body(section_id, columns, column_key, loading_sections, section_errors, refresh_token, summary_metrics, summary_updated_at, load_rows, load_next_cursor, exception_rows, task_rows, health_rows, activity_rows, dashboard_records, selected_record, selected_index, dashboard_query, current_user_email)}
                                 </div>
                             </section>
                         }
@@ -2937,6 +3059,7 @@ fn dashboard_section_body(
     summary_metrics: RwSignal<Vec<DashboardSummaryMetric>>,
     summary_updated_at: RwSignal<Option<String>>,
     load_rows: RwSignal<Vec<DashboardLoadRow>>,
+    load_next_cursor: RwSignal<Option<String>>,
     exception_rows: RwSignal<Vec<DashboardExceptionRow>>,
     task_rows: RwSignal<Vec<DashboardTaskRow>>,
     health_rows: RwSignal<Vec<DashboardHealthRow>>,
@@ -3020,9 +3143,7 @@ fn dashboard_section_body(
     }
 
     match section_id {
-        "summary" => {
-            dashboard_summary_metrics_view(summary_metrics, summary_updated_at)
-        }
+        "summary" => dashboard_summary_metrics_view(summary_metrics, summary_updated_at),
         "exceptions" => dashboard_exception_queue_view(
             exception_rows,
             dashboard_records,
@@ -3101,7 +3222,18 @@ fn dashboard_section_body(
                 <table>
                     <thead>
                         <tr>
-                            {move || columns.get().visible_columns().into_iter().map(|column| view! { <th>{column.label}</th> }).collect_view()}
+                            {move || columns.get().visible_columns().into_iter().map(|column| {
+                                match dashboard_load_sort_header(column, &dashboard_query.get()) {
+                                    Some(header) => view! {
+                                        <th aria-sort=header.aria_sort>
+                                            <a class="dashboard-sort-header" href=header.url>
+                                                <span>{header.label}</span>
+                                            </a>
+                                        </th>
+                                    }.into_view(),
+                                    None => view! { <th>{column.label}</th> }.into_view(),
+                                }
+                            }).collect_view()}
                         </tr>
                     </thead>
                     {dashboard_load_console_rows_view(
@@ -3114,6 +3246,7 @@ fn dashboard_section_body(
                     )}
                 </table>
             </div>
+            {dashboard_load_pagination_view(load_rows, dashboard_query, load_next_cursor)}
         }
         .into_view(),
         _ => dashboard_empty_state_view(section_id),
@@ -3131,14 +3264,7 @@ fn dashboard_load_console_rows_view(
     view! {
         <tbody>
             {move || {
-                let status_rows =
-                    dashboard_load_rows_for_status(&load_rows.get(), &dashboard_query.get());
-                let owner_rows =
-                    dashboard_load_rows_for_owner(&status_rows, &dashboard_query.get());
-                let customer_rows =
-                    dashboard_load_rows_for_customer(&owner_rows, &dashboard_query.get());
-                let rows =
-                    dashboard_load_rows_for_carrier(&customer_rows, &dashboard_query.get());
+                let rows = dashboard_visible_load_rows(&load_rows.get(), &dashboard_query.get());
                 if rows.is_empty() {
                     return view! {
                         <tr>
@@ -3211,6 +3337,41 @@ fn dashboard_load_console_rows_view(
                     .into_view()
             }}
         </tbody>
+    }
+    .into_view()
+}
+
+fn dashboard_load_pagination_view(
+    load_rows: RwSignal<Vec<DashboardLoadRow>>,
+    dashboard_query: Memo<String>,
+    load_next_cursor: RwSignal<Option<String>>,
+) -> View {
+    view! {
+        {move || {
+            let row_count =
+                dashboard_visible_load_rows(&load_rows.get(), &dashboard_query.get()).len();
+            let Some(state) = dashboard_load_pagination_state(
+                &dashboard_query.get(),
+                load_next_cursor.get(),
+                row_count,
+            ) else {
+                return ().into_view();
+            };
+            view! {
+                <nav class="dashboard-pagination" aria-label="Load console pagination">
+                    {match state.previous_url {
+                        Some(url) => view! { <a class="dashboard-pagination-button" href=url>"Prev"</a> }.into_view(),
+                        None => view! { <button type="button" class="dashboard-pagination-button" disabled>"Prev"</button> }.into_view(),
+                    }}
+                    <span>{state.label}</span>
+                    {match state.next_url {
+                        Some(url) => view! { <a class="dashboard-pagination-button" href=url>"Next"</a> }.into_view(),
+                        None => view! { <button type="button" class="dashboard-pagination-button" disabled>"Next"</button> }.into_view(),
+                    }}
+                </nav>
+            }
+            .into_view()
+        }}
     }
     .into_view()
 }
@@ -4513,6 +4674,7 @@ fn dashboard_filter_chips_with_labels(
         ("customer", "Customer"),
         ("carrier", "Carrier"),
         ("loadboard_scope", "Load board"),
+        ("sort", "Sort"),
     ]
     .into_iter()
     .filter_map(|(key, label)| {
@@ -4650,8 +4812,12 @@ fn dashboard_filter_drawer_date_error(state: &DashboardFilterDrawerState) -> Opt
         return None;
     }
 
-    let from_days = dashboard_date_to_days(from)?;
-    let to_days = dashboard_date_to_days(to)?;
+    let Some(from_days) = dashboard_date_to_days(from) else {
+        return Some("Invalid date");
+    };
+    let Some(to_days) = dashboard_date_to_days(to) else {
+        return Some("Invalid date");
+    };
     (from_days > to_days).then_some("Invalid date range")
 }
 
@@ -4715,6 +4881,129 @@ fn dashboard_load_rows_for_owner(rows: &[DashboardLoadRow], query: &str) -> Vec<
         .collect()
 }
 
+fn dashboard_visible_load_rows(rows: &[DashboardLoadRow], query: &str) -> Vec<DashboardLoadRow> {
+    let status_rows = dashboard_load_rows_for_status(rows, query);
+    let owner_rows = dashboard_load_rows_for_owner(&status_rows, query);
+    let customer_rows = dashboard_load_rows_for_customer(&owner_rows, query);
+    let carrier_rows = dashboard_load_rows_for_carrier(&customer_rows, query);
+    let date_rows = dashboard_load_rows_for_date_window(&carrier_rows, query);
+    dashboard_load_rows_for_loadboard_scope(&date_rows, query)
+}
+
+fn dashboard_load_pagination_state(
+    query: &str,
+    next_cursor: Option<String>,
+    row_count: usize,
+) -> Option<DashboardLoadPaginationState> {
+    if row_count == 0 {
+        return None;
+    }
+
+    let limit = dashboard_load_page_limit(query);
+    let cursor = dashboard_numeric_query_value(query, "cursor").unwrap_or(0);
+    let previous_url = (cursor > 0).then(|| {
+        let previous_cursor = cursor.saturating_sub(limit);
+        dashboard_load_pagination_url(query, previous_cursor)
+    });
+    let next_url = next_cursor
+        .as_deref()
+        .and_then(|cursor| parse_dashboard_positive_i64(cursor))
+        .map(|cursor| dashboard_load_pagination_url(query, cursor));
+
+    if previous_url.is_none() && next_url.is_none() {
+        return None;
+    }
+
+    Some(DashboardLoadPaginationState {
+        label: format!("Page {}", (cursor / limit) + 1),
+        previous_url,
+        next_url,
+    })
+}
+
+fn dashboard_load_pagination_url(query: &str, cursor: i64) -> String {
+    let mut pairs = dashboard_query_pairs(query)
+        .into_iter()
+        .filter(|(key, _)| key != "cursor")
+        .collect::<Vec<_>>();
+
+    if cursor > 0 {
+        pairs.push(("cursor".to_string(), cursor.to_string()));
+    }
+
+    dashboard_url_from_pairs(pairs)
+}
+
+fn dashboard_load_page_limit(query: &str) -> i64 {
+    dashboard_numeric_query_value(query, "limit")
+        .map(|limit| limit.clamp(1, DASHBOARD_LOAD_PAGE_MAX_LIMIT))
+        .unwrap_or(DASHBOARD_LOAD_PAGE_LIMIT)
+}
+
+fn dashboard_load_sort_header(
+    column: DashboardColumn,
+    query: &str,
+) -> Option<DashboardLoadSortHeader> {
+    let (ascending, descending) = dashboard_load_sort_tokens_for_column(column.id)?;
+    let active_sort =
+        dashboard_query_value(query, "sort").and_then(|value| dashboard_load_sort_token(&value));
+    let aria_sort = match active_sort {
+        Some(active) if active == ascending => "ascending",
+        Some(active) if active == descending => "descending",
+        _ => "none",
+    };
+    let next_sort = match active_sort {
+        Some(active) if active == ascending => descending,
+        _ => ascending,
+    };
+
+    Some(DashboardLoadSortHeader {
+        label: column.label,
+        next_sort,
+        aria_sort,
+        url: dashboard_load_sort_url(query, next_sort),
+    })
+}
+
+fn dashboard_load_sort_url(query: &str, sort: &str) -> String {
+    let mut pairs = dashboard_query_pairs(query)
+        .into_iter()
+        .filter(|(key, _)| key != "sort" && key != "cursor")
+        .collect::<Vec<_>>();
+    pairs.push(("sort".to_string(), sort.to_string()));
+    dashboard_url_from_pairs(pairs)
+}
+
+fn dashboard_load_sort_tokens_for_column(column_id: &str) -> Option<(&'static str, &'static str)> {
+    dashboard_column(column_id)
+        .and_then(|column| column.sort_keys)
+        .map(|keys| (keys.asc, keys.desc))
+}
+
+fn dashboard_load_sort_token(value: &str) -> Option<&'static str> {
+    match value.trim() {
+        "updated_desc" | "" => Some("updated_desc"),
+        "updated_asc" => Some("updated_asc"),
+        "load_asc" => Some("load_asc"),
+        "load_desc" => Some("load_desc"),
+        "status" | "status_asc" => Some("status_asc"),
+        "status_desc" => Some("status_desc"),
+        "customer" | "customer_asc" => Some("customer_asc"),
+        "customer_desc" => Some("customer_desc"),
+        "origin_asc" => Some("origin_asc"),
+        "origin_desc" => Some("origin_desc"),
+        "destination_asc" => Some("destination_asc"),
+        "destination_desc" => Some("destination_desc"),
+        "pickup_asc" => Some("pickup_asc"),
+        "pickup_desc" => Some("pickup_desc"),
+        "delivery_asc" => Some("delivery_asc"),
+        "delivery_desc" => Some("delivery_desc"),
+        "carrier_asc" => Some("carrier_asc"),
+        "carrier_desc" => Some("carrier_desc"),
+        _ => None,
+    }
+}
+
 fn dashboard_load_rows_for_customer(
     rows: &[DashboardLoadRow],
     query: &str,
@@ -4741,6 +5030,113 @@ fn dashboard_load_rows_for_carrier(
         .filter(|row| dashboard_id_matches(row.carrier_id.as_deref(), &carrier_id))
         .cloned()
         .collect()
+}
+
+fn dashboard_load_rows_for_date_window(
+    rows: &[DashboardLoadRow],
+    query: &str,
+) -> Vec<DashboardLoadRow> {
+    let Some(window) = dashboard_date_filter_window(query) else {
+        return rows.to_vec();
+    };
+
+    rows.iter()
+        .filter(|row| {
+            let value = match window.field {
+                DashboardDateFilterField::Pickup => row.pickup_at.as_deref(),
+                DashboardDateFilterField::Delivery => row.delivery_at.as_deref(),
+            };
+            dashboard_timestamp_date_days(value)
+                .map(|days| {
+                    window
+                        .from_days
+                        .map(|from_days| days >= from_days)
+                        .unwrap_or(true)
+                        && window
+                            .to_days
+                            .map(|to_days| days <= to_days)
+                            .unwrap_or(true)
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardLoadboardScope {
+    Internal,
+    Stloads,
+    Posted,
+    Queued,
+    Withdrawn,
+    Closed,
+}
+
+fn dashboard_load_rows_for_loadboard_scope(
+    rows: &[DashboardLoadRow],
+    query: &str,
+) -> Vec<DashboardLoadRow> {
+    let Some(scope) = dashboard_loadboard_scope_filter(query) else {
+        return rows.to_vec();
+    };
+
+    rows.iter()
+        .filter(|row| match scope {
+            DashboardLoadboardScope::Internal => {
+                dashboard_blank(row.loadboard_source_id.as_deref())
+                    && dashboard_blank(row.push_status.as_deref())
+            }
+            DashboardLoadboardScope::Stloads => {
+                !dashboard_blank(row.loadboard_source_id.as_deref())
+            }
+            DashboardLoadboardScope::Posted => dashboard_push_status_matches(
+                row.push_status.as_deref(),
+                &["posted", "pushed", "published", "synced"],
+            ),
+            DashboardLoadboardScope::Queued => {
+                dashboard_push_status_matches(row.push_status.as_deref(), &["queued"])
+            }
+            DashboardLoadboardScope::Withdrawn => {
+                dashboard_push_status_matches(row.push_status.as_deref(), &["withdrawn"])
+            }
+            DashboardLoadboardScope::Closed => {
+                dashboard_push_status_matches(row.push_status.as_deref(), &["closed"])
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+fn dashboard_loadboard_scope_filter(query: &str) -> Option<DashboardLoadboardScope> {
+    let value = dashboard_query_value(query, "loadboard_scope")?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "internal" => Some(DashboardLoadboardScope::Internal),
+        "stloads" | "stloads_originated" | "stloads-originated" => {
+            Some(DashboardLoadboardScope::Stloads)
+        }
+        "posted" | "pushed" | "pushed_to_loadboard" | "pushed-to-loadboard" => {
+            Some(DashboardLoadboardScope::Posted)
+        }
+        "queued" => Some(DashboardLoadboardScope::Queued),
+        "withdrawn" => Some(DashboardLoadboardScope::Withdrawn),
+        "closed" => Some(DashboardLoadboardScope::Closed),
+        _ => None,
+    }
+}
+
+fn dashboard_push_status_matches(value: Option<&str>, allowed: &[&str]) -> bool {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    allowed
+        .iter()
+        .any(|allowed| value.eq_ignore_ascii_case(allowed))
+}
+
+fn dashboard_blank(value: Option<&str>) -> bool {
+    value.map(str::trim).unwrap_or_default().is_empty()
 }
 
 fn dashboard_exception_rows_for_owner(
@@ -4808,6 +5204,58 @@ fn dashboard_id_matches(candidate: Option<&str>, expected: &str) -> bool {
         .map(str::to_ascii_lowercase)
         .map(|candidate| candidate == expected.trim().to_ascii_lowercase())
         .unwrap_or(false)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardDateFilterField {
+    Pickup,
+    Delivery,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardDateFilterWindow {
+    field: DashboardDateFilterField,
+    from_days: Option<i32>,
+    to_days: Option<i32>,
+}
+
+fn dashboard_date_filter_window(query: &str) -> Option<DashboardDateFilterWindow> {
+    let from_days = dashboard_query_value(query, "date_from")
+        .as_deref()
+        .and_then(dashboard_date_to_days);
+    let to_days = dashboard_query_value(query, "date_to")
+        .as_deref()
+        .and_then(dashboard_date_to_days);
+
+    if from_days.is_none() && to_days.is_none() {
+        return None;
+    }
+    if let (Some(from_days), Some(to_days)) = (from_days, to_days) {
+        if from_days > to_days {
+            return None;
+        }
+    }
+
+    let field = match dashboard_query_value(query, "date_field")
+        .unwrap_or_else(|| "pickup".to_string())
+        .trim()
+    {
+        "" | "pickup" => DashboardDateFilterField::Pickup,
+        "delivery" => DashboardDateFilterField::Delivery,
+        _ => return None,
+    };
+
+    Some(DashboardDateFilterWindow {
+        field,
+        from_days,
+        to_days,
+    })
+}
+
+fn dashboard_timestamp_date_days(value: Option<&str>) -> Option<i32> {
+    let value = value?.trim();
+    let date = value.get(0..10)?;
+    dashboard_date_to_days(date)
 }
 
 fn dashboard_is_uuid(value: &str) -> bool {
@@ -4913,7 +5361,8 @@ fn dashboard_data_route_for_query(query: &str) -> String {
     let pairs = dashboard_query_pairs(query)
         .into_iter()
         .filter(|(key, value)| {
-            dashboard_filter_keys().contains(&key.as_str()) && !value.trim().is_empty()
+            dashboard_backend_query_keys().contains(&key.as_str())
+                && dashboard_backend_query_value_allowed(key, value)
         })
         .collect::<Vec<_>>();
 
@@ -4924,11 +5373,60 @@ fn dashboard_data_route_for_query(query: &str) -> String {
     }
 }
 
+fn dashboard_backend_query_keys() -> [&'static str; 15] {
+    [
+        "q",
+        "section",
+        "status",
+        "owner",
+        "exception",
+        "date_range",
+        "date_field",
+        "date_from",
+        "date_to",
+        "customer",
+        "carrier",
+        "loadboard_scope",
+        "limit",
+        "cursor",
+        "sort",
+    ]
+}
+
+fn dashboard_backend_query_value_allowed(key: &str, value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+
+    match key {
+        "limit" => parse_dashboard_positive_i64(value)
+            .map(|limit| (1..=DASHBOARD_LOAD_PAGE_MAX_LIMIT).contains(&limit))
+            .unwrap_or(false),
+        "cursor" => parse_dashboard_nonnegative_i64(value).is_some(),
+        "sort" => dashboard_load_sort_token(value).is_some(),
+        _ => true,
+    }
+}
+
 fn dashboard_query_value(query: &str, target_key: &str) -> Option<String> {
     dashboard_query_pairs(query)
         .into_iter()
         .find(|(key, value)| key == target_key && !value.trim().is_empty())
         .map(|(_, value)| value)
+}
+
+fn dashboard_numeric_query_value(query: &str, target_key: &str) -> Option<i64> {
+    dashboard_query_value(query, target_key)
+        .and_then(|value| parse_dashboard_nonnegative_i64(&value))
+}
+
+fn parse_dashboard_nonnegative_i64(value: &str) -> Option<i64> {
+    value.trim().parse::<i64>().ok().filter(|value| *value >= 0)
+}
+
+fn parse_dashboard_positive_i64(value: &str) -> Option<i64> {
+    value.trim().parse::<i64>().ok().filter(|value| *value > 0)
 }
 
 fn dashboard_filter_url_without(query: &str, filter_key: &str) -> String {
@@ -4949,7 +5447,7 @@ fn dashboard_clear_filters_url(query: &str) -> String {
     )
 }
 
-fn dashboard_filter_keys() -> [&'static str; 12] {
+fn dashboard_filter_keys() -> [&'static str; 13] {
     [
         "q",
         "section",
@@ -4963,6 +5461,7 @@ fn dashboard_filter_keys() -> [&'static str; 12] {
         "customer",
         "carrier",
         "loadboard_scope",
+        "sort",
     ]
 }
 
@@ -5562,6 +6061,47 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_column_metadata_defines_contract_for_every_column() {
+        let ids = WORK_QUEUE_COLUMNS
+            .iter()
+            .map(|column| column.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.iter().filter(|id| **id == "load").count(), 1);
+        assert_eq!(ids.iter().filter(|id| **id == "status").count(), 1);
+        assert!(WORK_QUEUE_COLUMNS
+            .iter()
+            .all(|column| !column.label.trim().is_empty()));
+        assert!(WORK_QUEUE_COLUMNS
+            .iter()
+            .all(|column| column.permission.is_none()));
+        assert_eq!(
+            dashboard_column("load").map(|column| (
+                column.identity,
+                column.required,
+                column.data_type,
+                column.sort_keys.map(|keys| keys.asc)
+            )),
+            Some((
+                true,
+                true,
+                DashboardColumnDataType::Identifier,
+                Some("load_asc")
+            ))
+        );
+        assert_eq!(
+            dashboard_column("pickup")
+                .map(|column| (column.data_type, column.sort_keys.map(|keys| keys.desc))),
+            Some((DashboardColumnDataType::Timestamp, Some("pickup_desc")))
+        );
+        assert_eq!(
+            dashboard_column("owner").map(|column| (column.data_type, column.sort_keys)),
+            Some((DashboardColumnDataType::Owner, None))
+        );
+    }
+
+    #[test]
     fn dashboard_column_state_restores_visible_order_and_forces_required_columns() {
         let state = DashboardColumnState::from_storage(Some("carrier,customer,updated"));
 
@@ -5577,11 +6117,14 @@ mod tests {
     #[test]
     fn dashboard_column_state_ignores_unknown_and_duplicate_columns() {
         let state = DashboardColumnState::from_storage(Some("load,carrier,unknown,carrier"));
+        let mut toggled = state.clone();
+        toggled.toggle("unknown");
 
         assert_eq!(
             state.visible_column_ids(),
             vec!["load", "status", "carrier"]
         );
+        assert_eq!(toggled.visible_column_ids(), state.visible_column_ids());
     }
 
     #[test]
@@ -6061,6 +6604,7 @@ mod tests {
             load_rows: vec![DashboardLoadRow::from_contract(
                 &dashboard_test_load_contract("load-1", "SBR-1001"),
             )],
+            load_next_cursor: Some("25".to_string()),
             exception_rows: Vec::new(),
             task_rows: Vec::new(),
             health_rows: Vec::new(),
@@ -6723,6 +7267,84 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_data_route_carries_load_console_pagination_to_backend() {
+        assert_eq!(
+            dashboard_data_route_for_query(
+                "?q=SBR&limit=25&cursor=50&panel=saved&section=load-console",
+            ),
+            "/api/dashboard?q=SBR&limit=25&cursor=50&section=load-console"
+        );
+        assert_eq!(
+            dashboard_data_route_for_query("?q=SBR&limit=too-many&cursor=opaque"),
+            "/api/dashboard?q=SBR"
+        );
+    }
+
+    #[test]
+    fn dashboard_data_route_carries_sort_to_backend() {
+        assert_eq!(
+            dashboard_data_route_for_query("?q=SBR&sort=customer_desc&cursor=25&panel=saved"),
+            "/api/dashboard?q=SBR&sort=customer_desc&cursor=25"
+        );
+        assert_eq!(
+            dashboard_data_route_for_query("?q=SBR&sort=unknown"),
+            "/api/dashboard?q=SBR"
+        );
+    }
+
+    #[test]
+    fn dashboard_load_header_sort_urls_toggle_and_reset_page_cursor() {
+        let load = dashboard_load_sort_header(
+            dashboard_column("load").unwrap(),
+            "?q=SBR&sort=load_asc&cursor=50&panel=saved",
+        )
+        .unwrap();
+        let carrier = dashboard_load_sort_header(
+            dashboard_column("carrier").unwrap(),
+            "?q=SBR&sort=load_asc&cursor=50&panel=saved",
+        )
+        .unwrap();
+        let owner = dashboard_load_sort_header(
+            dashboard_column("owner").unwrap(),
+            "?q=SBR&sort=load_asc&cursor=50&panel=saved",
+        );
+
+        assert_eq!(load.label, "Load");
+        assert_eq!(load.aria_sort, "ascending");
+        assert_eq!(load.next_sort, "load_desc");
+        assert_eq!(load.url, "/dashboard?q=SBR&panel=saved&sort=load_desc");
+        assert_eq!(carrier.aria_sort, "none");
+        assert_eq!(carrier.next_sort, "carrier_asc");
+        assert!(owner.is_none());
+    }
+
+    #[test]
+    fn dashboard_load_pagination_state_builds_section_owned_urls() {
+        let state = dashboard_load_pagination_state(
+            "?q=SBR&section=load-console&limit=25&cursor=50&panel=saved",
+            Some("75".to_string()),
+            25,
+        )
+        .unwrap();
+
+        assert_eq!(state.label, "Page 3");
+        assert_eq!(
+            state.previous_url,
+            Some(
+                "/dashboard?q=SBR&section=load-console&limit=25&panel=saved&cursor=25".to_string()
+            )
+        );
+        assert_eq!(
+            state.next_url,
+            Some(
+                "/dashboard?q=SBR&section=load-console&limit=25&panel=saved&cursor=75".to_string()
+            )
+        );
+
+        assert_eq!(dashboard_load_pagination_state("?q=SBR", None, 0), None);
+    }
+
+    #[test]
     fn dashboard_status_filter_matches_load_statuses() {
         let mut entered_contract = dashboard_test_load_contract("load-entered", "SBR-1");
         entered_contract.status = "Entered".to_string();
@@ -7089,6 +7711,90 @@ mod tests {
             dashboard_filter_drawer_date_error(&state),
             Some("Invalid date range")
         );
+    }
+
+    #[test]
+    fn dashboard_filter_drawer_rejects_invalid_date_values() {
+        let mut state = DashboardFilterDrawerState::default();
+        state.date_range = "custom".to_string();
+        state.date_from = "not-a-date".to_string();
+        state.date_to = "2026-05-20".to_string();
+
+        assert_eq!(
+            dashboard_filter_drawer_date_error(&state),
+            Some("Invalid date")
+        );
+    }
+
+    #[test]
+    fn dashboard_load_rows_filter_by_pickup_and_delivery_windows() {
+        let mut pickup_contract = dashboard_test_load_contract("load-pickup", "SBR-1");
+        pickup_contract.pickup_at = Some("2026-05-23T14:30:00Z".to_string());
+        pickup_contract.delivery_at = Some("2026-05-25T14:30:00Z".to_string());
+        let mut delivery_contract = dashboard_test_load_contract("load-delivery", "SBR-2");
+        delivery_contract.pickup_at = Some("2026-05-20T14:30:00Z".to_string());
+        delivery_contract.delivery_at = Some("2026-05-24T14:30:00Z".to_string());
+        let rows = vec![
+            DashboardLoadRow::from_contract(&pickup_contract),
+            DashboardLoadRow::from_contract(&delivery_contract),
+        ];
+
+        let pickup_rows = dashboard_load_rows_for_date_window(
+            &rows,
+            "?date_field=pickup&date_from=2026-05-23&date_to=2026-05-23",
+        );
+        let delivery_rows = dashboard_load_rows_for_date_window(
+            &rows,
+            "?date_field=delivery&date_from=2026-05-24&date_to=2026-05-24",
+        );
+
+        assert_eq!(pickup_rows.len(), 1);
+        assert_eq!(pickup_rows[0].id, "load-pickup");
+        assert_eq!(delivery_rows.len(), 1);
+        assert_eq!(delivery_rows[0].id, "load-delivery");
+    }
+
+    #[test]
+    fn dashboard_load_rows_filter_by_loadboard_scope() {
+        let internal = dashboard_test_load_contract("load-internal", "SBR-1");
+        let mut stloads = dashboard_test_load_contract("load-stloads", "SBR-2");
+        stloads.loadboard_source_id = Some("stloads-9281".to_string());
+        stloads.push_status = Some("queued".to_string());
+        let mut posted = dashboard_test_load_contract("load-posted", "SBR-3");
+        posted.push_status = Some("posted".to_string());
+        let mut closed = dashboard_test_load_contract("load-closed", "SBR-4");
+        closed.loadboard_source_id = Some("stloads-9282".to_string());
+        closed.push_status = Some("closed".to_string());
+        let rows = vec![
+            DashboardLoadRow::from_contract(&internal),
+            DashboardLoadRow::from_contract(&stloads),
+            DashboardLoadRow::from_contract(&posted),
+            DashboardLoadRow::from_contract(&closed),
+        ];
+
+        let internal_rows =
+            dashboard_load_rows_for_loadboard_scope(&rows, "?loadboard_scope=internal");
+        let stloads_rows =
+            dashboard_load_rows_for_loadboard_scope(&rows, "?loadboard_scope=stloads");
+        let posted_rows = dashboard_load_rows_for_loadboard_scope(&rows, "?loadboard_scope=posted");
+        let closed_rows = dashboard_load_rows_for_loadboard_scope(&rows, "?loadboard_scope=closed");
+        let unknown_rows =
+            dashboard_load_rows_for_loadboard_scope(&rows, "?loadboard_scope=unknown");
+
+        assert_eq!(internal_rows.len(), 1);
+        assert_eq!(internal_rows[0].id, "load-internal");
+        assert_eq!(
+            stloads_rows
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["load-stloads", "load-closed"]
+        );
+        assert_eq!(posted_rows.len(), 1);
+        assert_eq!(posted_rows[0].id, "load-posted");
+        assert_eq!(closed_rows.len(), 1);
+        assert_eq!(closed_rows[0].id, "load-closed");
+        assert_eq!(unknown_rows.len(), rows.len());
     }
 
     #[test]
@@ -8268,6 +8974,8 @@ mod tests {
             carrier: Some("Carrier".to_string()),
             owner: Some("dispatch@sabertechlogistics.com".to_string()),
             updated_at: "2026-05-23T14:30:00Z".to_string(),
+            loadboard_source_id: None,
+            push_status: None,
             route_target: format!("/loads/{id}"),
         }
     }
