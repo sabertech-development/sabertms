@@ -8,7 +8,10 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -22,11 +25,14 @@ use crate::{
     state::AppState,
 };
 
+const LOADS_EXPORT_MAX_ROWS: i64 = 1000;
+
 pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
         .route("/stloads/push", post(push_stloads_load))
         .route("/loads/export", get(export_loads))
+        .route("/loads/bulk", post(bulk_loads))
         .route("/loads", get(list_loads).post(create_load))
         .route("/loads/:id", get(get_load))
         .route("/loads/:id/status", patch(update_load_status))
@@ -77,6 +83,7 @@ pub struct CreateLoadRequest {
 #[derive(Debug, Deserialize)]
 pub struct UpdateLoadStatusRequest {
     pub status: String,
+    pub expected_updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +134,7 @@ pub struct LoadExportQuery {
     pub tracking_state: Option<String>,
     pub accounting_state: Option<String>,
     pub stloads_state: Option<String>,
+    pub selected_ids: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,6 +147,45 @@ pub struct StloadsPushResponse {
     pub load_id: Uuid,
     pub status: &'static str,
     pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkLoadsRequest {
+    pub operation: String,
+    pub load_ids: Vec<String>,
+    pub status: Option<String>,
+    pub owner_email: Option<String>,
+    pub expected_updated_at_by_id: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct BulkLoadFailure {
+    pub load_id: Uuid,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct BulkLoadsResponse {
+    pub operation: String,
+    pub requested: usize,
+    pub changed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub partial_failures: Vec<BulkLoadFailure>,
+    pub export_url: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct LoadLifecycleReadiness {
+    status: String,
+    updated_at: DateTime<Utc>,
+    customer_id: Option<Uuid>,
+    origin_location_id: Option<Uuid>,
+    destination_location_id: Option<Uuid>,
+    pickup_at: Option<DateTime<Utc>>,
+    delivery_at: Option<DateTime<Utc>>,
+    carrier: Option<String>,
+    received_document_count: i64,
 }
 
 async fn search_loadboard(
@@ -204,19 +251,26 @@ async fn push_stloads_load(
         return api_error(StatusCode::FORBIDDEN, "missing_loadboard_push_permission");
     }
 
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
     if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::RemoteStloads) {
         return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
 
-    let load_exists =
-        match sqlx::query_scalar::<_, bool>("select exists(select 1 from loads where id = $1)")
-            .bind(query.load_id)
-            .fetch_one(db)
-            .await
-        {
-            Ok(exists) => exists,
-            Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
-        };
+    let load_exists = match sqlx::query_scalar::<_, bool>(
+        "select exists(select 1 from loads where id = $1 and company_name = $2)",
+    )
+    .bind(query.load_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(exists) => exists,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
 
     if !load_exists {
         return api_error(StatusCode::NOT_FOUND, "load_not_found");
@@ -233,10 +287,17 @@ async fn push_stloads_load(
         query.load_id,
         "stloads_push_queued",
         user.id,
-        serde_json::json!({
-            "push_status": "queued",
-            "loadboard_source_id": "stloads"
-        }),
+        load_mutation_audit_data(
+            company_name,
+            "POST /api/loadboard/stloads/push",
+            "push_to_stloads",
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!({ "push_status": "not_queued" }),
+            serde_json::json!({
+                "push_status": "queued",
+                "loadboard_source_id": "stloads"
+            }),
+        ),
     )
     .await
     .is_err()
@@ -274,6 +335,11 @@ async fn list_loads(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
     };
 
     if !should_query_loads(&query) {
@@ -476,45 +542,47 @@ async fn list_loads(
             order by load_events.created_at desc
             limit 1
         ) loadboard_event on true
-        where (
-              $1::text is null
-              or loads.load_number ilike '%' || $1 || '%'
-              or loads.status ilike '%' || $1 || '%'
-              or customers.name ilike '%' || $1 || '%'
-              or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $1 || '%'
-              or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $1 || '%'
-              or carrier_event.carrier ilike '%' || $1 || '%'
-              or driver_contact.driver_contact ilike '%' || $1 || '%'
-              or reference_event.reference_number ilike '%' || $1 || '%'
-              or loadboard_event.stloads_state ilike '%' || $1 || '%'
-          )
-          and ($2::text is null or lower(loads.status) = lower($2))
-          and ($3::text is null or customers.name ilike '%' || $3 || '%')
-          and ($4::text is null or carrier_event.carrier ilike '%' || $4 || '%')
+        where loads.company_name = $1
           and (
-              $5::text is null
-              or ($5::text = 'today' and (schedule_event.pickup_at::date = current_date or schedule_event.delivery_at::date = current_date))
-              or ($5::text = 'tomorrow' and (schedule_event.pickup_at::date = (current_date + interval '1 day')::date or schedule_event.delivery_at::date = (current_date + interval '1 day')::date))
-              or ($5::text = 'this_week' and (schedule_event.pickup_at::date between current_date and (current_date + interval '7 days')::date or schedule_event.delivery_at::date between current_date and (current_date + interval '7 days')::date))
-              or ($5::text = 'next_week' and (schedule_event.pickup_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date or schedule_event.delivery_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date))
+              $2::text is null
+              or loads.load_number ilike '%' || $2 || '%'
+              or loads.status ilike '%' || $2 || '%'
+              or customers.name ilike '%' || $2 || '%'
+              or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $2 || '%'
+              or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
+              or carrier_event.carrier ilike '%' || $2 || '%'
+              or driver_contact.driver_contact ilike '%' || $2 || '%'
+              or reference_event.reference_number ilike '%' || $2 || '%'
+              or loadboard_event.stloads_state ilike '%' || $2 || '%'
           )
-          and ($6::text is null or load_owner.email ilike '%' || $6 || '%')
-          and ($7::text is null or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $7 || '%')
-          and ($8::text is null or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $8 || '%')
-          and ($9::date is null or schedule_event.pickup_at::date >= $9::date)
-          and ($10::date is null or schedule_event.pickup_at::date <= $10::date)
-          and ($11::date is null or schedule_event.delivery_at::date >= $11::date)
-          and ($12::date is null or schedule_event.delivery_at::date <= $12::date)
-          and ($13::text is null or document_state.documents ilike '%' || $13 || '%')
-          and ($14::text is null or tracking_event.tracking ilike '%' || $14 || '%')
-          and ($15::text is null or financial_event.margin ilike '%' || $15 || '%' or financial_event.rate ilike '%' || $15 || '%')
-          and ($16::text is null or loadboard_event.stloads_state ilike '%' || $16 || '%')
+          and ($3::text is null or lower(loads.status) = lower($3))
+          and ($4::text is null or customers.name ilike '%' || $4 || '%')
+          and ($5::text is null or carrier_event.carrier ilike '%' || $5 || '%')
+          and (
+              $6::text is null
+              or ($6::text = 'today' and (schedule_event.pickup_at::date = current_date or schedule_event.delivery_at::date = current_date))
+              or ($6::text = 'tomorrow' and (schedule_event.pickup_at::date = (current_date + interval '1 day')::date or schedule_event.delivery_at::date = (current_date + interval '1 day')::date))
+              or ($6::text = 'this_week' and (schedule_event.pickup_at::date between current_date and (current_date + interval '7 days')::date or schedule_event.delivery_at::date between current_date and (current_date + interval '7 days')::date))
+              or ($6::text = 'next_week' and (schedule_event.pickup_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date or schedule_event.delivery_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date))
+          )
+          and ($7::text is null or load_owner.email ilike '%' || $7 || '%')
+          and ($8::text is null or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $8 || '%')
+          and ($9::text is null or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $9 || '%')
+          and ($10::date is null or schedule_event.pickup_at::date >= $10::date)
+          and ($11::date is null or schedule_event.pickup_at::date <= $11::date)
+          and ($12::date is null or schedule_event.delivery_at::date >= $12::date)
+          and ($13::date is null or schedule_event.delivery_at::date <= $13::date)
+          and ($14::text is null or document_state.documents ilike '%' || $14 || '%')
+          and ($15::text is null or tracking_event.tracking ilike '%' || $15 || '%')
+          and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
+          and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
         order by __ORDER_BY__
-        limit $17 offset $18
+        limit $18 offset $19
         "#
     .replace("__ORDER_BY__", order_by);
 
     match sqlx::query_as::<_, LoadRecord>(&sql)
+        .bind(company_name)
         .bind(q.as_deref())
         .bind(status.as_deref())
         .bind(customer.as_deref())
@@ -570,7 +638,15 @@ async fn export_loads(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let company_name = user.company_name.as_deref();
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::Export) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "load_export_rate_limited");
+    }
+
     let q = normalized_filter(query.q.as_deref());
     let status = normalized_filter(query.status.as_deref());
     let date_range = normalized_load_date_range(query.date_range.as_deref());
@@ -587,6 +663,10 @@ async fn export_loads(
     let tracking_state_filter = normalized_filter(query.tracking_state.as_deref());
     let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
     let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
+    let selected_ids = match optional_uuid_csv(query.selected_ids.as_deref()) {
+        Ok(ids) => ids,
+        Err(response) => return response,
+    };
     let order_by = load_sort_order_sql(query.sort.as_deref());
 
     let sql = r#"
@@ -742,7 +822,7 @@ async fn export_loads(
             order by load_events.created_at desc
             limit 1
         ) loadboard_event on true
-        where ($1::text is null or loads.company_name = $1)
+        where loads.company_name = $1
           and (
               $2::text is null
               or loads.load_number ilike '%' || $2 || '%'
@@ -775,8 +855,9 @@ async fn export_loads(
           and ($15::text is null or tracking_event.tracking ilike '%' || $15 || '%')
           and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
+          and ($18::uuid[] is null or loads.id = any($18))
         order by __ORDER_BY__
-        limit 1000
+        limit $19
         "#
     .replace("__ORDER_BY__", order_by);
 
@@ -798,6 +879,8 @@ async fn export_loads(
         .bind(tracking_state_filter.as_deref())
         .bind(accounting_state_filter.as_deref())
         .bind(stloads_state_filter.as_deref())
+        .bind(selected_ids.as_deref())
+        .bind(LOADS_EXPORT_MAX_ROWS)
         .fetch_all(db)
         .await
     {
@@ -806,29 +889,37 @@ async fn export_loads(
     };
 
     let correlation_id = correlation_id_from_headers(&headers);
-    let _ = write_search_audit(
+    if write_search_audit(
         db,
         SearchAuditEvent::new(
             Some(user.id),
             q.as_deref(),
             "loads_export",
-            audit_filters(&[
-                ("status", status.as_deref()),
-                ("date_range", date_range.as_deref()),
-                ("customer", customer.as_deref()),
-                ("carrier", carrier.as_deref()),
-                ("sort", Some(load_sort_token(query.sort.as_deref()))),
-            ]),
+            load_export_audit_filters(
+                status.as_deref(),
+                date_range.as_deref(),
+                customer.as_deref(),
+                carrier.as_deref(),
+                load_sort_token(query.sort.as_deref()),
+                selected_ids.as_ref().map(Vec::len),
+            ),
             rows.len(),
             started.elapsed().as_millis(),
         )
-        .for_company(company_name)
+        .for_company(Some(company_name))
         .with_route("GET /api/loadboard/loads/export")
         .with_operation("export")
         .with_source("saber_tms")
         .with_correlation_id(correlation_id.as_deref()),
     )
-    .await;
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_export_audit_failed",
+        );
+    }
 
     let mut response_headers = HeaderMap::new();
     response_headers.insert(
@@ -841,6 +932,145 @@ async fn export_loads(
     );
 
     (response_headers, loads_csv(&rows)).into_response()
+}
+
+async fn bulk_loads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<BulkLoadsRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let (load_ids, skipped) = match bulk_load_ids(&request.load_ids) {
+        Ok(selection) => selection,
+        Err(response) => return response,
+    };
+    let expected_updated_at_by_id =
+        bulk_expected_updated_at_by_id(request.expected_updated_at_by_id);
+
+    let operation = normalize_bulk_load_operation(&request.operation);
+    let response = match operation.as_deref() {
+        Some("status") => {
+            let Some(status) = request.status.as_deref().and_then(normalize_load_status) else {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
+            };
+            match bulk_loads_update_status(
+                db,
+                company_name,
+                &user,
+                &load_ids,
+                skipped,
+                &status,
+                &expected_updated_at_by_id,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_failed"),
+            }
+        }
+        Some("assign_owner") => {
+            let Some(owner_email) = request
+                .owner_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+            else {
+                return api_error(StatusCode::BAD_REQUEST, "missing_owner_email");
+            };
+            match bulk_loads_assign_owner(
+                db,
+                company_name,
+                &user,
+                &load_ids,
+                skipped,
+                owner_email,
+                &expected_updated_at_by_id,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_failed"),
+            }
+        }
+        Some("export") => bulk_loads_export(&load_ids, skipped),
+        Some("stloads_push") => {
+            match bulk_loads_push_stloads(
+                db,
+                company_name,
+                &user,
+                &load_ids,
+                skipped,
+                &expected_updated_at_by_id,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_failed"),
+            }
+        }
+        Some("stloads_withdraw") => {
+            match bulk_loads_withdraw_stloads(
+                db,
+                company_name,
+                &user,
+                &load_ids,
+                skipped,
+                &expected_updated_at_by_id,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_failed"),
+            }
+        }
+        _ => return api_error(StatusCode::BAD_REQUEST, "invalid_load_bulk_operation"),
+    };
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/bulk",
+            &format!("bulk_{}", response.operation),
+            None,
+            response.changed,
+            started,
+            response.failed == 0,
+            serde_json::json!({
+                "load_ids": load_ids,
+                "changed": response.changed,
+                "failed": response.failed,
+                "skipped": response.skipped,
+                "partial_failures": response.partial_failures
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_audit_failed");
+    }
+
+    Json(response).into_response()
 }
 
 async fn get_load(
@@ -861,6 +1091,11 @@ async fn get_load(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
     match sqlx::query_as::<_, LoadRecord>(
         r#"
         select id, load_number, status, customer_id, null::text as customer,
@@ -872,10 +1107,11 @@ async fn get_load(
                null::text as tracking, null::text as stloads_state, null::text as owner,
                created_at, updated_at
         from loads
-        where id = $1
+        where id = $1 and company_name = $2
         "#,
     )
     .bind(id)
+    .bind(company_name)
     .fetch_optional(db)
     .await
     {
@@ -890,6 +1126,7 @@ async fn create_load(
     headers: HeaderMap,
     Json(request): Json<CreateLoadRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -903,12 +1140,20 @@ async fn create_load(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
     let load_number = request.load_number.trim();
     if load_number.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "missing_load_number");
     }
 
-    let status = request.status.unwrap_or_else(|| "entered".to_string());
+    let requested_status = request.status.unwrap_or_else(|| "entered".to_string());
+    let Some(status) = normalize_load_status(&requested_status) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
+    };
     let load_id = Uuid::new_v4();
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
@@ -918,9 +1163,9 @@ async fn create_load(
     let load = match sqlx::query_as::<_, LoadRecord>(
         r#"
         insert into loads (
-            id, load_number, status, customer_id, origin_location_id, destination_location_id
+            id, company_name, load_number, status, customer_id, origin_location_id, destination_location_id
         )
-        values ($1, $2, $3, $4, $5, $6)
+        values ($1, $2, $3, $4, $5, $6, $7)
         returning id, load_number, status, customer_id, null::text as customer,
                   origin_location_id, null::text as origin,
                   destination_location_id, null::text as destination,
@@ -932,6 +1177,7 @@ async fn create_load(
         "#,
     )
     .bind(load_id)
+    .bind(company_name)
     .bind(load_number)
     .bind(&status)
     .bind(request.customer_id)
@@ -949,7 +1195,20 @@ async fn create_load(
         load.id,
         "load_created",
         user.id,
-        serde_json::json!({ "status": status }),
+        load_mutation_audit_data(
+            company_name,
+            "POST /api/loadboard/loads",
+            "create",
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!(null),
+            serde_json::json!({
+                "load_number": load.load_number,
+                "status": load.status,
+                "customer_id": load.customer_id,
+                "origin_location_id": load.origin_location_id,
+                "destination_location_id": load.destination_location_id
+            }),
+        ),
     )
     .await
     .is_err()
@@ -964,6 +1223,32 @@ async fn create_load(
         );
     }
 
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads",
+            "create",
+            Some(load.id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "before": null,
+                "after": { "status": load.status }
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_create_audit_failed",
+        );
+    }
+
     (StatusCode::CREATED, Json(load)).into_response()
 }
 
@@ -973,6 +1258,7 @@ async fn update_load_status(
     Path(id): Path<Uuid>,
     Json(request): Json<UpdateLoadStatusRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -986,21 +1272,112 @@ async fn update_load_status(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
     let status = request.status.trim();
     if status.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "missing_status");
     }
+    let status = normalize_load_status(status);
+    if status.is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
+    }
+    let status = status.unwrap();
 
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
     };
 
+    let readiness = match sqlx::query_as::<_, LoadLifecycleReadiness>(
+        r#"
+        select
+            loads.status,
+            loads.updated_at,
+            loads.customer_id,
+            loads.origin_location_id,
+            loads.destination_location_id,
+            schedule_event.pickup_at,
+            schedule_event.delivery_at,
+            carrier_event.carrier,
+            coalesce(document_state.received_document_count, 0)::bigint as received_document_count
+        from loads
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'pickup_at'
+                  or load_events.event_data ? 'pickup'
+                  or load_events.event_data ? 'pickup_window_start'
+                  or load_events.event_data ? 'delivery_at'
+                  or load_events.event_data ? 'delivery'
+                  or load_events.event_data ? 'delivery_window_start'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) schedule_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'carrier', '') as carrier
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_data ? 'carrier'
+            order by load_events.created_at desc
+            limit 1
+        ) carrier_event on true
+        left join lateral (
+            select count(*)::bigint as received_document_count
+            from documents
+            where documents.entity_type = 'load'
+              and documents.entity_id = loads.id
+              and documents.company_name = loads.company_name
+              and lower(coalesce(documents.status, '')) in ('received', 'ready', 'complete', 'completed', 'approved')
+        ) document_state on true
+        where loads.id = $1 and loads.company_name = $2
+        for update
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(readiness)) => readiness,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+
+    if !load_mutation_is_current(request.expected_updated_at.as_deref(), readiness.updated_at) {
+        return load_concurrency_conflict();
+    }
+
+    if !load_status_transition_allowed(&readiness.status, &status) {
+        return api_error(StatusCode::CONFLICT, "invalid_load_status_transition");
+    }
+
+    let required_field_errors = load_required_field_errors(&readiness, &status);
+    if !required_field_errors.is_empty() {
+        return api_error(StatusCode::CONFLICT, "missing_required_load_fields");
+    }
+
     let load = match sqlx::query_as::<_, LoadRecord>(
         r#"
         update loads
         set status = $2, updated_at = now()
-        where id = $1
+        where id = $1 and company_name = $3
         returning id, load_number, status, customer_id, null::text as customer,
                   origin_location_id, null::text as origin,
                   destination_location_id, null::text as destination,
@@ -1012,7 +1389,8 @@ async fn update_load_status(
         "#,
     )
     .bind(id)
-    .bind(status)
+    .bind(&status)
+    .bind(company_name)
     .fetch_optional(&mut *tx)
     .await
     {
@@ -1026,7 +1404,21 @@ async fn update_load_status(
         id,
         "status_updated",
         user.id,
-        serde_json::json!({ "status": status }),
+        load_mutation_audit_data(
+            company_name,
+            "PATCH /api/loadboard/loads/:id/status",
+            "update_status",
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!({
+                "previous_status": readiness.status,
+                "status": readiness.status,
+                "updated_at": readiness.updated_at
+            }),
+            serde_json::json!({
+                "status": status,
+                "updated_at": load.updated_at
+            }),
+        ),
     )
     .await
     .is_err()
@@ -1041,11 +1433,708 @@ async fn update_load_status(
         );
     }
 
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "PATCH /api/loadboard/loads/:id/status",
+            "update_status",
+            Some(id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "before": { "status": readiness.status },
+                "after": { "status": load.status }
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_status_audit_failed",
+        );
+    }
+
     Json(load).into_response()
 }
 
 fn has_loadboard_push_permission(user: &AuthUser) -> bool {
     has_permission(user, SEARCH_LOADS)
+}
+
+fn normalize_bulk_load_operation(operation: &str) -> Option<&'static str> {
+    match operation
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "status" | "update_status" => Some("status"),
+        "assign" | "assign_owner" | "owner" => Some("assign_owner"),
+        "export" => Some("export"),
+        "stloads_push" | "push_stloads" | "push" => Some("stloads_push"),
+        "stloads_withdraw" | "withdraw_stloads" | "withdraw" => Some("stloads_withdraw"),
+        _ => None,
+    }
+}
+
+fn bulk_load_ids(raw_ids: &[String]) -> Result<(Vec<Uuid>, usize), Response> {
+    if raw_ids.is_empty() || raw_ids.len() > 100 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_bulk_selection",
+        ));
+    }
+
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    let mut skipped = 0;
+    for raw_id in raw_ids {
+        let id = Uuid::parse_str(raw_id.trim())
+            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_load_bulk_selection"))?;
+        if seen.insert(id) {
+            ids.push(id);
+        } else {
+            skipped += 1;
+        }
+    }
+
+    if ids.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_bulk_selection",
+        ));
+    }
+
+    Ok((ids, skipped))
+}
+
+fn bulk_expected_updated_at_by_id(raw: Option<HashMap<String, String>>) -> HashMap<Uuid, String> {
+    raw.unwrap_or_default()
+        .into_iter()
+        .filter_map(|(load_id, expected_updated_at)| {
+            Uuid::parse_str(load_id.trim())
+                .ok()
+                .map(|id| (id, expected_updated_at))
+        })
+        .collect()
+}
+
+fn expected_updated_at_for_bulk<'a>(
+    expected_updated_at_by_id: &'a HashMap<Uuid, String>,
+    load_id: &Uuid,
+) -> Option<&'a str> {
+    expected_updated_at_by_id.get(load_id).map(String::as_str)
+}
+
+fn load_mutation_is_current(
+    expected_updated_at: Option<&str>,
+    current_updated_at: DateTime<Utc>,
+) -> bool {
+    let Some(expected_updated_at) = expected_updated_at
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    let Ok(expected_updated_at) = expected_updated_at.parse::<DateTime<Utc>>() else {
+        return false;
+    };
+
+    expected_updated_at == current_updated_at
+}
+
+fn load_concurrency_conflict() -> Response {
+    api_error(StatusCode::CONFLICT, "load_updated_by_another_user")
+}
+
+fn optional_uuid_csv(raw_ids: Option<&str>) -> Result<Option<Vec<Uuid>>, Response> {
+    let Some(raw_ids) = raw_ids.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    let ids = raw_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            Uuid::parse_str(value)
+                .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_selected_load_ids"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if ids.is_empty() || ids.len() > 100 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_selected_load_ids",
+        ));
+    }
+
+    Ok(Some(ids))
+}
+
+fn bulk_loads_response(
+    operation: &str,
+    requested: usize,
+    changed: usize,
+    failed: usize,
+    skipped: usize,
+    partial_failures: Vec<BulkLoadFailure>,
+) -> BulkLoadsResponse {
+    BulkLoadsResponse {
+        operation: operation.to_string(),
+        requested,
+        changed,
+        failed,
+        skipped,
+        partial_failures,
+        export_url: None,
+    }
+}
+
+fn bulk_loads_export(load_ids: &[Uuid], skipped: usize) -> BulkLoadsResponse {
+    let mut response = bulk_loads_response(
+        "export",
+        load_ids.len(),
+        load_ids.len(),
+        0,
+        skipped,
+        Vec::new(),
+    );
+    let ids = load_ids
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    response.export_url = Some(format!("/api/loadboard/loads/export?selected_ids={}", ids));
+    response
+}
+
+async fn bulk_loads_assign_owner(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    load_ids: &[Uuid],
+    skipped: usize,
+    owner_email: &str,
+    expected_updated_at_by_id: &HashMap<Uuid, String>,
+) -> Result<BulkLoadsResponse, sqlx::Error> {
+    let owner_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select id
+        from users
+        where lower(email) = lower($2)
+          and company_name = $1
+          and disabled = false
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(owner_email)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(owner_id) = owner_id else {
+        return Ok(bulk_loads_response(
+            "assign_owner",
+            load_ids.len(),
+            0,
+            load_ids.len(),
+            skipped,
+            load_ids
+                .iter()
+                .map(|load_id| BulkLoadFailure {
+                    load_id: *load_id,
+                    code: "owner_not_found".to_string(),
+                })
+                .collect(),
+        ));
+    };
+
+    let mut changed = 0;
+    let mut failures = Vec::new();
+    for load_id in load_ids {
+        let current_updated_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "select updated_at from loads where id = $2 and company_name = $1",
+        )
+        .bind(company_name)
+        .bind(*load_id)
+        .fetch_optional(db)
+        .await?;
+
+        let Some(current_updated_at) = current_updated_at else {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_not_found".to_string(),
+            });
+            continue;
+        };
+
+        if !load_mutation_is_current(
+            expected_updated_at_for_bulk(expected_updated_at_by_id, load_id),
+            current_updated_at,
+        ) {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_updated_by_another_user".to_string(),
+            });
+            continue;
+        }
+
+        let result = sqlx::query(
+            r#"
+            update loads
+            set assigned_user_id = $3, updated_at = now()
+            where id = $2 and company_name = $1
+            "#,
+        )
+        .bind(company_name)
+        .bind(*load_id)
+        .bind(owner_id)
+        .execute(db)
+        .await?;
+
+        if result.rows_affected() == 1 {
+            changed += 1;
+            let _ = insert_load_event_for_pool(
+                db,
+                *load_id,
+                "owner_assigned",
+                user.id,
+                load_mutation_audit_data(
+                    company_name,
+                    "POST /api/loadboard/loads/bulk",
+                    "bulk_assign_owner",
+                    None,
+                    serde_json::json!({ "owner": null, "updated_at": current_updated_at }),
+                    serde_json::json!({ "owner_user_id": owner_id }),
+                ),
+            )
+            .await;
+        } else {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_not_found".to_string(),
+            });
+        }
+    }
+
+    Ok(bulk_loads_response(
+        "assign_owner",
+        load_ids.len(),
+        changed,
+        failures.len(),
+        skipped,
+        failures,
+    ))
+}
+
+async fn bulk_loads_update_status(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    load_ids: &[Uuid],
+    skipped: usize,
+    status: &str,
+    expected_updated_at_by_id: &HashMap<Uuid, String>,
+) -> Result<BulkLoadsResponse, sqlx::Error> {
+    let mut changed = 0;
+    let mut failures = Vec::new();
+    for load_id in load_ids {
+        let readiness = load_lifecycle_readiness_for_pool(db, company_name, *load_id).await?;
+        let Some(readiness) = readiness else {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_not_found".to_string(),
+            });
+            continue;
+        };
+
+        if !load_mutation_is_current(
+            expected_updated_at_for_bulk(expected_updated_at_by_id, load_id),
+            readiness.updated_at,
+        ) {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_updated_by_another_user".to_string(),
+            });
+            continue;
+        }
+
+        if !load_status_transition_allowed(&readiness.status, status) {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "invalid_load_status_transition".to_string(),
+            });
+            continue;
+        }
+
+        if !load_required_field_errors(&readiness, status).is_empty() {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "missing_required_load_fields".to_string(),
+            });
+            continue;
+        }
+
+        let result = sqlx::query(
+            r#"
+            update loads
+            set status = $3, updated_at = now()
+            where id = $2 and company_name = $1
+            "#,
+        )
+        .bind(company_name)
+        .bind(*load_id)
+        .bind(status)
+        .execute(db)
+        .await?;
+
+        if result.rows_affected() == 1 {
+            changed += 1;
+            let _ = insert_load_event_for_pool(
+                db,
+                *load_id,
+                "status_updated",
+                user.id,
+                load_mutation_audit_data(
+                    company_name,
+                    "POST /api/loadboard/loads/bulk",
+                    "bulk_update_status",
+                    None,
+                    serde_json::json!({
+                        "status": readiness.status,
+                        "updated_at": readiness.updated_at,
+                        "bulk": true
+                    }),
+                    serde_json::json!({
+                        "status": status,
+                        "bulk": true
+                    }),
+                ),
+            )
+            .await;
+        } else {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_not_found".to_string(),
+            });
+        }
+    }
+
+    Ok(bulk_loads_response(
+        "status",
+        load_ids.len(),
+        changed,
+        failures.len(),
+        skipped,
+        failures,
+    ))
+}
+
+async fn bulk_loads_push_stloads(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    load_ids: &[Uuid],
+    skipped: usize,
+    expected_updated_at_by_id: &HashMap<Uuid, String>,
+) -> Result<BulkLoadsResponse, sqlx::Error> {
+    bulk_loads_stloads_event(
+        db,
+        company_name,
+        user,
+        load_ids,
+        skipped,
+        "stloads_push",
+        "stloads_push_queued",
+        expected_updated_at_by_id,
+    )
+    .await
+}
+
+async fn bulk_loads_withdraw_stloads(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    load_ids: &[Uuid],
+    skipped: usize,
+    expected_updated_at_by_id: &HashMap<Uuid, String>,
+) -> Result<BulkLoadsResponse, sqlx::Error> {
+    bulk_loads_stloads_event(
+        db,
+        company_name,
+        user,
+        load_ids,
+        skipped,
+        "stloads_withdraw",
+        "stloads_withdraw_queued",
+        expected_updated_at_by_id,
+    )
+    .await
+}
+
+async fn bulk_loads_stloads_event(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    load_ids: &[Uuid],
+    skipped: usize,
+    operation: &str,
+    event_type: &str,
+    expected_updated_at_by_id: &HashMap<Uuid, String>,
+) -> Result<BulkLoadsResponse, sqlx::Error> {
+    let mut changed = 0;
+    let mut failures = Vec::new();
+    for load_id in load_ids {
+        let exists = sqlx::query_scalar::<_, bool>(
+            "select exists(select 1 from loads where id = $2 and company_name = $1)",
+        )
+        .bind(company_name)
+        .bind(*load_id)
+        .fetch_one(db)
+        .await?;
+
+        if !exists {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_not_found".to_string(),
+            });
+            continue;
+        }
+
+        let current_updated_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "select updated_at from loads where id = $2 and company_name = $1",
+        )
+        .bind(company_name)
+        .bind(*load_id)
+        .fetch_one(db)
+        .await?;
+
+        if !load_mutation_is_current(
+            expected_updated_at_for_bulk(expected_updated_at_by_id, load_id),
+            current_updated_at,
+        ) {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_updated_by_another_user".to_string(),
+            });
+            continue;
+        }
+
+        insert_load_event_for_pool(
+            db,
+            *load_id,
+            event_type,
+            user.id,
+            load_mutation_audit_data(
+                company_name,
+                "POST /api/loadboard/loads/bulk",
+                operation,
+                None,
+                serde_json::json!({
+                    "bulk": true,
+                    "push_status": "unchanged"
+                }),
+                serde_json::json!({
+                    "bulk": true,
+                    "push_status": if operation == "stloads_push" { "queued" } else { "withdraw_queued" },
+                    "loadboard_source_id": "stloads"
+                }),
+            ),
+        )
+        .await?;
+        changed += 1;
+    }
+
+    Ok(bulk_loads_response(
+        operation,
+        load_ids.len(),
+        changed,
+        failures.len(),
+        skipped,
+        failures,
+    ))
+}
+
+async fn load_lifecycle_readiness_for_pool(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load_id: Uuid,
+) -> Result<Option<LoadLifecycleReadiness>, sqlx::Error> {
+    sqlx::query_as::<_, LoadLifecycleReadiness>(
+        r#"
+        select
+            loads.status,
+            loads.updated_at,
+            loads.customer_id,
+            loads.origin_location_id,
+            loads.destination_location_id,
+            schedule_event.pickup_at,
+            schedule_event.delivery_at,
+            carrier_event.carrier,
+            coalesce(document_state.received_document_count, 0)::bigint as received_document_count
+        from loads
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'pickup_at'
+                  or load_events.event_data ? 'pickup'
+                  or load_events.event_data ? 'pickup_window_start'
+                  or load_events.event_data ? 'delivery_at'
+                  or load_events.event_data ? 'delivery'
+                  or load_events.event_data ? 'delivery_window_start'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) schedule_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'carrier', '') as carrier
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_data ? 'carrier'
+            order by load_events.created_at desc
+            limit 1
+        ) carrier_event on true
+        left join lateral (
+            select count(*)::bigint as received_document_count
+            from documents
+            where documents.entity_type = 'load'
+              and documents.entity_id = loads.id
+              and documents.company_name = loads.company_name
+              and lower(coalesce(documents.status, '')) in ('received', 'ready', 'complete', 'completed', 'approved')
+        ) document_state on true
+        where loads.id = $2 and loads.company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn required_company_scope(user: &AuthUser) -> Result<&str, Response> {
+    user.company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|company_name| !company_name.is_empty())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "missing_company_scope"))
+}
+
+fn normalize_load_status(status: &str) -> Option<String> {
+    let normalized = status.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+
+    match normalized.as_str() {
+        "entered" => Some("entered".to_string()),
+        "tendered" | "tender" => Some("tendered".to_string()),
+        "covered" | "cover" => Some("covered".to_string()),
+        "dispatched" | "dispatch" => Some("dispatched".to_string()),
+        "in_transit" | "intransit" | "transit" => Some("in_transit".to_string()),
+        "delivered" | "deliver" => Some("delivered".to_string()),
+        "closed" | "close" => Some("closed".to_string()),
+        "cancelled" | "canceled" | "cancel" => Some("cancelled".to_string()),
+        "on_hold" | "hold" | "held" => Some("on_hold".to_string()),
+        _ => None,
+    }
+}
+
+fn load_status_transition_allowed(current: &str, next: &str) -> bool {
+    let Some(current) = normalize_load_status(current) else {
+        return false;
+    };
+    let Some(next) = normalize_load_status(next) else {
+        return false;
+    };
+
+    if current == next {
+        return true;
+    }
+
+    match current.as_str() {
+        "entered" => matches!(
+            next.as_str(),
+            "tendered" | "covered" | "on_hold" | "cancelled"
+        ),
+        "tendered" => matches!(next.as_str(), "covered" | "on_hold" | "cancelled"),
+        "covered" => matches!(next.as_str(), "dispatched" | "on_hold" | "cancelled"),
+        "dispatched" => matches!(next.as_str(), "in_transit" | "on_hold" | "cancelled"),
+        "in_transit" => matches!(next.as_str(), "delivered" | "on_hold"),
+        "delivered" => next == "closed",
+        "on_hold" => matches!(
+            next.as_str(),
+            "entered" | "tendered" | "covered" | "dispatched" | "in_transit" | "cancelled"
+        ),
+        "closed" | "cancelled" => false,
+        _ => false,
+    }
+}
+
+fn load_required_field_errors(readiness: &LoadLifecycleReadiness, next: &str) -> Vec<&'static str> {
+    let Some(next) = normalize_load_status(next) else {
+        return vec!["invalid_load_status"];
+    };
+
+    let mut errors = Vec::new();
+    if matches!(
+        next.as_str(),
+        "tendered" | "covered" | "dispatched" | "in_transit" | "delivered" | "closed"
+    ) {
+        if readiness.customer_id.is_none() {
+            errors.push("missing_customer");
+        }
+        if readiness.origin_location_id.is_none() {
+            errors.push("missing_origin");
+        }
+        if readiness.destination_location_id.is_none() {
+            errors.push("missing_destination");
+        }
+        if readiness.pickup_at.is_none() {
+            errors.push("missing_pickup");
+        }
+        if readiness.delivery_at.is_none() {
+            errors.push("missing_delivery");
+        }
+        if let (Some(pickup_at), Some(delivery_at)) = (readiness.pickup_at, readiness.delivery_at) {
+            if delivery_at <= pickup_at {
+                errors.push("invalid_delivery_timing");
+            }
+        }
+    }
+
+    if matches!(
+        next.as_str(),
+        "dispatched" | "in_transit" | "delivered" | "closed"
+    ) && readiness
+        .carrier
+        .as_deref()
+        .map(str::trim)
+        .filter(|carrier| !carrier.is_empty())
+        .is_none()
+    {
+        errors.push("missing_carrier");
+    }
+
+    if next == "closed" && readiness.received_document_count <= 0 {
+        errors.push("missing_required_documents");
+    }
+
+    errors
 }
 
 fn should_query_loads(query: &LoadListQuery) -> bool {
@@ -1164,27 +2253,7 @@ fn load_sort_order_sql(value: Option<&str>) -> &'static str {
 
 fn loads_csv(loads: &[LoadRecord]) -> String {
     let mut rows = Vec::with_capacity(loads.len() + 1);
-    rows.push(
-        [
-            "Load",
-            "Status",
-            "Customer",
-            "Origin",
-            "Destination",
-            "Pickup",
-            "Delivery",
-            "Carrier",
-            "Driver",
-            "Rate",
-            "Margin",
-            "Docs",
-            "Track",
-            "Board",
-            "Updated",
-            "Owner",
-        ]
-        .join(","),
-    );
+    rows.push(loads_export_headers().join(","));
 
     for load in loads {
         rows.push(
@@ -1211,6 +2280,27 @@ fn loads_csv(loads: &[LoadRecord]) -> String {
     }
 
     rows.join("\n")
+}
+
+fn loads_export_headers() -> [&'static str; 16] {
+    [
+        "Load",
+        "Status",
+        "Customer",
+        "Origin",
+        "Destination",
+        "Pickup",
+        "Delivery",
+        "Carrier",
+        "Driver",
+        "Rate",
+        "Margin",
+        "Docs",
+        "Track",
+        "Board",
+        "Updated",
+        "Owner",
+    ]
 }
 
 fn csv_optional(value: Option<&str>) -> String {
@@ -1243,6 +2333,123 @@ fn check_user_and_company_rate_limit(
         && state
             .search_rate_limiter
             .check_company_tier(tier, user.company_name.as_deref())
+}
+
+fn load_route_audit_event(
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &str,
+    operation: &str,
+    load_id: Option<Uuid>,
+    result_count: usize,
+    started: Instant,
+    success: bool,
+    filters: serde_json::Value,
+) -> SearchAuditEvent {
+    let load_id = load_id.map(|id| id.to_string());
+    let mut event = SearchAuditEvent::new(
+        Some(user.id),
+        load_id.as_deref(),
+        "loads_mutation",
+        filters,
+        result_count,
+        started.elapsed().as_millis(),
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("load"), load_id.as_deref())
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id_from_headers(headers).as_deref());
+    event.success = success;
+    event
+}
+
+fn load_mutation_audit_data(
+    company_name: &str,
+    route: &str,
+    operation: &str,
+    correlation_id: Option<&str>,
+    before: serde_json::Value,
+    after: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "company": company_name,
+        "route": route,
+        "operation": operation,
+        "correlation_id": correlation_id,
+        "actor_user_id": null,
+        "before": redact_load_audit_value(before),
+        "after": redact_load_audit_value(after)
+    })
+}
+
+fn load_export_audit_filters(
+    status: Option<&str>,
+    date_range: Option<&str>,
+    customer: Option<&str>,
+    carrier: Option<&str>,
+    sort: &str,
+    selected_count: Option<usize>,
+) -> serde_json::Value {
+    let selected_count = selected_count.map(|count| count.to_string());
+    let max_rows = LOADS_EXPORT_MAX_ROWS.to_string();
+    audit_filters(&[
+        ("status", status),
+        ("date_range", date_range),
+        ("customer", customer),
+        ("carrier", carrier),
+        ("sort", Some(sort)),
+        ("max_rows", Some(max_rows.as_str())),
+        ("selected_count", selected_count.as_deref()),
+    ])
+}
+
+fn redact_load_audit_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(value) => {
+            if load_audit_text_is_sensitive(&value) {
+                serde_json::Value::String("[redacted]".to_string())
+            } else {
+                serde_json::Value::String(value.chars().take(256).collect())
+            }
+        }
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(redact_load_audit_value).collect())
+        }
+        serde_json::Value::Object(values) => serde_json::Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    if load_audit_text_is_sensitive(&key) {
+                        (key, serde_json::Value::String("[redacted]".to_string()))
+                    } else {
+                        (key, redact_load_audit_value(value))
+                    }
+                })
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
+fn load_audit_text_is_sensitive(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "credential",
+        "secret",
+        "token",
+        "session",
+        "cookie",
+        "authorization",
+        "bearer ",
+        "api_key",
+        "apikey",
+    ]
+    .into_iter()
+    .any(|needle| value.contains(needle))
 }
 
 fn loadboard_push_audit_event(
@@ -1335,6 +2542,37 @@ mod tests {
         }
     }
 
+    impl LoadLifecycleReadiness {
+        fn ready_for_close(status: &str) -> Self {
+            Self {
+                status: status.to_string(),
+                updated_at: DateTime::from_timestamp(1_767_000_000, 0).unwrap(),
+                customer_id: Some(Uuid::from_u128(10)),
+                origin_location_id: Some(Uuid::from_u128(11)),
+                destination_location_id: Some(Uuid::from_u128(12)),
+                pickup_at: Some(DateTime::from_timestamp(1_767_000_000, 0).unwrap()),
+                delivery_at: Some(DateTime::from_timestamp(1_767_086_400, 0).unwrap()),
+                carrier: Some("Blue Line".to_string()),
+                received_document_count: 3,
+            }
+        }
+    }
+
+    const LOADS_BACKEND_CONTRACT_AREAS: &[&str] = &[
+        "list",
+        "detail",
+        "status_update",
+        "create",
+        "events",
+        "documents",
+        "accounting",
+        "tracking",
+        "stloads_handoff",
+        "tenant_scoping",
+        "permission_failures",
+        "safe_errors",
+    ];
+
     #[test]
     fn default_load_status_is_entered() {
         let request = CreateLoadRequest {
@@ -1354,6 +2592,309 @@ mod tests {
     #[test]
     fn loadboard_routes_mount_detail_endpoint() {
         let _routes = loadboard_routes();
+    }
+
+    #[test]
+    fn loads_backend_contract_tests_cover_required_route_surfaces() {
+        assert_eq!(
+            LOADS_BACKEND_CONTRACT_AREAS,
+            &[
+                "list",
+                "detail",
+                "status_update",
+                "create",
+                "events",
+                "documents",
+                "accounting",
+                "tracking",
+                "stloads_handoff",
+                "tenant_scoping",
+                "permission_failures",
+                "safe_errors",
+            ]
+        );
+
+        let source = include_str!("loadboard.rs");
+        for route in [
+            ".route(\"/loads\", get(list_loads).post(create_load))",
+            ".route(\"/loads/:id\", get(get_load))",
+            ".route(\"/loads/:id/status\", patch(update_load_status))",
+            ".route(\"/loads/export\", get(export_loads))",
+            ".route(\"/stloads/push\", post(push_stloads_load))",
+        ] {
+            assert!(source.contains(route), "missing mounted route {route}");
+        }
+
+        for contract in [
+            "documents.entity_type = 'load'",
+            "load_events.event_type ilike '%tracking%'",
+            "financial_event.rate",
+            "financial_event.margin",
+            "\"stloads_push_queued\"",
+            "loadboard_source_id",
+            "require_user(&state, &headers)",
+            "require_permission(&user, SEARCH_LOADS)",
+            "\"search.export\"",
+            "api_error(StatusCode::SERVICE_UNAVAILABLE, \"database_unconfigured\")",
+            "api_error(StatusCode::NOT_FOUND, \"load_not_found\")",
+            "api_error(StatusCode::BAD_REQUEST, \"missing_load_number\")",
+            "api_error(StatusCode::BAD_REQUEST, \"missing_status\")",
+            "api_error(StatusCode::FORBIDDEN, \"missing_loadboard_push_permission\")",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing backend contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads backend route contract tests:"));
+        for route in [
+            "GET   /api/loadboard/loads",
+            "GET   /api/loadboard/loads/:id",
+            "POST  /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "GET   /api/loadboard/loads/:id/events",
+            "GET   /api/loadboard/loads/:id/documents",
+            "GET   /api/loadboard/loads/:id/accounting",
+            "GET   /api/loadboard/loads/:id/tracking",
+            "POST  /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(route_docs.contains(route), "missing route doc {route}");
+        }
+    }
+
+    #[test]
+    fn loads_routes_require_non_null_company_scope() {
+        let source = include_str!("loadboard.rs");
+
+        assert!(
+            source.contains("fn required_company_scope(user: &AuthUser) -> Result<&str, Response>")
+        );
+        assert!(source.contains("missing_company_scope"));
+        assert!(source.contains("let company_name = match required_company_scope(&user)"));
+    }
+
+    #[test]
+    fn loads_queries_are_company_scoped_without_null_bypass() {
+        let source = include_str!("loadboard.rs");
+
+        for contract in [
+            "where loads.company_name = $1",
+            "where id = $1 and company_name = $2",
+            "id, company_name, load_number",
+            "values ($1, $2, $3, $4, $5, $6, $7)",
+            "where id = $1 and company_name = $3",
+            "select exists(select 1 from loads where id = $1 and company_name = $2)",
+        ] {
+            assert!(
+                source.matches(contract).count() > 1,
+                "missing tenant contract {contract}"
+            );
+        }
+
+        for bypass in [
+            concat!("($1::text is null", " or loads.company_name = $1)"),
+            concat!("where id = $1", "\n"),
+            concat!("select exists(select 1 from loads where id = $1", ")"),
+        ] {
+            assert!(
+                !source.contains(bypass),
+                "tenant bypass remained in source: {bypass}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_lifecycle_allows_expected_status_transitions() {
+        for (current, next) in [
+            ("entered", "tendered"),
+            ("entered", "covered"),
+            ("entered", "on_hold"),
+            ("entered", "cancelled"),
+            ("tendered", "covered"),
+            ("covered", "dispatched"),
+            ("dispatched", "in_transit"),
+            ("in_transit", "delivered"),
+            ("delivered", "closed"),
+            ("covered", "on_hold"),
+            ("on_hold", "covered"),
+            ("Covered", "Covered"),
+        ] {
+            assert!(
+                load_status_transition_allowed(current, next),
+                "{current} should move to {next}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_lifecycle_rejects_invalid_status_transitions() {
+        for (current, next) in [
+            ("entered", "closed"),
+            ("covered", "delivered"),
+            ("dispatched", "closed"),
+            ("in_transit", "covered"),
+            ("delivered", "in_transit"),
+            ("closed", "covered"),
+            ("cancelled", "entered"),
+            ("covered", "not-a-status"),
+        ] {
+            assert!(
+                !load_status_transition_allowed(current, next),
+                "{current} should reject {next}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_status_route_checks_current_status_before_mutation() {
+        let source = include_str!("loadboard.rs");
+
+        for contract in [
+            "select status from loads",
+            "for update",
+            "load_status_transition_allowed(&current_status, status)",
+            "invalid_load_status_transition",
+            "\"previous_status\": readiness.status",
+            "\"status\": status",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing lifecycle route contract {contract}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_lifecycle_required_fields_block_stage_changes() {
+        let mut readiness = LoadLifecycleReadiness::ready_for_close("entered");
+        readiness.customer_id = None;
+        assert_eq!(
+            load_required_field_errors(&readiness, "tendered"),
+            vec!["missing_customer"]
+        );
+
+        readiness = LoadLifecycleReadiness::ready_for_close("covered");
+        readiness.carrier = None;
+        assert_eq!(
+            load_required_field_errors(&readiness, "dispatched"),
+            vec!["missing_carrier"]
+        );
+
+        readiness = LoadLifecycleReadiness::ready_for_close("in_transit");
+        readiness.delivery_at = readiness.pickup_at;
+        assert_eq!(
+            load_required_field_errors(&readiness, "delivered"),
+            vec!["invalid_delivery_timing"]
+        );
+
+        readiness = LoadLifecycleReadiness::ready_for_close("delivered");
+        readiness.received_document_count = 0;
+        assert_eq!(
+            load_required_field_errors(&readiness, "closed"),
+            vec!["missing_required_documents"]
+        );
+    }
+
+    #[test]
+    fn update_status_route_checks_required_fields_before_mutation() {
+        let source = include_str!("loadboard.rs");
+
+        for contract in [
+            "LoadLifecycleReadiness",
+            "load_required_field_errors(&readiness, &status)",
+            "missing_required_load_fields",
+            "customer_id is not null",
+            "origin_location_id is not null",
+            "destination_location_id is not null",
+            "received_document_count",
+            "invalid_delivery_timing",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing required-field route contract {contract}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_status_update_requires_expected_updated_at_for_concurrency() {
+        let source = include_str!("loadboard.rs");
+
+        for contract in [
+            "expected_updated_at",
+            "load_concurrency_conflict",
+            "load_updated_by_another_user",
+            "load_mutation_is_current",
+            "readiness.updated_at",
+            "StatusCode::CONFLICT",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load concurrency contract {contract}"
+            );
+        }
+
+        let current = "2026-05-24T10:30:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert!(load_mutation_is_current(
+            Some("2026-05-24T10:30:00Z"),
+            current
+        ));
+        assert!(!load_mutation_is_current(
+            Some("2026-05-24T10:29:59Z"),
+            current
+        ));
+        assert!(!load_mutation_is_current(Some("not-a-date"), current));
+    }
+
+    #[test]
+    fn loads_bulk_route_contract_supports_core_operations() {
+        let source = include_str!("loadboard.rs");
+
+        assert!(source.contains(".route(\"/loads/bulk\", post(bulk_loads))"));
+        assert!(source.contains("BulkLoadsRequest"));
+        assert!(source.contains("BulkLoadsResponse"));
+        assert!(source.contains("bulk_loads_update_status"));
+        assert!(source.contains("bulk_loads_assign_owner"));
+        assert!(source.contains("bulk_loads_export"));
+        assert!(source.contains("bulk_loads_push_stloads"));
+        assert!(source.contains("bulk_loads_withdraw_stloads"));
+        assert!(source.contains("invalid_load_bulk_selection"));
+        assert!(source.contains("partial_failures"));
+        assert!(source.contains("expected_updated_at_by_id"));
+        assert!(source.contains("load_updated_by_another_user"));
+    }
+
+    #[test]
+    fn loads_bulk_counts_partial_results_and_duplicate_skips() {
+        let (ids, skipped) = bulk_load_ids(&[
+            Uuid::from_u128(21).to_string(),
+            Uuid::from_u128(21).to_string(),
+            Uuid::from_u128(22).to_string(),
+        ])
+        .expect("valid bulk ids");
+        let response = bulk_loads_response(
+            "status",
+            ids.len(),
+            1,
+            1,
+            skipped,
+            vec![BulkLoadFailure {
+                load_id: Uuid::from_u128(22),
+                code: "invalid_load_status_transition".to_string(),
+            }],
+        );
+
+        assert_eq!(response.operation, "status");
+        assert_eq!(response.requested, 2);
+        assert_eq!(response.changed, 1);
+        assert_eq!(response.failed, 1);
+        assert_eq!(response.skipped, 1);
+        assert_eq!(
+            response.partial_failures[0].code,
+            "invalid_load_status_transition"
+        );
     }
 
     #[test]
@@ -1381,6 +2922,56 @@ mod tests {
         assert_eq!(event.filters["operation"], "push_to_stloads");
         assert_eq!(event.filters["load_id"], load_id.to_string());
         assert_eq!(event.filters["status"], "queued");
+    }
+
+    #[test]
+    fn load_mutation_audit_data_records_before_after_and_redacts_sensitive_values() {
+        let data = load_mutation_audit_data(
+            "Saber",
+            "POST /api/loadboard/loads",
+            "create",
+            Some("corr-1"),
+            serde_json::json!({"status": "none", "password": "secret"}),
+            serde_json::json!({"status": "entered", "api_key": "abc"}),
+        );
+
+        assert_eq!(data["company"], "Saber");
+        assert_eq!(data["route"], "POST /api/loadboard/loads");
+        assert_eq!(data["operation"], "create");
+        assert_eq!(data["correlation_id"], "corr-1");
+        assert_eq!(data["before"]["status"], "none");
+        assert_eq!(data["after"]["status"], "entered");
+        assert_eq!(data["before"]["password"], "[redacted]");
+        assert_eq!(data["after"]["api_key"], "[redacted]");
+    }
+
+    #[test]
+    fn load_mutation_audit_contract_covers_create_update_bulk_export_and_stloads() {
+        let source = include_str!("loadboard.rs");
+
+        for contract in [
+            "load_mutation_audit_data(",
+            "load_route_audit_event(",
+            "\"before\"",
+            "\"after\"",
+            "\"actor_user_id\"",
+            "\"company\"",
+            "\"correlation_id\"",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/loads/bulk",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push",
+            "load_create_audit_failed",
+            "load_status_audit_failed",
+            "load_bulk_audit_failed",
+            "loadboard_push_event_failed",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load audit contract {contract}"
+            );
+        }
     }
 
     #[test]
@@ -1424,6 +3015,57 @@ mod tests {
         assert!(source.contains(".route(\"/loads/export\", get(export_loads))"));
         assert!(source.contains("GET /api/loadboard/loads/export"));
         assert!(source.contains("\"search.export\""));
+    }
+
+    #[test]
+    fn loads_export_controls_enforce_limit_rate_audit_and_allowlisted_fields() {
+        let source = include_str!("loadboard.rs");
+
+        for contract in [
+            "LOADS_EXPORT_MAX_ROWS",
+            "limit $19",
+            "RateLimitTier::Export",
+            "load_export_rate_limited",
+            "load_export_audit_filters(",
+            "max_rows",
+            "selected_count",
+            "load_export_audit_failed",
+            "loads_export_headers()",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing export control contract {contract}"
+            );
+        }
+
+        let headers = loads_export_headers();
+        assert_eq!(headers.len(), 16);
+        for restricted in [
+            "Customer ID",
+            "Origin Location ID",
+            "Destination Location ID",
+            "Assigned User ID",
+            "Internal Notes",
+            "Token",
+            "Password",
+        ] {
+            assert!(
+                !headers.contains(&restricted),
+                "restricted export header leaked: {restricted}"
+            );
+        }
+
+        let filters = load_export_audit_filters(
+            Some("covered"),
+            Some("today"),
+            Some("Acme"),
+            Some("Blue Line"),
+            "updated_desc",
+            Some(2),
+        );
+        assert_eq!(filters["max_rows"], LOADS_EXPORT_MAX_ROWS.to_string());
+        assert_eq!(filters["selected_count"], "2");
+        assert_eq!(filters["status"], "covered");
     }
 
     #[test]

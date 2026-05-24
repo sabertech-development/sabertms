@@ -261,6 +261,134 @@ Session route: GET   /api/auth/session
 
 The Loads frontend contract tests in `frontend/src/pages/loads.rs` cover table columns, filters, sorting, selection, inspector sections, empty states, loading states, error states, permissions, responsive classes, and accessibility hooks with backend-shaped load records. These tests do not add a new backend route. They pin the current UI contract to the existing Loads route inventory so future implementation work updates `apiroutes.md` whenever a frontend route dependency changes.
 
+Loads backend route contract tests:
+
+```text
+Implemented contract routes:
+GET   /api/loadboard/loads
+GET   /api/loadboard/loads/:id
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+GET   /api/loadboard/loads/export
+POST  /api/loadboard/stloads/push?load_id={load_id}
+
+Planned route contracts covered by tests and route docs:
+GET   /api/loadboard/loads/:id/events
+GET   /api/loadboard/loads/:id/documents
+GET   /api/loadboard/loads/:id/accounting
+GET   /api/loadboard/loads/:id/tracking
+GET   /api/loadboard/loads/:id/stloads
+```
+
+Backend contract tests in `backend/src/api/loadboard.rs` cover the Loads list, detail, create, status update, export, and STLoads handoff route contracts; document, accounting, tracking, and STLoads read-model fields exposed through list/export SQL; authentication and permission failure checks; safe machine-readable error codes; and current tenant/company scoping predicates for list/export related data. These tests add no backend route. They pin both implemented routes and planned load-owned detail section routes so route documentation must move with future backend work.
+
+Loads production readiness checklist:
+
+```text
+Checklist doc: docs/loads-production-readiness-checklist.md
+Browser smoke paths: /, /login, /loads
+Health smoke path:   GET /api/health
+Session smoke path:  GET /api/auth/session
+Loads smoke paths:   GET /api/loadboard/loads
+                     GET /api/loadboard/loads/:id
+                     POST /api/loadboard/loads
+                     PATCH /api/loadboard/loads/:id/status
+                     GET /api/loadboard/loads/export
+STLoads smoke path:  POST /api/loadboard/stloads/push?load_id={load_id}
+```
+
+The Loads production readiness checklist blocks release on placeholder or demo records, broken authentication, missing permission gates, route documentation drift, missing migration rollback notes, Code Engine smoke failures, failed tests, and unresolved tenant isolation risk. This adds no backend route. It documents the minimum release checks for the existing Loads route family and the STLoads handoff path before production deployment.
+
+Loads tenant isolation enforcement:
+
+```text
+GET   /api/loadboard/loads
+GET   /api/loadboard/loads/:id
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+GET   /api/loadboard/loads/export
+POST  /api/loadboard/stloads/push?load_id={load_id}
+```
+
+Every Loads route requires an authenticated user with a non-empty company scope. List and export queries use `loads.company_name = $1` without null-company fallback. Detail reads, status updates, and STLoads push checks require both load id and company name. Load creation writes `company_name` from the signed-in user. Missing company scope returns `missing_company_scope`; cross-company or null-company load access resolves as `load_not_found`. This adds no new route.
+
+Loads lifecycle state machine:
+
+```text
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+Browser route: /loads
+```
+
+Load statuses normalize to `entered`, `tendered`, `covered`, `dispatched`, `in_transit`, `delivered`, `closed`, `cancelled`, and `on_hold`. New loads default to `entered`; invalid create or status payloads return `invalid_load_status`. Status updates lock the company-scoped load row, read the current status, and reject illegal transitions with `invalid_load_status_transition`. Allowed transitions are `entered -> tendered|covered|on_hold|cancelled`, `tendered -> covered|on_hold|cancelled`, `covered -> dispatched|on_hold|cancelled`, `dispatched -> in_transit|on_hold|cancelled`, `in_transit -> delivered|on_hold`, `delivered -> closed`, and `on_hold -> entered|tendered|covered|dispatched|in_transit|cancelled`; same-status updates are idempotent. Closed and cancelled loads have no next transition. The `/loads` UI derives legal next actions from the same lifecycle and disables illegal Hold, Cancel, and Close controls. This adds no new route.
+
+Loads lifecycle required-field rules:
+
+```text
+PATCH /api/loadboard/loads/:id/status
+Browser route: /loads
+```
+
+The status update route validates required stage fields after the lifecycle transition check and before mutation. Tender and cover transitions require customer, origin, destination, pickup, delivery, and valid pickup-before-delivery timing. Dispatch, in-transit, delivery, and close transitions also require an assigned carrier. Close requires at least one received, ready, complete, completed, or approved company-scoped load document, which is the current billing-readiness gate until a dedicated billing lifecycle route exists. Missing stage fields return `missing_required_load_fields`; invalid pickup/delivery timing is treated as a required-field failure. The `/loads` UI uses the same rules for disabled lifecycle actions and shows terse blocker reasons such as `Missing docs`. This adds no new route.
+
+Loads bulk operations:
+
+```text
+POST /api/loadboard/loads/bulk
+GET  /api/loadboard/loads/export?selected_ids={comma-separated-load-ids}
+Browser route: /loads
+```
+
+`POST /api/loadboard/loads/bulk` accepts `{ operation, load_ids, status, owner_email }` for `status`, `assign_owner`, `export`, `stloads_push`, and `stloads_withdraw`. The route requires authentication, `search.loads`, non-empty company scope, valid load UUIDs, and a maximum of 100 selected loads. Duplicate ids are skipped. Status bulk updates reuse the single-load lifecycle transition and required-field rules before mutation. Owner assignment validates that the assignee belongs to the same company. STLoads bulk push and withdraw write company-scoped load events under the STLoads source. Export returns an `export_url` pointing at `GET /api/loadboard/loads/export?selected_ids=...`; the export route filters selected ids inside the same company scope. The response includes `requested`, `changed`, `failed`, `skipped`, and `partial_failures` with per-load machine-readable failure codes. The `/loads` UI exposes bulk status, assign, export, and STLoads actions only when selected loads and permissions allow them. This adds the bulk route and extends the existing export route with `selected_ids`.
+
+Loads concurrency control:
+
+```text
+PATCH /api/loadboard/loads/:id/status
+POST  /api/loadboard/loads/bulk
+Browser route: /loads
+```
+
+`PATCH /api/loadboard/loads/:id/status` accepts `expected_updated_at` with the requested status update. The route locks the company-scoped load row, compares the supplied timestamp to the current `loads.updated_at`, and returns `409 load_updated_by_another_user` when the operator is acting on a stale row. Bulk mutating operations accept `expected_updated_at_by_id`, keyed by load id, and return per-load `load_updated_by_another_user` failures while allowing current selected loads to continue. Bulk export is read-only and does not require a concurrency guard. The `/loads` UI attaches each row action's expected timestamp as `data-expected-updated-at`, restores the last backend-authoritative row when a conflict occurs, shows `Updated by another user. Refresh.`, and preserves the selected load, filters, pagination, and inspector context so the operator can refresh without losing place. This adds no new route; it hardens existing Loads mutation routes.
+
+Loads before-and-after audit logging:
+
+```text
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+POST  /api/loadboard/loads/bulk
+GET   /api/loadboard/loads/export
+POST  /api/loadboard/stloads/push?load_id={load_id}
+Browser route: /loads
+```
+
+Loads mutations write route-level audit rows through `search_audit_log` and load-local audit entries through `load_events`. Create, status update, bulk status, bulk owner assignment, bulk STLoads push or withdraw, and direct STLoads push include actor, company, route, operation, correlation id when supplied, before state, and after state. Sensitive keys and values containing password, credential, secret, token, session, cookie, authorization, bearer, or API key material are redacted before persistence. Export remains read-only and writes a sanitized `GET /api/loadboard/loads/export` audit row with filters, row count, duration, company, route, operation, and correlation id. Audit failures on create, status update, and bulk mutation return machine errors (`load_create_audit_failed`, `load_status_audit_failed`, `load_bulk_audit_failed`) so production mutations cannot silently bypass the audit contract. This adds no new HTTP route; it hardens existing Loads mutation and export routes.
+
+Loads export audit and controls:
+
+```text
+GET /api/loadboard/loads/export
+Browser route: /loads
+```
+
+`GET /api/loadboard/loads/export` requires `search.export` or `search.admin`, enforces authenticated non-empty company scope, and uses the export rate-limit bucket before database work. Rate-limited requests return `429 load_export_rate_limited`; missing permission returns `403 load_export_forbidden`. The backend caps exports at `LOADS_EXPORT_MAX_ROWS` rows, applies the same company-scoped filters and selected-id restrictions as the Loads table, and emits only the allowlisted CSV headers: Load, Status, Customer, Origin, Destination, Pickup, Delivery, Carrier, Driver, Rate, Margin, Docs, Track, Board, Updated, and Owner. Internal ids, location ids, assigned user ids, internal notes, and secret-bearing fields are not exported. Every successful export writes `search_audit_log` with route `GET /api/loadboard/loads/export`, operation `export`, company, actor, correlation id, filters, sort, selected count when present, `max_rows`, result count, and duration. Audit write failure returns `500 load_export_audit_failed` so exports cannot silently bypass audit. This hardens the existing export route and adds no new route.
+
+Loads retention policy:
+
+```text
+GET   /api/loadboard/loads
+GET   /api/loadboard/loads/:id
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+POST  /api/loadboard/loads/bulk
+GET   /api/loadboard/loads/export
+POST  /api/loadboard/stloads/push?load_id={load_id}
+Browser route: /loads
+Policy doc: docs/loads-retention-policy.md
+```
+
+Loads retention policy is documented in `docs/loads-retention-policy.md`. Retention classes cover load records in `loads`, load events in `load_events`, exports and route audit rows in `search_audit_log`, load-scoped `documents`, and tracking data stored through load events and tracking workflows. Core load records, lifecycle audit rows, billing evidence, load documents, and STLoads handoff history retain for long-term freight, billing, tax, insurance, customer, carrier, and claim review; export audit metadata retains separately for data-access review. Cleanup is owned by a scheduled cleanup task outside request handling and must honor company and regulatory requirements, legal hold, regulatory retention hold, open claims, billing disputes, open invoices, carrier settlement, customer disputes, insurance review, and STLoads reconciliation. This adds no backend route; it records retention expectations and route impact for the existing Loads route family.
+
 Loads tab production shell:
 
 ```text

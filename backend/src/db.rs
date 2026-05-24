@@ -1238,6 +1238,65 @@ mod tests {
     }
 
     #[test]
+    fn loads_retention_policy_doc_covers_data_classes_holds_cleanup_and_routes() {
+        let document = include_str!("../../docs/loads-retention-policy.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "load records",
+            "load events",
+            "exports",
+            "audit rows",
+            "documents",
+            "tracking data",
+            "loads",
+            "load_events",
+            "search_audit_log",
+            "documents",
+            "tracking",
+            "scheduled cleanup",
+            "cleanup task",
+            "legal hold",
+            "regulatory retention hold",
+            "company and regulatory requirements",
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "post /api/loadboard/loads",
+            "patch /api/loadboard/loads/:id/status",
+            "post /api/loadboard/loads/bulk",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/stloads/push",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing loads retention policy note {required}"
+            );
+        }
+
+        for required in [
+            "loads retention policy",
+            "docs/loads-retention-policy.md",
+            "load records",
+            "load_events",
+            "search_audit_log",
+            "documents",
+            "tracking data",
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "post /api/loadboard/loads",
+            "patch /api/loadboard/loads/:id/status",
+            "post /api/loadboard/loads/bulk",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/stloads/push",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing loads retention route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_disaster_recovery_validation_doc_covers_restore_rollback_and_gaps() {
         let document = include_str!("../../docs/dashboard-disaster-recovery-validation.md")
             .to_ascii_lowercase();

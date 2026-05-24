@@ -539,7 +539,15 @@ struct LoadActionButton {
     enabled: bool,
     disabled_reason: String,
     idempotency_key: String,
+    expected_updated_at: String,
     audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBulkOutcome {
+    changed: usize,
+    failed: usize,
+    skipped: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1689,6 +1697,7 @@ fn load_action_strip(actions: Vec<LoadActionButton>) -> View {
                         aria-label=load_action_aria_label(&action)
                         data-method=action.method
                         data-idempotency-key=action.idempotency_key.clone()
+                        data-expected-updated-at=action.expected_updated_at.clone()
                         data-audit-operation=action.audit_operation
                         title=title
                     >
@@ -1779,8 +1788,8 @@ fn load_action_buttons(load: &LoadRecord, permissions: &[String]) -> Vec<LoadAct
             "/api/dashboard/actions/status".to_string(),
             "POST",
             "loads.cancel",
-            load_can_mutate_load(load, permissions),
-            load_mutation_disabled_reason(load, permissions),
+            load_can_cancel_load(load, permissions),
+            load_cancel_disabled_reason(load, permissions),
         ),
         load_action_button(
             load,
@@ -1819,7 +1828,119 @@ fn load_action_button(
         enabled,
         disabled_reason,
         idempotency_key: load_action_idempotency_key(load, audit_operation),
+        expected_updated_at: load.updated_at.clone(),
         audit_operation,
+    }
+}
+
+fn load_bulk_actions(
+    selected_load_ids: &[String],
+    permissions: &[String],
+) -> Vec<LoadActionButton> {
+    let enabled = !selected_load_ids.is_empty() && has_load_permission(permissions, "search.loads");
+    let export_enabled = !selected_load_ids.is_empty()
+        && (has_load_permission(permissions, "search.export")
+            || has_load_permission(permissions, "search.admin"));
+    let disabled_reason = if selected_load_ids.is_empty() {
+        "No loads selected".to_string()
+    } else if !has_load_permission(permissions, "search.loads") {
+        "Not permitted".to_string()
+    } else {
+        String::new()
+    };
+    let export_reason = if export_enabled {
+        String::new()
+    } else if selected_load_ids.is_empty() {
+        "No loads selected".to_string()
+    } else {
+        "Not permitted".to_string()
+    };
+    let bulk_load = LoadRecord {
+        id: selected_load_ids.join(","),
+        load_number: "bulk".to_string(),
+        status: "bulk".to_string(),
+        customer_id: None,
+        customer: None,
+        origin_location_id: None,
+        origin: None,
+        destination_location_id: None,
+        destination: None,
+        pickup_at: None,
+        delivery_at: None,
+        carrier: None,
+        driver_contact: None,
+        rate: None,
+        margin: None,
+        documents: None,
+        tracking: None,
+        stloads_state: None,
+        owner: None,
+        stops: Vec::new(),
+        tracking_events: Vec::new(),
+        document_records: Vec::new(),
+        message_records: Vec::new(),
+        task_records: Vec::new(),
+        accounting_records: Vec::new(),
+        stloads_records: Vec::new(),
+        audit_records: Vec::new(),
+        updated_at: String::new(),
+    };
+
+    vec![
+        load_action_button(
+            &bulk_load,
+            "Bulk status",
+            "/api/loadboard/loads/bulk".to_string(),
+            "POST",
+            "loads.bulk_status",
+            enabled,
+            disabled_reason.clone(),
+        ),
+        load_action_button(
+            &bulk_load,
+            "Bulk assign",
+            "/api/loadboard/loads/bulk".to_string(),
+            "POST",
+            "loads.bulk_assign",
+            enabled,
+            disabled_reason.clone(),
+        ),
+        load_action_button(
+            &bulk_load,
+            "Bulk export",
+            "/api/loadboard/loads/bulk".to_string(),
+            "POST",
+            "loads.bulk_export",
+            export_enabled,
+            export_reason,
+        ),
+        load_action_button(
+            &bulk_load,
+            "Bulk STLoads",
+            "/api/loadboard/loads/bulk".to_string(),
+            "POST",
+            "loads.bulk_stloads",
+            enabled,
+            disabled_reason,
+        ),
+    ]
+}
+
+fn load_bulk_result_message(outcome: &LoadBulkOutcome) -> String {
+    let mut parts = Vec::new();
+    if outcome.changed > 0 {
+        parts.push(format!("{} changed", outcome.changed));
+    }
+    if outcome.failed > 0 {
+        parts.push(format!("{} failed", outcome.failed));
+    }
+    if outcome.skipped > 0 {
+        parts.push(format!("{} skipped", outcome.skipped));
+    }
+    if parts.is_empty() {
+        "No changes".to_string()
+    } else {
+        parts.join(", ")
     }
 }
 
@@ -1909,36 +2030,167 @@ fn load_push_stloads_disabled_reason(load: &LoadRecord, permissions: &[String]) 
 }
 
 fn load_can_hold_load(load: &LoadRecord, permissions: &[String]) -> bool {
-    load_can_mutate_load(load, permissions) && !text_has_any(Some(&load.status), &["hold"])
+    has_load_permission(permissions, "search.loads") && load_can_transition_to(load, "on_hold")
 }
 
 fn load_hold_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
-    let mutation_reason = load_mutation_disabled_reason(load, permissions);
-    if !mutation_reason.is_empty() {
-        mutation_reason
-    } else if text_has_any(Some(&load.status), &["hold"]) {
-        "Already held".to_string()
+    if !has_load_permission(permissions, "search.loads") {
+        "Not permitted".to_string()
+    } else if !load_can_transition_to(load, "on_hold") {
+        "Not allowed".to_string()
     } else {
         String::new()
     }
 }
 
 fn load_can_close_load(load: &LoadRecord, permissions: &[String]) -> bool {
-    load_can_mutate_load(load, permissions)
-        && text_has_any(
-            Some(&load.status),
-            &["delivered", "complete", "completed", "ready to close"],
-        )
+    has_load_permission(permissions, "search.loads")
+        && load_can_transition_to(load, "closed")
+        && load_lifecycle_required_field_blockers(load, "closed").is_empty()
 }
 
 fn load_close_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
-    let mutation_reason = load_mutation_disabled_reason(load, permissions);
-    if !mutation_reason.is_empty() {
-        mutation_reason
-    } else if !load_can_close_load(load, permissions) {
+    if !has_load_permission(permissions, "search.loads") {
+        "Not permitted".to_string()
+    } else if !load_lifecycle_required_field_blockers(load, "closed").is_empty() {
+        "Missing docs".to_string()
+    } else if !load_can_transition_to(load, "closed") {
         "Not ready".to_string()
     } else {
         String::new()
+    }
+}
+
+fn load_can_cancel_load(load: &LoadRecord, permissions: &[String]) -> bool {
+    has_load_permission(permissions, "search.loads") && load_can_transition_to(load, "cancelled")
+}
+
+fn load_cancel_disabled_reason(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.loads") {
+        "Not permitted".to_string()
+    } else if is_terminal_load_status(&load.status) {
+        "Closed load".to_string()
+    } else if !load_can_transition_to(load, "cancelled") {
+        "Not allowed".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn load_can_transition_to(load: &LoadRecord, target_status: &str) -> bool {
+    load_lifecycle_next_actions(load)
+        .iter()
+        .any(|action| normalize_load_status(action) == normalize_load_status(target_status))
+}
+
+fn load_lifecycle_required_field_blockers(
+    load: &LoadRecord,
+    target_status: &str,
+) -> Vec<&'static str> {
+    let mut blockers = Vec::new();
+    let target = normalize_load_status(target_status);
+
+    if matches!(
+        target.as_deref(),
+        Some("tendered" | "covered" | "dispatched" | "in_transit" | "delivered" | "closed")
+    ) {
+        if load
+            .customer_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            blockers.push("Missing customer");
+        }
+        if load
+            .origin_location_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            blockers.push("Missing origin");
+        }
+        if load
+            .destination_location_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            blockers.push("Missing destination");
+        }
+        if load
+            .pickup_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            blockers.push("Missing pickup");
+        }
+        if load
+            .delivery_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            blockers.push("Missing delivery");
+        }
+        if let (Some(pickup_at), Some(delivery_at)) = (&load.pickup_at, &load.delivery_at) {
+            if delivery_at <= pickup_at {
+                blockers.push("Invalid timing");
+            }
+        }
+    }
+
+    if matches!(
+        target.as_deref(),
+        Some("dispatched" | "in_transit" | "delivered" | "closed")
+    ) && missing_text(load.carrier.as_deref())
+    {
+        blockers.push("Missing carrier");
+    }
+
+    if target.as_deref() == Some("closed")
+        && (!load_missing_documents(load).is_empty() || load_documents_blocked(load))
+    {
+        blockers.push("Missing documents");
+    }
+
+    blockers
+}
+
+fn load_lifecycle_next_actions(load: &LoadRecord) -> Vec<&'static str> {
+    match normalize_load_status(&load.status).as_deref() {
+        Some("entered") => vec!["Tender", "Cover", "Hold", "Cancel"],
+        Some("tendered") => vec!["Cover", "Hold", "Cancel"],
+        Some("covered") => vec!["Dispatch", "Hold", "Cancel"],
+        Some("dispatched") => vec!["In Transit", "Hold", "Cancel"],
+        Some("in_transit") => vec!["Deliver", "Hold"],
+        Some("delivered") => vec!["Close"],
+        Some("on_hold") => vec!["Resume", "Cancel"],
+        Some("closed") | Some("cancelled") => Vec::new(),
+        _ => Vec::new(),
+    }
+}
+
+fn normalize_load_status(status: &str) -> Option<String> {
+    let normalized = status.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+
+    match normalized.as_str() {
+        "entered" => Some("entered".to_string()),
+        "tendered" | "tender" => Some("tendered".to_string()),
+        "covered" | "cover" => Some("covered".to_string()),
+        "dispatched" | "dispatch" => Some("dispatched".to_string()),
+        "in_transit" | "intransit" | "transit" => Some("in_transit".to_string()),
+        "delivered" | "deliver" => Some("delivered".to_string()),
+        "closed" | "close" => Some("closed".to_string()),
+        "cancelled" | "canceled" | "cancel" => Some("cancelled".to_string()),
+        "on_hold" | "hold" | "held" => Some("on_hold".to_string()),
+        _ => None,
     }
 }
 
@@ -1991,6 +2243,33 @@ fn load_reconcile_optimistic_load(
         if let Some(position) = loads.iter().position(|load| load.id == load_id) {
             loads[position] = backend_load;
         }
+    }
+    loads
+}
+
+fn load_apply_concurrency_conflict(
+    mut loads: Vec<LoadRecord>,
+    backend_load: &LoadRecord,
+) -> Vec<LoadRecord> {
+    if let Some(position) = loads.iter().position(|load| load.id == backend_load.id) {
+        let mut restored = backend_load.clone();
+        restored.audit_records.insert(
+            0,
+            LoadAuditRecord {
+                id: Some(load_action_idempotency_key(
+                    backend_load,
+                    "loads.concurrency_conflict",
+                )),
+                event_type: Some("conflict".to_string()),
+                label: Some("Conflict".to_string()),
+                occurred_at: Some(backend_load.updated_at.clone()),
+                actor: backend_load.owner.clone(),
+                source: Some("operator".to_string()),
+                route_target: Some(load_audit_route(backend_load)),
+                summary: Some("Updated by another user. Refresh.".to_string()),
+            },
+        );
+        loads[position] = restored;
     }
     loads
 }
@@ -6689,6 +6968,114 @@ mod tests {
     }
 
     #[test]
+    fn load_lifecycle_next_actions_match_status_state_machine() {
+        let mut load = test_load_record();
+
+        load.status = "Entered".to_string();
+        assert_eq!(
+            load_lifecycle_next_actions(&load),
+            vec!["Tender", "Cover", "Hold", "Cancel"]
+        );
+
+        load.status = "Covered".to_string();
+        assert_eq!(
+            load_lifecycle_next_actions(&load),
+            vec!["Dispatch", "Hold", "Cancel"]
+        );
+
+        load.status = "In Transit".to_string();
+        assert_eq!(load_lifecycle_next_actions(&load), vec!["Deliver", "Hold"]);
+
+        load.status = "Delivered".to_string();
+        assert_eq!(load_lifecycle_next_actions(&load), vec!["Close"]);
+
+        load.status = "Closed".to_string();
+        assert!(load_lifecycle_next_actions(&load).is_empty());
+    }
+
+    #[test]
+    fn load_action_buttons_only_enable_legal_lifecycle_status_actions() {
+        let permissions = vec!["search.loads".to_string(), "search.read".to_string()];
+        let mut load = test_load_record();
+
+        load.status = "Entered".to_string();
+        let entered = load_action_buttons(&load, &permissions);
+        assert!(entered
+            .iter()
+            .any(|action| action.label == "Hold" && action.enabled));
+        assert!(entered
+            .iter()
+            .any(|action| action.label == "Cancel" && action.enabled));
+        assert!(entered
+            .iter()
+            .any(|action| action.label == "Close" && !action.enabled));
+
+        load.status = "Delivered".to_string();
+        let delivered = load_action_buttons(&load, &permissions);
+        assert!(delivered
+            .iter()
+            .any(|action| action.label == "Close" && action.enabled));
+        assert!(delivered
+            .iter()
+            .any(|action| action.label == "Hold" && !action.enabled));
+        assert!(delivered
+            .iter()
+            .any(|action| action.label == "Cancel" && !action.enabled));
+    }
+
+    #[test]
+    fn load_lifecycle_required_field_blockers_drive_action_reasons() {
+        let permissions = vec!["search.loads".to_string()];
+        let mut load = test_load_record();
+
+        load.status = "Covered".to_string();
+        load.carrier = None;
+        assert_eq!(
+            load_lifecycle_required_field_blockers(&load, "dispatched"),
+            vec!["Missing carrier"]
+        );
+
+        load.status = "Delivered".to_string();
+        load.carrier = Some("Blue Line Transport".to_string());
+        load.documents = Some("Missing POD".to_string());
+        assert_eq!(
+            load_lifecycle_required_field_blockers(&load, "closed"),
+            vec!["Missing documents"]
+        );
+
+        let actions = load_action_buttons(&load, &permissions);
+        assert!(actions.iter().any(|action| {
+            action.label == "Close" && !action.enabled && action.disabled_reason == "Missing docs"
+        }));
+    }
+
+    #[test]
+    fn load_bulk_actions_build_routes_and_partial_feedback() {
+        let selected = vec!["load-1".to_string(), "load-2".to_string()];
+        let actions = load_bulk_actions(
+            &selected,
+            &["search.loads".to_string(), "search.export".to_string()],
+        );
+
+        assert!(actions.iter().any(|action| {
+            action.label == "Bulk status"
+                && action.route == "/api/loadboard/loads/bulk"
+                && action.enabled
+        }));
+        assert!(actions
+            .iter()
+            .any(|action| action.label == "Bulk export" && action.enabled));
+        assert_eq!(
+            load_bulk_result_message(&LoadBulkOutcome {
+                changed: 2,
+                failed: 1,
+                skipped: 3,
+            }),
+            "2 changed, 1 failed, 3 skipped"
+        );
+    }
+
+    #[test]
     fn load_optimistic_status_update_reconciles_backend_load_without_losing_context() {
         let original = test_load_record();
         let mut backend = test_load_record();
@@ -6714,6 +7101,28 @@ mod tests {
         assert_eq!(reconciled[0].id, original.id);
         assert_eq!(reconciled[0].status, "On Hold");
         assert_eq!(reconciled[0].updated_at, "2026-05-24T10:30:00Z");
+    }
+
+    #[test]
+    fn load_concurrency_conflict_preserves_context_and_prompts_refresh() {
+        let original = test_load_record();
+        let pending = load_apply_optimistic_status(
+            vec![original.clone()],
+            &original.id,
+            "hold",
+            "ops@saber.test",
+        );
+
+        let conflicted = load_apply_concurrency_conflict(pending, &original);
+
+        assert_eq!(conflicted.len(), 1);
+        assert_eq!(conflicted[0].id, original.id);
+        assert_eq!(conflicted[0].status, original.status);
+        assert_eq!(conflicted[0].updated_at, original.updated_at);
+        assert_eq!(
+            conflicted[0].audit_records[0].summary.as_deref(),
+            Some("Updated by another user. Refresh.")
+        );
     }
 
     #[test]
