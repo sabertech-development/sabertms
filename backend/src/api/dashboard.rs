@@ -2467,7 +2467,7 @@ async fn dashboard_health(
     db: &PgPool,
     state: &AppState,
 ) -> Result<Vec<DashboardHealth>, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>("select 1")
+    sqlx::query_scalar::<_, i64>("select 1::bigint")
         .fetch_one(db)
         .await?;
 
@@ -3804,6 +3804,7 @@ mod tests {
         ] {
             assert!(health_query.contains(provider), "{provider}");
         }
+        assert!(health_query.contains("select 1::bigint"));
     }
 
     #[test]
