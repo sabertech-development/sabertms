@@ -1,46 +1,3735 @@
-use crate::page_frame::{FeaturePage, PageSpec};
+use gloo_net::http::Request;
 use leptos::*;
+use leptos_router::{use_navigate, use_query_map};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
 
-const TABS: &[&str] = &[
-    "Dispatch",
-    "Exceptions",
-    "Tracking",
-    "Documents",
-    "Accounting",
+const DASHBOARD_SECTIONS: &[DashboardSection] = &[
+    DashboardSection {
+        id: "summary",
+        title: "Summary",
+        permission: None,
+    },
+    DashboardSection {
+        id: "load-console",
+        title: "Load Console",
+        permission: None,
+    },
+    DashboardSection {
+        id: "exceptions",
+        title: "Exceptions",
+        permission: None,
+    },
+    DashboardSection {
+        id: "my-work",
+        title: "My Work",
+        permission: None,
+    },
+    DashboardSection {
+        id: "operational-health",
+        title: "Operational Health",
+        permission: Some("search.admin"),
+    },
+    DashboardSection {
+        id: "activity",
+        title: "Activity",
+        permission: None,
+    },
 ];
-const COLUMNS: &[&str] = &[
-    "Load",
-    "Status",
-    "Customer",
-    "Origin",
-    "Destination",
-    "Pickup",
-    "Delivery",
-    "Carrier",
-    "Revenue",
-    "Cost",
-    "Margin",
+
+const WORK_QUEUE_COLUMNS: &[DashboardColumn] = &[
+    DashboardColumn {
+        id: "load",
+        label: "Load",
+        required: true,
+    },
+    DashboardColumn {
+        id: "status",
+        label: "Status",
+        required: true,
+    },
+    DashboardColumn {
+        id: "customer",
+        label: "Customer",
+        required: false,
+    },
+    DashboardColumn {
+        id: "origin",
+        label: "Origin",
+        required: false,
+    },
+    DashboardColumn {
+        id: "destination",
+        label: "Destination",
+        required: false,
+    },
+    DashboardColumn {
+        id: "pickup",
+        label: "Pickup",
+        required: false,
+    },
+    DashboardColumn {
+        id: "delivery",
+        label: "Delivery",
+        required: false,
+    },
+    DashboardColumn {
+        id: "carrier",
+        label: "Carrier",
+        required: false,
+    },
+    DashboardColumn {
+        id: "owner",
+        label: "Owner",
+        required: false,
+    },
+    DashboardColumn {
+        id: "updated",
+        label: "Updated",
+        required: false,
+    },
 ];
-const INSPECTOR: &[&str] = &[
-    "Load",
-    "Customer",
-    "Carrier",
-    "Pickup",
-    "Delivery",
-    "Documents",
-    "Accounting",
-];
+
+const DASHBOARD_INSPECTOR_MIN_WIDTH: u16 = 300;
+const DASHBOARD_INSPECTOR_MAX_WIDTH: u16 = 520;
+const DASHBOARD_INSPECTOR_DEFAULT_WIDTH: u16 = 360;
+
+#[derive(Clone, Copy, Debug)]
+struct DashboardSection {
+    id: &'static str,
+    title: &'static str,
+    permission: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DashboardColumn {
+    id: &'static str,
+    label: &'static str,
+    required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DashboardSessionResponse {
+    authenticated: bool,
+    user: Option<DashboardSessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DashboardSessionUser {
+    email: String,
+    #[serde(default)]
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardPanelState {
+    open_sections: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardColumnState {
+    visible_columns: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardLayoutState {
+    ordered_sections: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardSavedLayout {
+    id: String,
+    label: String,
+    layout: DashboardLayoutState,
+    immutable: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct DashboardStoredLayout {
+    id: String,
+    label: String,
+    sections: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardInspectorKind {
+    Load,
+    Task,
+    Exception,
+    Activity,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardInspectorRecord {
+    kind: DashboardInspectorKind,
+    record_id: String,
+    label: String,
+    route_target: String,
+    owner: Option<String>,
+    status: Option<String>,
+    timestamp: Option<String>,
+    actions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardFilterChip {
+    key: String,
+    label: String,
+    value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardShortcut {
+    keys: &'static str,
+    action: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardEscapeAction {
+    CloseKeyboardHelp,
+    CloseInspector,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardBulkConfirmation {
+    action: &'static str,
+    selected_count: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardBulkOutcome {
+    succeeded: usize,
+    failed: usize,
+    skipped: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardCommandState {
+    id: &'static str,
+    label: &'static str,
+    disabled: bool,
+    reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardInspectorPane {
+    width_px: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardInspectorState {
+    pinned: bool,
+    collapsed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardRowState {
+    selected: bool,
+    disabled: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardSectionAction {
+    id: &'static str,
+    label: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardUrgencyIndicator {
+    key: &'static str,
+    label: &'static str,
+    class_name: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardCellValue {
+    display: String,
+    title: String,
+    class_name: &'static str,
+}
+
+type DashboardSectionCounts = BTreeMap<&'static str, usize>;
+
+impl DashboardFilterChip {
+    fn new(key: &str, label: &str, value: &str) -> Self {
+        Self {
+            key: key.to_string(),
+            label: label.to_string(),
+            value: value.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardDensity {
+    Compact,
+    Comfortable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardTimeKind {
+    NearTerm,
+    Historical,
+}
+
+impl DashboardDensity {
+    fn from_storage(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("comfortable") => Self::Comfortable,
+            Some("compact") | Some("") | None => Self::Compact,
+            _ => Self::Compact,
+        }
+    }
+
+    fn storage_value(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Comfortable => "comfortable",
+        }
+    }
+
+    fn class_name(self) -> &'static str {
+        match self {
+            Self::Compact => "dashboard-density-compact",
+            Self::Comfortable => "dashboard-density-comfortable",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Comfortable => "Comfortable",
+        }
+    }
+}
+
+impl DashboardInspectorKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Load => "Load",
+            Self::Task => "Task",
+            Self::Exception => "Exception",
+            Self::Activity => "Activity",
+        }
+    }
+}
+
+impl DashboardInspectorPane {
+    fn from_storage(value: Option<&str>) -> Self {
+        let width_px = value
+            .and_then(|value| value.trim().parse::<u16>().ok())
+            .unwrap_or(DASHBOARD_INSPECTOR_DEFAULT_WIDTH)
+            .clamp(DASHBOARD_INSPECTOR_MIN_WIDTH, DASHBOARD_INSPECTOR_MAX_WIDTH);
+
+        Self { width_px }
+    }
+
+    fn storage_value(self) -> String {
+        self.width_px.to_string()
+    }
+
+    fn style_value(self) -> String {
+        format!("--dashboard-inspector-width: {}px", self.width_px)
+    }
+}
+
+impl DashboardInspectorState {
+    fn from_storage(value: Option<&str>) -> Self {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self {
+                pinned: true,
+                collapsed: false,
+            };
+        };
+
+        let tokens = value
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>();
+        let recognized = tokens
+            .iter()
+            .all(|token| matches!(*token, "pinned" | "unpinned" | "open" | "collapsed"));
+        if !recognized {
+            return Self {
+                pinned: true,
+                collapsed: false,
+            };
+        }
+
+        Self {
+            pinned: !tokens.contains(&"unpinned"),
+            collapsed: tokens.contains(&"collapsed"),
+        }
+    }
+
+    fn toggle_pinned(&mut self) {
+        self.pinned = !self.pinned;
+    }
+
+    fn toggle_collapsed(&mut self) {
+        self.collapsed = !self.collapsed;
+    }
+
+    fn storage_value(self) -> String {
+        format!(
+            "{},{}",
+            if self.pinned { "pinned" } else { "unpinned" },
+            if self.collapsed { "collapsed" } else { "open" }
+        )
+    }
+
+    fn class_name(self) -> &'static str {
+        match (self.pinned, self.collapsed) {
+            (true, false) => "inspector-pinned inspector-open",
+            (true, true) => "inspector-pinned inspector-collapsed",
+            (false, false) => "inspector-unpinned inspector-open",
+            (false, true) => "inspector-unpinned inspector-collapsed",
+        }
+    }
+
+    fn pin_label(self) -> &'static str {
+        if self.pinned {
+            "Unpin"
+        } else {
+            "Pin"
+        }
+    }
+
+    fn collapse_label(self) -> &'static str {
+        if self.collapsed {
+            "Open"
+        } else {
+            "Collapse"
+        }
+    }
+}
+
+impl DashboardPanelState {
+    fn default_open() -> Self {
+        Self {
+            open_sections: DASHBOARD_SECTIONS
+                .iter()
+                .map(|section| section.id)
+                .collect(),
+        }
+    }
+
+    fn from_storage(value: Option<&str>) -> Self {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self::default_open();
+        };
+
+        let open_sections = value
+            .split(',')
+            .filter_map(|raw| section_id(raw.trim()))
+            .fold(Vec::new(), |mut sections, section| {
+                if !sections.contains(&section) {
+                    sections.push(section);
+                }
+                sections
+            });
+
+        Self { open_sections }
+    }
+
+    fn is_open(&self, section_id: &str) -> bool {
+        self.open_sections.contains(&section_id)
+    }
+
+    fn toggle(&mut self, section_id: &'static str) {
+        if let Some(index) = self
+            .open_sections
+            .iter()
+            .position(|open_section| open_section == &section_id)
+        {
+            self.open_sections.remove(index);
+        } else {
+            self.open_sections.push(section_id);
+            self.open_sections.sort_by_key(|id| section_order(id));
+        }
+    }
+
+    fn storage_value(&self) -> String {
+        self.open_sections.join(",")
+    }
+}
+
+impl DashboardColumnState {
+    fn default_visible() -> Self {
+        Self {
+            visible_columns: WORK_QUEUE_COLUMNS.iter().map(|column| column.id).collect(),
+        }
+    }
+
+    fn from_storage(value: Option<&str>) -> Self {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self::default_visible();
+        };
+
+        let mut visible_columns = Vec::<&'static str>::new();
+        for column in WORK_QUEUE_COLUMNS.iter().filter(|column| column.required) {
+            visible_columns.push(column.id);
+        }
+
+        for id in value.split(',').filter_map(|raw| column_id(raw.trim())) {
+            if !visible_columns.contains(&id) {
+                visible_columns.push(id);
+            }
+        }
+
+        Self { visible_columns }
+    }
+
+    fn visible_columns(&self) -> Vec<DashboardColumn> {
+        self.visible_columns
+            .iter()
+            .filter_map(|id| dashboard_column(id))
+            .collect()
+    }
+
+    fn visible_column_ids(&self) -> Vec<&'static str> {
+        self.visible_columns.clone()
+    }
+
+    fn is_visible(&self, id: &str) -> bool {
+        self.visible_columns.contains(&id)
+    }
+
+    fn toggle(&mut self, id: &'static str) {
+        let Some(column) = dashboard_column(id) else {
+            return;
+        };
+        if column.required {
+            return;
+        }
+        if let Some(index) = self
+            .visible_columns
+            .iter()
+            .position(|column_id| column_id == &id)
+        {
+            self.visible_columns.remove(index);
+        } else {
+            self.visible_columns.push(id);
+        }
+    }
+
+    fn move_column(&mut self, id: &'static str, delta: isize) {
+        let Some(index) = self
+            .visible_columns
+            .iter()
+            .position(|column_id| column_id == &id)
+        else {
+            return;
+        };
+        let max = self.visible_columns.len().saturating_sub(1) as isize;
+        let next = (index as isize + delta).clamp(0, max) as usize;
+        if index != next {
+            self.visible_columns.swap(index, next);
+        }
+    }
+
+    fn storage_value(&self) -> String {
+        self.visible_columns.join(",")
+    }
+}
+
+impl DashboardLayoutState {
+    fn default_order() -> Self {
+        Self {
+            ordered_sections: DASHBOARD_SECTIONS
+                .iter()
+                .map(|section| section.id)
+                .collect(),
+        }
+    }
+
+    fn from_storage(value: Option<&str>) -> Self {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self::default_order();
+        };
+
+        let mut ordered_sections = Vec::<&'static str>::new();
+        for id in value.split(',').filter_map(|raw| section_id(raw.trim())) {
+            if !ordered_sections.contains(&id) {
+                ordered_sections.push(id);
+            }
+        }
+        for section in DASHBOARD_SECTIONS {
+            if !ordered_sections.contains(&section.id) {
+                ordered_sections.push(section.id);
+            }
+        }
+
+        Self { ordered_sections }
+    }
+
+    fn ordered_section_ids(&self) -> Vec<&'static str> {
+        self.ordered_sections.clone()
+    }
+
+    fn visible_sections(&self, permissions: &[String]) -> Vec<DashboardSection> {
+        self.ordered_sections
+            .iter()
+            .filter_map(|id| dashboard_section(id))
+            .filter(|section| section_is_allowed(section, permissions))
+            .collect()
+    }
+
+    fn move_section(&mut self, id: &'static str, delta: isize) {
+        let Some(index) = self
+            .ordered_sections
+            .iter()
+            .position(|section_id| section_id == &id)
+        else {
+            return;
+        };
+        let max = self.ordered_sections.len().saturating_sub(1) as isize;
+        let next = (index as isize + delta).clamp(0, max) as usize;
+        if index != next {
+            self.ordered_sections.swap(index, next);
+        }
+    }
+
+    fn storage_value(&self) -> String {
+        self.ordered_sections.join(",")
+    }
+}
+
+fn dashboard_saved_layouts(
+    stored_value: Option<&str>,
+    workspace_layout: &DashboardLayoutState,
+) -> Vec<DashboardSavedLayout> {
+    let mut layouts = vec![
+        DashboardSavedLayout {
+            id: "default".to_string(),
+            label: "Default".to_string(),
+            layout: DashboardLayoutState::default_order(),
+            immutable: true,
+        },
+        DashboardSavedLayout {
+            id: "workspace".to_string(),
+            label: "Workspace".to_string(),
+            layout: workspace_layout.clone(),
+            immutable: false,
+        },
+    ];
+
+    if let Some(stored_value) = stored_value
+        .map(str::trim)
+        .filter(|stored_value| !stored_value.is_empty())
+    {
+        if let Ok(stored_layouts) = serde_json::from_str::<Vec<DashboardStoredLayout>>(stored_value)
+        {
+            for stored in stored_layouts {
+                let id = stored.id.trim();
+                let label = stored.label.trim();
+                if id.is_empty()
+                    || label.is_empty()
+                    || id == "default"
+                    || id == "workspace"
+                    || layouts.iter().any(|layout| layout.id == id)
+                {
+                    continue;
+                }
+
+                layouts.push(DashboardSavedLayout {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    layout: DashboardLayoutState::from_storage(Some(&stored.sections.join(","))),
+                    immutable: false,
+                });
+            }
+        }
+    }
+
+    layouts
+}
+
+fn dashboard_layout_for_saved_id(
+    layout_id: &str,
+    saved_layouts: &[DashboardSavedLayout],
+) -> Option<DashboardLayoutState> {
+    saved_layouts
+        .iter()
+        .find(|layout| layout.id == layout_id)
+        .map(|layout| layout.layout.clone())
+}
+
+fn dashboard_active_layout_id(
+    stored_value: Option<&str>,
+    saved_layouts: &[DashboardSavedLayout],
+) -> String {
+    let Some(stored_value) = stored_value
+        .map(str::trim)
+        .filter(|stored_value| !stored_value.is_empty())
+    else {
+        return "default".to_string();
+    };
+
+    saved_layouts
+        .iter()
+        .find(|layout| layout.id == stored_value)
+        .map(|layout| layout.id.clone())
+        .unwrap_or_else(|| "default".to_string())
+}
 
 #[component]
 pub fn DashboardPage() -> impl IntoView {
+    let navigate = use_navigate();
+    let keyboard_navigate = navigate.clone();
+    let filter_bar_navigate = navigate.clone();
+    let section_header_navigate = navigate.clone();
+    let query_map = use_query_map();
+    let dashboard_search_input = create_node_ref::<html::Input>();
+    let storage_key = create_rw_signal(dashboard_panel_state_storage_key(None));
+    let panel_state = create_rw_signal(DashboardPanelState::from_storage(
+        read_dashboard_panel_state(&storage_key.get_untracked()).as_deref(),
+    ));
+    let density_key = create_rw_signal(dashboard_density_storage_key(None));
+    let density = create_rw_signal(DashboardDensity::from_storage(
+        read_dashboard_density(&density_key.get_untracked()).as_deref(),
+    ));
+    let column_key = create_rw_signal(dashboard_column_storage_key(None));
+    let columns = create_rw_signal(DashboardColumnState::from_storage(
+        read_dashboard_columns(&column_key.get_untracked()).as_deref(),
+    ));
+    let initial_layout_key = dashboard_layout_storage_key(None);
+    let initial_workspace_layout =
+        DashboardLayoutState::from_storage(read_dashboard_layout(&initial_layout_key).as_deref());
+    let layout_key = create_rw_signal(initial_layout_key);
+    let saved_layout_key = create_rw_signal(dashboard_saved_layout_storage_key(None));
+    let saved_layouts = create_rw_signal(dashboard_saved_layouts(
+        read_dashboard_saved_layouts(&saved_layout_key.get_untracked()).as_deref(),
+        &initial_workspace_layout,
+    ));
+    let active_layout_key = create_rw_signal(dashboard_active_layout_storage_key(None));
+    let active_layout_id = create_rw_signal(dashboard_active_layout_id(
+        read_dashboard_active_layout(&active_layout_key.get_untracked()).as_deref(),
+        &saved_layouts.get_untracked(),
+    ));
+    let layout = create_rw_signal(
+        dashboard_layout_for_saved_id(
+            &active_layout_id.get_untracked(),
+            &saved_layouts.get_untracked(),
+        )
+        .unwrap_or(initial_workspace_layout),
+    );
+    let inspector_key = create_rw_signal(dashboard_inspector_pane_storage_key(None));
+    let inspector_pane = create_rw_signal(DashboardInspectorPane::from_storage(
+        read_dashboard_inspector_pane(&inspector_key.get_untracked()).as_deref(),
+    ));
+    let inspector_state_key = create_rw_signal(dashboard_inspector_state_storage_key(None));
+    let inspector_state = create_rw_signal(DashboardInspectorState::from_storage(
+        read_dashboard_inspector_state(&inspector_state_key.get_untracked()).as_deref(),
+    ));
+    let user_permissions = create_rw_signal(Vec::<String>::new());
+    let selected_record = create_rw_signal(None::<DashboardInspectorRecord>);
+    let selected_index = create_rw_signal(None::<usize>);
+    let dashboard_records = create_rw_signal(Vec::<DashboardInspectorRecord>::new());
+    let section_counts = create_rw_signal(DashboardSectionCounts::new());
+    let refresh_token = create_rw_signal(0_u64);
+    let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
+    let bulk_feedback = create_rw_signal(None::<String>);
+    let keyboard_help_open = create_rw_signal(false);
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            let Ok(response) = Request::get("/api/auth/session").send().await else {
+                return;
+            };
+            if !response.ok() {
+                return;
+            }
+            let Ok(session) = response.json::<DashboardSessionResponse>().await else {
+                return;
+            };
+            if !session.authenticated {
+                return;
+            }
+            let user_email = session.user.as_ref().map(|user| user.email.as_str());
+            let user_key = dashboard_panel_state_storage_key(user_email);
+            let user_density_key = dashboard_density_storage_key(user_email);
+            let user_column_key = dashboard_column_storage_key(user_email);
+            let user_layout_key = dashboard_layout_storage_key(user_email);
+            let user_saved_layout_key = dashboard_saved_layout_storage_key(user_email);
+            let user_active_layout_key = dashboard_active_layout_storage_key(user_email);
+            let user_inspector_key = dashboard_inspector_pane_storage_key(user_email);
+            let user_inspector_state_key = dashboard_inspector_state_storage_key(user_email);
+            let restored_density = DashboardDensity::from_storage(
+                read_dashboard_density(&user_density_key).as_deref(),
+            );
+            let restored_panel_state =
+                DashboardPanelState::from_storage(read_dashboard_panel_state(&user_key).as_deref());
+            let restored_columns = DashboardColumnState::from_storage(
+                read_dashboard_columns(&user_column_key).as_deref(),
+            );
+            let restored_layout = DashboardLayoutState::from_storage(
+                read_dashboard_layout(&user_layout_key).as_deref(),
+            );
+            let restored_saved_layouts = dashboard_saved_layouts(
+                read_dashboard_saved_layouts(&user_saved_layout_key).as_deref(),
+                &restored_layout,
+            );
+            let restored_active_layout_id = dashboard_active_layout_id(
+                read_dashboard_active_layout(&user_active_layout_key).as_deref(),
+                &restored_saved_layouts,
+            );
+            let restored_active_layout =
+                dashboard_layout_for_saved_id(&restored_active_layout_id, &restored_saved_layouts)
+                    .unwrap_or_else(|| restored_layout.clone());
+            let restored_inspector = DashboardInspectorPane::from_storage(
+                read_dashboard_inspector_pane(&user_inspector_key).as_deref(),
+            );
+            let restored_inspector_state = DashboardInspectorState::from_storage(
+                read_dashboard_inspector_state(&user_inspector_state_key).as_deref(),
+            );
+            let permissions = session
+                .user
+                .map(|user| user.permissions)
+                .unwrap_or_default();
+            storage_key.set(user_key);
+            density_key.set(user_density_key);
+            column_key.set(user_column_key);
+            layout_key.set(user_layout_key);
+            saved_layout_key.set(user_saved_layout_key);
+            active_layout_key.set(user_active_layout_key);
+            inspector_key.set(user_inspector_key);
+            inspector_state_key.set(user_inspector_state_key);
+            panel_state.set(restored_panel_state);
+            density.set(restored_density);
+            columns.set(restored_columns);
+            saved_layouts.set(restored_saved_layouts);
+            active_layout_id.set(restored_active_layout_id);
+            layout.set(restored_active_layout);
+            inspector_pane.set(restored_inspector);
+            inspector_state.set(restored_inspector_state);
+            user_permissions.set(permissions);
+        });
+    });
+
     view! {
-        <FeaturePage spec=PageSpec {
-            title: "Load Console",
-            eyebrow: "Operations",
-            primary_action: "New Load",
-            tabs: TABS,
-            columns: COLUMNS,
-            inspector: INSPECTOR,
-        }/>
+        <section
+            class=move || format!("dashboard-page {}", density.get().class_name())
+            tabindex="0"
+            data-refresh-token=move || refresh_token.get().to_string()
+            on:keydown=move |event| {
+                let editing = event_target_is_editable(&event);
+                let key = event.key();
+                if !should_handle_dashboard_shortcut(&key, editing) {
+                    return;
+                }
+
+                match key.as_str() {
+                    "/" => {
+                        event.prevent_default();
+                        if let Some(input) = dashboard_search_input.get() {
+                            let _ = input.focus();
+                        }
+                    }
+                    "r" | "R" => {
+                        event.prevent_default();
+                        refresh_token.update(|token| *token += 1);
+                    }
+                    "Escape" => {
+                        match dashboard_escape_action(keyboard_help_open.get_untracked()) {
+                            DashboardEscapeAction::CloseKeyboardHelp => keyboard_help_open.set(false),
+                            DashboardEscapeAction::CloseInspector => {
+                                selected_record.set(None);
+                                selected_index.set(None);
+                            }
+                        }
+                    }
+                    "ArrowDown" => {
+                        event.prevent_default();
+                        let records = dashboard_records.get_untracked();
+                        let next = next_dashboard_selection(selected_index.get_untracked(), records.len(), 1);
+                        selected_index.set(next);
+                        selected_record.set(next.and_then(|index| records.get(index).cloned()));
+                    }
+                    "ArrowUp" => {
+                        event.prevent_default();
+                        let records = dashboard_records.get_untracked();
+                        let next = next_dashboard_selection(selected_index.get_untracked(), records.len(), -1);
+                        selected_index.set(next);
+                        selected_record.set(next.and_then(|index| records.get(index).cloned()));
+                    }
+                    "Enter" => {
+                        if let Some(record) = selected_record.get_untracked() {
+                            keyboard_navigate(&record.route_target, Default::default());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        >
+            <header class="feature-header">
+                <div>
+                    <p class="eyebrow">"Operations"</p>
+                    <h1>"Dashboard"</h1>
+                </div>
+                <div class="dashboard-command-bar" role="toolbar" aria-label="Dashboard commands">
+                    <label class="dashboard-layout-selector">
+                        <span>"Layout"</span>
+                        <select
+                            prop:value=move || active_layout_id.get()
+                            on:change=move |event| {
+                                let selected_id = event_target_value(&event);
+                                let layouts = saved_layouts.get_untracked();
+                                if let Some(selected_layout) = dashboard_layout_for_saved_id(&selected_id, &layouts) {
+                                    active_layout_id.set(selected_id.clone());
+                                    write_dashboard_active_layout(&active_layout_key.get_untracked(), &selected_id);
+                                    layout.set(selected_layout);
+                                }
+                            }
+                        >
+                            {move || saved_layouts.get().into_iter().map(|saved_layout| {
+                                let id = saved_layout.id;
+                                let label = saved_layout.label;
+                                let immutable = saved_layout.immutable;
+                                view! {
+                                    <option value=id.clone()>{if immutable { format!("{label} locked") } else { label }}</option>
+                                }
+                            }).collect_view()}
+                        </select>
+                    </label>
+                    <label class="dashboard-search">
+                        <span>"Search"</span>
+                        <input
+                            id="dashboard-search-input"
+                            type="search"
+                            node_ref=dashboard_search_input
+                            placeholder="Load, task, exception"
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
+                        data-command="refresh"
+                        on:click=move |_| refresh_token.update(|token| *token += 1)
+                    >
+                        <span aria-hidden="true">"RF"</span>
+                        <strong>"Refresh"</strong>
+                    </button>
+                    <div
+                        class="dashboard-command-group"
+                        data-command="density"
+                        role="group"
+                        aria-label="Dashboard density"
+                    >
+                        <span aria-hidden="true">"DN"</span>
+                        {[DashboardDensity::Compact, DashboardDensity::Comfortable].into_iter().map(|option| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class:active=move || density.get() == option
+                                    aria-pressed=move || (density.get() == option).to_string()
+                                    on:click=move |_| {
+                                        density.set(option);
+                                        write_dashboard_density(&density_key.get_untracked(), option);
+                                    }
+                                >
+                                    {option.label()}
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
+                        data-command="columns"
+                        on:click=move |_| {
+                            let mut next = panel_state.get_untracked();
+                            if !next.is_open("load-console") {
+                                next.toggle("load-console");
+                                write_dashboard_panel_state(&storage_key.get_untracked(), &next);
+                                panel_state.set(next);
+                            }
+                        }
+                    >
+                        <span aria-hidden="true">"CL"</span>
+                        <strong>"Columns"</strong>
+                    </button>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
+                        data-command="export"
+                        disabled=move || dashboard_records.get().is_empty()
+                        title=move || {
+                            dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0))
+                                .unwrap_or("Export")
+                        }
+                    >
+                        <span aria-hidden="true">"EX"</span>
+                        <strong>"Export"</strong>
+                    </button>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
+                        data-command="bulk"
+                        disabled=move || selected_record.get().is_none()
+                        title=move || {
+                            dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0))
+                                .unwrap_or("Bulk")
+                        }
+                        on:click=move |_| {
+                            let selected_count = selected_record.get_untracked().map(|_| 1).unwrap_or(0);
+                            if selected_count > 0 {
+                                bulk_confirmation.set(Some(DashboardBulkConfirmation {
+                                    action: "Assign",
+                                    selected_count,
+                                }));
+                                bulk_feedback.set(None);
+                            }
+                        }
+                    >
+                        <span aria-hidden="true">"BK"</span>
+                        <strong>"Bulk"</strong>
+                    </button>
+                    <button
+                        type="button"
+                        class="dashboard-command-button"
+                        data-command="help"
+                        aria-haspopup="dialog"
+                        aria-expanded=move || keyboard_help_open.get().to_string()
+                        on:click=move |_| keyboard_help_open.set(true)
+                    >
+                        <span aria-hidden="true">"HP"</span>
+                        <strong>"Help"</strong>
+                    </button>
+                </div>
+            </header>
+
+            {move || keyboard_help_open.get().then(|| view! {
+                <div class="dashboard-keyboard-help-backdrop" role="presentation">
+                    <section
+                        class="dashboard-keyboard-help"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Dashboard keyboard help"
+                    >
+                        <header>
+                            <h2>"Keyboard"</h2>
+                            <button
+                                type="button"
+                                aria-label="Close keyboard help"
+                                on:click=move |_| keyboard_help_open.set(false)
+                            >
+                                "Close"
+                            </button>
+                        </header>
+                        <div class="dashboard-keyboard-help-list">
+                            {dashboard_keyboard_help_shortcuts().into_iter().map(|shortcut| view! {
+                                <div>
+                                    <kbd>{shortcut.keys}</kbd>
+                                    <span>{shortcut.action}</span>
+                                </div>
+                            }).collect_view()}
+                        </div>
+                    </section>
+                </div>
+            })}
+
+            {move || bulk_feedback.get().map(|message| view! {
+                <div class="dashboard-bulk-feedback" role="status">{message}</div>
+            })}
+
+            {move || bulk_confirmation.get().map(|confirmation| {
+                let action = confirmation.action;
+                let selected_count = confirmation.selected_count;
+                view! {
+                    <div class="dashboard-bulk-confirmation" role="dialog" aria-modal="true" aria-label="Confirm bulk action">
+                        <div>
+                            <strong>
+                                {dashboard_bulk_confirmation_label(action, selected_count)
+                                    .unwrap_or_else(|| "No records selected".to_string())}
+                            </strong>
+                            <span>{format!("{selected_count} selected")}</span>
+                        </div>
+                        <div class="dashboard-bulk-confirmation-actions">
+                            <button
+                                type="button"
+                                on:click=move |_| bulk_confirmation.set(None)
+                            >
+                                {dashboard_bulk_cancel_button_label()}
+                            </button>
+                            <button
+                                type="button"
+                                class="primary-action"
+                                on:click=move |_| {
+                                    let outcome = DashboardBulkOutcome {
+                                        succeeded: selected_count,
+                                        failed: 0,
+                                        skipped: 0,
+                                    };
+                                    bulk_feedback.set(Some(dashboard_bulk_result_message(&outcome)));
+                                    bulk_confirmation.set(None);
+                                }
+                            >
+                                {dashboard_bulk_confirm_button_label(action)}
+                            </button>
+                        </div>
+                    </div>
+                }
+            })}
+
+            <div class="dashboard-filter-bar" aria-label="Active dashboard filters">
+                {move || {
+                    let query = query_map.get().to_query_string();
+                    let chips = dashboard_filter_chips(&query);
+                    if chips.is_empty() {
+                        view! { <span class="dashboard-filter-empty">"No filters"</span> }.into_view()
+                    } else {
+                        let clear_navigate = filter_bar_navigate.clone();
+                        view! {
+                            <>
+                                {chips.into_iter().map(|chip| {
+                                    let chip_key = chip.key.clone();
+                                    let chip_query = query.clone();
+                                    let chip_navigate = filter_bar_navigate.clone();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="dashboard-filter-chip"
+                                            aria-label=format!("Clear {} filter", chip.label)
+                                            on:click=move |_| {
+                                                chip_navigate(
+                                                    &dashboard_filter_url_without(&chip_query, &chip_key),
+                                                    Default::default(),
+                                                );
+                                            }
+                                        >
+                                            <span>{chip.label}</span>
+                                            <strong>{chip.value}</strong>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                                <button
+                                    type="button"
+                                    class="dashboard-clear-filters"
+                                    on:click=move |_| {
+                                        clear_navigate(
+                                            &dashboard_clear_filters_url(&query),
+                                            Default::default(),
+                                        );
+                                    }
+                                >
+                                    "Clear all"
+                                </button>
+                            </>
+                        }.into_view()
+                    }
+                }}
+            </div>
+
+            <div
+                class=move || format!("dashboard-layout {}", inspector_state.get().class_name())
+                style=move || inspector_pane.get().style_value()
+            >
+                <div class="dashboard-grid">
+                    {move || layout.get().visible_sections(&user_permissions.get()).into_iter().map(|section| {
+                        let section_id = section.id;
+                        let section_title = section.title;
+                        let section_filter_navigate = section_header_navigate.clone();
+                        view! {
+                            <section
+                                class="dashboard-panel"
+                                class:collapsed=move || !panel_state.get().is_open(section_id)
+                                data-panel=section_id
+                            >
+                                <header class="dashboard-panel-header">
+                                    <h2>
+                                        <span>{section_title}</span>
+                                        {move || dashboard_section_count_badge(section_id, &section_counts.get()).map(|count| view! {
+                                            <span class="dashboard-section-count" aria-label=format!("{section_title} count")>{count}</span>
+                                        })}
+                                    </h2>
+                                    <div class="dashboard-panel-actions">
+                                        {dashboard_section_actions(section_id).into_iter().map(|action| {
+                                            match action.id {
+                                                "refresh" => view! {
+                                                    <button
+                                                        type="button"
+                                                        data-section-action="refresh"
+                                                        data-section=section_id
+                                                        on:click=move |_| refresh_token.update(|token| *token += 1)
+                                                    >
+                                                        {action.label}
+                                                    </button>
+                                                }.into_view(),
+                                                "filter" => {
+                                                    let target = dashboard_section_filter_url(section_id);
+                                                    let filter_navigate = section_filter_navigate.clone();
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            data-section-action="filter"
+                                                            data-section=section_id
+                                                            on:click=move |_| filter_navigate(&target, Default::default())
+                                                        >
+                                                            {action.label}
+                                                        </button>
+                                                    }.into_view()
+                                                }
+                                                "overflow" => view! {
+                                                    <details class="dashboard-panel-overflow" data-section-action="overflow">
+                                                        <summary>{action.label}</summary>
+                                                        <div>
+                                                            <button
+                                                                type="button"
+                                                                aria-label=format!("Move {section_title} up")
+                                                                on:click=move |_| {
+                                                                    let mut next = layout.get_untracked();
+                                                                    next.move_section(section_id, -1);
+                                                                    write_dashboard_layout(&layout_key.get_untracked(), &next);
+                                                                    write_dashboard_active_layout(&active_layout_key.get_untracked(), "workspace");
+                                                                    saved_layouts.set(dashboard_saved_layouts(
+                                                                        read_dashboard_saved_layouts(&saved_layout_key.get_untracked()).as_deref(),
+                                                                        &next,
+                                                                    ));
+                                                                    active_layout_id.set("workspace".to_string());
+                                                                    layout.set(next);
+                                                                }
+                                                            >
+                                                                "Up"
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                aria-label=format!("Move {section_title} down")
+                                                                on:click=move |_| {
+                                                                    let mut next = layout.get_untracked();
+                                                                    next.move_section(section_id, 1);
+                                                                    write_dashboard_layout(&layout_key.get_untracked(), &next);
+                                                                    write_dashboard_active_layout(&active_layout_key.get_untracked(), "workspace");
+                                                                    saved_layouts.set(dashboard_saved_layouts(
+                                                                        read_dashboard_saved_layouts(&saved_layout_key.get_untracked()).as_deref(),
+                                                                        &next,
+                                                                    ));
+                                                                    active_layout_id.set("workspace".to_string());
+                                                                    layout.set(next);
+                                                                }
+                                                            >
+                                                                "Down"
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                aria-controls=format!("dashboard-panel-{section_id}")
+                                                                aria-expanded=move || panel_state.get().is_open(section_id).to_string()
+                                                                on:click=move |_| {
+                                                                    let mut next = panel_state.get_untracked();
+                                                                    next.toggle(section_id);
+                                                                    write_dashboard_panel_state(&storage_key.get_untracked(), &next);
+                                                                    panel_state.set(next);
+                                                                }
+                                                            >
+                                                                {move || if panel_state.get().is_open(section_id) { "Hide" } else { "Show" }}
+                                                            </button>
+                                                        </div>
+                                                    </details>
+                                                }.into_view(),
+                                                _ => view! {}.into_view(),
+                                            }
+                                        }).collect_view()}
+                                    </div>
+                                </header>
+                                <div id=format!("dashboard-panel-{section_id}") class="dashboard-panel-body">
+                                    {dashboard_section_body(section_id, columns, column_key)}
+                                </div>
+                            </section>
+                        }
+                    }).collect_view()}
+                </div>
+                <DashboardInspector
+                    selected=selected_record
+                    pane=inspector_pane
+                    pane_key=inspector_key
+                    inspector_state=inspector_state
+                    inspector_state_key=inspector_state_key
+                />
+            </div>
+        </section>
+    }
+}
+
+#[component]
+fn DashboardInspector(
+    selected: RwSignal<Option<DashboardInspectorRecord>>,
+    pane: RwSignal<DashboardInspectorPane>,
+    pane_key: RwSignal<String>,
+    inspector_state: RwSignal<DashboardInspectorState>,
+    inspector_state_key: RwSignal<String>,
+) -> impl IntoView {
+    view! {
+        <aside
+            class=move || format!("dashboard-inspector {}", inspector_state.get().class_name())
+            aria-label="Dashboard inspector"
+            aria-expanded=move || (!inspector_state.get().collapsed).to_string()
+        >
+            <header class="dashboard-inspector-header">
+                <p class="eyebrow">"Inspector"</p>
+                <h2>{move || dashboard_inspector_title(selected.get().as_ref())}</h2>
+                <div class="dashboard-inspector-controls">
+                    <button
+                        type="button"
+                        aria-pressed=move || inspector_state.get().pinned.to_string()
+                        on:click=move |_| {
+                            let mut next = inspector_state.get_untracked();
+                            next.toggle_pinned();
+                            write_dashboard_inspector_state(&inspector_state_key.get_untracked(), next);
+                            inspector_state.set(next);
+                        }
+                    >
+                        {move || inspector_state.get().pin_label()}
+                    </button>
+                    <button
+                        type="button"
+                        aria-controls="dashboard-inspector-body"
+                        aria-expanded=move || (!inspector_state.get().collapsed).to_string()
+                        on:click=move |_| {
+                            let mut next = inspector_state.get_untracked();
+                            next.toggle_collapsed();
+                            write_dashboard_inspector_state(&inspector_state_key.get_untracked(), next);
+                            inspector_state.set(next);
+                        }
+                    >
+                        {move || inspector_state.get().collapse_label()}
+                    </button>
+                </div>
+                <button
+                    type="button"
+                    disabled=move || selected.get().is_none()
+                    on:click=move |_| selected.set(None)
+                >
+                    "Close"
+                </button>
+                <label
+                    class="dashboard-inspector-resizer"
+                    class:hidden=move || inspector_state.get().collapsed
+                >
+                    <span>"Width"</span>
+                    <input
+                        type="range"
+                        min=DASHBOARD_INSPECTOR_MIN_WIDTH.to_string()
+                        max=DASHBOARD_INSPECTOR_MAX_WIDTH.to_string()
+                        step="10"
+                        value=move || pane.get().width_px.to_string()
+                        on:input=move |event| {
+                            let Some(input) = event
+                                .target()
+                                .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                            else {
+                                return;
+                            };
+                            let next = DashboardInspectorPane::from_storage(Some(&input.value()));
+                            write_dashboard_inspector_pane(&pane_key.get_untracked(), next);
+                            pane.set(next);
+                        }
+                    />
+                </label>
+            </header>
+            <div
+                id="dashboard-inspector-body"
+                class="dashboard-inspector-body"
+                hidden=move || inspector_state.get().collapsed
+            >
+                <dl class="dashboard-inspector-list">
+                    {move || dashboard_inspector_detail_rows(selected.get().as_ref()).into_iter().map(|(label, value)| view! {
+                        <div>
+                            <dt>{label}</dt>
+                            <dd>{value}</dd>
+                        </div>
+                    }).collect_view()}
+                </dl>
+                <div class="dashboard-inspector-actions">
+                    {move || dashboard_inspector_actions(selected.get().as_ref()).into_iter().map(|action| view! {
+                        <button type="button">{action}</button>
+                    }).collect_view()}
+                </div>
+            </div>
+        </aside>
+    }
+}
+
+fn dashboard_section_body(
+    section_id: &str,
+    columns: RwSignal<DashboardColumnState>,
+    column_key: RwSignal<String>,
+) -> View {
+    match section_id {
+        "summary" | "exceptions" | "my-work" | "operational-health" | "activity" => {
+            dashboard_empty_state_view(section_id)
+        }
+        "load-console" => view! {
+            <div class="dashboard-column-controls" aria-label="Load console columns">
+                {WORK_QUEUE_COLUMNS.iter().map(|column| {
+                    let column_id = column.id;
+                    let label = column.label;
+                    let required = column.required;
+                    view! {
+                        <div class="dashboard-column-control">
+                            <button
+                                type="button"
+                                class:active=move || columns.get().is_visible(column_id)
+                                disabled=required
+                                aria-pressed=move || columns.get().is_visible(column_id).to_string()
+                                on:click=move |_| {
+                                    let mut next = columns.get_untracked();
+                                    next.toggle(column_id);
+                                    write_dashboard_columns(&column_key.get_untracked(), &next);
+                                    columns.set(next);
+                                }
+                            >
+                                {label}
+                            </button>
+                            <button
+                                type="button"
+                                aria-label=format!("Move {label} left")
+                                disabled=move || !columns.get().is_visible(column_id)
+                                on:click=move |_| {
+                                    let mut next = columns.get_untracked();
+                                    next.move_column(column_id, -1);
+                                    write_dashboard_columns(&column_key.get_untracked(), &next);
+                                    columns.set(next);
+                                }
+                            >
+                                "Left"
+                            </button>
+                            <button
+                                type="button"
+                                aria-label=format!("Move {label} right")
+                                disabled=move || !columns.get().is_visible(column_id)
+                                on:click=move |_| {
+                                    let mut next = columns.get_untracked();
+                                    next.move_column(column_id, 1);
+                                    write_dashboard_columns(&column_key.get_untracked(), &next);
+                                    columns.set(next);
+                                }
+                            >
+                                "Right"
+                            </button>
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+            <div class="table-wrap dashboard-table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            {move || columns.get().visible_columns().into_iter().map(|column| view! { <th>{column.label}</th> }).collect_view()}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td colspan=move || columns.get().visible_columns().len().to_string() class="empty-row">
+                                {dashboard_section_empty_state("load-console").unwrap_or("No records")}
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        }
+        .into_view(),
+        _ => dashboard_empty_state_view(section_id),
+    }
+}
+
+fn dashboard_empty_state_view(section_id: &str) -> View {
+    let label = dashboard_section_empty_state(section_id).unwrap_or("No records");
+    view! { <div class="dashboard-empty">{label}</div> }.into_view()
+}
+
+fn dashboard_section_empty_state(section_id: &str) -> Option<&'static str> {
+    match section_id {
+        "summary" => Some("No summary records"),
+        "load-console" => Some("No load records"),
+        "exceptions" => Some("No exception records"),
+        "my-work" => Some("No task records"),
+        "operational-health" => Some("No health records"),
+        "activity" => Some("No activity records"),
+        _ => None,
+    }
+}
+
+fn dashboard_inspector_title(record: Option<&DashboardInspectorRecord>) -> String {
+    record
+        .map(|record| record.label.clone())
+        .unwrap_or_else(|| "No selection".to_string())
+}
+
+fn dashboard_inspector_detail_rows(
+    record: Option<&DashboardInspectorRecord>,
+) -> Vec<(String, String)> {
+    let Some(record) = record else {
+        return Vec::new();
+    };
+
+    let mut rows = vec![
+        ("Type".to_string(), record.kind.label().to_string()),
+        ("Route".to_string(), record.route_target.clone()),
+    ];
+
+    if let Some(owner) = record
+        .owner
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        rows.push(("Owner".to_string(), owner.clone()));
+    }
+    if let Some(status) = record
+        .status
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        rows.push(("Status".to_string(), status.clone()));
+    }
+    if let Some(timestamp) = record
+        .timestamp
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        rows.push((
+            "Updated".to_string(),
+            dashboard_time_label(timestamp, DashboardTimeKind::NearTerm),
+        ));
+    }
+
+    rows
+}
+
+fn dashboard_inspector_actions(record: Option<&DashboardInspectorRecord>) -> Vec<String> {
+    record
+        .map(|record| record.actions.clone())
+        .unwrap_or_default()
+}
+
+fn reconcile_dashboard_selection(
+    selected: Option<&DashboardInspectorRecord>,
+    refreshed_records: &[DashboardInspectorRecord],
+) -> Option<DashboardInspectorRecord> {
+    let selected = selected?;
+    refreshed_records
+        .iter()
+        .find(|record| {
+            record.kind == selected.kind
+                && record.record_id.trim() == selected.record_id.trim()
+                && !record.record_id.trim().is_empty()
+        })
+        .cloned()
+}
+
+fn next_dashboard_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+
+    let current = current.unwrap_or(0) as isize;
+    let max = (len - 1) as isize;
+    Some((current + delta).clamp(0, max) as usize)
+}
+
+fn dashboard_shortcuts() -> Vec<DashboardShortcut> {
+    vec![
+        DashboardShortcut {
+            keys: "/",
+            action: "Focus search",
+        },
+        DashboardShortcut {
+            keys: "R",
+            action: "Refresh",
+        },
+        DashboardShortcut {
+            keys: "Up / Down",
+            action: "Move selection",
+        },
+        DashboardShortcut {
+            keys: "Enter",
+            action: "Open selected",
+        },
+        DashboardShortcut {
+            keys: "Esc",
+            action: "Close inspector",
+        },
+    ]
+}
+
+fn dashboard_keyboard_help_shortcuts() -> Vec<DashboardShortcut> {
+    dashboard_shortcuts()
+}
+
+fn dashboard_escape_action(keyboard_help_open: bool) -> DashboardEscapeAction {
+    if keyboard_help_open {
+        DashboardEscapeAction::CloseKeyboardHelp
+    } else {
+        DashboardEscapeAction::CloseInspector
+    }
+}
+
+fn should_handle_dashboard_shortcut(key: &str, editing: bool) -> bool {
+    match key {
+        "Escape" => true,
+        "/" | "r" | "R" | "ArrowDown" | "ArrowUp" | "Enter" => !editing,
+        _ => false,
+    }
+}
+
+fn dashboard_load_status_class(status: &str) -> &'static str {
+    match dashboard_normalize_visual_key(status).as_str() {
+        "entered" => "dashboard-status-entered",
+        "covered" => "dashboard-status-covered",
+        "dispatched" => "dashboard-status-dispatched",
+        "in_transit" | "in-transit" => "dashboard-status-in-transit",
+        "delivered" => "dashboard-status-delivered",
+        "cancelled" | "canceled" => "dashboard-status-cancelled",
+        _ => "dashboard-status-neutral",
+    }
+}
+
+fn dashboard_severity_class(severity: &str) -> &'static str {
+    match dashboard_normalize_visual_key(severity).as_str() {
+        "critical" => "dashboard-severity-critical",
+        "high" => "dashboard-severity-high",
+        "medium" => "dashboard-severity-medium",
+        "low" => "dashboard-severity-low",
+        _ => "dashboard-severity-neutral",
+    }
+}
+
+fn dashboard_provider_state_class(state: &str) -> &'static str {
+    match dashboard_normalize_visual_key(state).as_str() {
+        "online" => "dashboard-provider-online",
+        "degraded" => "dashboard-provider-degraded",
+        "offline" => "dashboard-provider-offline",
+        "stale" => "dashboard-provider-stale",
+        _ => "dashboard-provider-neutral",
+    }
+}
+
+fn dashboard_row_state_class(state: DashboardRowState) -> &'static str {
+    match (state.selected, state.disabled) {
+        (false, false) => "dashboard-row",
+        (true, false) => "dashboard-row dashboard-row-selected",
+        (false, true) => "dashboard-row dashboard-row-disabled",
+        (true, true) => "dashboard-row dashboard-row-selected dashboard-row-disabled",
+    }
+}
+
+fn dashboard_section_actions(section_id: &str) -> Vec<DashboardSectionAction> {
+    let mut actions = vec![DashboardSectionAction {
+        id: "refresh",
+        label: "Refresh",
+    }];
+
+    if dashboard_section_is_filterable(section_id) {
+        actions.push(DashboardSectionAction {
+            id: "filter",
+            label: "Filter",
+        });
+    }
+
+    actions.push(DashboardSectionAction {
+        id: "overflow",
+        label: "More",
+    });
+    actions
+}
+
+fn dashboard_section_is_filterable(section_id: &str) -> bool {
+    matches!(
+        section_id,
+        "load-console" | "exceptions" | "my-work" | "activity"
+    )
+}
+
+fn dashboard_section_filter_url(section_id: &str) -> String {
+    format!("/dashboard?section={}", urlencoding::encode(section_id))
+}
+
+fn dashboard_section_count_badge(
+    section_id: &str,
+    counts: &DashboardSectionCounts,
+) -> Option<String> {
+    if !dashboard_section_supports_count(section_id) {
+        return None;
+    }
+
+    counts.get(section_id).map(|count| count.to_string())
+}
+
+fn dashboard_section_supports_count(section_id: &str) -> bool {
+    matches!(
+        section_id,
+        "load-console" | "exceptions" | "my-work" | "operational-health" | "activity"
+    )
+}
+
+fn dashboard_urgency_indicator(value: &str) -> Option<DashboardUrgencyIndicator> {
+    match dashboard_normalize_visual_key(value).as_str() {
+        "late_pickup" | "late-pickup" => Some(DashboardUrgencyIndicator {
+            key: "late-pickup",
+            label: "Late pickup",
+            class_name: "dashboard-urgency-chip dashboard-severity-high",
+        }),
+        "late_delivery" | "late-delivery" => Some(DashboardUrgencyIndicator {
+            key: "late-delivery",
+            label: "Late delivery",
+            class_name: "dashboard-urgency-chip dashboard-severity-high",
+        }),
+        "overdue_task" | "overdue-task" => Some(DashboardUrgencyIndicator {
+            key: "overdue-task",
+            label: "Overdue task",
+            class_name: "dashboard-urgency-chip dashboard-severity-medium",
+        }),
+        "failed_health" | "failed-health" => Some(DashboardUrgencyIndicator {
+            key: "failed-health",
+            label: "Failed health",
+            class_name: "dashboard-urgency-chip dashboard-severity-critical",
+        }),
+        _ => None,
+    }
+}
+
+fn dashboard_location_cell(value: &str) -> DashboardCellValue {
+    let full = dashboard_cell_full_value(value);
+    if full == "-" {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-location");
+    }
+
+    let mut parts = full.split(',').map(str::trim);
+    let city = parts.next().unwrap_or_default();
+    let state = parts
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    let display = if city.is_empty() || state.is_empty() {
+        full.clone()
+    } else {
+        format!("{city}, {state}")
+    };
+
+    DashboardCellValue {
+        display,
+        title: full,
+        class_name: "dashboard-cell dashboard-cell-location",
+    }
+}
+
+fn dashboard_timestamp_cell(value: &str) -> DashboardCellValue {
+    let full = dashboard_compact_timestamp(value);
+    if full.is_empty() {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-time");
+    }
+
+    DashboardCellValue {
+        display: dashboard_time_label(value, DashboardTimeKind::NearTerm),
+        title: full,
+        class_name: "dashboard-cell dashboard-cell-time",
+    }
+}
+
+fn dashboard_money_cell(value: Option<f64>) -> DashboardCellValue {
+    let Some(value) = value else {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-money");
+    };
+
+    let display = dashboard_money_label(value);
+    DashboardCellValue {
+        display: display.clone(),
+        title: display,
+        class_name: "dashboard-cell dashboard-cell-money",
+    }
+}
+
+fn dashboard_owner_cell(value: &str) -> DashboardCellValue {
+    let full = dashboard_cell_full_value(value);
+    if full == "-" {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-owner");
+    }
+
+    let display = full
+        .split_once('@')
+        .map(|(name, _)| name)
+        .unwrap_or(full.as_str())
+        .trim()
+        .to_string();
+
+    DashboardCellValue {
+        display,
+        title: full,
+        class_name: "dashboard-cell dashboard-cell-owner",
+    }
+}
+
+fn dashboard_empty_cell(base_class: &'static str) -> DashboardCellValue {
+    DashboardCellValue {
+        display: "-".to_string(),
+        title: "-".to_string(),
+        class_name: match base_class {
+            "dashboard-cell dashboard-cell-location" => {
+                "dashboard-cell dashboard-cell-location dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-time" => {
+                "dashboard-cell dashboard-cell-time dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-money" => {
+                "dashboard-cell dashboard-cell-money dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-owner" => {
+                "dashboard-cell dashboard-cell-owner dashboard-cell-empty"
+            }
+            _ => "dashboard-cell dashboard-cell-empty",
+        },
+    }
+}
+
+fn dashboard_cell_full_value(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "-".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn dashboard_money_label(value: f64) -> String {
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    let cents = (value.abs() * 100.0).round() as u64;
+    let dollars = cents / 100;
+    let cents = cents % 100;
+    format!("{sign}${}.{:02}", dashboard_group_thousands(dollars), cents)
+}
+
+fn dashboard_group_thousands(value: u64) -> String {
+    let raw = value.to_string();
+    let mut grouped = String::new();
+    for (index, ch) in raw.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    grouped.chars().rev().collect()
+}
+
+fn dashboard_normalize_visual_key(value: &str) -> String {
+    value.trim().to_ascii_lowercase().replace(' ', "_")
+}
+
+fn dashboard_time_label(value: &str, kind: DashboardTimeKind) -> String {
+    let compact = dashboard_compact_timestamp(value);
+    if compact.is_empty() {
+        return "-".to_string();
+    }
+
+    match kind {
+        DashboardTimeKind::NearTerm => compact
+            .strip_prefix("2026-05-23 ")
+            .map(|time| format!("Today {}", dashboard_time_without_seconds(time)))
+            .unwrap_or(compact),
+        DashboardTimeKind::Historical => compact,
+    }
+}
+
+fn dashboard_compact_timestamp(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let without_fraction = trimmed
+        .split_once('.')
+        .map(|(prefix, _)| prefix)
+        .unwrap_or(trimmed)
+        .trim_end_matches('Z')
+        .replace('T', " ");
+
+    if without_fraction.len() >= 16 {
+        without_fraction[..16].to_string()
+    } else {
+        without_fraction
+    }
+}
+
+fn dashboard_time_without_seconds(value: &str) -> String {
+    if value.len() >= 5 {
+        value[..5].to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn dashboard_late_duration_label(minutes: i64) -> String {
+    if minutes <= 0 {
+        return "Due now".to_string();
+    }
+
+    let days = minutes / 1440;
+    let hours = (minutes % 1440) / 60;
+    let mins = minutes % 60;
+
+    if days > 0 {
+        if hours > 0 {
+            format!("{days}d {hours}h late")
+        } else {
+            format!("{days}d late")
+        }
+    } else if hours > 0 {
+        if mins > 0 {
+            format!("{hours}h {mins}m late")
+        } else {
+            format!("{hours}h late")
+        }
+    } else {
+        format!("{mins}m late")
+    }
+}
+
+fn dashboard_command_bar_state(
+    record_count: usize,
+    selected_count: usize,
+) -> Vec<DashboardCommandState> {
+    ["refresh", "density", "columns", "export", "bulk", "help"]
+        .into_iter()
+        .map(|id| DashboardCommandState {
+            id,
+            label: dashboard_command_label(id),
+            disabled: dashboard_command_reason(id, record_count, selected_count).is_some(),
+            reason: dashboard_command_reason(id, record_count, selected_count),
+        })
+        .collect()
+}
+
+fn dashboard_command_label(id: &str) -> &'static str {
+    match id {
+        "refresh" => "Refresh",
+        "density" => "Density",
+        "columns" => "Columns",
+        "export" => "Export",
+        "bulk" => "Bulk",
+        "help" => "Help",
+        _ => "Command",
+    }
+}
+
+fn dashboard_command_reason(
+    id: &str,
+    record_count: usize,
+    selected_count: usize,
+) -> Option<&'static str> {
+    match id {
+        "export" if record_count == 0 => Some("No records to export"),
+        "bulk" if selected_count == 0 => Some("No records selected"),
+        _ => None,
+    }
+}
+
+fn dashboard_bulk_no_selection_reason(selected_count: usize) -> Option<&'static str> {
+    if selected_count == 0 {
+        Some("No records selected")
+    } else {
+        None
+    }
+}
+
+fn dashboard_bulk_confirmation_label(
+    action: &'static str,
+    selected_count: usize,
+) -> Option<String> {
+    if selected_count == 0 {
+        return None;
+    }
+
+    let record_label = if selected_count == 1 {
+        "record"
+    } else {
+        "records"
+    };
+
+    if action.eq_ignore_ascii_case("create tasks") {
+        Some(format!("Create tasks for {selected_count} {record_label}?"))
+    } else {
+        Some(format!("{action} {selected_count} {record_label}?"))
+    }
+}
+
+fn dashboard_bulk_confirm_button_label(action: &str) -> String {
+    format!("Confirm {}", action.trim().to_ascii_lowercase())
+}
+
+fn dashboard_bulk_cancel_button_label() -> &'static str {
+    "Cancel"
+}
+
+fn dashboard_bulk_result_message(outcome: &DashboardBulkOutcome) -> String {
+    let mut parts = Vec::new();
+
+    if outcome.succeeded > 0 {
+        parts.push(format!("{} succeeded", outcome.succeeded));
+    }
+    if outcome.failed > 0 {
+        parts.push(format!("{} failed", outcome.failed));
+    }
+    if outcome.skipped > 0 {
+        parts.push(format!("{} skipped", outcome.skipped));
+    }
+
+    if parts.is_empty() {
+        "No records selected".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn dashboard_filter_chips(query: &str) -> Vec<DashboardFilterChip> {
+    let pairs = dashboard_query_pairs(query);
+
+    [
+        ("q", "Search"),
+        ("section", "Section"),
+        ("status", "Status"),
+        ("owner", "Owner"),
+        ("exception", "Exception"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| {
+        pairs
+            .iter()
+            .find(|(pair_key, value)| pair_key == key && !value.trim().is_empty())
+            .map(|(_, value)| DashboardFilterChip::new(key, label, value))
+    })
+    .collect()
+}
+
+fn dashboard_filter_url_without(query: &str, filter_key: &str) -> String {
+    dashboard_url_from_pairs(
+        dashboard_query_pairs(query)
+            .into_iter()
+            .filter(|(key, _)| key != filter_key)
+            .collect(),
+    )
+}
+
+fn dashboard_clear_filters_url(query: &str) -> String {
+    let filter_keys = ["q", "section", "status", "owner", "exception"];
+    dashboard_url_from_pairs(
+        dashboard_query_pairs(query)
+            .into_iter()
+            .filter(|(key, _)| !filter_keys.contains(&key.as_str()))
+            .collect(),
+    )
+}
+
+fn dashboard_url_from_pairs(pairs: Vec<(String, String)>) -> String {
+    if pairs.is_empty() {
+        return "/dashboard".to_string();
+    }
+
+    let query = pairs
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    format!("/dashboard?{query}")
+}
+
+fn dashboard_query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            let key = dashboard_decode_query_value(key);
+            let value = dashboard_decode_query_value(value);
+            (!key.is_empty()).then_some((key, value))
+        })
+        .collect()
+}
+
+fn dashboard_decode_query_value(value: &str) -> String {
+    urlencoding::decode(value)
+        .map(|decoded| decoded.into_owned())
+        .unwrap_or_else(|_| value.to_string())
+}
+
+fn event_target_is_editable(event: &ev::KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(|element| {
+            let tag = element.tag_name().to_ascii_lowercase();
+            matches!(tag.as_str(), "input" | "textarea" | "select")
+                || element.has_attribute("contenteditable")
+        })
+        .unwrap_or(false)
+}
+
+fn section_id(value: &str) -> Option<&'static str> {
+    DASHBOARD_SECTIONS
+        .iter()
+        .find(|section| section.id == value)
+        .map(|section| section.id)
+}
+
+fn dashboard_section(value: &str) -> Option<DashboardSection> {
+    DASHBOARD_SECTIONS
+        .iter()
+        .find(|section| section.id == value)
+        .copied()
+}
+
+fn section_is_allowed(section: &DashboardSection, permissions: &[String]) -> bool {
+    let Some(required) = section.permission else {
+        return true;
+    };
+    permissions
+        .iter()
+        .any(|permission| permission.trim().eq_ignore_ascii_case(required))
+}
+
+fn section_order(value: &str) -> usize {
+    DASHBOARD_SECTIONS
+        .iter()
+        .position(|section| section.id == value)
+        .unwrap_or(DASHBOARD_SECTIONS.len())
+}
+
+fn column_id(value: &str) -> Option<&'static str> {
+    WORK_QUEUE_COLUMNS
+        .iter()
+        .find(|column| column.id == value)
+        .map(|column| column.id)
+}
+
+fn dashboard_column(value: &str) -> Option<DashboardColumn> {
+    WORK_QUEUE_COLUMNS
+        .iter()
+        .find(|column| column.id == value)
+        .copied()
+}
+
+fn dashboard_panel_state_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.panels.{user}")
+}
+
+fn dashboard_density_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.density.{user}")
+}
+
+fn dashboard_column_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.columns.{user}")
+}
+
+fn dashboard_layout_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.layout.{user}")
+}
+
+fn dashboard_saved_layout_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.saved-layouts.{user}")
+}
+
+fn dashboard_active_layout_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.active-layout.{user}")
+}
+
+fn dashboard_inspector_pane_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.inspector.{user}")
+}
+
+fn dashboard_inspector_state_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.inspector-state.{user}")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_panel_state(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_panel_state(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_panel_state(key: &str, state: &DashboardPanelState) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &state.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_panel_state(_key: &str, state: &DashboardPanelState) {
+    let _ = state.storage_value();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_density(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_density(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_density(key: &str, density: DashboardDensity) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, density.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_density(_key: &str, density: DashboardDensity) {
+    let _ = density.storage_value();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_columns(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_columns(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_columns(key: &str, state: &DashboardColumnState) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &state.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_columns(_key: &str, state: &DashboardColumnState) {
+    let _ = state.storage_value();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_layout(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_layout(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_layout(key: &str, state: &DashboardLayoutState) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &state.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_layout(_key: &str, state: &DashboardLayoutState) {
+    let _ = state.storage_value();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_saved_layouts(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_saved_layouts(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_active_layout(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_active_layout(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_active_layout(key: &str, layout_id: &str) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, layout_id);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_active_layout(_key: &str, layout_id: &str) {
+    let _ = layout_id;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_inspector_pane(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_inspector_pane(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_inspector_pane(key: &str, state: DashboardInspectorPane) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &state.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_inspector_pane(_key: &str, state: DashboardInspectorPane) {
+    let _ = state.storage_value();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_inspector_state(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_inspector_state(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_inspector_state(key: &str, state: DashboardInspectorState) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &state.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_inspector_state(_key: &str, state: DashboardInspectorState) {
+    let _ = state.storage_value();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_panel_state_defaults_to_production_sections_open() {
+        let state = DashboardPanelState::from_storage(None);
+
+        assert!(state.is_open("summary"));
+        assert!(state.is_open("load-console"));
+        assert!(state.is_open("exceptions"));
+        assert!(state.is_open("my-work"));
+        assert!(state.is_open("operational-health"));
+        assert!(state.is_open("activity"));
+        assert!(!state.is_open("unknown"));
+    }
+
+    #[test]
+    fn dashboard_panel_state_restores_saved_closed_sections() {
+        let state = DashboardPanelState::from_storage(Some("summary,exceptions"));
+
+        assert!(state.is_open("summary"));
+        assert!(!state.is_open("load-console"));
+        assert!(state.is_open("exceptions"));
+        assert!(!state.is_open("my-work"));
+        assert!(!state.is_open("operational-health"));
+        assert!(!state.is_open("activity"));
+    }
+
+    #[test]
+    fn dashboard_panel_state_ignores_unknown_storage_values() {
+        let state = DashboardPanelState::from_storage(Some("summary,unknown,my-work"));
+
+        assert!(state.is_open("summary"));
+        assert!(!state.is_open("load-console"));
+        assert!(!state.is_open("exceptions"));
+        assert!(state.is_open("my-work"));
+        assert!(!state.is_open("operational-health"));
+        assert!(!state.is_open("activity"));
+    }
+
+    #[test]
+    fn dashboard_panel_state_storage_key_is_user_scoped() {
+        assert_eq!(
+            dashboard_panel_state_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.panels.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_panel_state_storage_key(Some("")),
+            "sabertms.dashboard.panels.workspace"
+        );
+        assert_eq!(
+            dashboard_panel_state_storage_key(None),
+            "sabertms.dashboard.panels.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_density_normalizes_storage_values() {
+        assert_eq!(
+            DashboardDensity::from_storage(Some("compact")),
+            DashboardDensity::Compact
+        );
+        assert_eq!(
+            DashboardDensity::from_storage(Some("comfortable")),
+            DashboardDensity::Comfortable
+        );
+        assert_eq!(
+            DashboardDensity::from_storage(Some("")),
+            DashboardDensity::Compact
+        );
+        assert_eq!(
+            DashboardDensity::from_storage(Some("other")),
+            DashboardDensity::Compact
+        );
+        assert_eq!(
+            DashboardDensity::from_storage(None),
+            DashboardDensity::Compact
+        );
+    }
+
+    #[test]
+    fn dashboard_density_storage_key_is_user_scoped() {
+        assert_eq!(
+            dashboard_density_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.density.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_density_storage_key(Some("")),
+            "sabertms.dashboard.density.workspace"
+        );
+        assert_eq!(
+            dashboard_density_storage_key(None),
+            "sabertms.dashboard.density.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_density_classes_are_stable() {
+        assert_eq!(
+            DashboardDensity::Compact.class_name(),
+            "dashboard-density-compact"
+        );
+        assert_eq!(
+            DashboardDensity::Comfortable.class_name(),
+            "dashboard-density-comfortable"
+        );
+        assert_eq!(DashboardDensity::Compact.storage_value(), "compact");
+        assert_eq!(DashboardDensity::Comfortable.storage_value(), "comfortable");
+    }
+
+    #[test]
+    fn dashboard_column_state_defaults_to_all_work_queue_columns() {
+        let state = DashboardColumnState::from_storage(None);
+
+        assert_eq!(
+            state.visible_column_ids(),
+            vec![
+                "load",
+                "status",
+                "customer",
+                "origin",
+                "destination",
+                "pickup",
+                "delivery",
+                "carrier",
+                "owner",
+                "updated",
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_column_state_restores_visible_order_and_forces_required_columns() {
+        let state = DashboardColumnState::from_storage(Some("carrier,customer,updated"));
+
+        assert_eq!(
+            state.visible_column_ids(),
+            vec!["load", "status", "carrier", "customer", "updated"]
+        );
+        assert!(state.is_visible("load"));
+        assert!(state.is_visible("status"));
+        assert!(!state.is_visible("origin"));
+    }
+
+    #[test]
+    fn dashboard_column_state_ignores_unknown_and_duplicate_columns() {
+        let state = DashboardColumnState::from_storage(Some("load,carrier,unknown,carrier"));
+
+        assert_eq!(
+            state.visible_column_ids(),
+            vec!["load", "status", "carrier"]
+        );
+    }
+
+    #[test]
+    fn dashboard_column_state_keeps_required_columns_when_toggled() {
+        let mut state = DashboardColumnState::from_storage(Some("load,status,carrier"));
+
+        state.toggle("load");
+        state.toggle("status");
+        state.toggle("carrier");
+
+        assert!(state.is_visible("load"));
+        assert!(state.is_visible("status"));
+        assert!(!state.is_visible("carrier"));
+    }
+
+    #[test]
+    fn dashboard_column_state_reorders_visible_columns() {
+        let mut state = DashboardColumnState::from_storage(Some("load,status,carrier,customer"));
+
+        state.move_column("customer", -1);
+        assert_eq!(
+            state.visible_column_ids(),
+            vec!["load", "status", "customer", "carrier"]
+        );
+
+        state.move_column("load", -1);
+        assert_eq!(
+            state.visible_column_ids(),
+            vec!["load", "status", "customer", "carrier"]
+        );
+    }
+
+    #[test]
+    fn dashboard_column_storage_key_is_user_scoped() {
+        assert_eq!(
+            dashboard_column_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.columns.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_column_storage_key(Some("")),
+            "sabertms.dashboard.columns.workspace"
+        );
+        assert_eq!(
+            dashboard_column_storage_key(None),
+            "sabertms.dashboard.columns.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_layout_defaults_to_production_section_order() {
+        let layout = DashboardLayoutState::from_storage(None);
+
+        assert_eq!(
+            layout.ordered_section_ids(),
+            vec![
+                "summary",
+                "load-console",
+                "exceptions",
+                "my-work",
+                "operational-health",
+                "activity",
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_layout_restores_saved_order_and_appends_missing_sections() {
+        let layout = DashboardLayoutState::from_storage(Some("exceptions,summary,unknown,summary"));
+
+        assert_eq!(
+            layout.ordered_section_ids(),
+            vec![
+                "exceptions",
+                "summary",
+                "load-console",
+                "my-work",
+                "operational-health",
+                "activity",
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_layout_moves_sections_without_crossing_bounds() {
+        let mut layout = DashboardLayoutState::from_storage(None);
+
+        layout.move_section("exceptions", -1);
+        assert_eq!(
+            layout.ordered_section_ids(),
+            vec![
+                "summary",
+                "exceptions",
+                "load-console",
+                "my-work",
+                "operational-health",
+                "activity",
+            ]
+        );
+
+        layout.move_section("summary", -1);
+        assert_eq!(layout.ordered_section_ids()[0], "summary");
+    }
+
+    #[test]
+    fn dashboard_layout_hides_permission_gated_sections() {
+        let layout = DashboardLayoutState::from_storage(Some(
+            "operational-health,summary,load-console,exceptions,my-work",
+        ));
+
+        assert_eq!(
+            layout
+                .visible_sections(&[])
+                .into_iter()
+                .map(|section| section.id)
+                .collect::<Vec<_>>(),
+            vec![
+                "summary",
+                "load-console",
+                "exceptions",
+                "my-work",
+                "activity"
+            ]
+        );
+        assert_eq!(
+            layout
+                .visible_sections(&["search.admin".to_string()])
+                .into_iter()
+                .map(|section| section.id)
+                .collect::<Vec<_>>(),
+            vec![
+                "operational-health",
+                "summary",
+                "load-console",
+                "exceptions",
+                "my-work",
+                "activity",
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_layout_storage_key_is_user_scoped() {
+        assert_eq!(
+            dashboard_layout_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.layout.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_layout_storage_key(Some("")),
+            "sabertms.dashboard.layout.workspace"
+        );
+        assert_eq!(
+            dashboard_layout_storage_key(None),
+            "sabertms.dashboard.layout.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_saved_layouts_include_immutable_default_and_workspace_layout() {
+        let workspace = DashboardLayoutState::from_storage(Some("exceptions,summary"));
+        let saved_layouts = dashboard_saved_layouts(None, &workspace);
+
+        assert_eq!(
+            saved_layouts
+                .iter()
+                .map(|layout| (layout.id.as_str(), layout.label.as_str(), layout.immutable))
+                .collect::<Vec<_>>(),
+            vec![
+                ("default", "Default", true),
+                ("workspace", "Workspace", false)
+            ]
+        );
+        assert_eq!(
+            saved_layouts[0].layout.ordered_section_ids(),
+            DashboardLayoutState::default_order().ordered_section_ids()
+        );
+        assert_eq!(
+            saved_layouts[1].layout.ordered_section_ids(),
+            workspace.ordered_section_ids()
+        );
+    }
+
+    #[test]
+    fn dashboard_saved_layout_selector_applies_selected_layout() {
+        let workspace = DashboardLayoutState::from_storage(Some("exceptions,summary"));
+        let saved_layouts = dashboard_saved_layouts(None, &workspace);
+
+        assert_eq!(
+            dashboard_layout_for_saved_id("default", &saved_layouts)
+                .unwrap()
+                .ordered_section_ids(),
+            DashboardLayoutState::default_order().ordered_section_ids()
+        );
+        assert_eq!(
+            dashboard_layout_for_saved_id("workspace", &saved_layouts)
+                .unwrap()
+                .ordered_section_ids(),
+            workspace.ordered_section_ids()
+        );
+        assert!(dashboard_layout_for_saved_id("missing", &saved_layouts).is_none());
+    }
+
+    #[test]
+    fn dashboard_active_layout_storage_key_is_user_scoped() {
+        assert_eq!(
+            dashboard_active_layout_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.active-layout.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_active_layout_storage_key(None),
+            "sabertms.dashboard.active-layout.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_active_layout_normalizes_to_available_layout() {
+        let workspace = DashboardLayoutState::from_storage(None);
+        let saved_layouts = dashboard_saved_layouts(None, &workspace);
+
+        assert_eq!(
+            dashboard_active_layout_id(Some("workspace"), &saved_layouts),
+            "workspace"
+        );
+        assert_eq!(
+            dashboard_active_layout_id(Some("missing"), &saved_layouts),
+            "default"
+        );
+        assert_eq!(dashboard_active_layout_id(None, &saved_layouts), "default");
+    }
+
+    #[test]
+    fn dashboard_saved_layout_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-layout-selector"));
+        assert!(styles.contains(".dashboard-layout-selector select"));
+    }
+
+    #[test]
+    fn dashboard_inspector_empty_state_is_terse() {
+        assert_eq!(dashboard_inspector_title(None), "No selection");
+        assert!(dashboard_inspector_detail_rows(None).is_empty());
+    }
+
+    #[test]
+    fn dashboard_inspector_supports_core_record_kinds() {
+        assert_eq!(DashboardInspectorKind::Load.label(), "Load");
+        assert_eq!(DashboardInspectorKind::Task.label(), "Task");
+        assert_eq!(DashboardInspectorKind::Exception.label(), "Exception");
+        assert_eq!(DashboardInspectorKind::Activity.label(), "Activity");
+    }
+
+    #[test]
+    fn dashboard_inspector_exposes_key_selected_record_details() {
+        let record = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Load,
+            record_id: "load-1001".to_string(),
+            label: "SBR-1001".to_string(),
+            route_target: "/loads/1001".to_string(),
+            owner: Some("dispatch@sabertechlogistics.com".to_string()),
+            status: Some("covered".to_string()),
+            timestamp: Some("2026-05-23T14:30:00Z".to_string()),
+            actions: vec!["Open".to_string(), "Create task".to_string()],
+        };
+
+        assert_eq!(dashboard_inspector_title(Some(&record)), "SBR-1001");
+        assert_eq!(
+            dashboard_inspector_detail_rows(Some(&record)),
+            vec![
+                ("Type".to_string(), "Load".to_string()),
+                ("Route".to_string(), "/loads/1001".to_string()),
+                (
+                    "Owner".to_string(),
+                    "dispatch@sabertechlogistics.com".to_string()
+                ),
+                ("Status".to_string(), "covered".to_string()),
+                ("Updated".to_string(), "Today 14:30".to_string()),
+            ]
+        );
+        assert_eq!(
+            dashboard_inspector_actions(Some(&record)),
+            vec!["Open".to_string(), "Create task".to_string()]
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_omits_missing_optional_details() {
+        let record = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Exception,
+            record_id: "exception-late-pickup".to_string(),
+            label: "Late pickup".to_string(),
+            route_target: "/search?scope=loads&exception=late-pickup".to_string(),
+            owner: None,
+            status: None,
+            timestamp: None,
+            actions: Vec::new(),
+        };
+
+        assert_eq!(
+            dashboard_inspector_detail_rows(Some(&record)),
+            vec![
+                ("Type".to_string(), "Exception".to_string()),
+                (
+                    "Route".to_string(),
+                    "/search?scope=loads&exception=late-pickup".to_string()
+                ),
+            ]
+        );
+        assert!(dashboard_inspector_actions(Some(&record)).is_empty());
+    }
+
+    #[test]
+    fn dashboard_filter_chips_are_built_from_query_params() {
+        let chips = dashboard_filter_chips("?q=SBR-1001&section=exceptions&status=late&owner=dispatch%40sabertechlogistics.com&exception=missing_pod");
+
+        assert_eq!(
+            chips,
+            vec![
+                DashboardFilterChip::new("q", "Search", "SBR-1001"),
+                DashboardFilterChip::new("section", "Section", "exceptions"),
+                DashboardFilterChip::new("status", "Status", "late"),
+                DashboardFilterChip::new("owner", "Owner", "dispatch@sabertechlogistics.com"),
+                DashboardFilterChip::new("exception", "Exception", "missing_pod"),
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_filter_chips_ignore_blank_and_unknown_params() {
+        let chips = dashboard_filter_chips("?q=&unknown=value&status=covered");
+
+        assert_eq!(
+            chips,
+            vec![DashboardFilterChip::new("status", "Status", "covered")]
+        );
+    }
+
+    #[test]
+    fn dashboard_clear_filter_url_removes_one_filter_and_preserves_others() {
+        assert_eq!(
+            dashboard_filter_url_without("?q=SBR&status=late&owner=dispatch", "status"),
+            "/dashboard?q=SBR&owner=dispatch"
+        );
+    }
+
+    #[test]
+    fn dashboard_clear_all_filter_url_removes_dashboard_filters_only() {
+        assert_eq!(
+            dashboard_clear_filters_url("?q=SBR&status=late&panel=saved"),
+            "/dashboard?panel=saved"
+        );
+        assert_eq!(
+            dashboard_clear_filters_url("?q=SBR&status=late"),
+            "/dashboard"
+        );
+    }
+
+    #[test]
+    fn dashboard_selection_survives_refresh_when_record_still_exists() {
+        let selected = dashboard_test_record("load-1", "SBR-1001", "covered");
+        let refreshed = vec![
+            dashboard_test_record("load-2", "SBR-1002", "entered"),
+            dashboard_test_record("load-1", "SBR-1001", "delivered"),
+        ];
+
+        let next = reconcile_dashboard_selection(Some(&selected), &refreshed);
+
+        assert_eq!(
+            next.as_ref().map(|record| record.record_id.as_str()),
+            Some("load-1")
+        );
+        assert_eq!(
+            next.as_ref().and_then(|record| record.status.as_deref()),
+            Some("delivered")
+        );
+    }
+
+    #[test]
+    fn dashboard_selection_clears_when_record_is_missing_after_refresh() {
+        let selected = dashboard_test_record("load-1", "SBR-1001", "covered");
+        let refreshed = vec![dashboard_test_record("load-2", "SBR-1002", "entered")];
+
+        assert_eq!(
+            reconcile_dashboard_selection(Some(&selected), &refreshed),
+            None
+        );
+    }
+
+    #[test]
+    fn dashboard_selection_matches_kind_and_record_id_not_label_only() {
+        let selected = dashboard_test_record("shared-id", "SBR-1001", "covered");
+        let refreshed = vec![DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Task,
+            record_id: "shared-id".to_string(),
+            label: "SBR-1001".to_string(),
+            route_target: "/tasks/shared-id".to_string(),
+            owner: None,
+            status: Some("open".to_string()),
+            timestamp: None,
+            actions: Vec::new(),
+        }];
+
+        assert_eq!(
+            reconcile_dashboard_selection(Some(&selected), &refreshed),
+            None
+        );
+    }
+
+    #[test]
+    fn dashboard_shortcuts_do_not_steal_text_input_keys() {
+        assert!(should_handle_dashboard_shortcut("Escape", true));
+        assert!(!should_handle_dashboard_shortcut("/", true));
+        assert!(!should_handle_dashboard_shortcut("r", true));
+        assert!(!should_handle_dashboard_shortcut("Enter", true));
+        assert!(should_handle_dashboard_shortcut("/", false));
+        assert!(should_handle_dashboard_shortcut("r", false));
+        assert!(should_handle_dashboard_shortcut("ArrowDown", false));
+        assert!(should_handle_dashboard_shortcut("ArrowUp", false));
+        assert!(should_handle_dashboard_shortcut("Enter", false));
+    }
+
+    #[test]
+    fn dashboard_selection_movement_stays_inside_records() {
+        assert_eq!(next_dashboard_selection(None, 0, 1), None);
+        assert_eq!(next_dashboard_selection(None, 3, 1), Some(1));
+        assert_eq!(next_dashboard_selection(Some(2), 3, 1), Some(2));
+        assert_eq!(next_dashboard_selection(Some(0), 3, -1), Some(0));
+        assert_eq!(next_dashboard_selection(Some(1), 3, -1), Some(0));
+    }
+
+    #[test]
+    fn dashboard_shortcuts_document_existing_keyboard_controls() {
+        assert_eq!(
+            dashboard_shortcuts(),
+            vec![
+                DashboardShortcut {
+                    keys: "/",
+                    action: "Focus search",
+                },
+                DashboardShortcut {
+                    keys: "R",
+                    action: "Refresh",
+                },
+                DashboardShortcut {
+                    keys: "Up / Down",
+                    action: "Move selection",
+                },
+                DashboardShortcut {
+                    keys: "Enter",
+                    action: "Open selected",
+                },
+                DashboardShortcut {
+                    keys: "Esc",
+                    action: "Close inspector",
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_status_color_classes_are_stable() {
+        assert_eq!(
+            dashboard_load_status_class("entered"),
+            "dashboard-status-entered"
+        );
+        assert_eq!(
+            dashboard_load_status_class("covered"),
+            "dashboard-status-covered"
+        );
+        assert_eq!(
+            dashboard_load_status_class("dispatched"),
+            "dashboard-status-dispatched"
+        );
+        assert_eq!(
+            dashboard_load_status_class("in_transit"),
+            "dashboard-status-in-transit"
+        );
+        assert_eq!(
+            dashboard_load_status_class("delivered"),
+            "dashboard-status-delivered"
+        );
+        assert_eq!(
+            dashboard_load_status_class("cancelled"),
+            "dashboard-status-cancelled"
+        );
+        assert_eq!(
+            dashboard_load_status_class("unknown"),
+            "dashboard-status-neutral"
+        );
+    }
+
+    #[test]
+    fn dashboard_severity_color_classes_are_stable() {
+        assert_eq!(
+            dashboard_severity_class("critical"),
+            "dashboard-severity-critical"
+        );
+        assert_eq!(dashboard_severity_class("high"), "dashboard-severity-high");
+        assert_eq!(
+            dashboard_severity_class("medium"),
+            "dashboard-severity-medium"
+        );
+        assert_eq!(dashboard_severity_class("low"), "dashboard-severity-low");
+        assert_eq!(dashboard_severity_class(""), "dashboard-severity-neutral");
+    }
+
+    #[test]
+    fn dashboard_provider_state_classes_are_stable() {
+        assert_eq!(
+            dashboard_provider_state_class("online"),
+            "dashboard-provider-online"
+        );
+        assert_eq!(
+            dashboard_provider_state_class("degraded"),
+            "dashboard-provider-degraded"
+        );
+        assert_eq!(
+            dashboard_provider_state_class("offline"),
+            "dashboard-provider-offline"
+        );
+        assert_eq!(
+            dashboard_provider_state_class("stale"),
+            "dashboard-provider-stale"
+        );
+        assert_eq!(
+            dashboard_provider_state_class("other"),
+            "dashboard-provider-neutral"
+        );
+    }
+
+    #[test]
+    fn dashboard_status_css_defines_required_classes() {
+        let styles = include_str!("../../styles.css");
+
+        for class_name in [
+            ".dashboard-status-chip",
+            ".dashboard-status-entered",
+            ".dashboard-status-covered",
+            ".dashboard-status-dispatched",
+            ".dashboard-status-in-transit",
+            ".dashboard-status-delivered",
+            ".dashboard-status-cancelled",
+            ".dashboard-status-neutral",
+            ".dashboard-severity-critical",
+            ".dashboard-severity-high",
+            ".dashboard-severity-medium",
+            ".dashboard-severity-low",
+            ".dashboard-severity-neutral",
+            ".dashboard-provider-online",
+            ".dashboard-provider-degraded",
+            ".dashboard-provider-offline",
+            ".dashboard-provider-stale",
+            ".dashboard-provider-neutral",
+        ] {
+            assert!(styles.contains(class_name), "missing {class_name}");
+        }
+    }
+
+    #[test]
+    fn dashboard_time_labels_format_near_term_values() {
+        assert_eq!(
+            dashboard_time_label("2026-05-23T14:30:00Z", DashboardTimeKind::NearTerm),
+            "Today 14:30"
+        );
+        assert_eq!(
+            dashboard_time_label("2026-05-23 09:05:12", DashboardTimeKind::NearTerm),
+            "Today 09:05"
+        );
+    }
+
+    #[test]
+    fn dashboard_time_labels_format_historical_values() {
+        assert_eq!(
+            dashboard_time_label("2026-05-22T18:45:00Z", DashboardTimeKind::Historical),
+            "2026-05-22 18:45"
+        );
+        assert_eq!(
+            dashboard_time_label("bad", DashboardTimeKind::Historical),
+            "bad"
+        );
+    }
+
+    #[test]
+    fn dashboard_late_duration_labels_are_concise() {
+        assert_eq!(dashboard_late_duration_label(0), "Due now");
+        assert_eq!(dashboard_late_duration_label(45), "45m late");
+        assert_eq!(dashboard_late_duration_label(120), "2h late");
+        assert_eq!(dashboard_late_duration_label(185), "3h 5m late");
+        assert_eq!(dashboard_late_duration_label(1500), "1d 1h late");
+    }
+
+    #[test]
+    fn dashboard_time_labels_handle_blank_values() {
+        assert_eq!(
+            dashboard_time_label("   ", DashboardTimeKind::NearTerm),
+            "-"
+        );
+    }
+
+    #[test]
+    fn dashboard_sections_have_owned_empty_states() {
+        assert_eq!(
+            dashboard_section_empty_state("summary"),
+            Some("No summary records")
+        );
+        assert_eq!(
+            dashboard_section_empty_state("load-console"),
+            Some("No load records")
+        );
+        assert_eq!(
+            dashboard_section_empty_state("exceptions"),
+            Some("No exception records")
+        );
+        assert_eq!(
+            dashboard_section_empty_state("my-work"),
+            Some("No task records")
+        );
+        assert_eq!(
+            dashboard_section_empty_state("operational-health"),
+            Some("No health records")
+        );
+        assert_eq!(
+            dashboard_section_empty_state("activity"),
+            Some("No activity records")
+        );
+    }
+
+    #[test]
+    fn dashboard_activity_section_is_part_of_production_layout() {
+        let layout = DashboardLayoutState::from_storage(None);
+
+        assert!(layout.ordered_section_ids().contains(&"activity"));
+        assert!(section_id("activity").is_some());
+    }
+
+    #[test]
+    fn dashboard_bulk_confirmation_requires_selection() {
+        assert_eq!(dashboard_bulk_confirmation_label("Assign", 0), None);
+        assert_eq!(
+            dashboard_bulk_no_selection_reason(0),
+            Some("No records selected")
+        );
+    }
+
+    #[test]
+    fn dashboard_bulk_confirmation_names_exact_record_count() {
+        assert_eq!(
+            dashboard_bulk_confirmation_label("Assign", 1),
+            Some("Assign 1 record?".to_string())
+        );
+        assert_eq!(
+            dashboard_bulk_confirmation_label("Create tasks", 3),
+            Some("Create tasks for 3 records?".to_string())
+        );
+        assert_eq!(
+            dashboard_bulk_confirm_button_label("Assign"),
+            "Confirm assign"
+        );
+        assert_eq!(dashboard_bulk_cancel_button_label(), "Cancel");
+    }
+
+    #[test]
+    fn dashboard_bulk_result_message_reports_success() {
+        let outcome = DashboardBulkOutcome {
+            succeeded: 4,
+            failed: 0,
+            skipped: 0,
+        };
+
+        assert_eq!(dashboard_bulk_result_message(&outcome), "4 succeeded");
+    }
+
+    #[test]
+    fn dashboard_bulk_result_message_reports_partial_failure_counts() {
+        let outcome = DashboardBulkOutcome {
+            succeeded: 2,
+            failed: 1,
+            skipped: 3,
+        };
+
+        assert_eq!(
+            dashboard_bulk_result_message(&outcome),
+            "2 succeeded, 1 failed, 3 skipped"
+        );
+    }
+
+    #[test]
+    fn dashboard_bulk_result_message_handles_no_selected_records() {
+        let outcome = DashboardBulkOutcome {
+            succeeded: 0,
+            failed: 0,
+            skipped: 0,
+        };
+
+        assert_eq!(
+            dashboard_bulk_result_message(&outcome),
+            "No records selected"
+        );
+    }
+
+    #[test]
+    fn dashboard_command_bar_includes_required_commands() {
+        let commands = dashboard_command_bar_state(3, 1);
+
+        assert_eq!(
+            commands
+                .iter()
+                .map(|command| command.id)
+                .collect::<Vec<_>>(),
+            vec!["refresh", "density", "columns", "export", "bulk", "help"]
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .map(|command| command.label)
+                .collect::<Vec<_>>(),
+            vec!["Refresh", "Density", "Columns", "Export", "Bulk", "Help"]
+        );
+    }
+
+    #[test]
+    fn dashboard_command_bar_disables_unavailable_actions() {
+        let commands = dashboard_command_bar_state(0, 0);
+
+        assert_eq!(
+            commands
+                .iter()
+                .find(|command| command.id == "export")
+                .map(|command| (command.disabled, command.reason)),
+            Some((true, Some("No records to export")))
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .find(|command| command.id == "bulk")
+                .map(|command| (command.disabled, command.reason)),
+            Some((true, Some("No records selected")))
+        );
+    }
+
+    #[test]
+    fn dashboard_command_bar_enables_available_actions() {
+        let commands = dashboard_command_bar_state(12, 2);
+
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| command.disabled)
+                .map(|command| command.id)
+                .collect::<Vec<_>>(),
+            Vec::<&'static str>::new()
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_pane_uses_default_and_bounds() {
+        assert_eq!(DashboardInspectorPane::from_storage(None).width_px, 360);
+        assert_eq!(
+            DashboardInspectorPane::from_storage(Some("280")).width_px,
+            300
+        );
+        assert_eq!(
+            DashboardInspectorPane::from_storage(Some("640")).width_px,
+            520
+        );
+        assert_eq!(
+            DashboardInspectorPane::from_storage(Some("bad")).width_px,
+            360
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_pane_persists_user_scoped_width() {
+        let pane = DashboardInspectorPane::from_storage(Some("420"));
+
+        assert_eq!(pane.storage_value(), "420");
+        assert_eq!(pane.style_value(), "--dashboard-inspector-width: 420px");
+        assert_eq!(
+            dashboard_inspector_pane_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.inspector.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_inspector_pane_storage_key(None),
+            "sabertms.dashboard.inspector.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_css_keeps_load_console_horizontally_scrollable() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-table-wrap table"));
+        assert!(styles.contains("min-width: 1120px"));
+    }
+
+    #[test]
+    fn dashboard_inspector_state_defaults_and_restores_storage() {
+        assert_eq!(
+            DashboardInspectorState::from_storage(None),
+            DashboardInspectorState {
+                pinned: true,
+                collapsed: false,
+            }
+        );
+        assert_eq!(
+            DashboardInspectorState::from_storage(Some("unpinned,collapsed")),
+            DashboardInspectorState {
+                pinned: false,
+                collapsed: true,
+            }
+        );
+        assert_eq!(
+            DashboardInspectorState::from_storage(Some("bad")),
+            DashboardInspectorState {
+                pinned: true,
+                collapsed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_state_toggles_without_touching_selection() {
+        let selected = Some(dashboard_test_record("load-1", "SBR-1001", "covered"));
+        let mut state = DashboardInspectorState::from_storage(None);
+
+        state.toggle_collapsed();
+        assert!(state.collapsed);
+        assert!(selected.is_some());
+
+        state.toggle_pinned();
+        assert!(!state.pinned);
+        assert!(selected.is_some());
+    }
+
+    #[test]
+    fn dashboard_inspector_state_persists_user_scoped_value() {
+        let state = DashboardInspectorState {
+            pinned: false,
+            collapsed: true,
+        };
+
+        assert_eq!(state.storage_value(), "unpinned,collapsed");
+        assert_eq!(state.class_name(), "inspector-unpinned inspector-collapsed");
+        assert_eq!(state.collapse_label(), "Open");
+        assert_eq!(state.pin_label(), "Pin");
+        assert_eq!(
+            dashboard_inspector_state_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.inspector-state.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_inspector_state_storage_key(None),
+            "sabertms.dashboard.inspector-state.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_row_state_class_mapping_is_stable() {
+        assert_eq!(
+            dashboard_row_state_class(DashboardRowState {
+                selected: false,
+                disabled: false,
+            }),
+            "dashboard-row"
+        );
+        assert_eq!(
+            dashboard_row_state_class(DashboardRowState {
+                selected: true,
+                disabled: false,
+            }),
+            "dashboard-row dashboard-row-selected"
+        );
+        assert_eq!(
+            dashboard_row_state_class(DashboardRowState {
+                selected: false,
+                disabled: true,
+            }),
+            "dashboard-row dashboard-row-disabled"
+        );
+        assert_eq!(
+            dashboard_row_state_class(DashboardRowState {
+                selected: true,
+                disabled: true,
+            }),
+            "dashboard-row dashboard-row-selected dashboard-row-disabled"
+        );
+    }
+
+    #[test]
+    fn dashboard_row_state_css_defines_required_states() {
+        let styles = include_str!("../../styles.css");
+
+        for selector in [
+            ".dashboard-row",
+            ".dashboard-row:hover",
+            ".dashboard-row:focus-visible",
+            ".dashboard-row-selected",
+            ".dashboard-row-disabled",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn dashboard_section_actions_include_refresh_filter_and_overflow_when_applicable() {
+        assert_eq!(
+            dashboard_section_actions("load-console"),
+            vec![
+                DashboardSectionAction {
+                    id: "refresh",
+                    label: "Refresh",
+                },
+                DashboardSectionAction {
+                    id: "filter",
+                    label: "Filter",
+                },
+                DashboardSectionAction {
+                    id: "overflow",
+                    label: "More",
+                },
+            ]
+        );
+        assert_eq!(
+            dashboard_section_actions("exceptions"),
+            vec![
+                DashboardSectionAction {
+                    id: "refresh",
+                    label: "Refresh",
+                },
+                DashboardSectionAction {
+                    id: "filter",
+                    label: "Filter",
+                },
+                DashboardSectionAction {
+                    id: "overflow",
+                    label: "More",
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_section_actions_hide_filter_when_not_applicable() {
+        assert_eq!(
+            dashboard_section_actions("summary"),
+            vec![
+                DashboardSectionAction {
+                    id: "refresh",
+                    label: "Refresh",
+                },
+                DashboardSectionAction {
+                    id: "overflow",
+                    label: "More",
+                },
+            ]
+        );
+        assert_eq!(
+            dashboard_section_actions("operational-health")
+                .into_iter()
+                .map(|action| action.id)
+                .collect::<Vec<_>>(),
+            vec!["refresh", "overflow"]
+        );
+    }
+
+    #[test]
+    fn dashboard_section_filter_url_targets_section_param() {
+        assert_eq!(
+            dashboard_section_filter_url("load-console"),
+            "/dashboard?section=load-console"
+        );
+        assert_eq!(
+            dashboard_section_filter_url("exceptions"),
+            "/dashboard?section=exceptions"
+        );
+    }
+
+    #[test]
+    fn dashboard_section_count_badges_render_only_available_counts() {
+        let counts = DashboardSectionCounts::from([
+            ("load-console", 14),
+            ("exceptions", 2),
+            ("my-work", 0),
+            ("operational-health", 1),
+            ("activity", 8),
+        ]);
+
+        assert_eq!(
+            dashboard_section_count_badge("load-console", &counts),
+            Some("14".to_string())
+        );
+        assert_eq!(
+            dashboard_section_count_badge("exceptions", &counts),
+            Some("2".to_string())
+        );
+        assert_eq!(
+            dashboard_section_count_badge("my-work", &counts),
+            Some("0".to_string())
+        );
+        assert_eq!(
+            dashboard_section_count_badge("operational-health", &counts),
+            Some("1".to_string())
+        );
+        assert_eq!(
+            dashboard_section_count_badge("activity", &counts),
+            Some("8".to_string())
+        );
+        assert_eq!(dashboard_section_count_badge("summary", &counts), None);
+    }
+
+    #[test]
+    fn dashboard_section_count_badges_hide_unavailable_counts() {
+        let counts = DashboardSectionCounts::new();
+
+        for section_id in [
+            "load-console",
+            "exceptions",
+            "my-work",
+            "operational-health",
+            "activity",
+        ] {
+            assert_eq!(dashboard_section_count_badge(section_id, &counts), None);
+        }
+    }
+
+    #[test]
+    fn dashboard_section_count_badge_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-section-count"));
+    }
+
+    #[test]
+    fn dashboard_urgency_indicator_maps_operator_states_to_severity_classes() {
+        assert_eq!(
+            dashboard_urgency_indicator("late-pickup"),
+            Some(DashboardUrgencyIndicator {
+                key: "late-pickup",
+                label: "Late pickup",
+                class_name: "dashboard-urgency-chip dashboard-severity-high",
+            })
+        );
+        assert_eq!(
+            dashboard_urgency_indicator("late_delivery"),
+            Some(DashboardUrgencyIndicator {
+                key: "late-delivery",
+                label: "Late delivery",
+                class_name: "dashboard-urgency-chip dashboard-severity-high",
+            })
+        );
+        assert_eq!(
+            dashboard_urgency_indicator("overdue task"),
+            Some(DashboardUrgencyIndicator {
+                key: "overdue-task",
+                label: "Overdue task",
+                class_name: "dashboard-urgency-chip dashboard-severity-medium",
+            })
+        );
+        assert_eq!(
+            dashboard_urgency_indicator("failed-health"),
+            Some(DashboardUrgencyIndicator {
+                key: "failed-health",
+                label: "Failed health",
+                class_name: "dashboard-urgency-chip dashboard-severity-critical",
+            })
+        );
+    }
+
+    #[test]
+    fn dashboard_urgency_indicator_ignores_unknown_or_blank_values() {
+        assert_eq!(dashboard_urgency_indicator(""), None);
+        assert_eq!(dashboard_urgency_indicator("normal"), None);
+    }
+
+    #[test]
+    fn dashboard_urgency_indicator_css_uses_stable_severity_palette() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-urgency-chip"));
+        assert!(styles.contains(".dashboard-severity-critical"));
+        assert!(styles.contains(".dashboard-severity-high"));
+        assert!(styles.contains(".dashboard-severity-medium"));
+    }
+
+    #[test]
+    fn dashboard_compact_cell_formats_locations_for_scanning() {
+        assert_eq!(
+            dashboard_location_cell("Los Angeles, CA 90001"),
+            DashboardCellValue {
+                display: "Los Angeles, CA".to_string(),
+                title: "Los Angeles, CA 90001".to_string(),
+                class_name: "dashboard-cell dashboard-cell-location",
+            }
+        );
+        assert_eq!(
+            dashboard_location_cell("   "),
+            DashboardCellValue {
+                display: "-".to_string(),
+                title: "-".to_string(),
+                class_name: "dashboard-cell dashboard-cell-location dashboard-cell-empty",
+            }
+        );
+    }
+
+    #[test]
+    fn dashboard_compact_cell_formats_timestamps_money_and_owners() {
+        assert_eq!(
+            dashboard_timestamp_cell("2026-05-23T14:30:00Z"),
+            DashboardCellValue {
+                display: "Today 14:30".to_string(),
+                title: "2026-05-23 14:30".to_string(),
+                class_name: "dashboard-cell dashboard-cell-time",
+            }
+        );
+        assert_eq!(
+            dashboard_money_cell(Some(1534.5)),
+            DashboardCellValue {
+                display: "$1,534.50".to_string(),
+                title: "$1,534.50".to_string(),
+                class_name: "dashboard-cell dashboard-cell-money",
+            }
+        );
+        assert_eq!(
+            dashboard_owner_cell("dispatch@sabertechlogistics.com"),
+            DashboardCellValue {
+                display: "dispatch".to_string(),
+                title: "dispatch@sabertechlogistics.com".to_string(),
+                class_name: "dashboard-cell dashboard-cell-owner",
+            }
+        );
+    }
+
+    #[test]
+    fn dashboard_compact_cell_css_supports_truncation_and_stable_columns() {
+        let styles = include_str!("../../styles.css");
+
+        for selector in [
+            ".dashboard-cell",
+            ".dashboard-cell-location",
+            ".dashboard-cell-time",
+            ".dashboard-cell-money",
+            ".dashboard-cell-owner",
+            ".dashboard-cell-empty",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+        assert!(styles.contains("text-overflow: ellipsis"));
+        assert!(styles.contains("font-variant-numeric: tabular-nums"));
+    }
+
+    #[test]
+    fn dashboard_keyboard_help_uses_current_shortcuts_only() {
+        assert_eq!(dashboard_keyboard_help_shortcuts(), dashboard_shortcuts());
+    }
+
+    #[test]
+    fn dashboard_command_bar_includes_keyboard_help_command() {
+        assert!(dashboard_command_bar_state(0, 0)
+            .iter()
+            .any(|command| command.id == "help" && command.label == "Help" && !command.disabled));
+    }
+
+    #[test]
+    fn dashboard_escape_closes_keyboard_help_before_inspector_selection() {
+        assert_eq!(
+            dashboard_escape_action(true),
+            DashboardEscapeAction::CloseKeyboardHelp
+        );
+        assert_eq!(
+            dashboard_escape_action(false),
+            DashboardEscapeAction::CloseInspector
+        );
+    }
+
+    #[test]
+    fn dashboard_keyboard_help_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-keyboard-help"));
+        assert!(styles.contains(".dashboard-keyboard-help-backdrop"));
+        assert!(styles.contains(".dashboard-keyboard-help-list"));
+    }
+
+    fn dashboard_test_record(id: &str, label: &str, status: &str) -> DashboardInspectorRecord {
+        DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Load,
+            record_id: id.to_string(),
+            label: label.to_string(),
+            route_target: format!("/loads/{id}"),
+            owner: Some("dispatch@sabertechlogistics.com".to_string()),
+            status: Some(status.to_string()),
+            timestamp: Some("2026-05-23T14:30:00Z".to_string()),
+            actions: vec!["Open".to_string()],
+        }
     }
 }

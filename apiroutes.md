@@ -853,6 +853,72 @@ Implemented page routes:
 /contact-log/:contact_id
 ```
 
+### Dashboard Frontend State
+
+`/dashboard` renders the operator dashboard with collapsible production sections for Summary, Load Console, Exceptions, My Work, Operational Health, and Activity.
+Collapsed/open panel state is user-scoped in browser local storage under `sabertms.dashboard.panels.{lowercase_user_email}` and falls back to `sabertms.dashboard.panels.workspace` until `/api/auth/session` returns the authenticated user.
+The stored value is a comma-separated allowlist of dashboard section ids. Unknown section ids are ignored. Empty or missing storage opens all production sections.
+Dashboard density is user-scoped in browser local storage under `sabertms.dashboard.density.{lowercase_user_email}` and falls back to `sabertms.dashboard.density.workspace` until `/api/auth/session` returns the authenticated user.
+Supported density values are `compact` and `comfortable`; missing, blank, or unknown values resolve to `compact`.
+Load console column state is user-scoped in browser local storage under `sabertms.dashboard.columns.{lowercase_user_email}` and falls back to `sabertms.dashboard.columns.workspace` until `/api/auth/session` returns the authenticated user.
+The stored column value is a comma-separated allowlist of load console column ids in visible order. Unknown and duplicate values are ignored. Required identity columns `load` and `status` are always visible.
+Dashboard layout order is user-scoped in browser local storage under `sabertms.dashboard.layout.{lowercase_user_email}` and falls back to `sabertms.dashboard.layout.workspace` until `/api/auth/session` returns the authenticated user.
+The stored layout value is a comma-separated allowlist of dashboard section ids in display order. Unknown and duplicate values are ignored. Missing sections are appended in production default order.
+Dashboard saved-layout options are user-scoped in browser local storage under `sabertms.dashboard.saved-layouts.{lowercase_user_email}` and active selection is stored under `sabertms.dashboard.active-layout.{lowercase_user_email}`. The selector always includes immutable `Default` and mutable `Workspace` layouts. Switching layouts is frontend-only today and requires no backend route; section reordering persists to `Workspace` so `Default` remains immutable.
+Dashboard inspector width is user-scoped in browser local storage under `sabertms.dashboard.inspector.{lowercase_user_email}` and falls back to `sabertms.dashboard.inspector.workspace` until `/api/auth/session` returns the authenticated user. The accepted inspector width range is 300px to 520px; missing, malformed, or out-of-range values are normalized before rendering.
+Dashboard inspector pin/collapse state is user-scoped in browser local storage under `sabertms.dashboard.inspector-state.{lowercase_user_email}` and falls back to `sabertms.dashboard.inspector-state.workspace` until `/api/auth/session` returns the authenticated user. Supported state tokens are `pinned`, `unpinned`, `open`, and `collapsed`; malformed values restore the pinned/open default. Collapsing the inspector hides inspector body controls without clearing the selected dashboard record.
+Permission-gated dashboard sections are hidden when the authenticated session lacks the required permission; `operational-health` currently requires `search.admin`.
+`/dashboard` includes a right-side inline inspector for selected load, task, exception, or activity records. Until real dashboard row APIs are implemented, the inspector renders `No selection` and no demo rows are created.
+Selected inspector records expose type, route target, owner, status, updated timestamp, and allowed action labels when provided by future dashboard data routes.
+Dashboard selected rows are preserved across refresh by matching refreshed records on stable record kind plus record id. The selected inspector record is updated from the refreshed row when the same record still exists and cleared when the record is absent.
+`/dashboard` defines stable load-console row state classes for future dashboard rows: `dashboard-row`, `dashboard-row-selected`, and `dashboard-row-disabled`. Hover and keyboard focus styles are CSS-owned so selected, hover, focus, and disabled states remain visually distinct on the dark theme without rendering demo rows.
+`/dashboard` reads active dashboard filters from URL query parameters and renders terse filter chips for `q`, `section`, `status`, `owner`, and `exception`.
+Filter chips remove their own query parameter when clicked. `Clear all` removes only dashboard filter parameters and preserves unrelated query parameters.
+Dashboard section headers expose section-owned actions. Every section renders `Refresh` and `More`; filterable sections (`load-console`, `exceptions`, `my-work`, and `activity`) also render `Filter`, which navigates to `/dashboard?section={section_id}`. `summary` and `operational-health` omit Filter because it does not apply. `More` contains layout and visibility controls.
+Dashboard section count badges are rendered only when live dashboard data supplies counts. Supported count sections are `load-console`, `exceptions`, `my-work`, `operational-health`, and `activity`; `summary` does not render a count badge. Missing counts render no badge and no demo or placeholder counts.
+`/dashboard` supports keyboard operations when focus is not inside an editable control: `/` focuses the dashboard search input, `r` refreshes dashboard state, ArrowUp and ArrowDown move selection within available dashboard records, Enter opens the selected record route, and Escape clears the selected inspector record. Escape remains available while editing.
+`/dashboard` renders a keyboard help modal opened from the command bar Help command. The modal lists only current dashboard shortcuts from the same shortcut source used by the dashboard UI. Escape closes keyboard help before clearing the inspector selection; the modal close button also dismisses it. No backend route is required.
+`/dashboard` renders a compact command bar with Refresh, Density, Columns, Export, Bulk, and Help commands. Export remains disabled until dashboard records are available. Bulk remains disabled until at least one record is selected. Columns opens the load-console section so its column controls stay reachable. Help opens the keyboard help modal.
+`/dashboard` defines stable visual classes for load status, exception severity, and provider state. Load status classes cover entered, covered, dispatched, in-transit, delivered, cancelled, and neutral. Severity classes cover critical, high, medium, low, and neutral. Provider state classes cover online, degraded, offline, stale, and neutral.
+`/dashboard` defines urgency indicators for future dashboard data without rendering demo alerts. Supported urgency keys are `late-pickup`, `late-delivery`, `overdue-task`, and `failed-health`. Late pickup and late delivery use `dashboard-severity-high`, overdue task uses `dashboard-severity-medium`, and failed health uses `dashboard-severity-critical`, all with `dashboard-urgency-chip`.
+`/dashboard` defines compact table cell formatting for future load-console rows. Location cells render `City, ST` while retaining the full location as the title value; timestamp cells use the dashboard timestamp formatter; money cells use grouped currency with tabular numerals; owner cells show the mailbox/user portion while retaining the full owner value. Blank values render `-` with `dashboard-cell-empty`; no placeholder rows are created.
+`/dashboard` normalizes backend timestamp strings before display. Near-term timestamps for the current dashboard date render as `Today HH:MM`; historical timestamps render as `YYYY-MM-DD HH:MM`; blank timestamps render `-`. Late durations render as `Due now`, `45m late`, `2h late`, `3h 5m late`, or `1d 1h late` depending on duration.
+No demo rows or placeholder records are written for dashboard panel state; empty dashboard sections render section-owned empty states until real dashboard APIs are implemented: `No summary records`, `No load records`, `No exception records`, `No task records`, `No health records`, and `No activity records`.
+
+Current route usage:
+
+```text
+GET /api/auth/session
+  -> used by /dashboard to scope panel-state persistence to the authenticated user
+```
+
+Planned production preference routes remain tracked in `dashboard.md`:
+
+```text
+GET /api/dashboard
+GET /api/dashboard/summary
+GET /api/dashboard/loads
+GET /api/dashboard/exceptions
+GET /api/dashboard/tasks
+GET /api/dashboard/health
+GET /api/dashboard/activity
+GET /api/dashboard/preferences
+PUT /api/dashboard/preferences
+GET /api/dashboard/layouts
+POST /api/dashboard/layouts
+PUT /api/dashboard/layouts/:layout_id
+DELETE /api/dashboard/layouts/:layout_id
+POST /api/dashboard/refresh
+GET /api/dashboard/records/:record_kind/:record_id
+POST /api/dashboard/actions/create-task
+POST /api/dashboard/actions/assign
+POST /api/dashboard/actions/status
+POST /api/dashboard/bulk
+  -> planned selected-record bulk action submission; `/dashboard` requires an exact selected-record count confirmation before submit and expects response counts for succeeded, failed, and skipped records
+GET /api/dashboard/export
+GET /api/dashboard/stream
+```
+
 ### Current Saber Nav Groups
 
 Operations:
