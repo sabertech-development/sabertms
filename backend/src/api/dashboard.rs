@@ -422,6 +422,8 @@ async fn put_dashboard_preferences_endpoint(
     headers: HeaderMap,
     Json(preferences): Json<DashboardPreferences>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -433,6 +435,20 @@ async fn put_dashboard_preferences_endpoint(
 
     match upsert_dashboard_preferences(db, &user, preferences).await {
         Ok(preferences) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "PUT /api/dashboard/preferences",
+                "preferences_update",
+                None,
+                None,
+                dashboard_preferences_audit_filters(&preferences),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.preferences = preferences;
             Json(response).into_response()
@@ -472,6 +488,8 @@ async fn post_dashboard_layout_endpoint(
     headers: HeaderMap,
     Json(layout): Json<DashboardSavedLayoutContract>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -487,6 +505,20 @@ async fn post_dashboard_layout_endpoint(
 
     match upsert_dashboard_saved_layout(db, &user, layout).await {
         Ok(preferences) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/layouts",
+                "preferences_update",
+                Some("dashboard_layout"),
+                preferences.active_layout_id.as_deref(),
+                dashboard_preferences_audit_filters(&preferences),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.preferences = preferences;
             Json(response).into_response()
@@ -509,6 +541,8 @@ async fn put_dashboard_layout_endpoint(
     Path(path): Path<DashboardLayoutPath>,
     Json(mut layout): Json<DashboardSavedLayoutContract>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -526,6 +560,20 @@ async fn put_dashboard_layout_endpoint(
 
     match upsert_dashboard_saved_layout(db, &user, layout).await {
         Ok(preferences) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "PUT /api/dashboard/layouts/:layout_id",
+                "preferences_update",
+                Some("dashboard_layout"),
+                Some(layout_id),
+                dashboard_preferences_audit_filters(&preferences),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.preferences = preferences;
             Json(response).into_response()
@@ -542,6 +590,8 @@ async fn delete_dashboard_layout_endpoint(
     headers: HeaderMap,
     Path(path): Path<DashboardLayoutPath>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -558,6 +608,20 @@ async fn delete_dashboard_layout_endpoint(
 
     match delete_dashboard_saved_layout(db, &user, layout_id).await {
         Ok(preferences) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "DELETE /api/dashboard/layouts/:layout_id",
+                "preferences_update",
+                Some("dashboard_layout"),
+                Some(layout_id),
+                dashboard_preferences_audit_filters(&preferences),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.preferences = preferences;
             Json(response).into_response()
@@ -585,6 +649,7 @@ async fn dashboard_refresh_endpoint(
     headers: HeaderMap,
     Json(request): Json<DashboardRefreshRequest>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -601,6 +666,20 @@ async fn dashboard_refresh_endpoint(
     let correlation_id = dashboard_correlation_id(&headers);
 
     let response = dashboard_refresh_response_from_db(&state, db, &user, &sections).await;
+    dashboard_write_audit(
+        db,
+        &user,
+        "POST /api/dashboard/refresh",
+        "refresh",
+        None,
+        None,
+        dashboard_sections_audit_filters(&sections),
+        sections.len(),
+        started,
+        Some(&correlation_id),
+        response.warnings.is_empty(),
+    )
+    .await;
     dashboard_json_response_with_correlation(response, &correlation_id)
 }
 
@@ -609,6 +688,7 @@ async fn dashboard_stream_endpoint(
     headers: HeaderMap,
     Query(query): Query<DashboardStreamQuery>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -625,6 +705,20 @@ async fn dashboard_stream_endpoint(
     let correlation_id = dashboard_correlation_id(&headers);
 
     let response = dashboard_stream_polling_response(&state, db, &user, &sections).await;
+    dashboard_write_audit(
+        db,
+        &user,
+        "GET /api/dashboard/stream",
+        "stream_poll",
+        None,
+        None,
+        dashboard_sections_audit_filters(&sections),
+        response.bulk.as_ref().map(|bulk| bulk.changed).unwrap_or(0),
+        started,
+        Some(&correlation_id),
+        response.warnings.is_empty(),
+    )
+    .await;
     dashboard_json_response_with_correlation(response, &correlation_id)
 }
 
@@ -727,6 +821,8 @@ async fn dashboard_create_task_endpoint(
     headers: HeaderMap,
     Json(request): Json<DashboardCreateTaskRequest>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -803,6 +899,25 @@ async fn dashboard_create_task_endpoint(
     .await
     {
         Ok(task) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/create-task",
+                "inspector_create_task",
+                Some("task"),
+                Some(&task.id),
+                dashboard_action_audit_filters(
+                    "create-task",
+                    source_kind.unwrap_or("dashboard"),
+                    source_id.as_ref().map(Uuid::to_string).as_deref(),
+                    None,
+                ),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.tasks.push(task);
             response.bulk = Some(dashboard_action_bulk("Task created"));
@@ -820,6 +935,8 @@ async fn dashboard_assign_endpoint(
     headers: HeaderMap,
     Json(request): Json<DashboardAssignRequest>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -855,6 +972,25 @@ async fn dashboard_assign_endpoint(
 
     match dashboard_assign_record(db, company_name, record_kind, record_id, assignee_id).await {
         Ok(Some(task)) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/assign",
+                "inspector_assign",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_action_audit_filters(
+                    "assign",
+                    record_kind,
+                    Some(&request.record_id),
+                    Some(("assignee_email", request.assignee_email.as_str())),
+                ),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             if record_kind == "exception" {
                 if let Some(exception) = dashboard_exception_record(db, company_name, record_id)
@@ -883,6 +1019,8 @@ async fn dashboard_status_endpoint(
     headers: HeaderMap,
     Json(request): Json<DashboardStatusRequest>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -909,7 +1047,28 @@ async fn dashboard_status_endpoint(
 
     let company_name = user.company_name.as_deref();
     match dashboard_update_record_status(db, company_name, record_kind, record_id, status).await {
-        Ok(Some(response)) => Json(response).into_response(),
+        Ok(Some(response)) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/status",
+                "inspector_status",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_action_audit_filters(
+                    "status",
+                    record_kind,
+                    Some(&request.record_id),
+                    Some(("status", status)),
+                ),
+                response.bulk.as_ref().map(|bulk| bulk.changed).unwrap_or(1),
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            Json(response).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -923,6 +1082,8 @@ async fn dashboard_bulk_endpoint(
     headers: HeaderMap,
     Json(request): Json<DashboardBulkRequest>,
 ) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -1002,6 +1163,20 @@ async fn dashboard_bulk_endpoint(
 
     match bulk {
         Ok(bulk) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/bulk",
+                "bulk_action",
+                Some(record_kind),
+                None,
+                dashboard_bulk_audit_filters(&request, record_kind),
+                bulk.changed,
+                started,
+                Some(&correlation_id),
+                bulk.failed == 0,
+            )
+            .await;
             let mut response = empty_dashboard_response_for_user(&user);
             response.bulk = Some(bulk);
             Json(response).into_response()
@@ -1543,6 +1718,123 @@ fn dashboard_export_section(section: Option<&str>) -> Option<&'static str> {
 
 fn dashboard_has_export_permission(user: &AuthUser) -> bool {
     has_permission(user, DASHBOARD_EXPORT_PERMISSION) || has_permission(user, "search.admin")
+}
+
+fn dashboard_audit_event(
+    user: &AuthUser,
+    route: &str,
+    operation: &str,
+    result_type: Option<&str>,
+    record_id: Option<&str>,
+    filters: serde_json::Value,
+    result_count: usize,
+    duration_ms: u128,
+    correlation_id: Option<&str>,
+    success: bool,
+) -> SearchAuditEvent {
+    let event = if success {
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "dashboard",
+            filters,
+            result_count,
+            duration_ms,
+        )
+    } else {
+        SearchAuditEvent::rejected(Some(user.id), None, "dashboard", filters, duration_ms)
+    };
+
+    event
+        .for_company(user.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(result_type, record_id)
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+async fn dashboard_write_audit(
+    db: &PgPool,
+    user: &AuthUser,
+    route: &str,
+    operation: &str,
+    result_type: Option<&str>,
+    record_id: Option<&str>,
+    filters: serde_json::Value,
+    result_count: usize,
+    started: Instant,
+    correlation_id: Option<&str>,
+    success: bool,
+) {
+    let event = dashboard_audit_event(
+        user,
+        route,
+        operation,
+        result_type,
+        record_id,
+        filters,
+        result_count,
+        started.elapsed().as_millis(),
+        correlation_id,
+        success,
+    );
+    let _ = write_search_audit(db, event).await;
+}
+
+fn dashboard_preferences_audit_filters(preferences: &DashboardPreferences) -> serde_json::Value {
+    serde_json::json!({
+        "layout_count": preferences.layout.len(),
+        "column_count": preferences.columns.len(),
+        "open_section_count": preferences.open_sections.len(),
+        "saved_layout_count": preferences.saved_layouts.len(),
+        "inspector_pinned": preferences.inspector_pinned,
+        "inspector_collapsed": preferences.inspector_collapsed,
+        "active_layout_id": preferences.active_layout_id,
+    })
+}
+
+fn dashboard_sections_audit_filters(sections: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "sections": sections,
+        "section_count": sections.len(),
+    })
+}
+
+fn dashboard_action_audit_filters(
+    action: &str,
+    record_kind: &str,
+    record_id: Option<&str>,
+    extra: Option<(&str, &str)>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "action": action,
+        "record_kind": record_kind,
+        "record_id": record_id,
+    });
+
+    if let (Some((key, extra_value)), Some(object)) = (extra, value.as_object_mut()) {
+        object.insert(
+            key.to_string(),
+            serde_json::Value::String(extra_value.to_string()),
+        );
+    }
+
+    value
+}
+
+fn dashboard_bulk_audit_filters(
+    request: &DashboardBulkRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": request.action.trim(),
+        "record_kind": record_kind,
+        "record_ids": request.record_ids,
+        "record_count": request.record_ids.len(),
+        "status": request.status,
+        "assignee_email": request.assignee_email,
+    })
 }
 
 async fn dashboard_export_audit(
@@ -3969,6 +4261,72 @@ mod tests {
         assert!(source.contains("write_search_audit"));
         assert!(source.contains("GET /api/dashboard/export"));
         assert!(source.contains("dashboard_export_forbidden"));
+    }
+
+    #[test]
+    fn dashboard_audit_event_captures_actor_company_route_records_and_correlation() {
+        let user = user(vec!["search.read"]);
+        let event = dashboard_audit_event(
+            &user,
+            "POST /api/dashboard/actions/create-task",
+            "inspector_create_task",
+            Some("task"),
+            Some("task-1"),
+            serde_json::json!({
+                "source_record_kind": "load",
+                "source_record_id": "load-1",
+                "token": "secret"
+            }),
+            1,
+            12,
+            Some("req-123"),
+            true,
+        );
+
+        assert_eq!(event.user_id, Some(user.id));
+        assert_eq!(event.company_name, user.company_name);
+        assert_eq!(event.route, "POST /api/dashboard/actions/create-task");
+        assert_eq!(event.operation, "inspector_create_task");
+        assert_eq!(event.result_type.as_deref(), Some("task"));
+        assert_eq!(event.record_id.as_deref(), Some("task-1"));
+        assert_eq!(event.correlation_id.as_deref(), Some("req-123"));
+        assert_eq!(event.filters["source_record_kind"], "load");
+        assert_eq!(event.filters["source_record_id"], "load-1");
+        assert_eq!(event.filters["token"], "[redacted]");
+    }
+
+    #[test]
+    fn dashboard_audit_logging_is_wired_to_mutation_and_sync_routes() {
+        let source = include_str!("dashboard.rs");
+
+        for route in [
+            "PUT /api/dashboard/preferences",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/stream",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/dashboard/actions/assign",
+            "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/bulk",
+            "GET /api/dashboard/export",
+        ] {
+            assert!(source.contains(route), "missing audit route {route}");
+        }
+
+        for operation in [
+            "preferences_update",
+            "refresh",
+            "stream_poll",
+            "inspector_create_task",
+            "inspector_assign",
+            "inspector_status",
+            "bulk_action",
+            "export",
+        ] {
+            assert!(
+                source.contains(operation),
+                "missing audit operation {operation}"
+            );
+        }
     }
 
     #[test]

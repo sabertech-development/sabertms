@@ -927,6 +927,67 @@ tr:focus-visible td {
   padding: 12px;
 }
 
+.dashboard-inspector-action {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  border: 1px solid #34566a;
+  background: #111b24;
+  color: #dce8ef;
+  padding: 0 14px;
+  text-decoration: none;
+  font-weight: 750;
+}
+
+.dashboard-inspector-action-status {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  color: #91a5b5;
+  font-size: 0.82rem;
+}
+
+.dashboard-inspector-history {
+  border-top: 1px solid #202a33;
+  padding: 12px;
+}
+
+.dashboard-inspector-history p {
+  margin: 0 0 8px;
+  color: #91a5b5;
+  font-size: 0.72rem;
+  font-weight: 780;
+  text-transform: uppercase;
+}
+
+.dashboard-inspector-history div {
+  display: grid;
+  gap: 6px;
+}
+
+.dashboard-inspector-history button {
+  display: grid;
+  min-height: 40px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border: 1px solid #263947;
+  background: #0d151d;
+  color: #dce8ef;
+  padding: 0 10px;
+  text-align: left;
+}
+
+.dashboard-inspector-history span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-inspector-history small {
+  color: #91a5b5;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+}
+
 .dashboard-status-chip,
 .dashboard-severity-chip,
 .dashboard-provider-chip,

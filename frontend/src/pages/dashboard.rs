@@ -170,6 +170,7 @@ const DASHBOARD_PREFERENCES_SAVE_FAILURE: &str = "Preferences not saved";
 const DASHBOARD_LOAD_PAGE_LIMIT: i64 = 25;
 const DASHBOARD_LOAD_PAGE_MAX_LIMIT: i64 = 100;
 const DASHBOARD_STALE_AFTER_MINUTES: i64 = 60;
+const DASHBOARD_INSPECTOR_HISTORY_LIMIT: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 struct DashboardSection {
@@ -292,6 +293,8 @@ struct DashboardDataResponse {
     activity: Vec<DashboardActivityContract>,
     #[serde(default)]
     preferences: DashboardPreferencesContract,
+    #[serde(default)]
+    bulk: Option<DashboardBulkOutcome>,
     #[serde(default)]
     warnings: Vec<DashboardWarningContract>,
     #[serde(default)]
@@ -603,6 +606,35 @@ struct DashboardInspectorRecord {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardInspectorAction {
+    id: &'static str,
+    label: &'static str,
+    kind: DashboardInspectorActionKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardInspectorActionKind {
+    Link,
+    CreateTask,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct DashboardCreateTaskPayload {
+    title: String,
+    source_record_kind: String,
+    source_record_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct DashboardInspectorHistoryItem {
+    key: String,
+    kind: String,
+    record_id: String,
+    label: String,
+    route_target: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct DashboardFilterChip {
     key: String,
     label: String,
@@ -650,11 +682,13 @@ struct DashboardBulkConfirmation {
     selected_count: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 struct DashboardBulkOutcome {
     succeeded: usize,
     failed: usize,
     skipped: usize,
+    #[serde(default)]
+    changed: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -815,6 +849,16 @@ impl DashboardDensity {
 }
 
 impl DashboardInspectorKind {
+    fn from_record_route_segment(value: &str) -> Option<Self> {
+        match value.trim() {
+            "load" | "loads" => Some(Self::Load),
+            "task" | "tasks" => Some(Self::Task),
+            "exception" | "exceptions" => Some(Self::Exception),
+            "activity" => Some(Self::Activity),
+            _ => None,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Load => "Load",
@@ -2148,6 +2192,10 @@ pub fn DashboardPage() -> impl IntoView {
     let inspector_state = create_rw_signal(DashboardInspectorState::from_storage(
         read_dashboard_inspector_state(&inspector_state_key.get_untracked()).as_deref(),
     ));
+    let inspector_history_key = create_rw_signal(dashboard_inspector_history_storage_key(None));
+    let inspector_history = create_rw_signal(dashboard_inspector_history_from_storage(
+        read_dashboard_inspector_history(&inspector_history_key.get_untracked()).as_deref(),
+    ));
     let user_permissions = create_rw_signal(Vec::<String>::new());
     let selected_record = create_rw_signal(None::<DashboardInspectorRecord>);
     let selected_index = create_rw_signal(None::<usize>);
@@ -2169,6 +2217,7 @@ pub fn DashboardPage() -> impl IntoView {
     let section_errors = create_rw_signal(DashboardSectionErrors::new());
     let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
     let bulk_feedback = create_rw_signal(None::<String>);
+    let bulk_mutation_token = create_rw_signal(0_u64);
     let dashboard_offline = create_rw_signal(!dashboard_browser_online());
     let preference_api_ready = create_rw_signal(false);
     let preference_save_error = create_rw_signal(None::<String>);
@@ -2216,6 +2265,8 @@ pub fn DashboardPage() -> impl IntoView {
             let user_inspector_key = dashboard_inspector_pane_storage_key(user_email.as_deref());
             let user_inspector_state_key =
                 dashboard_inspector_state_storage_key(user_email.as_deref());
+            let user_inspector_history_key =
+                dashboard_inspector_history_storage_key(user_email.as_deref());
             let local_preferences = DashboardLocalPreferences {
                 panel_state: read_dashboard_panel_state(&user_key),
                 density: read_dashboard_density(&user_density_key),
@@ -2226,6 +2277,9 @@ pub fn DashboardPage() -> impl IntoView {
                 inspector_pane: read_dashboard_inspector_pane(&user_inspector_key),
                 inspector_state: read_dashboard_inspector_state(&user_inspector_state_key),
             };
+            let history = dashboard_inspector_history_from_storage(
+                read_dashboard_inspector_history(&user_inspector_history_key).as_deref(),
+            );
             let remote_preferences = match Request::get(DASHBOARD_PREFERENCES_ROUTE).send().await {
                 Ok(response) if response.ok() => response
                     .json::<DashboardPreferencesResponse>()
@@ -2249,6 +2303,7 @@ pub fn DashboardPage() -> impl IntoView {
             active_layout_key.set(user_active_layout_key);
             inspector_key.set(user_inspector_key);
             inspector_state_key.set(user_inspector_state_key);
+            inspector_history_key.set(user_inspector_history_key);
             panel_state.set(restored.panel_state);
             density.set(restored.density);
             columns.set(restored.columns);
@@ -2257,6 +2312,7 @@ pub fn DashboardPage() -> impl IntoView {
             layout.set(restored.active_layout);
             inspector_pane.set(restored.inspector_pane);
             inspector_state.set(restored.inspector_state);
+            inspector_history.set(history);
             user_permissions.set(permissions);
             preference_save_error.set(None);
             preference_api_ready.set(remote_preferences.is_some());
@@ -2381,6 +2437,15 @@ pub fn DashboardPage() -> impl IntoView {
 
     create_effect(move |_| {
         let Some(record) = selected_record.get() else {
+            return;
+        };
+        let next = dashboard_push_inspector_history(inspector_history.get_untracked(), &record);
+        write_dashboard_inspector_history(&inspector_history_key.get_untracked(), &next);
+        inspector_history.set(next);
+    });
+
+    create_effect(move |_| {
+        let Some(record) = selected_record.get() else {
             inspector_hydration_key.set(None);
             return;
         };
@@ -2412,6 +2477,15 @@ pub fn DashboardPage() -> impl IntoView {
                     {
                         selected_record.set(None);
                         inspector_hydration_key.set(None);
+                        let next = dashboard_prune_inspector_history(
+                            inspector_history.get_untracked(),
+                            &key,
+                        );
+                        write_dashboard_inspector_history(
+                            &inspector_history_key.get_untracked(),
+                            &next,
+                        );
+                        inspector_history.set(next);
                     }
                     return;
                 };
@@ -2434,6 +2508,10 @@ pub fn DashboardPage() -> impl IntoView {
             {
                 selected_record.set(None);
                 inspector_hydration_key.set(None);
+                let next =
+                    dashboard_prune_inspector_history(inspector_history.get_untracked(), &key);
+                write_dashboard_inspector_history(&inspector_history_key.get_untracked(), &next);
+                inspector_history.set(next);
             }
         });
     });
@@ -2923,10 +3001,12 @@ pub fn DashboardPage() -> impl IntoView {
                                     if dashboard_offline.get_untracked() {
                                         return;
                                     }
+                                    bulk_mutation_token.update(|token| *token += 1);
                                     let outcome = DashboardBulkOutcome {
                                         succeeded: selected_count,
                                         failed: 0,
                                         skipped: 0,
+                                        changed: selected_count,
                                     };
                                     bulk_feedback.set(Some(dashboard_bulk_result_message(&outcome)));
                                     bulk_confirmation.set(None);
@@ -3176,6 +3256,9 @@ pub fn DashboardPage() -> impl IntoView {
                     pane_key=inspector_key
                     inspector_state=inspector_state
                     inspector_state_key=inspector_state_key
+                    permissions=user_permissions
+                    history=inspector_history
+                    task_rows=task_rows
                 />
             </div>
         </section>
@@ -3189,7 +3272,18 @@ fn DashboardInspector(
     pane_key: RwSignal<String>,
     inspector_state: RwSignal<DashboardInspectorState>,
     inspector_state_key: RwSignal<String>,
+    permissions: RwSignal<Vec<String>>,
+    history: RwSignal<Vec<DashboardInspectorHistoryItem>>,
+    task_rows: RwSignal<Vec<DashboardTaskRow>>,
 ) -> impl IntoView {
+    let action_feedback = create_rw_signal(None::<String>);
+    let action_mutation_token = create_rw_signal(0_u64);
+
+    create_effect(move |_| {
+        let _ = selected.get().as_ref().map(dashboard_inspector_record_key);
+        action_feedback.set(None);
+    });
+
     view! {
         <aside
             class=move || format!("dashboard-inspector {}", inspector_state.get().class_name())
@@ -3275,10 +3369,173 @@ fn DashboardInspector(
                         </div>
                     }).collect_view()}
                 </dl>
+                {move || {
+                    let items = history.get();
+                    (!items.is_empty()).then(move || view! {
+                        <section class="dashboard-inspector-history" aria-label="Recent inspector records">
+                            <p>"Recent"</p>
+                            <div>
+                                {items.into_iter().map(|item| {
+                                    let selected = selected;
+                                    let history_record = item.clone();
+                                    let label = item.label.clone();
+                                    let kind = item.kind.clone();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            on:click=move |_| {
+                                                if let Some(record) = history_record.to_record() {
+                                                    selected.set(Some(record));
+                                                }
+                                            }
+                                        >
+                                            <span>{label}</span>
+                                            <small>{kind}</small>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </section>
+                    })
+                }}
                 <div class="dashboard-inspector-actions">
-                    {move || dashboard_inspector_actions(selected.get().as_ref()).into_iter().map(|action| view! {
-                        <button type="button">{action}</button>
-                    }).collect_view()}
+                    {move || dashboard_inspector_action_controls(
+                        selected.get().as_ref(),
+                        &permissions.get(),
+                    )
+                    .into_iter()
+                    .map(|action| {
+                        let selected = selected;
+                        let action_feedback = action_feedback;
+                        match action.kind {
+                            DashboardInspectorActionKind::Link => {
+                                let href = selected
+                                    .get_untracked()
+                                    .map(|record| record.route_target)
+                                    .unwrap_or_default();
+                                view! {
+                                    <a class="dashboard-inspector-action" href=href>{action.label}</a>
+                                }
+                                .into_view()
+                            }
+                            DashboardInspectorActionKind::CreateTask => view! {
+                                <button
+                                    type="button"
+                                    on:click=move |_| {
+                                        let Some(record) = selected.get_untracked() else {
+                                            return;
+                                        };
+                                        let Some(payload) = dashboard_create_task_payload(&record) else {
+                                            return;
+                                        };
+                                        action_mutation_token.update(|token| *token += 1);
+                                        let request_token = action_mutation_token.get_untracked();
+                                        let optimistic = dashboard_optimistic_task_row(&record);
+                                        let optimistic_id = optimistic.as_ref().map(|row| row.id.clone());
+                                        if let Some(row) = optimistic {
+                                            task_rows.set(dashboard_apply_optimistic_task(
+                                                task_rows.get_untracked(),
+                                                row,
+                                            ));
+                                        }
+                                        action_feedback.set(Some("Creating task".to_string()));
+                                        spawn_local(async move {
+                                            let request = Request::post("/api/dashboard/actions/create-task")
+                                                .json(&payload);
+                                            let result = match request {
+                                                Ok(request) => request.send().await,
+                                                Err(_) => {
+                                                    if !dashboard_mutation_response_is_current(
+                                                        request_token,
+                                                        action_mutation_token.get_untracked(),
+                                                    ) {
+                                                        return;
+                                                    }
+                                                    if let Some(id) = optimistic_id.as_deref() {
+                                                        task_rows.set(dashboard_reconcile_optimistic_task(
+                                                            task_rows.get_untracked(),
+                                                            id,
+                                                            None,
+                                                        ));
+                                                    }
+                                                    action_feedback.set(Some(dashboard_optimistic_action_feedback(None, false)));
+                                                    return;
+                                                }
+                                            };
+
+                                            if !dashboard_mutation_response_is_current(
+                                                request_token,
+                                                action_mutation_token.get_untracked(),
+                                            ) {
+                                                return;
+                                            }
+
+                                            match result {
+                                                Ok(response) if response.ok() => {
+                                                    match response.json::<DashboardDataResponse>().await {
+                                                        Ok(payload) => {
+                                                            if let Some(id) = optimistic_id.as_deref() {
+                                                                let backend_task = payload
+                                                                    .tasks
+                                                                    .first()
+                                                                    .map(DashboardTaskRow::from_contract);
+                                                                task_rows.set(dashboard_reconcile_optimistic_task(
+                                                                    task_rows.get_untracked(),
+                                                                    id,
+                                                                    backend_task,
+                                                                ));
+                                                            }
+                                                            action_feedback.set(Some(dashboard_optimistic_action_feedback(
+                                                                payload.bulk.as_ref(),
+                                                                true,
+                                                            )));
+                                                        }
+                                                        Err(_) => {
+                                                            if let Some(id) = optimistic_id.as_deref() {
+                                                                task_rows.set(dashboard_reconcile_optimistic_task(
+                                                                    task_rows.get_untracked(),
+                                                                    id,
+                                                                    None,
+                                                                ));
+                                                            }
+                                                            action_feedback.set(Some(dashboard_optimistic_action_feedback(None, false)));
+                                                        }
+                                                    }
+                                                }
+                                                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                                                    if let Some(id) = optimistic_id.as_deref() {
+                                                        task_rows.set(dashboard_reconcile_optimistic_task(
+                                                            task_rows.get_untracked(),
+                                                            id,
+                                                            None,
+                                                        ));
+                                                    }
+                                                    action_feedback.set(Some("Action unavailable".to_string()));
+                                                }
+                                                _ => {
+                                                    if let Some(id) = optimistic_id.as_deref() {
+                                                        task_rows.set(dashboard_reconcile_optimistic_task(
+                                                            task_rows.get_untracked(),
+                                                            id,
+                                                            None,
+                                                        ));
+                                                    }
+                                                    action_feedback.set(Some(dashboard_optimistic_action_feedback(None, false)));
+                                                }
+                                            }
+                                        });
+                                    }
+                                >
+                                    {action.label}
+                                </button>
+                            }
+                            .into_view(),
+                        }
+                    })
+                    .collect_view()}
+                    {move || action_feedback.get().map(|message| view! {
+                        <p class="dashboard-inspector-action-status" aria-live="polite">{message}</p>
+                    })}
                 </div>
             </div>
         </aside>
@@ -4450,6 +4707,182 @@ fn dashboard_inspector_actions(record: Option<&DashboardInspectorRecord>) -> Vec
         .unwrap_or_default()
 }
 
+fn dashboard_inspector_action_controls(
+    record: Option<&DashboardInspectorRecord>,
+    permissions: &[String],
+) -> Vec<DashboardInspectorAction> {
+    let Some(record) = record else {
+        return Vec::new();
+    };
+
+    let mut actions = Vec::new();
+    if !record.route_target.trim().is_empty() {
+        actions.push(DashboardInspectorAction {
+            id: "open",
+            label: "Open",
+            kind: DashboardInspectorActionKind::Link,
+        });
+    }
+
+    if dashboard_can_create_task_from_record(record, permissions) {
+        actions.push(DashboardInspectorAction {
+            id: "create-task",
+            label: "Create task",
+            kind: DashboardInspectorActionKind::CreateTask,
+        });
+    }
+
+    actions
+}
+
+fn dashboard_can_create_task_from_record(
+    record: &DashboardInspectorRecord,
+    permissions: &[String],
+) -> bool {
+    matches!(
+        record.kind,
+        DashboardInspectorKind::Load | DashboardInspectorKind::Exception
+    ) && dashboard_has_permission(permissions, "search.read")
+        && !record.record_id.trim().is_empty()
+}
+
+fn dashboard_create_task_payload(
+    record: &DashboardInspectorRecord,
+) -> Option<DashboardCreateTaskPayload> {
+    if !matches!(
+        record.kind,
+        DashboardInspectorKind::Load | DashboardInspectorKind::Exception
+    ) {
+        return None;
+    }
+
+    let source_record_id = record.record_id.trim();
+    if source_record_id.is_empty() {
+        return None;
+    }
+
+    let label = record.label.trim();
+    let title = if label.is_empty() {
+        "Review record".to_string()
+    } else {
+        format!("Review {label}")
+    };
+
+    Some(DashboardCreateTaskPayload {
+        title,
+        source_record_kind: record.kind.record_route_segment().to_string(),
+        source_record_id: source_record_id.to_string(),
+    })
+}
+
+impl DashboardInspectorHistoryItem {
+    fn from_record(record: &DashboardInspectorRecord) -> Option<Self> {
+        let record_id = record.record_id.trim();
+        if record_id.is_empty() {
+            return None;
+        }
+
+        let kind = record.kind.record_route_segment().to_string();
+        let key = format!("{kind}:{record_id}");
+
+        Some(Self {
+            key,
+            kind,
+            record_id: record_id.to_string(),
+            label: dashboard_history_label(record),
+            route_target: record.route_target.trim().to_string(),
+        })
+    }
+
+    fn to_record(&self) -> Option<DashboardInspectorRecord> {
+        let kind = DashboardInspectorKind::from_record_route_segment(&self.kind)?;
+        if self.record_id.trim().is_empty() {
+            return None;
+        }
+
+        Some(DashboardInspectorRecord {
+            kind,
+            record_id: self.record_id.trim().to_string(),
+            label: self.label.trim().to_string(),
+            route_target: self.route_target.trim().to_string(),
+            owner: None,
+            status: None,
+            timestamp: None,
+            actions: Vec::new(),
+        })
+    }
+}
+
+fn dashboard_history_label(record: &DashboardInspectorRecord) -> String {
+    let label = record.label.trim();
+    if label.is_empty() {
+        format!("{} {}", record.kind.label(), record.record_id.trim())
+    } else {
+        label.to_string()
+    }
+}
+
+fn dashboard_inspector_history_from_storage(
+    value: Option<&str>,
+) -> Vec<DashboardInspectorHistoryItem> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+
+    let Ok(items) = serde_json::from_str::<Vec<DashboardInspectorHistoryItem>>(value) else {
+        return Vec::new();
+    };
+
+    let mut history = Vec::new();
+    for item in items {
+        let Some(record) = item.to_record() else {
+            continue;
+        };
+        if let Some(normalized) = DashboardInspectorHistoryItem::from_record(&record) {
+            if !history
+                .iter()
+                .any(|existing: &DashboardInspectorHistoryItem| existing.key == normalized.key)
+            {
+                history.push(normalized);
+            }
+        }
+        if history.len() == DASHBOARD_INSPECTOR_HISTORY_LIMIT {
+            break;
+        }
+    }
+
+    history
+}
+
+fn dashboard_inspector_history_storage_value(history: &[DashboardInspectorHistoryItem]) -> String {
+    serde_json::to_string(history).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn dashboard_push_inspector_history(
+    history: Vec<DashboardInspectorHistoryItem>,
+    record: &DashboardInspectorRecord,
+) -> Vec<DashboardInspectorHistoryItem> {
+    let Some(item) = DashboardInspectorHistoryItem::from_record(record) else {
+        return history;
+    };
+
+    let mut next = vec![item.clone()];
+    next.extend(
+        history
+            .into_iter()
+            .filter(|existing| existing.key != item.key),
+    );
+    next.truncate(DASHBOARD_INSPECTOR_HISTORY_LIMIT);
+    next
+}
+
+fn dashboard_prune_inspector_history(
+    history: Vec<DashboardInspectorHistoryItem>,
+    key: &str,
+) -> Vec<DashboardInspectorHistoryItem> {
+    history.into_iter().filter(|item| item.key != key).collect()
+}
+
 fn dashboard_inspector_record_key(record: &DashboardInspectorRecord) -> String {
     format!(
         "{}:{}",
@@ -5017,7 +5450,9 @@ fn dashboard_bulk_cancel_button_label() -> &'static str {
 fn dashboard_bulk_result_message(outcome: &DashboardBulkOutcome) -> String {
     let mut parts = Vec::new();
 
-    if outcome.succeeded > 0 {
+    if outcome.changed > 0 {
+        parts.push(format!("{} changed", outcome.changed));
+    } else if outcome.succeeded > 0 {
         parts.push(format!("{} succeeded", outcome.succeeded));
     }
     if outcome.failed > 0 {
@@ -5031,6 +5466,94 @@ fn dashboard_bulk_result_message(outcome: &DashboardBulkOutcome) -> String {
         "No records selected".to_string()
     } else {
         parts.join(", ")
+    }
+}
+
+fn dashboard_mutation_response_is_current(response_token: u64, current_token: u64) -> bool {
+    response_token == current_token
+}
+
+fn dashboard_bulk_has_partial_failure(outcome: &DashboardBulkOutcome) -> bool {
+    outcome.failed > 0 || outcome.skipped > 0
+}
+
+fn dashboard_optimistic_task_row(record: &DashboardInspectorRecord) -> Option<DashboardTaskRow> {
+    let payload = dashboard_create_task_payload(record)?;
+    let id = format!(
+        "optimistic:{}:{}",
+        payload.source_record_kind, payload.source_record_id
+    );
+    let source_label = Some(dashboard_source_label(
+        &payload.source_record_kind,
+        &payload.source_record_id,
+    ));
+    let source_href = Some(dashboard_source_href(
+        &payload.source_record_kind,
+        &payload.source_record_id,
+    ))
+    .filter(|href| !href.is_empty());
+    let optimistic_record = DashboardInspectorRecord {
+        kind: DashboardInspectorKind::Task,
+        record_id: id.clone(),
+        label: payload.title.clone(),
+        route_target: "/tasks".to_string(),
+        owner: None,
+        status: Some("pending".to_string()),
+        timestamp: None,
+        actions: Vec::new(),
+    };
+
+    Some(DashboardTaskRow {
+        id,
+        title: payload.title,
+        status: "pending".to_string(),
+        owner: None,
+        due_at: None,
+        overdue: false,
+        due_label: "-".to_string(),
+        source_record_id: Some(payload.source_record_id),
+        source_record_kind: Some(payload.source_record_kind),
+        source_label,
+        source_href,
+        route_target: "/tasks".to_string(),
+        inspector_record: optimistic_record,
+    })
+}
+
+fn dashboard_apply_optimistic_task(
+    current: Vec<DashboardTaskRow>,
+    optimistic: DashboardTaskRow,
+) -> Vec<DashboardTaskRow> {
+    let mut next = vec![optimistic.clone()];
+    next.extend(current.into_iter().filter(|row| row.id != optimistic.id));
+    next
+}
+
+fn dashboard_reconcile_optimistic_task(
+    current: Vec<DashboardTaskRow>,
+    optimistic_id: &str,
+    backend_task: Option<DashboardTaskRow>,
+) -> Vec<DashboardTaskRow> {
+    let mut restored = current
+        .into_iter()
+        .filter(|row| row.id != optimistic_id)
+        .collect::<Vec<_>>();
+    if let Some(task) = backend_task {
+        restored.insert(0, task);
+    }
+    restored
+}
+
+fn dashboard_optimistic_action_feedback(
+    outcome: Option<&DashboardBulkOutcome>,
+    success: bool,
+) -> String {
+    if success {
+        outcome
+            .map(dashboard_bulk_result_message)
+            .unwrap_or_else(|| "Task created".to_string())
+    } else {
+        "Task not created".to_string()
     }
 }
 
@@ -6019,6 +6542,10 @@ fn section_is_allowed(section: &DashboardSection, permissions: &[String]) -> boo
     let Some(required) = section.permission else {
         return true;
     };
+    dashboard_has_permission(permissions, required)
+}
+
+fn dashboard_has_permission(permissions: &[String], required: &str) -> bool {
     permissions
         .iter()
         .any(|permission| permission.trim().eq_ignore_ascii_case(required))
@@ -6123,6 +6650,16 @@ fn dashboard_inspector_state_storage_key(user_email: Option<&str>) -> String {
         .unwrap_or_else(|| "workspace".to_string());
 
     format!("sabertms.dashboard.inspector-state.{user}")
+}
+
+fn dashboard_inspector_history_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+
+    format!("sabertms.dashboard.inspector-history.{user}")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -6317,6 +6854,32 @@ fn write_dashboard_inspector_state(key: &str, state: DashboardInspectorState) {
 #[cfg(not(target_arch = "wasm32"))]
 fn write_dashboard_inspector_state(_key: &str, state: DashboardInspectorState) {
     let _ = state.storage_value();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_dashboard_inspector_history(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_dashboard_inspector_history(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_dashboard_inspector_history(key: &str, history: &[DashboardInspectorHistoryItem]) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &dashboard_inspector_history_storage_value(history));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_dashboard_inspector_history(_key: &str, history: &[DashboardInspectorHistoryItem]) {
+    let _ = dashboard_inspector_history_storage_value(history);
 }
 
 #[cfg(test)]
@@ -7488,6 +8051,76 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_inspector_action_controls_open_records_and_create_allowed_tasks() {
+        let record = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Load,
+            record_id: "load-1001".to_string(),
+            label: "SBR-1001".to_string(),
+            route_target: "/loads/load-1001".to_string(),
+            owner: None,
+            status: None,
+            timestamp: None,
+            actions: Vec::new(),
+        };
+
+        assert_eq!(
+            dashboard_inspector_action_controls(Some(&record), &["search.read".to_string()]),
+            vec![
+                DashboardInspectorAction {
+                    id: "open",
+                    label: "Open",
+                    kind: DashboardInspectorActionKind::Link,
+                },
+                DashboardInspectorAction {
+                    id: "create-task",
+                    label: "Create task",
+                    kind: DashboardInspectorActionKind::CreateTask,
+                },
+            ]
+        );
+        assert_eq!(
+            dashboard_create_task_payload(&record),
+            Some(DashboardCreateTaskPayload {
+                title: "Review SBR-1001".to_string(),
+                source_record_kind: "load".to_string(),
+                source_record_id: "load-1001".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_action_controls_hide_unpermitted_or_inapplicable_actions() {
+        let mut record = dashboard_test_record("load-1", "SBR-1001", "covered");
+        assert_eq!(
+            dashboard_inspector_action_controls(Some(&record), &[])
+                .into_iter()
+                .map(|action| action.id)
+                .collect::<Vec<_>>(),
+            vec!["open"]
+        );
+
+        record.kind = DashboardInspectorKind::Activity;
+        assert_eq!(
+            dashboard_inspector_action_controls(Some(&record), &["search.read".to_string()])
+                .into_iter()
+                .map(|action| action.id)
+                .collect::<Vec<_>>(),
+            vec!["open"]
+        );
+        assert_eq!(dashboard_create_task_payload(&record), None);
+    }
+
+    #[test]
+    fn dashboard_inspector_action_render_wires_existing_dashboard_routes() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("href=href"));
+        assert!(source.contains("/api/dashboard/actions/create-task"));
+        assert!(source.contains("dashboard_create_task_payload"));
+        assert!(source.contains("action_feedback.set(None)"));
+    }
+
+    #[test]
     fn dashboard_inspector_omits_missing_optional_details() {
         let record = DashboardInspectorRecord {
             kind: DashboardInspectorKind::Exception,
@@ -7563,6 +8196,92 @@ mod tests {
         assert!(dashboard_should_clear_inspector_for_status(403));
         assert!(dashboard_should_clear_inspector_for_status(404));
         assert!(!dashboard_should_clear_inspector_for_status(500));
+    }
+
+    #[test]
+    fn dashboard_inspector_history_storage_key_is_user_scoped() {
+        assert_eq!(
+            dashboard_inspector_history_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.dashboard.inspector-history.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_inspector_history_storage_key(None),
+            "sabertms.dashboard.inspector-history.workspace"
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_history_tracks_recent_records_newest_first() {
+        let first = dashboard_test_record("load-1", "SBR-1001", "covered");
+        let second = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Exception,
+            record_id: "exception-1".to_string(),
+            label: "Late pickup".to_string(),
+            route_target: "/loads/load-1".to_string(),
+            owner: None,
+            status: Some("open".to_string()),
+            timestamp: None,
+            actions: Vec::new(),
+        };
+
+        let history = dashboard_push_inspector_history(Vec::new(), &first);
+        let history = dashboard_push_inspector_history(history, &second);
+        let history = dashboard_push_inspector_history(history, &first);
+
+        assert_eq!(
+            history
+                .iter()
+                .map(|item| item.key.clone())
+                .collect::<Vec<_>>(),
+            vec!["load:load-1", "exception:exception-1"]
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_history_drops_invalid_stored_records_and_caps_length() {
+        let stored = serde_json::json!([
+            {"kind":"load","record_id":"load-1","label":"SBR-1001","route_target":"/loads/load-1","key":"ignored"},
+            {"kind":"unknown","record_id":"bad","label":"Bad","route_target":"/bad"},
+            {"kind":"task","record_id":"","label":"Missing","route_target":"/tasks/missing"}
+        ])
+        .to_string();
+
+        let mut history = dashboard_inspector_history_from_storage(Some(&stored));
+        for index in 2..=12 {
+            history = dashboard_push_inspector_history(
+                history,
+                &dashboard_test_record(&format!("load-{index}"), &format!("SBR-{index}"), "open"),
+            );
+        }
+
+        assert_eq!(history.len(), DASHBOARD_INSPECTOR_HISTORY_LIMIT);
+        assert_eq!(history[0].key, "load:load-12");
+        assert!(!history.iter().any(|item| item.record_id == "bad"));
+        assert!(!history.iter().any(|item| item.record_id.trim().is_empty()));
+    }
+
+    #[test]
+    fn dashboard_inspector_history_prunes_inaccessible_records() {
+        let load = dashboard_test_record("load-1", "SBR-1001", "covered");
+        let task = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Task,
+            record_id: "task-1".to_string(),
+            label: "Call carrier".to_string(),
+            route_target: "/tasks/task-1".to_string(),
+            owner: None,
+            status: None,
+            timestamp: None,
+            actions: Vec::new(),
+        };
+        let history = dashboard_push_inspector_history(
+            dashboard_push_inspector_history(Vec::new(), &load),
+            &task,
+        );
+
+        let pruned = dashboard_prune_inspector_history(history, "load:load-1");
+
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].key, "task:task-1");
     }
 
     #[test]
@@ -8968,9 +9687,10 @@ mod tests {
             succeeded: 4,
             failed: 0,
             skipped: 0,
+            changed: 4,
         };
 
-        assert_eq!(dashboard_bulk_result_message(&outcome), "4 succeeded");
+        assert_eq!(dashboard_bulk_result_message(&outcome), "4 changed");
     }
 
     #[test]
@@ -8979,11 +9699,12 @@ mod tests {
             succeeded: 2,
             failed: 1,
             skipped: 3,
+            changed: 2,
         };
 
         assert_eq!(
             dashboard_bulk_result_message(&outcome),
-            "2 succeeded, 1 failed, 3 skipped"
+            "2 changed, 1 failed, 3 skipped"
         );
     }
 
@@ -8993,11 +9714,101 @@ mod tests {
             succeeded: 0,
             failed: 0,
             skipped: 0,
+            changed: 0,
         };
 
         assert_eq!(
             dashboard_bulk_result_message(&outcome),
             "No records selected"
+        );
+    }
+
+    #[test]
+    fn dashboard_optimistic_task_row_is_pending_only_for_create_task() {
+        let record = dashboard_test_record("load-1", "SBR-1001", "covered");
+        let row = dashboard_optimistic_task_row(&record).unwrap();
+
+        assert!(row.id.starts_with("optimistic:load:load-1"));
+        assert_eq!(row.title, "Review SBR-1001");
+        assert_eq!(row.status, "pending");
+        assert_eq!(row.source_record_id.as_deref(), Some("load-1"));
+        assert_eq!(row.source_record_kind.as_deref(), Some("load"));
+    }
+
+    #[test]
+    fn dashboard_optimistic_task_reconciles_backend_task_or_rolls_back() {
+        let existing = vec![DashboardTaskRow::from_contract(
+            &dashboard_test_task_contract("task-1", "Call carrier"),
+        )];
+        let optimistic =
+            dashboard_optimistic_task_row(&dashboard_test_record("load-1", "SBR-1001", "covered"))
+                .unwrap();
+        let pending = dashboard_apply_optimistic_task(existing.clone(), optimistic.clone());
+
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].id, optimistic.id);
+
+        let backend_task = DashboardTaskRow::from_contract(&dashboard_test_task_contract(
+            "task-created",
+            "Review SBR-1001",
+        ));
+        let reconciled = dashboard_reconcile_optimistic_task(
+            pending.clone(),
+            &optimistic.id,
+            Some(backend_task),
+        );
+
+        assert_eq!(reconciled[0].id, "task-created");
+        assert!(!reconciled.iter().any(|row| row.id == optimistic.id));
+        assert_eq!(
+            dashboard_reconcile_optimistic_task(pending, &optimistic.id, None),
+            existing
+        );
+    }
+
+    #[test]
+    fn dashboard_optimistic_feedback_uses_backend_bulk_counts_and_failure_copy() {
+        let outcome = DashboardBulkOutcome {
+            succeeded: 1,
+            failed: 0,
+            skipped: 0,
+            changed: 1,
+        };
+
+        assert_eq!(
+            dashboard_optimistic_action_feedback(Some(&outcome), true),
+            "1 changed"
+        );
+        assert_eq!(
+            dashboard_optimistic_action_feedback(None, false),
+            "Task not created"
+        );
+    }
+
+    #[test]
+    fn dashboard_concurrency_ignores_stale_mutation_responses() {
+        assert!(dashboard_mutation_response_is_current(7, 7));
+        assert!(!dashboard_mutation_response_is_current(6, 7));
+
+        let source = include_str!("dashboard.rs");
+        assert!(source.contains("action_mutation_token"));
+        assert!(source.contains("bulk_mutation_token"));
+        assert!(source.contains("dashboard_mutation_response_is_current"));
+    }
+
+    #[test]
+    fn dashboard_concurrency_keeps_state_after_partial_bulk_failures() {
+        let outcome = DashboardBulkOutcome {
+            succeeded: 2,
+            failed: 1,
+            skipped: 1,
+            changed: 2,
+        };
+
+        assert!(dashboard_bulk_has_partial_failure(&outcome));
+        assert_eq!(
+            dashboard_bulk_result_message(&outcome),
+            "2 changed, 1 failed, 1 skipped"
         );
     }
 
