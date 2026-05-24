@@ -158,6 +158,98 @@ GET  /api/dashboard/export
 GET  /api/dashboard/stream
 ```
 
+Loads tab production shell:
+
+```text
+Browser route: /loads
+Data route:    GET /api/loadboard/loads
+```
+
+The `/loads` browser route renders the production loads table shell from backend load records only. It does not render demo load rows, fake rates, or placeholder records. The current shell depends on `GET /api/loadboard/loads` for load number, status, customer/customer id, origin/origin location id, destination/destination location id, pickup, delivery, carrier, driver/contact, rate, margin, document state, tracking state, STLoads state, last update, and owner. Rate and margin columns are permission-gated in the frontend with `search.accounting`.
+
+Loads column visibility:
+
+```text
+Browser route: /loads
+Session route: GET /api/auth/session
+Storage key:   sabertms-loads-columns-{user-or-workspace}
+```
+
+The `/loads` browser route uses `GET /api/auth/session` to scope column visibility preferences per signed-in user and to hide permission-restricted columns. Load and Status remain required identity columns. Optional column choices are stored client-side per user until a backend preferences route is added; this task adds no new backend mutation route.
+
+Loads table density:
+
+```text
+Browser route: /loads
+Session route: GET /api/auth/session
+Storage key:   sabertms-loads-density-{user-or-workspace}
+```
+
+The `/loads` browser route supports compact, standard, and expanded table density. Density is stored client-side per user and changes table row/header sizing only. This task adds no new backend route.
+
+Loads row severity styling:
+
+```text
+Browser route: /loads
+Data route:    GET /api/loadboard/loads
+```
+
+The `/loads` browser route derives restrained row severity classes from the existing `GET /api/loadboard/loads` response. Severity coverage includes late loads, at-risk status text, missing carrier on non-terminal loads, missing document indicators, tracking gaps, billing holds, and STLoads sync failures. This task adds no new backend route; it depends on the load list fields already returned for status, carrier, documents, tracking, rate, margin, and STLoads state.
+
+Loads top command bar:
+
+```text
+Browser route: /loads
+Session route: GET /api/auth/session
+Data route:    GET /api/loadboard/loads
+Export route:  GET /api/loadboard/loads/export?q={query}&status={status}&date_range={date_range}&customer={customer}&carrier={carrier}
+Create route:  /loads/new
+```
+
+The `/loads` browser route renders a compact command bar for load search text, status, date range, customer, carrier, refresh, export, and New Load. Filter and refresh controls require `search.loads`; export requires `search.export` or `search.admin`; New Load requires `search.loads`. `GET /api/loadboard/loads/export` returns a CSV attachment using the same production load fields as the list response, applies company scoping and supported command-bar filters, caps output at 1000 rows, and writes a sanitized search audit event with route `GET /api/loadboard/loads/export` and operation `export`.
+
+Loads search behavior:
+
+```text
+Browser route: /loads?q={query}&status={status}&date_range={date_range}&customer={customer}&carrier={carrier}
+Data route:    GET /api/loadboard/loads?q={query}&status={status}&date_range={date_range}&customer={customer}&carrier={carrier}
+Export route:  GET /api/loadboard/loads/export?q={query}&status={status}&date_range={date_range}&customer={customer}&carrier={carrier}
+```
+
+The `/loads` browser route stores load search state in the URL and debounces command-bar changes before navigation. The list request is skipped for broad empty searches unless the operator provides a two-character search term or at least one filter. `GET /api/loadboard/loads` accepts the same filter query parameters and searches load number, status, customer, origin, destination, carrier, driver/contact, reference number, and STLoads state. Supported date ranges are `today`, `tomorrow`, `this_week`, and `next_week`; unsupported broad empty filters return an empty production-safe list instead of querying the whole load table.
+
+Loads saved filters:
+
+```text
+Browser route: /loads?q={query}&status={status}&date_range={date_range}&customer={customer}&carrier={carrier}
+Session route: GET /api/auth/session
+Storage keys:  sabertms-loads-saved-views-{user-or-workspace}, sabertms-loads-selected-view-{user-or-workspace}
+```
+
+The `/loads` browser route renders compact saved-filter chips for Active, Uncovered, Covered, In Transit, Delivered, Exceptions, Needs Docs, Needs Billing, and STLoads Posted. Applying a saved filter navigates through the existing `/loads` URL filter contract and reloads through `GET /api/loadboard/loads`; this task adds no new backend route. Custom Loads saved filters are stored client-side per user until a dedicated Loads preferences API is added. Selected view state is also stored per user and is restored from the current URL filter state without rendering demo data.
+
+Loads advanced filters:
+
+```text
+Browser route: /loads?q={query}&status={status}&date_range={date_range}&customer={customer}&carrier={carrier}&owner={owner}&origin={origin}&destination={destination}&pickup_from={yyyy-mm-dd}&pickup_to={yyyy-mm-dd}&delivery_from={yyyy-mm-dd}&delivery_to={yyyy-mm-dd}&document_state={state}&tracking_state={state}&accounting_state={state}&stloads_state={state}
+Data route:    GET /api/loadboard/loads with the same query parameters
+Export route:  GET /api/loadboard/loads/export with the same query parameters
+Session route: GET /api/auth/session
+```
+
+The `/loads` browser route exposes an advanced filter panel for owner, origin, destination, pickup window, delivery window, document state, tracking state, accounting state, and STLoads state. Active filters render as removable chips and clear only their own URL parameter. Accounting state controls and chips require `search.accounting`; other load filters require the existing `search.loads` view permission. `GET /api/loadboard/loads` applies the advanced filters to the production load list query, including owner email, location text, pickup/delivery windows, document count/state text, tracking text, accounting rate/margin text, and STLoads state. The export route accepts the same advanced parameters for CSV output.
+
+Loads stable sorting:
+
+```text
+Browser route: /loads?sort={sort_key}
+Data route:    GET /api/loadboard/loads?sort={sort_key}
+Export route:  GET /api/loadboard/loads/export?sort={sort_key}
+Storage key:   sabertms-loads-sort-{user-or-workspace}
+```
+
+Supported Loads sort keys are `updated_desc`, `updated_asc`, `load_asc`, `load_desc`, `status_asc`, `status_desc`, `customer_asc`, `customer_desc`, `pickup_asc`, `pickup_desc`, `delivery_asc`, `delivery_desc`, `carrier_asc`, `carrier_desc`, `rate_asc`, `rate_desc`, `margin_asc`, `margin_desc`, `owner_asc`, `owner_desc`, `stloads_asc`, and `stloads_desc`. The `/loads` browser route persists the selected sort in the URL, saved filters, and the user-scoped Loads sort preference. `GET /api/loadboard/loads` and `GET /api/loadboard/loads/export` normalize the incoming sort token against the whitelist before building SQL and use `loads.id` as the deterministic tie breaker. Invalid or missing sort tokens fall back to `updated_desc`.
+
 Current database scaffold:
 
 ```text

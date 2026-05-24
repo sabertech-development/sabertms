@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
@@ -26,6 +26,7 @@ pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
         .route("/stloads/push", post(push_stloads_load))
+        .route("/loads/export", get(export_loads))
         .route("/loads", get(list_loads).post(create_load))
         .route("/loads/:id", get(get_load))
         .route("/loads/:id/status", patch(update_load_status))
@@ -37,8 +38,21 @@ pub struct LoadRecord {
     pub load_number: String,
     pub status: String,
     pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
     pub origin_location_id: Option<Uuid>,
+    pub origin: Option<String>,
     pub destination_location_id: Option<Uuid>,
+    pub destination: Option<String>,
+    pub pickup_at: Option<DateTime<Utc>>,
+    pub delivery_at: Option<DateTime<Utc>>,
+    pub carrier: Option<String>,
+    pub driver_contact: Option<String>,
+    pub rate: Option<String>,
+    pub margin: Option<String>,
+    pub documents: Option<String>,
+    pub tracking: Option<String>,
+    pub stloads_state: Option<String>,
+    pub owner: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -61,6 +75,48 @@ pub struct UpdateLoadStatusRequest {
 pub struct LoadboardSearchQuery {
     pub q: Option<String>,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LoadListQuery {
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub date_range: Option<String>,
+    pub customer: Option<String>,
+    pub carrier: Option<String>,
+    pub sort: Option<String>,
+    pub owner: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_from: Option<String>,
+    pub pickup_to: Option<String>,
+    pub delivery_from: Option<String>,
+    pub delivery_to: Option<String>,
+    pub document_state: Option<String>,
+    pub tracking_state: Option<String>,
+    pub accounting_state: Option<String>,
+    pub stloads_state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadExportQuery {
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub date_range: Option<String>,
+    pub customer: Option<String>,
+    pub carrier: Option<String>,
+    pub sort: Option<String>,
+    pub owner: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_from: Option<String>,
+    pub pickup_to: Option<String>,
+    pub delivery_from: Option<String>,
+    pub delivery_to: Option<String>,
+    pub document_state: Option<String>,
+    pub tracking_state: Option<String>,
+    pub accounting_state: Option<String>,
+    pub stloads_state: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,7 +248,11 @@ async fn push_stloads_load(
         .into_response()
 }
 
-async fn list_loads(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn list_loads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LoadListQuery>,
+) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -206,21 +266,550 @@ async fn list_loads(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    match sqlx::query_as::<_, LoadRecord>(
-        r#"
-        select id, load_number, status, customer_id, origin_location_id,
-               destination_location_id, created_at, updated_at
+    if !should_query_loads(&query) {
+        return Json(Vec::<LoadRecord>::new()).into_response();
+    }
+
+    let q = normalized_filter(query.q.as_deref());
+    let status = normalized_filter(query.status.as_deref());
+    let date_range = normalized_load_date_range(query.date_range.as_deref());
+    let customer = normalized_filter(query.customer.as_deref());
+    let carrier = normalized_filter(query.carrier.as_deref());
+    let owner = normalized_filter(query.owner.as_deref());
+    let origin_filter = normalized_filter(query.origin.as_deref());
+    let destination_filter = normalized_filter(query.destination.as_deref());
+    let pickup_from = normalized_filter(query.pickup_from.as_deref());
+    let pickup_to = normalized_filter(query.pickup_to.as_deref());
+    let delivery_from = normalized_filter(query.delivery_from.as_deref());
+    let delivery_to = normalized_filter(query.delivery_to.as_deref());
+    let document_state_filter = normalized_filter(query.document_state.as_deref());
+    let tracking_state_filter = normalized_filter(query.tracking_state.as_deref());
+    let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
+    let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
+    let order_by = load_sort_order_sql(query.sort.as_deref());
+
+    let sql = r#"
+        select
+            loads.id,
+            loads.load_number,
+            loads.status,
+            loads.customer_id,
+            customers.name as customer,
+            loads.origin_location_id,
+            coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
+            loads.destination_location_id,
+            coalesce(destination.city || ', ' || destination.state, destination.name) as destination,
+            schedule_event.pickup_at,
+            schedule_event.delivery_at,
+            carrier_event.carrier,
+            driver_contact.driver_contact,
+            financial_event.rate,
+            financial_event.margin,
+            (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
+            (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
+            document_state.documents,
+            tracking_event.tracking,
+            loadboard_event.stloads_state,
+            load_owner.email as owner,
+            loads.created_at,
+            loads.updated_at
         from loads
-        order by updated_at desc
+        left join customers on customers.id = loads.customer_id
+            and (customers.company_name = loads.company_name or loads.company_name is null)
+        left join locations origin on origin.id = loads.origin_location_id
+        left join locations destination on destination.id = loads.destination_location_id
+        left join users load_owner on load_owner.id = loads.assigned_user_id
+            and (load_owner.company_name = loads.company_name or loads.company_name is null)
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'pickup_at'
+                  or load_events.event_data ? 'pickup'
+                  or load_events.event_data ? 'pickup_window_start'
+                  or load_events.event_data ? 'delivery_at'
+                  or load_events.event_data ? 'delivery'
+                  or load_events.event_data ? 'delivery_window_start'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) schedule_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'carrier', '') as carrier
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_data ? 'carrier'
+            order by load_events.created_at desc
+            limit 1
+        ) carrier_event on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'driver_contact',
+                load_events.event_data->>'driver',
+                load_events.event_data->>'driver_name'
+            ), '') as driver_contact
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'driver_contact'
+                  or load_events.event_data ? 'driver'
+                  or load_events.event_data ? 'driver_name'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) driver_contact on true
+        left join lateral (
+            select
+                nullif(coalesce(
+                    load_events.event_data->>'rate',
+                    load_events.event_data->>'revenue',
+                    load_events.event_data->>'customer_rate'
+                ), '') as rate,
+                nullif(coalesce(
+                    load_events.event_data->>'margin',
+                    load_events.event_data->>'gross_margin'
+                ), '') as margin
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'rate'
+                  or load_events.event_data ? 'revenue'
+                  or load_events.event_data ? 'customer_rate'
+                  or load_events.event_data ? 'margin'
+                  or load_events.event_data ? 'gross_margin'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) financial_event on true
+        left join lateral (
+            select count(*)::text || ' docs' as documents
+            from documents
+            where documents.entity_type = 'load'
+              and documents.entity_id = loads.id
+              and (documents.company_name = loads.company_name or loads.company_name is null)
+        ) document_state on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'tracking_state',
+                load_events.event_data->>'tracking',
+                load_events.event_data->>'status'
+            ), '') as tracking
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%tracking%'
+                  or load_events.event_type ilike '%check_call%'
+                  or load_events.event_data ? 'tracking_state'
+                  or load_events.event_data ? 'tracking'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) tracking_event on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'reference_number',
+                load_events.event_data->>'reference',
+                load_events.event_data->>'ref'
+            ), '') as reference_number
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'reference_number'
+                  or load_events.event_data ? 'reference'
+                  or load_events.event_data ? 'ref'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) reference_event on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'push_status',
+                load_events.event_data->>'loadboard_status',
+                load_events.event_data->>'status',
+                case
+                    when load_events.event_type ilike '%queued%' then 'queued'
+                    when load_events.event_type ilike '%posted%' then 'posted'
+                    when load_events.event_type ilike '%withdrawn%' then 'withdrawn'
+                    when load_events.event_type ilike '%closed%' then 'closed'
+                    when load_events.event_type ilike '%stloads%' or load_events.event_type ilike '%loadboard%' then 'posted'
+                    else null::text
+                end
+            ), '') as stloads_state
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%stloads%'
+                  or load_events.event_type ilike '%loadboard%'
+                  or load_events.event_data ? 'push_status'
+                  or load_events.event_data ? 'loadboard_status'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) loadboard_event on true
+        where (
+              $1::text is null
+              or loads.load_number ilike '%' || $1 || '%'
+              or loads.status ilike '%' || $1 || '%'
+              or customers.name ilike '%' || $1 || '%'
+              or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $1 || '%'
+              or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $1 || '%'
+              or carrier_event.carrier ilike '%' || $1 || '%'
+              or driver_contact.driver_contact ilike '%' || $1 || '%'
+              or reference_event.reference_number ilike '%' || $1 || '%'
+              or loadboard_event.stloads_state ilike '%' || $1 || '%'
+          )
+          and ($2::text is null or lower(loads.status) = lower($2))
+          and ($3::text is null or customers.name ilike '%' || $3 || '%')
+          and ($4::text is null or carrier_event.carrier ilike '%' || $4 || '%')
+          and (
+              $5::text is null
+              or ($5::text = 'today' and (schedule_event.pickup_at::date = current_date or schedule_event.delivery_at::date = current_date))
+              or ($5::text = 'tomorrow' and (schedule_event.pickup_at::date = (current_date + interval '1 day')::date or schedule_event.delivery_at::date = (current_date + interval '1 day')::date))
+              or ($5::text = 'this_week' and (schedule_event.pickup_at::date between current_date and (current_date + interval '7 days')::date or schedule_event.delivery_at::date between current_date and (current_date + interval '7 days')::date))
+              or ($5::text = 'next_week' and (schedule_event.pickup_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date or schedule_event.delivery_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date))
+          )
+          and ($6::text is null or load_owner.email ilike '%' || $6 || '%')
+          and ($7::text is null or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $7 || '%')
+          and ($8::text is null or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $8 || '%')
+          and ($9::date is null or schedule_event.pickup_at::date >= $9::date)
+          and ($10::date is null or schedule_event.pickup_at::date <= $10::date)
+          and ($11::date is null or schedule_event.delivery_at::date >= $11::date)
+          and ($12::date is null or schedule_event.delivery_at::date <= $12::date)
+          and ($13::text is null or document_state.documents ilike '%' || $13 || '%')
+          and ($14::text is null or tracking_event.tracking ilike '%' || $14 || '%')
+          and ($15::text is null or financial_event.margin ilike '%' || $15 || '%' or financial_event.rate ilike '%' || $15 || '%')
+          and ($16::text is null or loadboard_event.stloads_state ilike '%' || $16 || '%')
+        order by __ORDER_BY__
         limit 250
-        "#,
-    )
-    .fetch_all(db)
-    .await
+        "#
+    .replace("__ORDER_BY__", order_by);
+
+    match sqlx::query_as::<_, LoadRecord>(&sql)
+        .bind(q.as_deref())
+        .bind(status.as_deref())
+        .bind(customer.as_deref())
+        .bind(carrier.as_deref())
+        .bind(date_range.as_deref())
+        .bind(owner.as_deref())
+        .bind(origin_filter.as_deref())
+        .bind(destination_filter.as_deref())
+        .bind(pickup_from.as_deref())
+        .bind(pickup_to.as_deref())
+        .bind(delivery_from.as_deref())
+        .bind(delivery_to.as_deref())
+        .bind(document_state_filter.as_deref())
+        .bind(tracking_state_filter.as_deref())
+        .bind(accounting_state_filter.as_deref())
+        .bind(stloads_state_filter.as_deref())
+        .fetch_all(db)
+        .await
     {
         Ok(loads) => Json(loads).into_response(),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
+}
+
+async fn export_loads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LoadExportQuery>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !has_permission(&user, "search.export") && !has_permission(&user, "search.admin") {
+        return api_error(StatusCode::FORBIDDEN, "load_export_forbidden");
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = user.company_name.as_deref();
+    let q = normalized_filter(query.q.as_deref());
+    let status = normalized_filter(query.status.as_deref());
+    let date_range = normalized_load_date_range(query.date_range.as_deref());
+    let customer = normalized_filter(query.customer.as_deref());
+    let carrier = normalized_filter(query.carrier.as_deref());
+    let owner = normalized_filter(query.owner.as_deref());
+    let origin_filter = normalized_filter(query.origin.as_deref());
+    let destination_filter = normalized_filter(query.destination.as_deref());
+    let pickup_from = normalized_filter(query.pickup_from.as_deref());
+    let pickup_to = normalized_filter(query.pickup_to.as_deref());
+    let delivery_from = normalized_filter(query.delivery_from.as_deref());
+    let delivery_to = normalized_filter(query.delivery_to.as_deref());
+    let document_state_filter = normalized_filter(query.document_state.as_deref());
+    let tracking_state_filter = normalized_filter(query.tracking_state.as_deref());
+    let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
+    let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
+    let order_by = load_sort_order_sql(query.sort.as_deref());
+
+    let sql = r#"
+        select
+            loads.id,
+            loads.load_number,
+            loads.status,
+            loads.customer_id,
+            customers.name as customer,
+            loads.origin_location_id,
+            coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
+            loads.destination_location_id,
+            coalesce(destination.city || ', ' || destination.state, destination.name) as destination,
+            schedule_event.pickup_at,
+            schedule_event.delivery_at,
+            carrier_event.carrier,
+            driver_contact.driver_contact,
+            financial_event.rate,
+            financial_event.margin,
+            (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
+            (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
+            document_state.documents,
+            tracking_event.tracking,
+            loadboard_event.stloads_state,
+            load_owner.email as owner,
+            loads.created_at,
+            loads.updated_at
+        from loads
+        left join customers on customers.id = loads.customer_id
+            and (customers.company_name = loads.company_name or loads.company_name is null)
+        left join locations origin on origin.id = loads.origin_location_id
+        left join locations destination on destination.id = loads.destination_location_id
+        left join users load_owner on load_owner.id = loads.assigned_user_id
+            and (load_owner.company_name = loads.company_name or loads.company_name is null)
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'pickup_at'
+                  or load_events.event_data ? 'pickup'
+                  or load_events.event_data ? 'pickup_window_start'
+                  or load_events.event_data ? 'delivery_at'
+                  or load_events.event_data ? 'delivery'
+                  or load_events.event_data ? 'delivery_window_start'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) schedule_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'carrier', '') as carrier
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_data ? 'carrier'
+            order by load_events.created_at desc
+            limit 1
+        ) carrier_event on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'driver_contact',
+                load_events.event_data->>'driver',
+                load_events.event_data->>'driver_name'
+            ), '') as driver_contact
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'driver_contact'
+                  or load_events.event_data ? 'driver'
+                  or load_events.event_data ? 'driver_name'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) driver_contact on true
+        left join lateral (
+            select
+                nullif(coalesce(
+                    load_events.event_data->>'rate',
+                    load_events.event_data->>'revenue',
+                    load_events.event_data->>'customer_rate'
+                ), '') as rate,
+                nullif(coalesce(
+                    load_events.event_data->>'margin',
+                    load_events.event_data->>'gross_margin'
+                ), '') as margin
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'rate'
+                  or load_events.event_data ? 'revenue'
+                  or load_events.event_data ? 'customer_rate'
+                  or load_events.event_data ? 'margin'
+                  or load_events.event_data ? 'gross_margin'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) financial_event on true
+        left join lateral (
+            select count(*)::text || ' docs' as documents
+            from documents
+            where documents.entity_type = 'load'
+              and documents.entity_id = loads.id
+              and (documents.company_name = loads.company_name or loads.company_name is null)
+        ) document_state on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'tracking_state',
+                load_events.event_data->>'tracking',
+                load_events.event_data->>'status'
+            ), '') as tracking
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%tracking%'
+                  or load_events.event_type ilike '%check_call%'
+                  or load_events.event_data ? 'tracking_state'
+                  or load_events.event_data ? 'tracking'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) tracking_event on true
+        left join lateral (
+            select nullif(coalesce(
+                load_events.event_data->>'push_status',
+                load_events.event_data->>'loadboard_status',
+                load_events.event_data->>'status',
+                case
+                    when load_events.event_type ilike '%queued%' then 'queued'
+                    when load_events.event_type ilike '%posted%' then 'posted'
+                    when load_events.event_type ilike '%withdrawn%' then 'withdrawn'
+                    when load_events.event_type ilike '%closed%' then 'closed'
+                    when load_events.event_type ilike '%stloads%' or load_events.event_type ilike '%loadboard%' then 'posted'
+                    else null::text
+                end
+            ), '') as stloads_state
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%stloads%'
+                  or load_events.event_type ilike '%loadboard%'
+                  or load_events.event_data ? 'push_status'
+                  or load_events.event_data ? 'loadboard_status'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) loadboard_event on true
+        where ($1::text is null or loads.company_name = $1)
+          and (
+              $2::text is null
+              or loads.load_number ilike '%' || $2 || '%'
+              or loads.status ilike '%' || $2 || '%'
+              or customers.name ilike '%' || $2 || '%'
+              or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $2 || '%'
+              or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
+              or carrier_event.carrier ilike '%' || $2 || '%'
+              or driver_contact.driver_contact ilike '%' || $2 || '%'
+              or loadboard_event.stloads_state ilike '%' || $2 || '%'
+          )
+          and ($3::text is null or lower(loads.status) = lower($3))
+          and ($4::text is null or customers.name ilike '%' || $4 || '%')
+          and ($5::text is null or carrier_event.carrier ilike '%' || $5 || '%')
+          and (
+              $6::text is null
+              or ($6::text = 'today' and (schedule_event.pickup_at::date = current_date or schedule_event.delivery_at::date = current_date))
+              or ($6::text = 'tomorrow' and (schedule_event.pickup_at::date = (current_date + interval '1 day')::date or schedule_event.delivery_at::date = (current_date + interval '1 day')::date))
+              or ($6::text = 'this_week' and (schedule_event.pickup_at::date between current_date and (current_date + interval '7 days')::date or schedule_event.delivery_at::date between current_date and (current_date + interval '7 days')::date))
+              or ($6::text = 'next_week' and (schedule_event.pickup_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date or schedule_event.delivery_at::date between (current_date + interval '7 days')::date and (current_date + interval '14 days')::date))
+          )
+          and ($7::text is null or load_owner.email ilike '%' || $7 || '%')
+          and ($8::text is null or coalesce(origin.city || ', ' || origin.state, origin.name) ilike '%' || $8 || '%')
+          and ($9::text is null or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $9 || '%')
+          and ($10::date is null or schedule_event.pickup_at::date >= $10::date)
+          and ($11::date is null or schedule_event.pickup_at::date <= $11::date)
+          and ($12::date is null or schedule_event.delivery_at::date >= $12::date)
+          and ($13::date is null or schedule_event.delivery_at::date <= $13::date)
+          and ($14::text is null or document_state.documents ilike '%' || $14 || '%')
+          and ($15::text is null or tracking_event.tracking ilike '%' || $15 || '%')
+          and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
+          and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
+        order by __ORDER_BY__
+        limit 1000
+        "#
+    .replace("__ORDER_BY__", order_by);
+
+    let rows = match sqlx::query_as::<_, LoadRecord>(&sql)
+        .bind(company_name)
+        .bind(q.as_deref())
+        .bind(status.as_deref())
+        .bind(customer.as_deref())
+        .bind(carrier.as_deref())
+        .bind(date_range.as_deref())
+        .bind(owner.as_deref())
+        .bind(origin_filter.as_deref())
+        .bind(destination_filter.as_deref())
+        .bind(pickup_from.as_deref())
+        .bind(pickup_to.as_deref())
+        .bind(delivery_from.as_deref())
+        .bind(delivery_to.as_deref())
+        .bind(document_state_filter.as_deref())
+        .bind(tracking_state_filter.as_deref())
+        .bind(accounting_state_filter.as_deref())
+        .bind(stloads_state_filter.as_deref())
+        .fetch_all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_export_failed"),
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let _ = write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            q.as_deref(),
+            "loads_export",
+            audit_filters(&[
+                ("status", status.as_deref()),
+                ("date_range", date_range.as_deref()),
+                ("customer", customer.as_deref()),
+                ("carrier", carrier.as_deref()),
+                ("sort", Some(load_sort_token(query.sort.as_deref()))),
+            ]),
+            rows.len(),
+            started.elapsed().as_millis(),
+        )
+        .for_company(company_name)
+        .with_route("GET /api/loadboard/loads/export")
+        .with_operation("export")
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id.as_deref()),
+    )
+    .await;
+
+    let mut response_headers = HeaderMap::new();
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response_headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"saber-loads-export.csv\""),
+    );
+
+    (response_headers, loads_csv(&rows)).into_response()
 }
 
 async fn get_load(
@@ -243,8 +832,14 @@ async fn get_load(
 
     match sqlx::query_as::<_, LoadRecord>(
         r#"
-        select id, load_number, status, customer_id, origin_location_id,
-               destination_location_id, created_at, updated_at
+        select id, load_number, status, customer_id, null::text as customer,
+               origin_location_id, null::text as origin,
+               destination_location_id, null::text as destination,
+               null::timestamptz as pickup_at, null::timestamptz as delivery_at,
+               null::text as carrier, null::text as driver_contact,
+               null::text as rate, null::text as margin, null::text as documents,
+               null::text as tracking, null::text as stloads_state, null::text as owner,
+               created_at, updated_at
         from loads
         where id = $1
         "#,
@@ -295,8 +890,14 @@ async fn create_load(
             id, load_number, status, customer_id, origin_location_id, destination_location_id
         )
         values ($1, $2, $3, $4, $5, $6)
-        returning id, load_number, status, customer_id, origin_location_id,
-                  destination_location_id, created_at, updated_at
+        returning id, load_number, status, customer_id, null::text as customer,
+                  origin_location_id, null::text as origin,
+                  destination_location_id, null::text as destination,
+                  null::timestamptz as pickup_at, null::timestamptz as delivery_at,
+                  null::text as carrier, null::text as driver_contact,
+                  null::text as rate, null::text as margin, null::text as documents,
+                  null::text as tracking, null::text as stloads_state, null::text as owner,
+                  created_at, updated_at
         "#,
     )
     .bind(load_id)
@@ -369,8 +970,14 @@ async fn update_load_status(
         update loads
         set status = $2, updated_at = now()
         where id = $1
-        returning id, load_number, status, customer_id, origin_location_id,
-                  destination_location_id, created_at, updated_at
+        returning id, load_number, status, customer_id, null::text as customer,
+                  origin_location_id, null::text as origin,
+                  destination_location_id, null::text as destination,
+                  null::timestamptz as pickup_at, null::timestamptz as delivery_at,
+                  null::text as carrier, null::text as driver_contact,
+                  null::text as rate, null::text as margin, null::text as documents,
+                  null::text as tracking, null::text as stloads_state, null::text as owner,
+                  created_at, updated_at
         "#,
     )
     .bind(id)
@@ -408,6 +1015,174 @@ async fn update_load_status(
 
 fn has_loadboard_push_permission(user: &AuthUser) -> bool {
     has_permission(user, SEARCH_LOADS)
+}
+
+fn should_query_loads(query: &LoadListQuery) -> bool {
+    query
+        .q
+        .as_deref()
+        .map(|value| value.trim().chars().count() >= 2)
+        .unwrap_or(false)
+        || has_filter(query.status.as_deref())
+        || has_filter(query.date_range.as_deref())
+        || has_filter(query.customer.as_deref())
+        || has_filter(query.carrier.as_deref())
+        || has_filter(query.owner.as_deref())
+        || has_filter(query.origin.as_deref())
+        || has_filter(query.destination.as_deref())
+        || has_filter(query.pickup_from.as_deref())
+        || has_filter(query.pickup_to.as_deref())
+        || has_filter(query.delivery_from.as_deref())
+        || has_filter(query.delivery_to.as_deref())
+        || has_filter(query.document_state.as_deref())
+        || has_filter(query.tracking_state.as_deref())
+        || has_filter(query.accounting_state.as_deref())
+        || has_filter(query.stloads_state.as_deref())
+}
+
+fn has_filter(value: Option<&str>) -> bool {
+    value.map(str::trim).is_some_and(|value| !value.is_empty())
+}
+
+fn normalized_filter(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn normalized_load_date_range(value: Option<&str>) -> Option<String> {
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("today") => Some("today".to_string()),
+        Some("tomorrow") => Some("tomorrow".to_string()),
+        Some("this_week") | Some("this-week") => Some("this_week".to_string()),
+        Some("next_week") | Some("next-week") => Some("next_week".to_string()),
+        _ => None,
+    }
+}
+
+fn load_sort_token(value: Option<&str>) -> &'static str {
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("load_asc") => "load_asc",
+        Some("load_desc") => "load_desc",
+        Some("status_asc") => "status_asc",
+        Some("status_desc") => "status_desc",
+        Some("customer_asc") => "customer_asc",
+        Some("customer_desc") => "customer_desc",
+        Some("pickup_asc") => "pickup_asc",
+        Some("pickup_desc") => "pickup_desc",
+        Some("delivery_asc") => "delivery_asc",
+        Some("delivery_desc") => "delivery_desc",
+        Some("carrier_asc") => "carrier_asc",
+        Some("carrier_desc") => "carrier_desc",
+        Some("rate_asc") => "rate_asc",
+        Some("rate_desc") => "rate_desc",
+        Some("margin_asc") => "margin_asc",
+        Some("margin_desc") => "margin_desc",
+        Some("updated_asc") => "updated_asc",
+        Some("owner_asc") => "owner_asc",
+        Some("owner_desc") => "owner_desc",
+        Some("stloads_asc") => "stloads_asc",
+        Some("stloads_desc") => "stloads_desc",
+        Some("updated_desc") | Some(_) | None => "updated_desc",
+    }
+}
+
+fn load_sort_order_sql(value: Option<&str>) -> &'static str {
+    match load_sort_token(value) {
+        "load_asc" => "lower(loads.load_number) asc nulls last, loads.id asc",
+        "load_desc" => "lower(loads.load_number) desc nulls last, loads.id asc",
+        "status_asc" => "lower(loads.status) asc nulls last, loads.id asc",
+        "status_desc" => "lower(loads.status) desc nulls last, loads.id asc",
+        "customer_asc" => "lower(customers.name) asc nulls last, loads.id asc",
+        "customer_desc" => "lower(customers.name) desc nulls last, loads.id asc",
+        "pickup_asc" => "schedule_event.pickup_at asc nulls last, loads.id asc",
+        "pickup_desc" => "schedule_event.pickup_at desc nulls last, loads.id asc",
+        "delivery_asc" => "schedule_event.delivery_at asc nulls last, loads.id asc",
+        "delivery_desc" => "schedule_event.delivery_at desc nulls last, loads.id asc",
+        "carrier_asc" => "lower(carrier_event.carrier) asc nulls last, loads.id asc",
+        "carrier_desc" => "lower(carrier_event.carrier) desc nulls last, loads.id asc",
+        "rate_asc" => "load_rate_sort asc nulls last, loads.id asc",
+        "rate_desc" => "load_rate_sort desc nulls last, loads.id asc",
+        "margin_asc" => "load_margin_sort asc nulls last, loads.id asc",
+        "margin_desc" => "load_margin_sort desc nulls last, loads.id asc",
+        "updated_asc" => "loads.updated_at asc nulls last, loads.id asc",
+        "owner_asc" => "lower(load_owner.email) asc nulls last, loads.id asc",
+        "owner_desc" => "lower(load_owner.email) desc nulls last, loads.id asc",
+        "stloads_asc" => "lower(loadboard_event.stloads_state) asc nulls last, loads.id asc",
+        "stloads_desc" => "lower(loadboard_event.stloads_state) desc nulls last, loads.id asc",
+        _ => "loads.updated_at desc nulls last, loads.id asc",
+    }
+}
+
+fn loads_csv(loads: &[LoadRecord]) -> String {
+    let mut rows = Vec::with_capacity(loads.len() + 1);
+    rows.push(
+        [
+            "Load",
+            "Status",
+            "Customer",
+            "Origin",
+            "Destination",
+            "Pickup",
+            "Delivery",
+            "Carrier",
+            "Driver",
+            "Rate",
+            "Margin",
+            "Docs",
+            "Track",
+            "Board",
+            "Updated",
+            "Owner",
+        ]
+        .join(","),
+    );
+
+    for load in loads {
+        rows.push(
+            [
+                csv_cell(&load.load_number),
+                csv_cell(&load.status),
+                csv_optional(load.customer.as_deref()),
+                csv_optional(load.origin.as_deref()),
+                csv_optional(load.destination.as_deref()),
+                csv_optional_datetime(load.pickup_at),
+                csv_optional_datetime(load.delivery_at),
+                csv_optional(load.carrier.as_deref()),
+                csv_optional(load.driver_contact.as_deref()),
+                csv_optional(load.rate.as_deref()),
+                csv_optional(load.margin.as_deref()),
+                csv_optional(load.documents.as_deref()),
+                csv_optional(load.tracking.as_deref()),
+                csv_optional(load.stloads_state.as_deref()),
+                csv_cell(&load.updated_at.to_rfc3339()),
+                csv_optional(load.owner.as_deref()),
+            ]
+            .join(","),
+        );
+    }
+
+    rows.join("\n")
+}
+
+fn csv_optional(value: Option<&str>) -> String {
+    csv_cell(value.unwrap_or(""))
+}
+
+fn csv_optional_datetime(value: Option<DateTime<Utc>>) -> String {
+    value
+        .map(|value| csv_cell(&value.to_rfc3339()))
+        .unwrap_or_else(|| csv_cell(""))
+}
+
+fn csv_cell(value: &str) -> String {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
+        format!("\"{}\"", normalized.replace('"', "\"\""))
+    } else {
+        normalized
+    }
 }
 
 fn check_user_and_company_rate_limit(
@@ -570,5 +1345,156 @@ mod tests {
         assert!(source.contains("\"push_status\": \"queued\""));
         assert!(source.contains("\"loadboard_source_id\": \"stloads\""));
         assert!(source.contains("loadboard_push_event_failed"));
+    }
+
+    #[test]
+    fn loads_list_response_contains_production_column_fields() {
+        let source = include_str!("loadboard.rs");
+
+        for field in [
+            "customer",
+            "origin",
+            "destination",
+            "pickup_at",
+            "delivery_at",
+            "carrier",
+            "driver_contact",
+            "rate",
+            "margin",
+            "documents",
+            "tracking",
+            "stloads_state",
+            "owner",
+        ] {
+            assert!(source.contains(field), "missing {field}");
+        }
+    }
+
+    #[test]
+    fn loads_export_route_and_permission_are_defined() {
+        let source = include_str!("loadboard.rs");
+
+        assert!(source.contains(".route(\"/loads/export\", get(export_loads))"));
+        assert!(source.contains("GET /api/loadboard/loads/export"));
+        assert!(source.contains("\"search.export\""));
+    }
+
+    #[test]
+    fn loads_export_csv_escapes_operator_values() {
+        assert_eq!(csv_cell("simple"), "simple");
+        assert_eq!(csv_cell("Blue, Line"), "\"Blue, Line\"");
+        assert_eq!(csv_cell("Needs \"quote\""), "\"Needs \"\"quote\"\"\"");
+        assert_eq!(csv_cell("Line\r\nBreak"), "\"Line\nBreak\"");
+    }
+
+    #[test]
+    fn loads_list_query_policy_blocks_broad_empty_searches() {
+        assert!(!should_query_loads(&LoadListQuery::default()));
+
+        let short_query = LoadListQuery {
+            q: Some("A".to_string()),
+            ..Default::default()
+        };
+        assert!(!should_query_loads(&short_query));
+
+        let filtered_query = LoadListQuery {
+            status: Some("covered".to_string()),
+            ..Default::default()
+        };
+        assert!(should_query_loads(&filtered_query));
+
+        let reference_query = LoadListQuery {
+            q: Some("REF42".to_string()),
+            ..Default::default()
+        };
+        assert!(should_query_loads(&reference_query));
+    }
+
+    #[test]
+    fn loads_list_query_covers_search_fields() {
+        let source = include_str!("loadboard.rs");
+
+        for field in [
+            "loads.load_number ilike",
+            "customers.name ilike",
+            "origin.city",
+            "destination.city",
+            "carrier_event.carrier ilike",
+            "driver_contact.driver_contact ilike",
+            "reference_event.reference_number ilike",
+            "loadboard_event.stloads_state ilike",
+        ] {
+            assert!(source.contains(field), "missing {field}");
+        }
+    }
+
+    #[test]
+    fn advanced_load_filters_make_list_query_intentional() {
+        let query = LoadListQuery {
+            owner: Some("ops@saber.test".to_string()),
+            origin: Some("Dallas".to_string()),
+            destination: Some("Atlanta".to_string()),
+            pickup_from: Some("2026-05-24".to_string()),
+            pickup_to: Some("2026-05-25".to_string()),
+            delivery_from: Some("2026-05-26".to_string()),
+            delivery_to: Some("2026-05-27".to_string()),
+            document_state: Some("missing".to_string()),
+            tracking_state: Some("stale".to_string()),
+            accounting_state: Some("hold".to_string()),
+            stloads_state: Some("posted".to_string()),
+            ..Default::default()
+        };
+
+        assert!(should_query_loads(&query));
+    }
+
+    #[test]
+    fn advanced_load_filters_are_in_list_sql_contract() {
+        let source = include_str!("loadboard.rs");
+
+        for field in [
+            "load_owner.email ilike",
+            "origin_filter",
+            "destination_filter",
+            "pickup_from",
+            "delivery_to",
+            "document_state_filter",
+            "tracking_state_filter",
+            "accounting_state_filter",
+            "stloads_state_filter",
+        ] {
+            assert!(source.contains(field), "missing {field}");
+        }
+    }
+
+    #[test]
+    fn load_sort_tokens_are_whitelisted_and_stable() {
+        assert_eq!(
+            load_sort_order_sql(Some("pickup_asc")),
+            "schedule_event.pickup_at asc nulls last, loads.id asc"
+        );
+        assert_eq!(
+            load_sort_order_sql(Some("rate_desc")),
+            "load_rate_sort desc nulls last, loads.id asc"
+        );
+        assert_eq!(
+            load_sort_order_sql(Some("bad desc; drop table loads")),
+            "loads.updated_at desc nulls last, loads.id asc"
+        );
+    }
+
+    #[test]
+    fn load_sort_is_in_list_and_export_route_contracts() {
+        let source = include_str!("loadboard.rs");
+
+        for field in [
+            "pub sort: Option<String>",
+            "let order_by = load_sort_order_sql(query.sort.as_deref())",
+            "order by {order_by}",
+            "(case when nullif(regexp_replace(financial_event.rate",
+            "loadboard_event.stloads_state",
+        ] {
+            assert!(source.contains(field), "missing {field}");
+        }
     }
 }
