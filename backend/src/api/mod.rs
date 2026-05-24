@@ -199,6 +199,11 @@ mod route_integration_tests {
                 "/api/dashboard/export?section=loads".to_string(),
                 None,
             ),
+            (
+                Method::GET,
+                "/api/dashboard/stream?sections=summary,loads".to_string(),
+                None,
+            ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,

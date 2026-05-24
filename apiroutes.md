@@ -859,6 +859,8 @@ Implemented page routes:
 ### Dashboard Frontend State
 
 `/dashboard` renders the operator dashboard with collapsible production sections for Summary, Load Console, Exceptions, My Work, Operational Health, and Activity.
+`/dashboard` fetches `GET /api/dashboard` on load and refresh, splits the dashboard.v1 response into section-owned records, counts, warnings, and errors, and preserves previously rendered section records when the backend marks that section stale.
+`/dashboard` renders Summary metrics from `GET /api/dashboard` summary data: active loads, uncovered loads, late pickups, late deliveries, open exceptions, overdue tasks, and optional last refreshed timestamp. The Summary section renders no metric grid until summary data is available; zero values are displayed when the backend returns an available zero-value summary.
 Collapsed/open panel state is user-scoped in browser local storage under `sabertms.dashboard.panels.{lowercase_user_email}` and falls back to `sabertms.dashboard.panels.workspace` until `/api/auth/session` returns the authenticated user.
 The stored value is a comma-separated allowlist of dashboard section ids. Unknown section ids are ignored. Empty or missing storage opens all production sections.
 Dashboard density is user-scoped in browser local storage under `sabertms.dashboard.density.{lowercase_user_email}` and falls back to `sabertms.dashboard.density.workspace` until `/api/auth/session` returns the authenticated user.
@@ -872,7 +874,7 @@ Dashboard saved-layout options are user-scoped in browser local storage under `s
 Dashboard inspector width is user-scoped in browser local storage under `sabertms.dashboard.inspector.{lowercase_user_email}` and falls back to `sabertms.dashboard.inspector.workspace` until `/api/auth/session` returns the authenticated user. The accepted inspector width range is 300px to 520px; missing, malformed, or out-of-range values are normalized before rendering.
 Dashboard inspector pin/collapse state is user-scoped in browser local storage under `sabertms.dashboard.inspector-state.{lowercase_user_email}` and falls back to `sabertms.dashboard.inspector-state.workspace` until `/api/auth/session` returns the authenticated user. Supported state tokens are `pinned`, `unpinned`, `open`, and `collapsed`; malformed values restore the pinned/open default. Collapsing the inspector hides inspector body controls without clearing the selected dashboard record.
 Permission-gated dashboard sections are hidden when the authenticated session lacks the required permission; `operational-health` currently requires `search.admin`.
-`/dashboard` includes a right-side inline inspector for selected load, task, exception, or activity records. Until real dashboard row APIs are implemented, the inspector renders `No selection` and no demo rows are created.
+`/dashboard` includes a right-side inline inspector for selected load, task, exception, or activity records. Load console rows are rendered from `GET /api/dashboard` load records; selecting a row hydrates the inspector from that row's backend record. When no load records are returned, the load console renders the terse empty row only.
 Selected inspector records expose type, route target, owner, status, updated timestamp, and allowed action labels when provided by future dashboard data routes.
 Dashboard selected rows are preserved across refresh by matching refreshed records on stable record kind plus record id. The selected inspector record is updated from the refreshed row when the same record still exists and cleared when the record is absent.
 `/dashboard` defines stable load-console row state classes for future dashboard rows: `dashboard-row`, `dashboard-row-selected`, and `dashboard-row-disabled`. Hover and keyboard focus styles are CSS-owned so selected, hover, focus, and disabled states remain visually distinct on the dark theme without rendering demo rows.
@@ -894,6 +896,7 @@ No demo rows or placeholder records are written for dashboard panel state; empty
 `/dashboard` defines section-scoped error states for Summary, Load Console, Exceptions, My Work, Operational Health, and Activity. A failed section renders its own `dashboard-section-error` surface with a retry control inside the same panel; other sections keep their current loading, empty, or loaded state. Retry clears only that section's error and refreshes that section. This visual policy is frontend-only until dashboard data routes are implemented and does not add a backend route.
 `/dashboard` defines frontend accessibility labels for the command bar, panel actions, inspector controls, filter chips, column controls, loading states, and error retry controls. Keyboard entry remains on the dashboard root, `/` focuses dashboard search, `r` refreshes, ArrowUp/ArrowDown move the selected dashboard record, Enter opens the selected record route, and Escape closes keyboard help before clearing inspector selection. Dark-theme focus-visible styling is explicitly applied to dashboard command, panel, filter, column, inspector, and error controls. No backend route is required for this accessibility policy.
 Dashboard API responses use the `dashboard.v1` contract envelope defined in `backend/src/api/dashboard_types.rs`. The envelope fields are `contract_version`, `summary`, `loads`, `exceptions`, `tasks`, `health`, `activity`, `preferences`, nullable `bulk`, nullable `next_cursor`, and `warnings`. Nullable record fields are explicit in the contract: load pickup/delivery/carrier/owner/loadboard source/push status, exception owner/updated timestamp, task owner/due/source links, health latency/last checked/failure reason, activity actor/source links/route target, preference active layout id, and bulk message. Empty and older responses deserialize with default empty collections and null optional values. These are contract types only today; dashboard data routes remain planned below.
+Dashboard API error responses use the dashboard route error contract: `error`, `message`, `correlation_id`, `retryable`, and nullable `section`. Authentication, permission, validation, stale section, rate limit, and server failure paths keep terse operator-facing messages and machine-readable error codes. Retryable is true for rate limits, service unavailable, and server failures; validation, permission, auth, and not-found responses are not retryable. Dashboard JSON error responses also echo the correlation id in `x-correlation-id`.
 
 Current route usage:
 
@@ -901,9 +904,9 @@ Current route usage:
 GET /api/auth/session
   -> used by /dashboard to scope panel-state persistence to the authenticated user
 GET /api/dashboard
-  -> authenticated dashboard data envelope using dashboard.v1; returns summary, loads, exceptions, tasks, admin-visible health, activity, preferences, nullable bulk, nullable next_cursor, and warnings from PostgreSQL with company scoping
+  -> authenticated dashboard data envelope using dashboard.v1; `/dashboard` uses this as its frontend data loader, renders Summary metrics from `summary`, renders load-console table rows from `loads`, wires load row selection to the inspector, splits summary/load/exception/task/health/activity/preferences into section state, preserves existing summary/rows/records for stale sections, and returns summary, loads, exceptions, tasks, admin-visible health, activity, preferences, nullable bulk, nullable next_cursor, and warnings from PostgreSQL with company scoping
 GET /api/dashboard/summary
-  -> authenticated dashboard summary; returns active loads, uncovered loads, late pickups, late deliveries, open exceptions, overdue tasks, and last_refreshed_at from PostgreSQL with company scoping
+  -> authenticated dashboard summary; returns active loads, uncovered loads, late pickups, late deliveries, open exceptions, overdue tasks, and last_refreshed_at from PostgreSQL with company scoping; `/dashboard` can render the same fields as the Summary metric grid when supplied by the dashboard.v1 envelope
 GET /api/dashboard/loads
   -> authenticated dashboard load console envelope using dashboard.v1; returns loads and next_cursor from PostgreSQL with company scoping, bounded limit/cursor paging, stable sort values, q/status/customer/carrier filters, and selected_id hydration ordering
 GET /api/dashboard/exceptions
@@ -940,12 +943,8 @@ POST /api/dashboard/bulk
   -> authenticated dashboard bulk action using dashboard.v1; accepts selected record ids for status or assignment actions, validates ids server-side, applies company scope and permissions per record, skips duplicate ids, and returns succeeded, failed, skipped, and changed counts
 GET /api/dashboard/export
   -> authenticated dashboard CSV export; supports `section=loads`/`load-console` and `section=exceptions`, applies existing dashboard filters with company scope, requires `search.export` or `search.admin`, writes search_audit_log export events, and returns text/csv attachments
-```
-
-Planned production preference routes remain tracked in `dashboard.md`:
-
-```text
 GET /api/dashboard/stream
+  -> authenticated dashboard polling stream contract using dashboard.v1; accepts optional comma-separated `sections`, reuses dashboard refresh company scope and admin health gating, returns aggregate changed counts in `bulk`, stale section notifications in `warnings`, and supports regular polling as the fallback to long-lived streaming
 ```
 
 ### Current Saber Nav Groups

@@ -9,13 +9,13 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
     api::{
-        auth::{api_error, require_user, AuthUser},
+        auth::{require_user, AuthUser},
         dashboard_types::{
             DashboardActivity, DashboardBulkResponse, DashboardException, DashboardHealth,
             DashboardLoad, DashboardPreferences, DashboardResponse, DashboardSavedLayoutContract,
@@ -46,11 +46,21 @@ pub(crate) const DASHBOARD_ASSIGN_ROUTE: &str = "/actions/assign";
 pub(crate) const DASHBOARD_STATUS_ROUTE: &str = "/actions/status";
 pub(crate) const DASHBOARD_BULK_ROUTE: &str = "/bulk";
 pub(crate) const DASHBOARD_EXPORT_ROUTE: &str = "/export";
+pub(crate) const DASHBOARD_STREAM_ROUTE: &str = "/stream";
 const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
 const DASHBOARD_MAX_CURSOR: i64 = 5_000;
 const DASHBOARD_EXPORT_PERMISSION: &str = "search.export";
+
+#[derive(Debug, Serialize)]
+struct DashboardErrorBody {
+    error: &'static str,
+    message: &'static str,
+    correlation_id: String,
+    retryable: bool,
+    section: Option<&'static str>,
+}
 
 pub fn dashboard_routes() -> Router<AppState> {
     Router::new()
@@ -86,12 +96,13 @@ pub fn dashboard_routes() -> Router<AppState> {
         .route(DASHBOARD_STATUS_ROUTE, post(dashboard_status_endpoint))
         .route(DASHBOARD_BULK_ROUTE, post(dashboard_bulk_endpoint))
         .route(DASHBOARD_EXPORT_ROUTE, get(dashboard_export_endpoint))
+        .route(DASHBOARD_STREAM_ROUTE, get(dashboard_stream_endpoint))
 }
 
 async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -107,7 +118,7 @@ async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Respons
 async fn dashboard_summary_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -116,9 +127,10 @@ async fn dashboard_summary_endpoint(State(state): State<AppState>, headers: Head
 
     match dashboard_summary(db, user.company_name.as_deref()).await {
         Ok(summary) => Json(summary).into_response(),
-        Err(_) => api_error(
+        Err(_) => dashboard_section_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "dashboard_summary_query_failed",
+            "summary",
         ),
     }
 }
@@ -130,7 +142,7 @@ async fn dashboard_loads_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -163,7 +175,7 @@ async fn dashboard_exceptions_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -198,7 +210,7 @@ async fn dashboard_export_endpoint(
     let correlation_id = correlation_id_for_request(&headers);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -280,7 +292,7 @@ async fn dashboard_tasks_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -309,7 +321,7 @@ async fn dashboard_tasks_endpoint(
 async fn dashboard_health_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     if !has_permission(&user, "search.admin") {
@@ -340,7 +352,7 @@ async fn dashboard_activity_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -372,7 +384,7 @@ async fn dashboard_preferences_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -399,7 +411,7 @@ async fn put_dashboard_preferences_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -422,7 +434,7 @@ async fn put_dashboard_preferences_endpoint(
 async fn dashboard_layouts_endpoint(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -449,7 +461,7 @@ async fn post_dashboard_layout_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -486,7 +498,7 @@ async fn put_dashboard_layout_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -519,7 +531,7 @@ async fn delete_dashboard_layout_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -550,6 +562,11 @@ struct DashboardRefreshRequest {
     sections: Vec<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct DashboardStreamQuery {
+    sections: Option<String>,
+}
+
 async fn dashboard_refresh_endpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -557,7 +574,7 @@ async fn dashboard_refresh_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -574,6 +591,30 @@ async fn dashboard_refresh_endpoint(
     dashboard_json_response_with_correlation(response, &correlation_id)
 }
 
+async fn dashboard_stream_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DashboardStreamQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let sections = match normalize_dashboard_stream_sections(query.sections.as_deref(), &user) {
+        Ok(sections) => sections,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+    let correlation_id = dashboard_correlation_id(&headers);
+
+    let response = dashboard_stream_polling_response(&state, db, &user, &sections).await;
+    dashboard_json_response_with_correlation(response, &correlation_id)
+}
+
 #[derive(Debug, Deserialize)]
 struct DashboardRecordPath {
     record_kind: String,
@@ -587,7 +628,7 @@ async fn dashboard_record_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -671,7 +712,7 @@ async fn dashboard_create_task_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -764,7 +805,7 @@ async fn dashboard_assign_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -827,7 +868,7 @@ async fn dashboard_status_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -867,7 +908,7 @@ async fn dashboard_bulk_endpoint(
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let Some(db) = &state.db else {
@@ -884,7 +925,7 @@ async fn dashboard_bulk_endpoint(
 
     let (record_ids, skipped) = match dashboard_bulk_record_ids(&request.record_ids) {
         Ok(selection) => selection,
-        Err(response) => return response,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
 
     let company_name = user.company_name.as_deref();
@@ -1097,6 +1138,63 @@ async fn dashboard_refresh_response_from_db(
     filter_dashboard_response_for_user(response, user)
 }
 
+async fn dashboard_stream_polling_response(
+    state: &AppState,
+    db: &PgPool,
+    user: &AuthUser,
+    sections: &[&'static str],
+) -> DashboardResponse {
+    let mut response = dashboard_refresh_response_from_db(state, db, user, sections).await;
+    response.bulk = Some(dashboard_stream_bulk(&response, sections));
+    response
+}
+
+fn dashboard_stream_bulk(
+    response: &DashboardResponse,
+    sections: &[&'static str],
+) -> DashboardBulkResponse {
+    let failed = response.warnings.len();
+    let succeeded = sections.len().saturating_sub(failed);
+    let mut changed = response.loads.len()
+        + response.exceptions.len()
+        + response.tasks.len()
+        + response.health.len()
+        + response.activity.len();
+
+    if sections.contains(&"summary") {
+        changed += 1;
+    }
+    if sections.contains(&"preferences") {
+        changed += 1;
+    }
+
+    DashboardBulkResponse {
+        succeeded,
+        failed,
+        skipped: 0,
+        changed,
+        message: Some("Stream poll".to_string()),
+    }
+}
+
+fn normalize_dashboard_stream_sections(
+    sections: Option<&str>,
+    user: &AuthUser,
+) -> Result<Vec<&'static str>, &'static str> {
+    let requested_sections = sections
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|section| !section.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    normalize_dashboard_refresh_sections(&requested_sections, user)
+}
+
 fn normalize_dashboard_refresh_sections(
     requested_sections: &[String],
     user: &AuthUser,
@@ -1173,6 +1271,82 @@ fn dashboard_json_response_with_correlation(
         response.headers_mut().insert(CORRELATION_ID_HEADER, value);
     }
     response
+}
+
+fn api_error(status: StatusCode, code: &'static str) -> Response {
+    dashboard_route_error_with_correlation(status, code, None, "")
+}
+
+fn dashboard_section_error(
+    status: StatusCode,
+    code: &'static str,
+    section: &'static str,
+) -> Response {
+    dashboard_route_error(status, code, Some(section), None)
+}
+
+fn dashboard_route_error_with_correlation(
+    status: StatusCode,
+    code: &'static str,
+    section: Option<&'static str>,
+    correlation_id: &str,
+) -> Response {
+    dashboard_route_error(status, code, section, Some(correlation_id))
+}
+
+fn dashboard_route_error(
+    status: StatusCode,
+    code: &'static str,
+    section: Option<&'static str>,
+    correlation_id: Option<&str>,
+) -> Response {
+    let correlation_id = correlation_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let body = DashboardErrorBody {
+        error: code,
+        message: dashboard_error_message(code),
+        correlation_id: correlation_id.clone(),
+        retryable: dashboard_error_is_retryable(status, code),
+        section,
+    };
+    let mut response = (status, Json(body)).into_response();
+    if let Ok(value) = HeaderValue::from_str(&correlation_id) {
+        response.headers_mut().insert(CORRELATION_ID_HEADER, value);
+    }
+    response
+}
+
+fn dashboard_error_message(code: &str) -> &'static str {
+    match code {
+        "authentication_required" => "Sign in required",
+        "forbidden" | "dashboard_action_forbidden" | "dashboard_export_forbidden" => {
+            "Access denied"
+        }
+        "rate_limited" => "Try again shortly",
+        code if code.starts_with("invalid_") => "Invalid request",
+        code if code.ends_with("_not_found") => "Record unavailable",
+        code if code.contains("_query_failed")
+            || code.contains("_write_failed")
+            || code.contains("_delete_failed")
+            || code.contains("_create_failed")
+            || code.contains("_update_failed")
+            || code == "database_unconfigured" =>
+        {
+            "Temporarily unavailable"
+        }
+        "dashboard_action_scope_mismatch" => "Record unavailable",
+        _ => "Request failed",
+    }
+}
+
+fn dashboard_error_is_retryable(status: StatusCode, code: &str) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::SERVICE_UNAVAILABLE
+        || status == StatusCode::INTERNAL_SERVER_ERROR
+        || code == "rate_limited"
 }
 
 #[derive(Debug)]
@@ -3264,6 +3438,90 @@ mod tests {
         assert_eq!(warning.code, "stale_section");
         assert_eq!(warning.section.as_deref(), Some("loads"));
         assert_eq!(warning.message, "Section unavailable");
+    }
+
+    #[test]
+    fn dashboard_stream_route_is_polling_contract_with_counts_and_warnings() {
+        let source = include_str!("dashboard.rs");
+
+        assert_eq!(DASHBOARD_STREAM_ROUTE, "/stream");
+        assert!(source.contains(".route(DASHBOARD_STREAM_ROUTE, get(dashboard_stream_endpoint))"));
+        assert!(source.contains("DashboardStreamQuery"));
+        assert!(source.contains("normalize_dashboard_stream_sections"));
+        assert!(source.contains("dashboard_stream_polling_response"));
+        assert!(source.contains("dashboard_stream_bulk"));
+        assert!(source.contains("dashboard_stale_section_warning"));
+    }
+
+    #[test]
+    fn dashboard_stream_sections_normalize_for_polling_query() {
+        let operator = user(vec!["search.read"]);
+        let admin = user(vec!["search.read", "search.admin"]);
+
+        assert_eq!(
+            normalize_dashboard_stream_sections(None, &operator).unwrap(),
+            normalize_dashboard_refresh_sections(&[], &operator).unwrap()
+        );
+        assert_eq!(
+            normalize_dashboard_stream_sections(Some("summary,load-console,exceptions"), &operator)
+                .unwrap(),
+            vec!["summary", "loads", "exceptions"]
+        );
+        assert_eq!(
+            normalize_dashboard_stream_sections(Some("health,summary"), &admin).unwrap(),
+            vec!["health", "summary"]
+        );
+        assert_eq!(
+            normalize_dashboard_stream_sections(Some("unknown"), &admin),
+            Err("invalid_dashboard_refresh_section")
+        );
+    }
+
+    #[test]
+    fn dashboard_route_errors_use_standard_contract_fields() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("struct DashboardErrorBody"));
+        assert!(source.contains("message: dashboard_error_message(code)"));
+        assert!(source.contains("retryable: dashboard_error_is_retryable(status, code)"));
+        assert!(source.contains("section: Option<&'static str>"));
+        assert!(source.contains("HeaderValue::from_str(&correlation_id)"));
+        assert_eq!(
+            dashboard_error_message("authentication_required"),
+            "Sign in required"
+        );
+        assert_eq!(
+            dashboard_error_message("invalid_dashboard_record_id"),
+            "Invalid request"
+        );
+        assert_eq!(
+            dashboard_error_message("dashboard_query_failed"),
+            "Temporarily unavailable"
+        );
+        assert_eq!(
+            dashboard_error_message("dashboard_record_not_found"),
+            "Record unavailable"
+        );
+    }
+
+    #[test]
+    fn dashboard_route_errors_mark_retryable_failures() {
+        assert!(dashboard_error_is_retryable(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited"
+        ));
+        assert!(dashboard_error_is_retryable(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_query_failed"
+        ));
+        assert!(!dashboard_error_is_retryable(
+            StatusCode::BAD_REQUEST,
+            "invalid_dashboard_record_id"
+        ));
+        assert!(!dashboard_error_is_retryable(
+            StatusCode::FORBIDDEN,
+            "forbidden"
+        ));
     }
 
     #[test]
