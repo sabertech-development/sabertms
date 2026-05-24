@@ -169,6 +169,7 @@ const DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS: u32 = 600;
 const DASHBOARD_PREFERENCES_SAVE_FAILURE: &str = "Preferences not saved";
 const DASHBOARD_LOAD_PAGE_LIMIT: i64 = 25;
 const DASHBOARD_LOAD_PAGE_MAX_LIMIT: i64 = 100;
+const DASHBOARD_STALE_AFTER_MINUTES: i64 = 60;
 
 #[derive(Clone, Copy, Debug)]
 struct DashboardSection {
@@ -392,6 +393,20 @@ struct DashboardWarningContract {
     message: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct DashboardRouteErrorContract {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    retryable: bool,
+    #[serde(default)]
+    section: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DashboardDataState {
     summary: Option<DashboardSummaryContract>,
@@ -449,6 +464,13 @@ struct DashboardLoadSortHeader {
     next_sort: &'static str,
     aria_sort: &'static str,
     url: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardFreshnessState {
+    label: String,
+    stale: bool,
+    title: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -712,6 +734,7 @@ struct DashboardAccessibilityControl {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DashboardSectionVisualState {
     Loading,
+    Refreshing,
     Error,
     Empty,
 }
@@ -798,6 +821,15 @@ impl DashboardInspectorKind {
             Self::Task => "Task",
             Self::Exception => "Exception",
             Self::Activity => "Activity",
+        }
+    }
+
+    fn record_route_segment(self) -> &'static str {
+        match self {
+            Self::Load => "load",
+            Self::Task => "task",
+            Self::Exception => "exception",
+            Self::Activity => "activity",
         }
     }
 }
@@ -1433,6 +1465,69 @@ fn dashboard_errors_from_warnings(warnings: &[DashboardWarningContract]) -> Dash
         .collect()
 }
 
+fn dashboard_unavailable_errors(current: &DashboardDataState) -> DashboardSectionErrors {
+    if dashboard_has_rendered_records(current) {
+        DashboardSectionErrors::new()
+    } else {
+        dashboard_all_section_errors("dashboard_unavailable")
+    }
+}
+
+fn dashboard_errors_from_route_error(
+    current: &DashboardDataState,
+    route_error: Option<&DashboardRouteErrorContract>,
+) -> DashboardSectionErrors {
+    if let Some(section_id) = route_error
+        .and_then(|error| error.section.as_deref())
+        .and_then(dashboard_warning_section_id)
+    {
+        return dashboard_section_error(section_id, "dashboard_unavailable")
+            .map(|error| DashboardSectionErrors::from([(section_id, error)]))
+            .unwrap_or_default();
+    }
+
+    dashboard_unavailable_errors(current)
+}
+
+fn dashboard_has_rendered_records(state: &DashboardDataState) -> bool {
+    state.summary.is_some()
+        || !state.summary_metrics.is_empty()
+        || state.summary_updated_at.is_some()
+        || !state.load_rows.is_empty()
+        || !state.exception_rows.is_empty()
+        || !state.task_rows.is_empty()
+        || !state.health_rows.is_empty()
+        || !state.activity_rows.is_empty()
+        || !state.records.is_empty()
+}
+
+fn dashboard_freshness_state(
+    last_refreshed_at: Option<&str>,
+    refresh_failed: bool,
+) -> Option<DashboardFreshnessState> {
+    let updated_at = last_refreshed_at
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let updated_minutes =
+        dashboard_compact_timestamp_minutes(&dashboard_compact_timestamp(updated_at));
+    let now_minutes = dashboard_compact_timestamp_minutes(&dashboard_now_compact());
+    let age_minutes = match (now_minutes, updated_minutes) {
+        (Some(now), Some(updated)) => now.saturating_sub(updated),
+        _ => DASHBOARD_STALE_AFTER_MINUTES + 1,
+    };
+    let stale = refresh_failed || age_minutes > DASHBOARD_STALE_AFTER_MINUTES;
+    let label = if stale { "Stale" } else { "Fresh" };
+
+    Some(DashboardFreshnessState {
+        label: format!(
+            "{label} {}",
+            dashboard_time_label(updated_at, DashboardTimeKind::NearTerm)
+        ),
+        stale,
+        title: format!("Last refresh {}", dashboard_compact_timestamp(updated_at)),
+    })
+}
+
 fn dashboard_summary_metrics(summary: &DashboardSummaryContract) -> Vec<DashboardSummaryMetric> {
     vec![
         DashboardSummaryMetric {
@@ -1548,6 +1643,42 @@ fn dashboard_task_due_label(due_at: Option<&str>) -> String {
         .map(|value| dashboard_time_label(value, DashboardTimeKind::NearTerm))
         .unwrap_or_else(|| "-".to_string())
 }
+
+#[cfg(target_arch = "wasm32")]
+fn dashboard_browser_online() -> bool {
+    web_sys::window()
+        .map(|window| window.navigator().on_line())
+        .unwrap_or(true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dashboard_browser_online() -> bool {
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn install_dashboard_offline_detection(offline: RwSignal<bool>) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+
+    let offline_handler = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+        offline.set(true);
+    }) as Box<dyn FnMut()>);
+    let _ = window
+        .add_event_listener_with_callback("offline", offline_handler.as_ref().unchecked_ref());
+    offline_handler.forget();
+
+    let online_handler = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+        offline.set(false);
+    }) as Box<dyn FnMut()>);
+    let _ =
+        window.add_event_listener_with_callback("online", online_handler.as_ref().unchecked_ref());
+    online_handler.forget();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn install_dashboard_offline_detection(_offline: RwSignal<bool>) {}
 
 fn dashboard_health_rows(health: &[DashboardHealthContract]) -> Vec<DashboardHealthRow> {
     health
@@ -2020,9 +2151,11 @@ pub fn DashboardPage() -> impl IntoView {
     let user_permissions = create_rw_signal(Vec::<String>::new());
     let selected_record = create_rw_signal(None::<DashboardInspectorRecord>);
     let selected_index = create_rw_signal(None::<usize>);
+    let inspector_hydration_key = create_rw_signal(None::<String>);
     let current_user_email = create_rw_signal(None::<String>);
     let summary_metrics = create_rw_signal(Vec::<DashboardSummaryMetric>::new());
     let summary_updated_at = create_rw_signal(None::<String>);
+    let dashboard_refresh_failed = create_rw_signal(false);
     let load_rows = create_rw_signal(Vec::<DashboardLoadRow>::new());
     let load_next_cursor = create_rw_signal(None::<String>);
     let exception_rows = create_rw_signal(Vec::<DashboardExceptionRow>::new());
@@ -2036,6 +2169,7 @@ pub fn DashboardPage() -> impl IntoView {
     let section_errors = create_rw_signal(DashboardSectionErrors::new());
     let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
     let bulk_feedback = create_rw_signal(None::<String>);
+    let dashboard_offline = create_rw_signal(!dashboard_browser_online());
     let preference_api_ready = create_rw_signal(false);
     let preference_save_error = create_rw_signal(None::<String>);
     let preference_save_generation = create_rw_signal(0_u64);
@@ -2055,6 +2189,8 @@ pub fn DashboardPage() -> impl IntoView {
     let filter_carrier = create_rw_signal(String::new());
     let filter_loadboard_scope = create_rw_signal(String::new());
     let dashboard_query = create_memo(move |_| query_map.get().to_query_string());
+
+    install_dashboard_offline_detection(dashboard_offline);
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -2131,6 +2267,10 @@ pub fn DashboardPage() -> impl IntoView {
         if !preference_api_ready.get() {
             return;
         }
+        if dashboard_offline.get() {
+            preference_save_error.set(Some("Offline".to_string()));
+            return;
+        }
 
         let payload = dashboard_preferences_payload(
             &panel_state.get(),
@@ -2188,17 +2328,30 @@ pub fn DashboardPage() -> impl IntoView {
             };
             let response = match Request::get(&dashboard_data_route).send().await {
                 Ok(response) if response.ok() => response,
-                _ => {
-                    section_errors.set(dashboard_all_section_errors("dashboard_unavailable"));
+                Ok(response) => {
+                    let route_error = response.json::<DashboardRouteErrorContract>().await.ok();
+                    dashboard_refresh_failed.set(true);
+                    section_errors.set(dashboard_errors_from_route_error(
+                        &current,
+                        route_error.as_ref(),
+                    ));
+                    loading_sections.set(Vec::new());
+                    return;
+                }
+                Err(_) => {
+                    dashboard_refresh_failed.set(true);
+                    section_errors.set(dashboard_errors_from_route_error(&current, None));
                     loading_sections.set(Vec::new());
                     return;
                 }
             };
             let Ok(payload) = response.json::<DashboardDataResponse>().await else {
-                section_errors.set(dashboard_all_section_errors("dashboard_unavailable"));
+                dashboard_refresh_failed.set(true);
+                section_errors.set(dashboard_unavailable_errors(&current));
                 loading_sections.set(Vec::new());
                 return;
             };
+            dashboard_refresh_failed.set(false);
             let next = dashboard_apply_data_response(&current, &payload);
             let next_records = next.records;
             let next_selection = reconcile_dashboard_selection(
@@ -2223,6 +2376,65 @@ pub fn DashboardPage() -> impl IntoView {
             section_counts.set(next.counts);
             section_errors.set(next.errors);
             loading_sections.set(Vec::new());
+        });
+    });
+
+    create_effect(move |_| {
+        let Some(record) = selected_record.get() else {
+            inspector_hydration_key.set(None);
+            return;
+        };
+        let Some(route) = dashboard_inspector_record_route(&record) else {
+            return;
+        };
+        let key = dashboard_inspector_record_key(&record);
+        if inspector_hydration_key.get_untracked().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        inspector_hydration_key.set(Some(key.clone()));
+
+        spawn_local(async move {
+            let Ok(response) = Request::get(&route).send().await else {
+                return;
+            };
+            let status = response.status();
+            if response.ok() {
+                let Ok(payload) = response.json::<DashboardDataResponse>().await else {
+                    return;
+                };
+                let Some(hydrated) = dashboard_hydrated_inspector_record(&record, &payload) else {
+                    if selected_record
+                        .get_untracked()
+                        .as_ref()
+                        .map(dashboard_inspector_record_key)
+                        .as_deref()
+                        == Some(key.as_str())
+                    {
+                        selected_record.set(None);
+                        inspector_hydration_key.set(None);
+                    }
+                    return;
+                };
+                if selected_record
+                    .get_untracked()
+                    .as_ref()
+                    .map(dashboard_inspector_record_key)
+                    .as_deref()
+                    == Some(key.as_str())
+                {
+                    selected_record.set(Some(hydrated));
+                }
+            } else if dashboard_should_clear_inspector_for_status(status)
+                && selected_record
+                    .get_untracked()
+                    .as_ref()
+                    .map(dashboard_inspector_record_key)
+                    .as_deref()
+                    == Some(key.as_str())
+            {
+                selected_record.set(None);
+                inspector_hydration_key.set(None);
+            }
         });
     });
 
@@ -2288,6 +2500,10 @@ pub fn DashboardPage() -> impl IntoView {
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Dashboard"</h1>
                 </div>
+                {move || dashboard_freshness_indicator_view(
+                    summary_updated_at.get(),
+                    dashboard_refresh_failed.get(),
+                )}
                 <div class="dashboard-command-bar" role="toolbar" aria-label="Dashboard commands">
                     <label class="dashboard-layout-selector">
                         <span>"Layout"</span>
@@ -2428,8 +2644,14 @@ pub fn DashboardPage() -> impl IntoView {
                         data-command="reset"
                         aria-label=dashboard_accessibility_label("reset")
                         aria-haspopup="dialog"
+                        disabled=move || dashboard_offline.get()
+                        title=move || dashboard_command_reason("reset", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get()).unwrap_or("Reset")
                         aria-expanded=move || reset_confirmation_open.get().to_string()
-                        on:click=move |_| reset_confirmation_open.set(true)
+                        on:click=move |_| {
+                            if !dashboard_offline.get_untracked() {
+                                reset_confirmation_open.set(true)
+                            }
+                        }
                     >
                         <span aria-hidden="true">"RS"</span>
                         <strong>"Reset"</strong>
@@ -2441,7 +2663,7 @@ pub fn DashboardPage() -> impl IntoView {
                         aria-label=dashboard_accessibility_label("export")
                         disabled=move || dashboard_records.get().is_empty()
                         title=move || {
-                            dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0))
+                            dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
                                 .unwrap_or("Export")
                         }
                     >
@@ -2453,14 +2675,14 @@ pub fn DashboardPage() -> impl IntoView {
                         class="dashboard-command-button"
                         data-command="bulk"
                         aria-label=dashboard_accessibility_label("bulk")
-                        disabled=move || selected_record.get().is_none()
+                        disabled=move || dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get()).is_some()
                         title=move || {
-                            dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0))
+                            dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
                                 .unwrap_or("Bulk")
                         }
                         on:click=move |_| {
                             let selected_count = selected_record.get_untracked().map(|_| 1).unwrap_or(0);
-                            if selected_count > 0 {
+                            if selected_count > 0 && !dashboard_offline.get_untracked() {
                                 bulk_confirmation.set(Some(DashboardBulkConfirmation {
                                     action: "Assign",
                                     selected_count,
@@ -2486,6 +2708,12 @@ pub fn DashboardPage() -> impl IntoView {
                     </button>
                 </div>
             </header>
+
+            {move || dashboard_offline_banner_label(dashboard_offline.get()).map(|label| view! {
+                <div class="dashboard-offline-banner" role="status" aria-live="polite">
+                    <span>{label}</span>
+                </div>
+            })}
 
             {move || keyboard_help_open.get().then(|| view! {
                 <div class="dashboard-keyboard-help-backdrop" role="presentation">
@@ -2690,7 +2918,11 @@ pub fn DashboardPage() -> impl IntoView {
                             <button
                                 type="button"
                                 class="primary-action"
+                                disabled=move || dashboard_offline.get()
                                 on:click=move |_| {
+                                    if dashboard_offline.get_untracked() {
+                                        return;
+                                    }
                                     let outcome = DashboardBulkOutcome {
                                         succeeded: selected_count,
                                         failed: 0,
@@ -2723,7 +2955,11 @@ pub fn DashboardPage() -> impl IntoView {
                         <button
                             type="button"
                             class="primary-action"
+                            disabled=move || dashboard_offline.get()
                             on:click=move |_| {
+                                if dashboard_offline.get_untracked() {
+                                    return;
+                                }
                                 let payload = dashboard_reset_payload();
                                 write_dashboard_panel_state(&storage_key.get_untracked(), &payload.panel_state);
                                 write_dashboard_density(&density_key.get_untracked(), payload.density);
@@ -3070,7 +3306,24 @@ fn dashboard_section_body(
     dashboard_query: Memo<String>,
     current_user_email: RwSignal<Option<String>>,
 ) -> View {
-    match dashboard_section_visual_state(section_id, &loading_sections.get(), &section_errors.get()) {
+    let has_rendered_data = dashboard_section_has_rendered_data(
+        section_id,
+        summary_metrics,
+        summary_updated_at,
+        load_rows,
+        exception_rows,
+        task_rows,
+        health_rows,
+        activity_rows,
+    );
+    let visual_state = dashboard_section_visual_state(
+        section_id,
+        &loading_sections.get(),
+        &section_errors.get(),
+        has_rendered_data,
+    );
+
+    match visual_state {
         DashboardSectionVisualState::Loading => return match section_id {
             "load-console" => view! {
                 <div class="dashboard-column-controls" aria-label="Load console columns">
@@ -3139,10 +3392,11 @@ fn dashboard_section_body(
                 })
                 .unwrap_or_else(|| dashboard_empty_state_view(section_id));
         }
+        DashboardSectionVisualState::Refreshing => {}
         DashboardSectionVisualState::Empty => {}
     }
 
-    match section_id {
+    let content = match section_id {
         "summary" => dashboard_summary_metrics_view(summary_metrics, summary_updated_at),
         "exceptions" => dashboard_exception_queue_view(
             exception_rows,
@@ -3250,6 +3504,12 @@ fn dashboard_section_body(
         }
         .into_view(),
         _ => dashboard_empty_state_view(section_id),
+    };
+
+    if visual_state == DashboardSectionVisualState::Refreshing {
+        dashboard_refreshing_section_view(section_id, content)
+    } else {
+        content
     }
 }
 
@@ -3683,6 +3943,26 @@ fn dashboard_activity_feed_view(
     .into_view()
 }
 
+fn dashboard_freshness_indicator_view(
+    last_refreshed_at: Option<String>,
+    refresh_failed: bool,
+) -> View {
+    dashboard_freshness_state(last_refreshed_at.as_deref(), refresh_failed)
+        .map(|state| {
+            view! {
+                <div
+                    class=if state.stale { "dashboard-freshness dashboard-freshness-stale" } else { "dashboard-freshness" }
+                    title=state.title
+                    aria-live="polite"
+                >
+                    <span>{state.label}</span>
+                </div>
+            }
+            .into_view()
+        })
+        .unwrap_or_else(|| view! {}.into_view())
+}
+
 fn dashboard_summary_metrics_view(
     summary_metrics: RwSignal<Vec<DashboardSummaryMetric>>,
     summary_updated_at: RwSignal<Option<String>>,
@@ -3728,14 +4008,50 @@ fn dashboard_section_visual_state(
     section_id: &str,
     loading_sections: &[&'static str],
     section_errors: &DashboardSectionErrors,
+    has_rendered_data: bool,
 ) -> DashboardSectionVisualState {
     if dashboard_section_is_loading(loading_sections, section_id) {
+        if has_rendered_data {
+            return DashboardSectionVisualState::Refreshing;
+        }
         return DashboardSectionVisualState::Loading;
     }
     if section_errors.contains_key(section_id) {
         return DashboardSectionVisualState::Error;
     }
     DashboardSectionVisualState::Empty
+}
+
+fn dashboard_section_has_rendered_data(
+    section_id: &str,
+    summary_metrics: RwSignal<Vec<DashboardSummaryMetric>>,
+    summary_updated_at: RwSignal<Option<String>>,
+    load_rows: RwSignal<Vec<DashboardLoadRow>>,
+    exception_rows: RwSignal<Vec<DashboardExceptionRow>>,
+    task_rows: RwSignal<Vec<DashboardTaskRow>>,
+    health_rows: RwSignal<Vec<DashboardHealthRow>>,
+    activity_rows: RwSignal<Vec<DashboardActivityRow>>,
+) -> bool {
+    match section_id {
+        "summary" => !summary_metrics.get().is_empty() || summary_updated_at.get().is_some(),
+        "load-console" => !load_rows.get().is_empty(),
+        "exceptions" => !exception_rows.get().is_empty(),
+        "my-work" => !task_rows.get().is_empty(),
+        "operational-health" => !health_rows.get().is_empty(),
+        "activity" => !activity_rows.get().is_empty(),
+        _ => false,
+    }
+}
+
+fn dashboard_refreshing_section_view(section_id: &str, content: View) -> View {
+    let section_id = section_id.to_string();
+    view! {
+        <div class="dashboard-refreshing" role="status" aria-live="polite" data-section=section_id>
+            <span>"Refreshing"</span>
+        </div>
+        {content}
+    }
+    .into_view()
 }
 
 fn dashboard_section_is_loading(loading_sections: &[&'static str], section_id: &str) -> bool {
@@ -4132,6 +4448,68 @@ fn dashboard_inspector_actions(record: Option<&DashboardInspectorRecord>) -> Vec
     record
         .map(|record| record.actions.clone())
         .unwrap_or_default()
+}
+
+fn dashboard_inspector_record_key(record: &DashboardInspectorRecord) -> String {
+    format!(
+        "{}:{}",
+        record.kind.record_route_segment(),
+        record.record_id.trim()
+    )
+}
+
+fn dashboard_inspector_record_route(record: &DashboardInspectorRecord) -> Option<String> {
+    let record_id = record.record_id.trim();
+    if record_id.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "/api/dashboard/records/{}/{}",
+        record.kind.record_route_segment(),
+        urlencoding::encode(record_id)
+    ))
+}
+
+fn dashboard_hydrated_inspector_record(
+    selected: &DashboardInspectorRecord,
+    response: &DashboardDataResponse,
+) -> Option<DashboardInspectorRecord> {
+    match selected.kind {
+        DashboardInspectorKind::Load => response
+            .loads
+            .iter()
+            .map(DashboardInspectorRecord::from_load)
+            .find(|record| dashboard_same_inspector_record(record, selected)),
+        DashboardInspectorKind::Task => response
+            .tasks
+            .iter()
+            .map(DashboardInspectorRecord::from_task)
+            .find(|record| dashboard_same_inspector_record(record, selected)),
+        DashboardInspectorKind::Exception => response
+            .exceptions
+            .iter()
+            .map(DashboardInspectorRecord::from_exception)
+            .find(|record| dashboard_same_inspector_record(record, selected)),
+        DashboardInspectorKind::Activity => response
+            .activity
+            .iter()
+            .map(DashboardInspectorRecord::from_activity)
+            .find(|record| dashboard_same_inspector_record(record, selected)),
+    }
+}
+
+fn dashboard_same_inspector_record(
+    left: &DashboardInspectorRecord,
+    right: &DashboardInspectorRecord,
+) -> bool {
+    left.kind == right.kind
+        && left.record_id.trim() == right.record_id.trim()
+        && !left.record_id.trim().is_empty()
+}
+
+fn dashboard_should_clear_inspector_for_status(status: u16) -> bool {
+    matches!(status, 401 | 403 | 404)
 }
 
 fn reconcile_dashboard_selection(
@@ -4554,8 +4932,8 @@ fn dashboard_command_bar_state(
     .map(|id| DashboardCommandState {
         id,
         label: dashboard_command_label(id),
-        disabled: dashboard_command_reason(id, record_count, selected_count).is_some(),
-        reason: dashboard_command_reason(id, record_count, selected_count),
+        disabled: dashboard_command_reason(id, record_count, selected_count, false).is_some(),
+        reason: dashboard_command_reason(id, record_count, selected_count, false),
     })
     .collect()
 }
@@ -4578,12 +4956,25 @@ fn dashboard_command_reason(
     id: &str,
     record_count: usize,
     selected_count: usize,
+    offline: bool,
 ) -> Option<&'static str> {
+    if offline && dashboard_command_is_mutation(id) {
+        return Some("Offline");
+    }
+
     match id {
         "export" if record_count == 0 => Some("No records to export"),
         "bulk" if selected_count == 0 => Some("No records selected"),
         _ => None,
     }
+}
+
+fn dashboard_command_is_mutation(id: &str) -> bool {
+    matches!(id, "reset" | "bulk")
+}
+
+fn dashboard_offline_banner_label(offline: bool) -> Option<&'static str> {
+    offline.then_some("Offline")
 }
 
 fn dashboard_bulk_no_selection_reason(selected_count: usize) -> Option<&'static str> {
@@ -6631,6 +7022,53 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_unavailable_refresh_keeps_existing_records_visible() {
+        let current = DashboardDataState {
+            summary: None,
+            summary_metrics: dashboard_summary_metrics(&DashboardSummaryContract::default()),
+            summary_updated_at: Some("2026-05-23T23:30:00Z".to_string()),
+            load_rows: vec![DashboardLoadRow::from_contract(
+                &dashboard_test_load_contract("load-1", "SBR-1001"),
+            )],
+            load_next_cursor: None,
+            exception_rows: Vec::new(),
+            task_rows: Vec::new(),
+            health_rows: Vec::new(),
+            activity_rows: Vec::new(),
+            records: vec![dashboard_test_record("load-1", "SBR-1001", "covered")],
+            counts: DashboardSectionCounts::from([("load-console", 1)]),
+            errors: DashboardSectionErrors::new(),
+        };
+
+        assert!(dashboard_unavailable_errors(&current).is_empty());
+        assert_eq!(
+            dashboard_unavailable_errors(&DashboardDataState::empty()).len(),
+            DASHBOARD_SECTIONS.len()
+        );
+    }
+
+    #[test]
+    fn dashboard_freshness_indicator_marks_failed_and_old_refreshes_stale() {
+        let fresh = dashboard_freshness_state(Some("2026-05-23T23:30:00Z"), false).unwrap();
+        let failed = dashboard_freshness_state(Some("2026-05-23T23:30:00Z"), true).unwrap();
+        let old = dashboard_freshness_state(Some("2026-05-23T22:30:00Z"), false).unwrap();
+
+        assert!(!fresh.stale);
+        assert_eq!(fresh.label, "Fresh Today 23:30");
+        assert!(failed.stale);
+        assert!(old.stale);
+        assert!(dashboard_freshness_state(None, false).is_none());
+    }
+
+    #[test]
+    fn dashboard_freshness_indicator_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-freshness"));
+        assert!(styles.contains(".dashboard-freshness-stale"));
+    }
+
+    #[test]
     fn dashboard_load_console_rows_come_from_backend_load_data() {
         let response = DashboardDataResponse {
             loads: vec![dashboard_test_load_contract("load-1", "SBR-1001")],
@@ -7073,6 +7511,58 @@ mod tests {
             ]
         );
         assert!(dashboard_inspector_actions(Some(&record)).is_empty());
+    }
+
+    #[test]
+    fn dashboard_inspector_record_route_uses_backend_record_endpoint() {
+        let record = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Task,
+            record_id: "task 1001".to_string(),
+            label: "Call carrier".to_string(),
+            route_target: "/tasks/task-1001".to_string(),
+            owner: None,
+            status: None,
+            timestamp: None,
+            actions: Vec::new(),
+        };
+
+        assert_eq!(
+            dashboard_inspector_record_route(&record),
+            Some("/api/dashboard/records/task/task%201001".to_string())
+        );
+    }
+
+    #[test]
+    fn dashboard_inspector_hydration_picks_matching_backend_record() {
+        let response = DashboardDataResponse {
+            loads: vec![dashboard_test_load_contract("load-1", "SBR-1001")],
+            ..DashboardDataResponse::default()
+        };
+        let selected = DashboardInspectorRecord {
+            kind: DashboardInspectorKind::Load,
+            record_id: "load-1".to_string(),
+            label: "Old label".to_string(),
+            route_target: "/loads/load-1".to_string(),
+            owner: None,
+            status: None,
+            timestamp: None,
+            actions: Vec::new(),
+        };
+
+        let hydrated = dashboard_hydrated_inspector_record(&selected, &response).unwrap();
+
+        assert_eq!(hydrated.kind, DashboardInspectorKind::Load);
+        assert_eq!(hydrated.record_id, "load-1");
+        assert_eq!(hydrated.label, "SBR-1001");
+        assert_eq!(hydrated.status, Some("covered".to_string()));
+    }
+
+    #[test]
+    fn dashboard_inspector_hydration_clears_denied_or_missing_records() {
+        assert!(dashboard_should_clear_inspector_for_status(401));
+        assert!(dashboard_should_clear_inspector_for_status(403));
+        assert!(dashboard_should_clear_inspector_for_status(404));
+        assert!(!dashboard_should_clear_inspector_for_status(500));
     }
 
     #[test]
@@ -8210,6 +8700,28 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_loading_state_distinguishes_initial_load_from_refresh() {
+        let loading = vec!["load-console"];
+        let errors = DashboardSectionErrors::new();
+
+        assert_eq!(
+            dashboard_section_visual_state("load-console", &loading, &errors, false),
+            DashboardSectionVisualState::Loading
+        );
+        assert_eq!(
+            dashboard_section_visual_state("load-console", &loading, &errors, true),
+            DashboardSectionVisualState::Refreshing
+        );
+    }
+
+    #[test]
+    fn dashboard_refreshing_indicator_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-refreshing"));
+    }
+
+    #[test]
     fn dashboard_error_policy_is_section_scoped_and_retryable() {
         assert_eq!(
             dashboard_section_error("load-console", "database_unavailable"),
@@ -8246,16 +8758,53 @@ mod tests {
         let loading = vec!["summary"];
 
         assert_eq!(
-            dashboard_section_visual_state("summary", &loading, &errors),
+            dashboard_section_visual_state("summary", &loading, &errors, false),
             DashboardSectionVisualState::Loading
         );
         assert_eq!(
-            dashboard_section_visual_state("load-console", &loading, &errors),
+            dashboard_section_visual_state("load-console", &loading, &errors, false),
             DashboardSectionVisualState::Error
         );
         assert_eq!(
-            dashboard_section_visual_state("exceptions", &loading, &errors),
+            dashboard_section_visual_state("exceptions", &loading, &errors, false),
             DashboardSectionVisualState::Empty
+        );
+    }
+
+    #[test]
+    fn dashboard_route_error_marks_only_failed_section_when_section_is_present() {
+        let route_error = DashboardRouteErrorContract {
+            error: "dashboard_query_failed".to_string(),
+            section: Some("loads".to_string()),
+            ..DashboardRouteErrorContract::default()
+        };
+        let errors =
+            dashboard_errors_from_route_error(&DashboardDataState::empty(), Some(&route_error));
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors.contains_key("load-console"));
+        assert!(!errors.contains_key("summary"));
+        assert!(!errors.contains_key("exceptions"));
+    }
+
+    #[test]
+    fn dashboard_route_error_without_section_uses_unavailable_policy() {
+        let current = DashboardDataState {
+            load_rows: vec![DashboardLoadRow::from_contract(
+                &dashboard_test_load_contract("load-1", "SBR-1001"),
+            )],
+            ..DashboardDataState::empty()
+        };
+        let route_error = DashboardRouteErrorContract {
+            error: "service_unavailable".to_string(),
+            ..DashboardRouteErrorContract::default()
+        };
+
+        assert!(dashboard_errors_from_route_error(&current, Some(&route_error)).is_empty());
+        assert_eq!(
+            dashboard_errors_from_route_error(&DashboardDataState::empty(), Some(&route_error))
+                .len(),
+            DASHBOARD_SECTIONS.len()
         );
     }
 
@@ -8354,6 +8903,46 @@ mod tests {
             dashboard_bulk_no_selection_reason(0),
             Some("No records selected")
         );
+    }
+
+    #[test]
+    fn dashboard_offline_policy_disables_mutation_commands_only() {
+        assert_eq!(
+            dashboard_command_reason("bulk", 4, 1, true),
+            Some("Offline")
+        );
+        assert_eq!(
+            dashboard_command_reason("reset", 4, 1, true),
+            Some("Offline")
+        );
+        assert_eq!(dashboard_command_reason("export", 4, 1, true), None);
+        assert_eq!(
+            dashboard_command_reason("bulk", 4, 0, false),
+            Some("No records selected")
+        );
+    }
+
+    #[test]
+    fn dashboard_offline_banner_is_terse() {
+        assert_eq!(dashboard_offline_banner_label(true), Some("Offline"));
+        assert_eq!(dashboard_offline_banner_label(false), None);
+    }
+
+    #[test]
+    fn dashboard_offline_detection_hooks_browser_events() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("navigator().on_line()"));
+        assert!(source.contains("add_event_listener_with_callback"));
+        assert!(source.contains("\"offline\""));
+        assert!(source.contains("\"online\""));
+    }
+
+    #[test]
+    fn dashboard_offline_banner_css_exists() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".dashboard-offline-banner"));
     }
 
     #[test]
