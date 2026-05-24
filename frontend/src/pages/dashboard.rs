@@ -138,6 +138,15 @@ const WORK_QUEUE_COLUMNS: &[DashboardColumn] = &[
         identity: false,
     },
     DashboardColumn {
+        id: "loadboard",
+        label: "Board",
+        data_type: DashboardColumnDataType::Text,
+        sort_keys: None,
+        permission: None,
+        required: false,
+        identity: false,
+    },
+    DashboardColumn {
         id: "owner",
         label: "Owner",
         data_type: DashboardColumnDataType::Owner,
@@ -346,6 +355,12 @@ struct DashboardLoadContract {
     loadboard_source_id: Option<String>,
     #[serde(default)]
     push_status: Option<String>,
+    #[serde(default)]
+    loadboard_last_sync_at: Option<String>,
+    #[serde(default)]
+    loadboard_sync_error: Option<String>,
+    #[serde(default)]
+    loadboard_route_target: Option<String>,
     route_target: String,
 }
 
@@ -456,6 +471,9 @@ struct DashboardLoadRow {
     updated_at: String,
     loadboard_source_id: Option<String>,
     push_status: Option<String>,
+    loadboard_last_sync_at: Option<String>,
+    loadboard_sync_error: Option<String>,
+    loadboard_route_target: Option<String>,
     route_target: String,
     inspector_record: DashboardInspectorRecord,
 }
@@ -1988,6 +2006,9 @@ impl DashboardLoadRow {
             updated_at: load.updated_at.clone(),
             loadboard_source_id: load.loadboard_source_id.clone(),
             push_status: load.push_status.clone(),
+            loadboard_last_sync_at: load.loadboard_last_sync_at.clone(),
+            loadboard_sync_error: load.loadboard_sync_error.clone(),
+            loadboard_route_target: load.loadboard_route_target.clone(),
             route_target: load.route_target.clone(),
             inspector_record: DashboardInspectorRecord::from_load(load),
         }
@@ -2003,6 +2024,7 @@ impl DashboardLoadRow {
             "pickup" => dashboard_timestamp_cell(self.pickup_at.as_deref().unwrap_or_default()),
             "delivery" => dashboard_timestamp_cell(self.delivery_at.as_deref().unwrap_or_default()),
             "carrier" => dashboard_text_cell(self.carrier.as_deref().unwrap_or_default()),
+            "loadboard" => dashboard_loadboard_cell(self),
             "owner" => dashboard_owner_cell(self.owner.as_deref().unwrap_or_default()),
             "updated" => dashboard_timestamp_cell(&self.updated_at),
             _ => dashboard_empty_cell("dashboard-cell"),
@@ -5242,6 +5264,58 @@ fn dashboard_owner_cell(value: &str) -> DashboardCellValue {
     }
 }
 
+fn dashboard_loadboard_cell(row: &DashboardLoadRow) -> DashboardCellValue {
+    let source = row
+        .loadboard_source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let status = row
+        .push_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let Some(status) = status else {
+        return dashboard_empty_cell("dashboard-cell dashboard-cell-loadboard");
+    };
+
+    let display = source
+        .map(|source| format!("{status} {source}"))
+        .unwrap_or_else(|| status.to_string());
+    let mut title_parts = vec![display.clone()];
+    if let Some(last_sync) = row
+        .loadboard_last_sync_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        title_parts.push(format!("sync {}", dashboard_compact_timestamp(last_sync)));
+    }
+    if let Some(error) = row
+        .loadboard_sync_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        title_parts.push(error.to_string());
+    }
+    if let Some(target) = row
+        .loadboard_route_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        title_parts.push(target.to_string());
+    }
+
+    DashboardCellValue {
+        display,
+        title: title_parts.join(" | "),
+        class_name: "dashboard-cell dashboard-cell-loadboard",
+    }
+}
+
 fn dashboard_empty_cell(base_class: &'static str) -> DashboardCellValue {
     DashboardCellValue {
         display: "-".to_string(),
@@ -5258,6 +5332,9 @@ fn dashboard_empty_cell(base_class: &'static str) -> DashboardCellValue {
             }
             "dashboard-cell dashboard-cell-owner" => {
                 "dashboard-cell dashboard-cell-owner dashboard-cell-empty"
+            }
+            "dashboard-cell dashboard-cell-loadboard" => {
+                "dashboard-cell dashboard-cell-loadboard dashboard-cell-empty"
             }
             _ => "dashboard-cell dashboard-cell-empty",
         },
@@ -7020,6 +7097,7 @@ mod tests {
                 "pickup",
                 "delivery",
                 "carrier",
+                "loadboard",
                 "owner",
                 "updated",
             ]
@@ -7033,7 +7111,7 @@ mod tests {
             .map(|column| column.id)
             .collect::<Vec<_>>();
 
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len(), 11);
         assert_eq!(ids.iter().filter(|id| **id == "load").count(), 1);
         assert_eq!(ids.iter().filter(|id| **id == "status").count(), 1);
         assert!(WORK_QUEUE_COLUMNS
@@ -7064,6 +7142,10 @@ mod tests {
         assert_eq!(
             dashboard_column("owner").map(|column| (column.data_type, column.sort_keys)),
             Some((DashboardColumnDataType::Owner, None))
+        );
+        assert_eq!(
+            dashboard_column("loadboard").map(|column| (column.label, column.data_type)),
+            Some(("Board", DashboardColumnDataType::Text))
         );
     }
 
@@ -9031,6 +9113,31 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_loadboard_fields_render_in_load_console_cell() {
+        let mut contract = dashboard_test_load_contract("load-stloads", "SBR-2");
+        contract.loadboard_source_id = Some("stloads-9281".to_string());
+        contract.push_status = Some("queued".to_string());
+        contract.loadboard_last_sync_at = Some("2026-05-23T14:30:00Z".to_string());
+        contract.loadboard_sync_error = Some("remote timeout".to_string());
+        contract.loadboard_route_target =
+            Some("https://stloads.example/loads/stloads-9281".to_string());
+        let row = DashboardLoadRow::from_contract(&contract);
+        let cell = row.cell("loadboard");
+
+        assert_eq!(cell.display, "queued stloads-9281");
+        assert!(cell.title.contains("sync "));
+        assert!(cell.title.contains("remote timeout"));
+        assert!(cell
+            .title
+            .contains("https://stloads.example/loads/stloads-9281"));
+        assert_eq!(cell.class_name, "dashboard-cell dashboard-cell-loadboard");
+        assert_eq!(
+            dashboard_column("loadboard").map(|column| column.label),
+            Some("Board")
+        );
+    }
+
+    #[test]
     fn dashboard_filter_drawer_css_exists() {
         let styles = include_str!("../../styles.css");
 
@@ -10400,6 +10507,9 @@ mod tests {
             updated_at: "2026-05-23T14:30:00Z".to_string(),
             loadboard_source_id: None,
             push_status: None,
+            loadboard_last_sync_at: None,
+            loadboard_sync_error: None,
+            loadboard_route_target: None,
             route_target: format!("/loads/{id}"),
         }
     }

@@ -23,6 +23,7 @@ use crate::{
         },
         permissions::{has_permission, SEARCH_LOADS, SEARCH_READ},
     },
+    config::DEFAULT_LOADBOARD_BASE_URL,
     middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_for_request, write_search_audit, SearchAuditEvent,
@@ -67,6 +68,26 @@ enum DashboardRateLimitBucket {
     Export,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardCacheSection {
+    Summary,
+    Health,
+    Activity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardCacheScope {
+    Company,
+    UserPermission,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardCachePolicy {
+    section: DashboardCacheSection,
+    ttl_seconds: u64,
+    scope: DashboardCacheScope,
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DashboardPermissionPolicyRoute {
@@ -82,6 +103,17 @@ struct DashboardErrorBody {
     correlation_id: String,
     retryable: bool,
     section: Option<&'static str>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardQueryLayerContract {
+    name: &'static str,
+    route: &'static str,
+    query_fn: &'static str,
+    typed_row: Option<&'static str>,
+    company_scoped: bool,
+    fixture_marker: &'static str,
 }
 
 pub fn dashboard_routes() -> Router<AppState> {
@@ -1556,6 +1588,90 @@ fn dashboard_stream_bulk(
     }
 }
 
+fn dashboard_cache_policy(section: DashboardCacheSection) -> DashboardCachePolicy {
+    match section {
+        DashboardCacheSection::Summary => DashboardCachePolicy {
+            section,
+            ttl_seconds: 15,
+            scope: DashboardCacheScope::Company,
+        },
+        DashboardCacheSection::Health => DashboardCachePolicy {
+            section,
+            ttl_seconds: 30,
+            scope: DashboardCacheScope::UserPermission,
+        },
+        DashboardCacheSection::Activity => DashboardCachePolicy {
+            section,
+            ttl_seconds: 10,
+            scope: DashboardCacheScope::Company,
+        },
+    }
+}
+
+fn dashboard_cache_section_for_route(route: &str) -> Option<DashboardCacheSection> {
+    match route.trim() {
+        "GET /api/dashboard/summary" => Some(DashboardCacheSection::Summary),
+        "GET /api/dashboard/health" => Some(DashboardCacheSection::Health),
+        "GET /api/dashboard/activity" => Some(DashboardCacheSection::Activity),
+        _ => None,
+    }
+}
+
+fn dashboard_cache_key(
+    section: DashboardCacheSection,
+    company_name: &str,
+    user_email: Option<&str>,
+    permissions: &[&str],
+) -> String {
+    let policy = dashboard_cache_policy(section);
+    let section = match section {
+        DashboardCacheSection::Summary => "summary",
+        DashboardCacheSection::Health => "health",
+        DashboardCacheSection::Activity => "activity",
+    };
+    let company = company_name.trim().to_ascii_lowercase();
+
+    match policy.scope {
+        DashboardCacheScope::Company => format!("dashboard:{section}:company:{company}"),
+        DashboardCacheScope::UserPermission => {
+            let mut permissions = permissions
+                .iter()
+                .map(|permission| permission.trim().to_ascii_lowercase())
+                .filter(|permission| !permission.is_empty())
+                .collect::<Vec<_>>();
+            permissions.sort();
+            permissions.dedup();
+            let user = user_email
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
+            format!(
+                "dashboard:{section}:company:{company}:user:{user}:perm:{}",
+                permissions.join(",")
+            )
+        }
+    }
+}
+
+fn dashboard_cache_invalidation_for_route(route: &str) -> Vec<DashboardCacheSection> {
+    match route.trim() {
+        "POST /api/dashboard/actions/create-task"
+        | "POST /api/dashboard/actions/assign"
+        | "POST /api/dashboard/actions/status"
+        | "POST /api/dashboard/bulk" => vec![
+            DashboardCacheSection::Summary,
+            DashboardCacheSection::Activity,
+        ],
+        "POST /api/dashboard/refresh" => vec![
+            DashboardCacheSection::Summary,
+            DashboardCacheSection::Health,
+            DashboardCacheSection::Activity,
+        ],
+        _ => Vec::new(),
+    }
+}
+
 fn normalize_dashboard_stream_sections(
     sections: Option<&str>,
     user: &AuthUser,
@@ -2996,7 +3112,9 @@ async fn dashboard_loads(
             null::text as owner,
             loads.updated_at,
             loadboard_event.loadboard_source_id,
-            loadboard_event.push_status
+            loadboard_event.push_status,
+            loadboard_event.last_sync_at as loadboard_last_sync_at,
+            loadboard_event.sync_error as loadboard_sync_error
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
@@ -3061,6 +3179,13 @@ async fn dashboard_loads(
                         else null::text
                     end
                 ), '') as push_status
+                ,
+                load_events.created_at as last_sync_at,
+                nullif(coalesce(
+                    load_events.event_data->>'sync_error',
+                    load_events.event_data->>'error',
+                    load_events.event_data->>'failure_reason'
+                ), '') as sync_error
             from load_events
             where load_events.load_id = loads.id
               and (
@@ -3193,7 +3318,9 @@ async fn dashboard_load_record(
             null::text as owner,
             loads.updated_at,
             loadboard_event.loadboard_source_id,
-            loadboard_event.push_status
+            loadboard_event.push_status,
+            loadboard_event.last_sync_at as loadboard_last_sync_at,
+            loadboard_event.sync_error as loadboard_sync_error
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
@@ -3258,6 +3385,13 @@ async fn dashboard_load_record(
                         else null::text
                     end
                 ), '') as push_status
+                ,
+                load_events.created_at as last_sync_at,
+                nullif(coalesce(
+                    load_events.event_data->>'sync_error',
+                    load_events.event_data->>'error',
+                    load_events.event_data->>'failure_reason'
+                ), '') as sync_error
             from load_events
             where load_events.load_id = loads.id
               and (
@@ -3801,6 +3935,68 @@ async fn dashboard_preferences_from_db(
     };
 
     Ok(row.into())
+}
+
+#[cfg(test)]
+fn dashboard_query_layer_contract() -> Vec<DashboardQueryLayerContract> {
+    vec![
+        DashboardQueryLayerContract {
+            name: "summary",
+            route: "GET /api/dashboard/summary",
+            query_fn: "dashboard_summary",
+            typed_row: Some("DashboardSummaryCounts"),
+            company_scoped: true,
+            fixture_marker: "dashboard-fixture-summary",
+        },
+        DashboardQueryLayerContract {
+            name: "loads",
+            route: "GET /api/dashboard/loads",
+            query_fn: "dashboard_loads",
+            typed_row: Some("DashboardLoadRow"),
+            company_scoped: true,
+            fixture_marker: "dashboard-fixture-loads",
+        },
+        DashboardQueryLayerContract {
+            name: "exceptions",
+            route: "GET /api/dashboard/exceptions",
+            query_fn: "dashboard_exceptions",
+            typed_row: Some("DashboardExceptionRow"),
+            company_scoped: true,
+            fixture_marker: "dashboard-fixture-exceptions",
+        },
+        DashboardQueryLayerContract {
+            name: "tasks",
+            route: "GET /api/dashboard/tasks",
+            query_fn: "dashboard_tasks",
+            typed_row: Some("DashboardTaskRow"),
+            company_scoped: true,
+            fixture_marker: "dashboard-fixture-tasks",
+        },
+        DashboardQueryLayerContract {
+            name: "health",
+            route: "GET /api/dashboard/health",
+            query_fn: "dashboard_health",
+            typed_row: None,
+            company_scoped: false,
+            fixture_marker: "dashboard-fixture-health",
+        },
+        DashboardQueryLayerContract {
+            name: "activity",
+            route: "GET /api/dashboard/activity",
+            query_fn: "dashboard_activity",
+            typed_row: Some("DashboardActivityRow"),
+            company_scoped: true,
+            fixture_marker: "dashboard-fixture-activity",
+        },
+        DashboardQueryLayerContract {
+            name: "preferences",
+            route: "GET /api/dashboard/preferences",
+            query_fn: "dashboard_preferences_from_db",
+            typed_row: Some("DashboardPreferencesRow"),
+            company_scoped: false,
+            fixture_marker: "dashboard-fixture-preferences",
+        },
+    ]
 }
 
 async fn upsert_dashboard_preferences(
@@ -4419,6 +4615,8 @@ struct DashboardLoadRow {
     updated_at: DateTime<Utc>,
     loadboard_source_id: Option<String>,
     push_status: Option<String>,
+    loadboard_last_sync_at: Option<DateTime<Utc>>,
+    loadboard_sync_error: Option<String>,
 }
 
 impl From<DashboardLoadRow> for DashboardLoad {
@@ -4439,10 +4637,36 @@ impl From<DashboardLoadRow> for DashboardLoad {
             owner: row.owner,
             updated_at: row.updated_at,
             route_target: format!("/loads/{id}"),
+            loadboard_route_target: dashboard_loadboard_route_target(
+                DEFAULT_LOADBOARD_BASE_URL,
+                row.loadboard_source_id.as_deref(),
+                row.push_status.as_deref(),
+            ),
             loadboard_source_id: row.loadboard_source_id,
             push_status: row.push_status,
+            loadboard_last_sync_at: row.loadboard_last_sync_at,
+            loadboard_sync_error: row.loadboard_sync_error,
         }
     }
+}
+
+fn dashboard_loadboard_route_target(
+    loadboard_base_url: &str,
+    loadboard_source_id: Option<&str>,
+    push_status: Option<&str>,
+) -> Option<String> {
+    let source_id = loadboard_source_id?.trim();
+    if source_id.is_empty() || push_status.map(str::trim).unwrap_or_default().is_empty() {
+        return None;
+    }
+    if source_id.starts_with("https://") || source_id.starts_with("http://") {
+        return Some(source_id.to_string());
+    }
+    let base = loadboard_base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    Some(format!("{base}/loads/{source_id}"))
 }
 
 #[derive(Debug, FromRow)]
@@ -4867,6 +5091,119 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_cache_policy_defines_ttls_for_cacheable_sections() {
+        let summary = dashboard_cache_policy(DashboardCacheSection::Summary);
+        let health = dashboard_cache_policy(DashboardCacheSection::Health);
+        let activity = dashboard_cache_policy(DashboardCacheSection::Activity);
+
+        assert_eq!(summary.ttl_seconds, 15);
+        assert_eq!(summary.scope, DashboardCacheScope::Company);
+        assert_eq!(health.ttl_seconds, 30);
+        assert_eq!(health.scope, DashboardCacheScope::UserPermission);
+        assert_eq!(activity.ttl_seconds, 10);
+        assert_eq!(activity.scope, DashboardCacheScope::Company);
+    }
+
+    #[test]
+    fn dashboard_cache_policy_refuses_permission_filtered_shared_user_sections() {
+        assert_eq!(
+            dashboard_cache_section_for_route("GET /api/dashboard/tasks"),
+            None
+        );
+        assert_eq!(
+            dashboard_cache_section_for_route("GET /api/dashboard/loads"),
+            None
+        );
+        assert_eq!(
+            dashboard_cache_section_for_route("GET /api/dashboard/exceptions"),
+            None
+        );
+        assert_eq!(
+            dashboard_cache_section_for_route("GET /api/dashboard/preferences"),
+            None
+        );
+
+        let admin_health_key = dashboard_cache_key(
+            DashboardCacheSection::Health,
+            "Saber Logistics",
+            Some("admin@saber.test"),
+            &["search.admin", "search.read"],
+        );
+        let operator_health_key = dashboard_cache_key(
+            DashboardCacheSection::Health,
+            "Saber Logistics",
+            Some("ops@saber.test"),
+            &["search.read"],
+        );
+        assert_ne!(admin_health_key, operator_health_key);
+        assert!(admin_health_key.contains("user:admin@saber.test"));
+        assert!(admin_health_key.contains("perm:search.admin,search.read"));
+    }
+
+    #[test]
+    fn dashboard_cache_policy_invalidates_after_mutations() {
+        assert_eq!(
+            dashboard_cache_invalidation_for_route("POST /api/dashboard/actions/create-task"),
+            vec![
+                DashboardCacheSection::Summary,
+                DashboardCacheSection::Activity
+            ]
+        );
+        assert_eq!(
+            dashboard_cache_invalidation_for_route("POST /api/dashboard/actions/status"),
+            vec![
+                DashboardCacheSection::Summary,
+                DashboardCacheSection::Activity
+            ]
+        );
+        assert_eq!(
+            dashboard_cache_invalidation_for_route("POST /api/dashboard/bulk"),
+            vec![
+                DashboardCacheSection::Summary,
+                DashboardCacheSection::Activity
+            ]
+        );
+        assert_eq!(
+            dashboard_cache_invalidation_for_route("POST /api/dashboard/refresh"),
+            vec![
+                DashboardCacheSection::Summary,
+                DashboardCacheSection::Health,
+                DashboardCacheSection::Activity
+            ]
+        );
+        assert!(
+            dashboard_cache_invalidation_for_route("PUT /api/dashboard/preferences").is_empty()
+        );
+    }
+
+    #[test]
+    fn dashboard_cache_policy_docs_cover_routes_ttls_and_invalidation() {
+        let docs = include_str!("../../../docs/dashboard-cache-policy.md").to_ascii_lowercase();
+
+        for required in [
+            "get /api/dashboard/summary",
+            "get /api/dashboard/health",
+            "get /api/dashboard/activity",
+            "15 seconds",
+            "30 seconds",
+            "10 seconds",
+            "user-permission scoped",
+            "post /api/dashboard/actions/create-task",
+            "post /api/dashboard/actions/assign",
+            "post /api/dashboard/actions/status",
+            "post /api/dashboard/bulk",
+            "post /api/dashboard/refresh",
+            "put /api/dashboard/preferences",
+            "not cached",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing cache policy note {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_record_route_is_selected_record_get() {
         let source = include_str!("dashboard.rs");
 
@@ -5033,6 +5370,80 @@ mod tests {
             .unwrap_err(),
             "invalid_dashboard_bulk_selection"
         );
+    }
+
+    #[test]
+    fn dashboard_query_layer_contract_covers_all_sections() {
+        let routes = dashboard_query_layer_contract();
+        let names: Vec<&str> = routes.iter().map(|route| route.name).collect();
+
+        for expected in [
+            "summary",
+            "loads",
+            "exceptions",
+            "tasks",
+            "health",
+            "activity",
+            "preferences",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing dashboard query contract for {expected}"
+            );
+        }
+
+        for route in routes {
+            assert!(
+                route.typed_row.is_some() || route.name == "health",
+                "{} should hydrate from a typed row",
+                route.name
+            );
+            assert!(
+                route.company_scoped || matches!(route.name, "health" | "preferences"),
+                "{} should be company-scoped",
+                route.name
+            );
+            assert!(
+                route.fixture_marker.starts_with("dashboard-fixture-"),
+                "{} should name its local fixture marker",
+                route.name
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_local_postgres_fixture_covers_query_layer_domains() {
+        let fixture = include_str!("../../fixtures/dashboard_query_seed.sql").to_ascii_lowercase();
+
+        for route in dashboard_query_layer_contract() {
+            assert!(
+                fixture.contains(route.fixture_marker),
+                "dashboard fixture missing marker {}",
+                route.fixture_marker
+            );
+        }
+
+        for table in [
+            "loads",
+            "load_events",
+            "customers",
+            "carriers",
+            "locations",
+            "tasks",
+            "documents",
+            "messages",
+            "invoices",
+            "dashboard_preferences",
+        ] {
+            assert!(
+                fixture.contains(&format!("insert into {table}")),
+                "dashboard fixture missing table {table}"
+            );
+        }
+
+        assert!(fixture.contains("on conflict"));
+        assert!(fixture.contains("analyze loads"));
+        assert!(fixture.contains("analyze tasks"));
     }
 
     #[test]
@@ -5430,6 +5841,62 @@ mod tests {
             })
             .unwrap_err(),
             "invalid_loadboard_scope"
+        );
+    }
+
+    #[test]
+    fn dashboard_loadboard_integration_fields_are_in_contract_and_query() {
+        let source = include_str!("dashboard.rs");
+        let types = include_str!("dashboard_types.rs");
+        let loads_query = source
+            .split("async fn dashboard_loads(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_load_record").next())
+            .expect("loads query section");
+
+        for field in [
+            "loadboard_source_id",
+            "push_status",
+            "loadboard_last_sync_at",
+            "loadboard_sync_error",
+            "loadboard_route_target",
+        ] {
+            assert!(types.contains(field), "missing contract field {field}");
+            assert!(source.contains(field), "missing dashboard field {field}");
+        }
+
+        assert!(loads_query.contains("loadboard_event.last_sync_at"));
+        assert!(loads_query.contains("loadboard_event.sync_error"));
+        assert!(loads_query.contains("load_events.created_at as last_sync_at"));
+        assert!(loads_query.contains("load_events.event_data->>'sync_error'"));
+        assert!(loads_query.contains("load_events.event_data->>'error'"));
+    }
+
+    #[test]
+    fn dashboard_loadboard_route_target_links_pushed_loads_to_portal() {
+        assert_eq!(
+            dashboard_loadboard_route_target(
+                "https://stloads.example",
+                Some("stloads-9281"),
+                Some("queued"),
+            ),
+            Some("https://stloads.example/loads/stloads-9281".to_string())
+        );
+        assert_eq!(
+            dashboard_loadboard_route_target(
+                "https://stloads.example/",
+                Some("https://portal.example/loads/abc"),
+                Some("posted"),
+            ),
+            Some("https://portal.example/loads/abc".to_string())
+        );
+        assert_eq!(
+            dashboard_loadboard_route_target("https://stloads.example", None, Some("queued")),
+            None
+        );
+        assert_eq!(
+            dashboard_loadboard_route_target("https://stloads.example", Some("stloads-9281"), None),
+            None
         );
     }
 

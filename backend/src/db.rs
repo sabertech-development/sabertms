@@ -407,4 +407,183 @@ mod tests {
         assert!(forward_migration.contains("add column if not exists pinned"));
         assert!(forward_migration.contains("add column if not exists is_default"));
     }
+
+    #[test]
+    fn dashboard_operational_migration_defines_required_tables() {
+        let migration = include_str!("../migrations/0019_dashboard_operational_tables.sql")
+            .to_ascii_lowercase();
+
+        for required in [
+            "alter table dashboard_preferences add column if not exists company_name text",
+            "create table if not exists dashboard_saved_layouts",
+            "user_id uuid not null references users(id)",
+            "company_name text not null",
+            "layout jsonb not null default '[]'::jsonb",
+            "create table if not exists dashboard_audit_events",
+            "route text not null",
+            "operation text not null",
+            "success boolean not null default true",
+            "correlation_id text",
+            "filters jsonb not null default '{}'::jsonb",
+            "create table if not exists dashboard_health_snapshots",
+            "provider text not null",
+            "state text not null",
+            "latency_ms integer",
+            "failure_reason text",
+        ] {
+            assert!(migration.contains(required), "missing {required}");
+        }
+    }
+
+    #[test]
+    fn dashboard_operational_migration_is_tenant_safe_and_idempotent() {
+        let migration = include_str!("../migrations/0019_dashboard_operational_tables.sql")
+            .to_ascii_lowercase();
+
+        for index in [
+            "dashboard_preferences_company_user_idx",
+            "dashboard_saved_layouts_company_user_idx",
+            "dashboard_saved_layouts_unique_user_name_idx",
+            "dashboard_audit_events_company_created_idx",
+            "dashboard_audit_events_route_operation_idx",
+            "dashboard_audit_events_correlation_id_idx",
+            "dashboard_health_snapshots_company_provider_checked_idx",
+            "dashboard_health_snapshots_state_idx",
+        ] {
+            assert!(migration.contains(index), "missing index {index}");
+        }
+
+        for line in migration.lines().map(str::trim) {
+            if line.starts_with("create table") {
+                assert!(
+                    line.starts_with("create table if not exists"),
+                    "table statement is not idempotent: {line}"
+                );
+            }
+            if line.starts_with("create index") || line.starts_with("create unique index") {
+                assert!(
+                    line.starts_with("create index if not exists")
+                        || line.starts_with("create unique index if not exists"),
+                    "index statement is not idempotent: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dashboard_operational_migration_has_rollback_and_order_docs() {
+        let rollback =
+            include_str!("../../docs/migration-rollbacks/0019_dashboard_operational_tables.sql")
+                .to_ascii_lowercase();
+        let order = include_str!("../../docs/dashboard-migrations.md").to_ascii_lowercase();
+
+        for required in [
+            "drop table if exists dashboard_health_snapshots",
+            "drop table if exists dashboard_audit_events",
+            "drop table if exists dashboard_saved_layouts",
+            "drop index if exists dashboard_preferences_company_user_idx",
+        ] {
+            assert!(rollback.contains(required), "missing rollback {required}");
+        }
+
+        for required in [
+            "0018_dashboard_preferences.sql",
+            "0019_dashboard_operational_tables.sql",
+            "docs/migration-rollbacks/0019_dashboard_operational_tables.sql",
+            "dashboard_saved_layouts",
+            "dashboard_audit_events",
+            "dashboard_health_snapshots",
+        ] {
+            assert!(
+                order.contains(required),
+                "missing migration order note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_indexes_migration_covers_dashboard_predicates() {
+        let migration =
+            include_str!("../migrations/0020_dashboard_indexes.sql").to_ascii_lowercase();
+
+        for required in [
+            "loads_dashboard_company_status_updated_idx",
+            "loads_dashboard_company_customer_updated_idx",
+            "loads_dashboard_company_origin_updated_idx",
+            "loads_dashboard_company_destination_updated_idx",
+            "tasks_dashboard_company_status_due_idx",
+            "tasks_dashboard_company_owner_due_idx",
+            "tasks_dashboard_company_entity_updated_idx",
+            "documents_dashboard_company_entity_updated_idx",
+            "messages_dashboard_company_entity_updated_idx",
+            "invoices_dashboard_company_load_updated_idx",
+            "load_events_dashboard_load_created_idx",
+            "load_events_dashboard_actor_created_idx",
+            "load_events_dashboard_schedule_pickup_idx",
+            "load_events_dashboard_schedule_delivery_idx",
+            "load_events_dashboard_carrier_id_idx",
+            "load_events_dashboard_loadboard_source_idx",
+            "load_events_dashboard_push_status_idx",
+            "dashboard_saved_layouts_company_user_updated_idx",
+            "dashboard_audit_events_company_route_created_idx",
+            "dashboard_health_snapshots_company_state_checked_idx",
+        ] {
+            assert!(migration.contains(required), "missing index {required}");
+        }
+    }
+
+    #[test]
+    fn dashboard_indexes_migration_uses_idempotent_partial_and_expression_indexes() {
+        let migration =
+            include_str!("../migrations/0020_dashboard_indexes.sql").to_ascii_lowercase();
+
+        for required in [
+            "where due_at is not null",
+            "where event_data ? 'pickup_at'",
+            "where event_data ? 'delivery_at'",
+            "((event_data->>'carrier_id'))",
+            "((event_data->>'loadboard_source_id'))",
+            "((event_data->>'push_status'))",
+            "create index if not exists",
+        ] {
+            assert!(migration.contains(required), "missing {required}");
+        }
+
+        for line in migration.lines().map(str::trim) {
+            if line.starts_with("create index") || line.starts_with("create unique index") {
+                assert!(
+                    line.starts_with("create index if not exists")
+                        || line.starts_with("create unique index if not exists"),
+                    "index statement is not idempotent: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dashboard_index_query_plan_docs_cover_expected_routes() {
+        let docs = include_str!("../../docs/dashboard-query-plans.md").to_ascii_lowercase();
+
+        for required in [
+            "get /api/dashboard/summary",
+            "get /api/dashboard/loads",
+            "get /api/dashboard/exceptions",
+            "get /api/dashboard/tasks",
+            "get /api/dashboard/activity",
+            "get /api/dashboard/preferences",
+            "get /api/dashboard/layouts",
+            "get /api/dashboard/health",
+            "0020_dashboard_indexes.sql",
+            "loads_dashboard_company_status_updated_idx",
+            "tasks_dashboard_company_owner_due_idx",
+            "load_events_dashboard_loadboard_source_idx",
+            "load_events_dashboard_schedule_pickup_idx",
+            "explain (analyze, buffers)",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing query plan note {required}"
+            );
+        }
+    }
 }

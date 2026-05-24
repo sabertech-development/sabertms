@@ -66,6 +66,12 @@ pub struct DashboardLoad {
     pub route_target: String,
     pub loadboard_source_id: Option<String>,
     pub push_status: Option<String>,
+    #[serde(default)]
+    pub loadboard_last_sync_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub loadboard_sync_error: Option<String>,
+    #[serde(default)]
+    pub loadboard_route_target: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
