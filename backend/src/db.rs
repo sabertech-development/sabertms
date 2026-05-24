@@ -502,6 +502,295 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_acceptance_criteria_doc_covers_sections_states_and_evidence() {
+        let document =
+            include_str!("../../docs/dashboard-acceptance-criteria.md").to_ascii_lowercase();
+
+        for section in [
+            "summary",
+            "load console",
+            "exceptions",
+            "my work",
+            "operational health",
+            "activity",
+            "inspector",
+            "preferences",
+        ] {
+            assert!(document.contains(section), "missing section {section}");
+        }
+
+        for state in [
+            "empty",
+            "loading",
+            "loaded",
+            "error",
+            "permission-denied",
+            "stale",
+        ] {
+            assert!(document.contains(state), "missing state {state}");
+        }
+
+        for required in [
+            "automated test",
+            "manual qa",
+            "route evidence",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing required evidence {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_ready_done_standards_doc_covers_required_gates() {
+        let document =
+            include_str!("../../docs/dashboard-ready-done-standards.md").to_ascii_lowercase();
+
+        for required in [
+            "ready to start",
+            "definition of done",
+            "code",
+            "tests",
+            "route docs",
+            "migration notes",
+            "local verification",
+            "manual qa",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing dashboard standard {required}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/records/:record_kind/:record_id",
+            "post /api/dashboard/actions/create-task",
+            "post /api/dashboard/actions/assign",
+            "post /api/dashboard/actions/status",
+            "post /api/dashboard/bulk",
+        ] {
+            assert!(document.contains(route), "missing route gate {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_release_phasing_doc_covers_v1_hardening_and_later_scope() {
+        let document = include_str!("../../docs/dashboard-release-phasing.md").to_ascii_lowercase();
+
+        for phase in ["v1 production", "v1 hardening", "later enhancements"] {
+            assert!(document.contains(phase), "missing phase {phase}");
+        }
+
+        for required in [
+            "operator workflow",
+            "release blocker",
+            "non-v1",
+            "route family",
+            "migration",
+            "rollback",
+            "code engine",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing phasing gate {required}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/loads",
+            "post /api/dashboard/actions/create-task",
+            "post /api/dashboard/actions/assign",
+            "post /api/dashboard/actions/push-loadboard",
+        ] {
+            assert!(document.contains(route), "missing v1 route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_per_phase_rollback_doc_covers_required_recovery_paths() {
+        let document =
+            include_str!("../../docs/dashboard-per-phase-rollback.md").to_ascii_lowercase();
+
+        for phase in ["v1 production", "v1 hardening", "later enhancements"] {
+            assert!(document.contains(phase), "missing rollback phase {phase}");
+        }
+
+        for rollback in [
+            "frontend-only rollback",
+            "api rollback",
+            "migration rollback",
+            "code engine revision rollback",
+            "rollback verification",
+            "production deploy",
+        ] {
+            assert!(
+                document.contains(rollback),
+                "missing rollback path {rollback}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "post /api/dashboard/actions/create-task",
+            "post /api/dashboard/actions/assign",
+            "post /api/dashboard/actions/push-loadboard",
+            "get /api/dashboard/export",
+        ] {
+            assert!(document.contains(route), "missing rollback route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_migration_risk_classification_doc_covers_all_dashboard_migrations() {
+        let document = include_str!("../../docs/dashboard-migration-risk-classification.md")
+            .to_ascii_lowercase();
+
+        for classification in ["low risk", "medium risk", "high risk"] {
+            assert!(
+                document.contains(classification),
+                "missing risk classification {classification}"
+            );
+        }
+
+        for migration in [
+            "0018_dashboard_preferences.sql",
+            "0019_dashboard_operational_tables.sql",
+            "0020_dashboard_indexes.sql",
+            "0021_task_source_record_refs.sql",
+            "0022_load_assignment.sql",
+        ] {
+            assert!(
+                document.contains(migration),
+                "missing dashboard migration {migration}"
+            );
+            assert!(
+                document.contains(&format!("{migration} rollback notes")),
+                "missing rollback notes for {migration}"
+            );
+        }
+
+        for category in [
+            "blocking migration",
+            "destructive migration",
+            "backfill migration",
+        ] {
+            assert!(document.contains(category), "missing category {category}");
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/preferences",
+            "get /api/dashboard/layouts",
+            "post /api/dashboard/actions/create-task",
+            "post /api/dashboard/actions/assign",
+        ] {
+            assert!(document.contains(route), "missing affected route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_load_testing_doc_covers_targets_volumes_and_results() {
+        let document = include_str!("../../docs/dashboard-load-testing.md").to_ascii_lowercase();
+
+        for target in [
+            "initial load",
+            "refresh",
+            "filters",
+            "pagination",
+            "exports",
+        ] {
+            assert!(document.contains(target), "missing load target {target}");
+        }
+
+        for volume in [
+            "company-scoped record volumes",
+            "small company",
+            "operating company",
+            "large company",
+            "cross-company isolation",
+        ] {
+            assert!(document.contains(volume), "missing volume case {volume}");
+        }
+
+        for evidence in [
+            "p95",
+            "p99",
+            "error rate",
+            "bottleneck",
+            "production documentation",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(evidence),
+                "missing load test evidence {evidence}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/summary",
+            "get /api/dashboard/loads",
+            "get /api/dashboard/exceptions",
+            "get /api/dashboard/tasks",
+            "get /api/dashboard/activity",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/export",
+        ] {
+            assert!(document.contains(route), "missing load test route {route}");
+        }
+    }
+
+    #[test]
+    fn dashboard_browser_support_doc_covers_matrix_workflows_and_fallbacks() {
+        let document = include_str!("../../docs/dashboard-browser-support.md").to_ascii_lowercase();
+
+        for browser in [
+            "chrome",
+            "edge",
+            "firefox",
+            "safari",
+            "ios safari",
+            "android chrome",
+        ] {
+            assert!(document.contains(browser), "missing browser {browser}");
+        }
+
+        for workflow in ["scrolling", "tables", "inspector", "filters", "modals"] {
+            assert!(
+                document.contains(workflow),
+                "missing browser workflow {workflow}"
+            );
+        }
+
+        for requirement in [
+            "supported desktop browsers",
+            "supported mobile browsers",
+            "unsupported browser behavior",
+            "manual qa",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(requirement),
+                "missing browser support requirement {requirement}"
+            );
+        }
+
+        for route in [
+            "get /api/dashboard",
+            "get /api/dashboard/records/:record_kind/:record_id",
+            "post /api/dashboard/refresh",
+            "get /api/dashboard/export",
+        ] {
+            assert!(document.contains(route), "missing browser route {route}");
+        }
+    }
+
+    #[test]
     fn dashboard_indexes_migration_covers_dashboard_predicates() {
         let migration =
             include_str!("../migrations/0020_dashboard_indexes.sql").to_ascii_lowercase();

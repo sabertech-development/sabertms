@@ -19,8 +19,9 @@ use crate::{
         dashboard_types::{
             DashboardAccountingReadiness, DashboardActivity, DashboardBulkResponse,
             DashboardDocumentReadiness, DashboardException, DashboardHealth, DashboardLoad,
-            DashboardPreferences, DashboardResponse, DashboardSavedLayoutContract,
-            DashboardSummary, DashboardTask, DashboardTrackingReadiness, DashboardWarning,
+            DashboardMessageIndicator, DashboardPreferences, DashboardResponse,
+            DashboardSavedLayoutContract, DashboardSummary, DashboardTask,
+            DashboardTrackingReadiness, DashboardWarning,
         },
         permissions::{has_permission, SEARCH_LOADS, SEARCH_READ},
     },
@@ -1050,16 +1051,22 @@ async fn dashboard_create_task_endpoint(
         .source_record_kind
         .as_deref()
         .and_then(dashboard_action_record_kind);
-    let source_id = match request.source_record_id.as_deref() {
-        Some(value) if !value.trim().is_empty() => match dashboard_record_uuid(value) {
+    let source_record_ref = request
+        .source_record_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let source_id = match (source_kind, source_record_ref) {
+        (Some("health"), Some(_)) => None,
+        (Some(_), Some(value)) => match dashboard_record_uuid(value) {
             Ok(id) => Some(id),
             Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
         },
         _ => None,
     };
 
-    if let (Some(kind), Some(id)) = (source_kind, source_id) {
-        match dashboard_source_record_exists(db, company_name, kind, id).await {
+    if let (Some(kind), Some(record_ref)) = (source_kind, source_record_ref) {
+        match dashboard_source_record_exists(db, company_name, kind, record_ref).await {
             Ok(true) => {}
             Ok(false) => {
                 return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch")
@@ -1097,6 +1104,7 @@ async fn dashboard_create_task_endpoint(
         title,
         source_kind.unwrap_or("dashboard"),
         source_id,
+        source_record_ref,
         assignee_id,
         request.due_at,
     )
@@ -1113,7 +1121,7 @@ async fn dashboard_create_task_endpoint(
                 dashboard_action_audit_filters(
                     "create-task",
                     source_kind.unwrap_or("dashboard"),
-                    source_id.as_ref().map(Uuid::to_string).as_deref(),
+                    source_record_ref,
                     None,
                 ),
                 1,
@@ -1185,7 +1193,7 @@ async fn dashboard_assign_endpoint(
         };
 
     match dashboard_assign_record(db, company_name, record_kind, record_id, assignee_id).await {
-        Ok(Some(task)) => {
+        Ok(true) => {
             dashboard_write_audit(
                 db,
                 &user,
@@ -1206,21 +1214,39 @@ async fn dashboard_assign_endpoint(
             )
             .await;
             let mut response = empty_dashboard_response_for_user(&user);
-            if record_kind == "exception" {
-                if let Some(exception) = dashboard_exception_record(db, company_name, record_id)
-                    .await
-                    .ok()
-                    .flatten()
-                {
-                    response.exceptions.push(exception);
+            match record_kind {
+                "load" => {
+                    if let Some(load) = dashboard_load_record(db, company_name, record_id)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        response.loads.push(load);
+                    }
                 }
-            } else {
-                response.tasks.push(task);
+                "exception" => {
+                    if let Some(exception) = dashboard_exception_record(db, company_name, record_id)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        response.exceptions.push(exception);
+                    }
+                }
+                _ => {
+                    if let Some(task) = dashboard_task_record(db, company_name, &user, record_id)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        response.tasks.push(task);
+                    }
+                }
             }
             response.bulk = Some(dashboard_action_bulk("Assignment updated"));
             Json(response).into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Ok(false) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "dashboard_action_write_failed",
@@ -1579,6 +1605,11 @@ fn filter_dashboard_response_for_user(
     if !has_permission(user, SEARCH_LOADS) {
         for load in &mut response.loads {
             load.tracking_readiness.clear();
+        }
+    }
+    if !has_permission(user, "search.documents") {
+        for load in &mut response.loads {
+            load.message_indicators.clear();
         }
     }
     response
@@ -2164,7 +2195,11 @@ fn validate_dashboard_create_task_request(
             if dashboard_action_record_kind(kind).is_none() {
                 return Err("invalid_dashboard_record_kind");
             }
-            dashboard_record_uuid(id).map_err(|_| "invalid_dashboard_record_id")?;
+            if dashboard_action_record_kind(kind) != Some("health") {
+                dashboard_record_uuid(id).map_err(|_| "invalid_dashboard_record_id")?;
+            } else if !dashboard_known_health_provider(id) {
+                return Err("invalid_dashboard_record_id");
+            }
         }
         (Some(_), None) | (None, Some(_)) => return Err("invalid_dashboard_action"),
         (None, None) => {}
@@ -2849,10 +2884,14 @@ async fn dashboard_source_record_exists(
     db: &PgPool,
     company_name: &str,
     record_kind: &str,
-    record_id: Uuid,
+    record_id: &str,
 ) -> Result<bool, sqlx::Error> {
     let exists = match record_kind {
         "load" => {
+            let record_id = match Uuid::parse_str(record_id.trim()) {
+                Ok(id) => id,
+                Err(_) => return Ok(false),
+            };
             sqlx::query_scalar::<_, bool>(
                 "select exists(select 1 from loads where id = $2 and company_name = $1)",
             )
@@ -2862,6 +2901,10 @@ async fn dashboard_source_record_exists(
             .await?
         }
         "task" | "exception" => {
+            let record_id = match Uuid::parse_str(record_id.trim()) {
+                Ok(id) => id,
+                Err(_) => return Ok(false),
+            };
             let entity_guard = if record_kind == "exception" {
                 " and entity_type in ('load', 'exception', 'health')"
             } else {
@@ -2877,6 +2920,10 @@ async fn dashboard_source_record_exists(
                 .await?
         }
         "activity" => {
+            let record_id = match Uuid::parse_str(record_id.trim()) {
+                Ok(id) => id,
+                Err(_) => return Ok(false),
+            };
             sqlx::query_scalar::<_, bool>(
                 r#"
                 select exists(
@@ -2892,10 +2939,18 @@ async fn dashboard_source_record_exists(
             .fetch_one(db)
             .await?
         }
+        "health" => dashboard_known_health_provider(record_id),
         _ => false,
     };
 
     Ok(exists)
+}
+
+fn dashboard_known_health_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim(),
+        "database" | "loadboard" | "search" | "document" | "auth" | "stloads"
+    )
 }
 
 async fn dashboard_insert_task(
@@ -2904,6 +2959,7 @@ async fn dashboard_insert_task(
     title: &str,
     entity_type: &str,
     entity_id: Option<Uuid>,
+    source_record_ref: Option<&str>,
     assigned_user_id: Option<Uuid>,
     due_at: Option<DateTime<Utc>>,
 ) -> Result<DashboardTask, sqlx::Error> {
@@ -2917,10 +2973,11 @@ async fn dashboard_insert_task(
             status,
             assigned_user_id,
             due_at,
-            company_name
+            company_name,
+            source_record_ref
         )
-        values ($1, $2, $3, $4, 'open', $5, $6, $7)
-        returning id, title, status, null::text as owner, due_at, entity_id as source_record_id, entity_type as source_record_kind
+        values ($1, $2, $3, $4, 'open', $5, $6, $7, $8)
+        returning id, title, status, null::text as owner, due_at, coalesce(source_record_ref, entity_id::text) as source_record_id, entity_type as source_record_kind
         "#,
     )
     .bind(Uuid::new_v4())
@@ -2930,6 +2987,7 @@ async fn dashboard_insert_task(
     .bind(assigned_user_id)
     .bind(due_at)
     .bind(company_name)
+    .bind(source_record_ref)
     .fetch_one(db)
     .await?;
 
@@ -2942,36 +3000,52 @@ async fn dashboard_assign_record(
     record_kind: &str,
     record_id: Uuid,
     assignee_id: Uuid,
-) -> Result<Option<DashboardTask>, sqlx::Error> {
-    if !matches!(record_kind, "task" | "exception") {
-        return Ok(None);
+) -> Result<bool, sqlx::Error> {
+    match record_kind {
+        "load" => {
+            let result = sqlx::query(
+                r#"
+                update loads
+                set assigned_user_id = $3,
+                    updated_at = now()
+                where loads.id = $2
+                  and loads.company_name = $1
+                "#,
+            )
+            .bind(company_name)
+            .bind(record_id)
+            .bind(assignee_id)
+            .execute(db)
+            .await?;
+            Ok(result.rows_affected() == 1)
+        }
+        "task" | "exception" => {
+            let entity_guard = if record_kind == "exception" {
+                " and tasks.entity_type in ('load', 'exception', 'health')"
+            } else {
+                ""
+            };
+            let sql = format!(
+                r#"
+                update tasks
+                set assigned_user_id = $3,
+                    updated_at = now()
+                where tasks.id = $2
+                  and tasks.company_name = $1
+                  {entity_guard}
+                "#
+            );
+
+            let result = sqlx::query(&sql)
+                .bind(company_name)
+                .bind(record_id)
+                .bind(assignee_id)
+                .execute(db)
+                .await?;
+            Ok(result.rows_affected() == 1)
+        }
+        _ => Ok(false),
     }
-
-    let entity_guard = if record_kind == "exception" {
-        " and tasks.entity_type in ('load', 'exception', 'health')"
-    } else {
-        ""
-    };
-    let sql = format!(
-        r#"
-        update tasks
-        set assigned_user_id = $3,
-            updated_at = now()
-        where tasks.id = $2
-          and tasks.company_name = $1
-          {entity_guard}
-        returning id, title, status, null::text as owner, due_at, entity_id as source_record_id, entity_type as source_record_kind
-        "#
-    );
-
-    let row = sqlx::query_as::<_, DashboardTaskRow>(&sql)
-        .bind(company_name)
-        .bind(record_id)
-        .bind(assignee_id)
-        .fetch_optional(db)
-        .await?;
-
-    Ok(row.map(DashboardTask::from))
 }
 
 async fn dashboard_bulk_assign_records(
@@ -2982,7 +3056,7 @@ async fn dashboard_bulk_assign_records(
     assignee_id: Uuid,
     skipped: usize,
 ) -> Result<DashboardBulkResponse, sqlx::Error> {
-    if !matches!(record_kind, "task" | "exception") {
+    if !matches!(record_kind, "load" | "task" | "exception") {
         return Ok(dashboard_bulk_response(
             0,
             record_ids.len(),
@@ -2998,8 +3072,8 @@ async fn dashboard_bulk_assign_records(
         match dashboard_assign_record(db, company_name, record_kind, *record_id, assignee_id)
             .await?
         {
-            Some(_) => succeeded += 1,
-            None => failed += 1,
+            true => succeeded += 1,
+            false => failed += 1,
         }
     }
 
@@ -3311,7 +3385,7 @@ async fn dashboard_loads(
             schedule_event.delivery_at,
             carrier_event.carrier_id,
             carrier_event.carrier,
-            null::text as owner,
+            load_owner.email as owner,
             loads.updated_at,
             loadboard_event.loadboard_source_id,
             loadboard_event.push_status,
@@ -3320,6 +3394,8 @@ async fn dashboard_loads(
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
+        left join users load_owner on load_owner.id = loads.assigned_user_id
+            and load_owner.company_name = loads.company_name
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
         left join lateral (
@@ -3497,6 +3573,7 @@ async fn dashboard_loads(
     dashboard_attach_document_readiness(db, company_name, &mut loads).await?;
     dashboard_attach_accounting_readiness(db, company_name, &mut loads).await?;
     dashboard_attach_tracking_readiness(db, company_name, &mut loads).await?;
+    dashboard_attach_message_indicators(db, company_name, &mut loads).await?;
 
     Ok((loads, next_cursor))
 }
@@ -3520,7 +3597,7 @@ async fn dashboard_load_record(
             schedule_event.delivery_at,
             carrier_event.carrier_id,
             carrier_event.carrier,
-            null::text as owner,
+            load_owner.email as owner,
             loads.updated_at,
             loadboard_event.loadboard_source_id,
             loadboard_event.push_status,
@@ -3529,6 +3606,8 @@ async fn dashboard_load_record(
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
+        left join users load_owner on load_owner.id = loads.assigned_user_id
+            and load_owner.company_name = loads.company_name
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
         left join lateral (
@@ -3629,6 +3708,7 @@ async fn dashboard_load_record(
     dashboard_attach_accounting_readiness(db, company_name, std::slice::from_mut(&mut load))
         .await?;
     dashboard_attach_tracking_readiness(db, company_name, std::slice::from_mut(&mut load)).await?;
+    dashboard_attach_message_indicators(db, company_name, std::slice::from_mut(&mut load)).await?;
     Ok(Some(load))
 }
 
@@ -4195,6 +4275,106 @@ fn dashboard_required_tracking_kinds() -> &'static [DashboardRequiredTrackingKin
     ]
 }
 
+async fn dashboard_attach_message_indicators(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+) -> Result<(), sqlx::Error> {
+    if loads.is_empty() {
+        return Ok(());
+    }
+
+    let load_ids = loads
+        .iter()
+        .filter_map(|load| Uuid::parse_str(&load.id).ok())
+        .collect::<Vec<_>>();
+    if load_ids.is_empty() {
+        return Ok(());
+    }
+
+    let rows = sqlx::query_as::<_, DashboardMessageRow>(
+        r#"
+        select
+            messages.entity_id as load_id,
+            messages.id as record_id,
+            messages.channel,
+            messages.updated_at
+        from messages
+        where messages.company_name = $1
+          and messages.entity_type = 'load'
+          and messages.entity_id = any($2)
+          and lower(messages.status) in ('unread', 'new', 'open')
+        order by messages.updated_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(&load_ids)
+    .fetch_all(db)
+    .await?;
+
+    let mut by_load = HashMap::<Uuid, Vec<DashboardMessageRow>>::new();
+    for row in rows {
+        by_load.entry(row.load_id).or_default().push(row);
+    }
+
+    for load in loads {
+        let Ok(load_id) = Uuid::parse_str(&load.id) else {
+            continue;
+        };
+        let rows = by_load.remove(&load_id).unwrap_or_default();
+        load.message_indicators = dashboard_message_indicators(&rows);
+    }
+
+    Ok(())
+}
+
+fn dashboard_message_indicators(rows: &[DashboardMessageRow]) -> Vec<DashboardMessageIndicator> {
+    dashboard_required_message_kinds()
+        .iter()
+        .map(|required| {
+            let matching = rows
+                .iter()
+                .filter(|row| dashboard_message_kind(&row.channel) == required.kind)
+                .collect::<Vec<_>>();
+            let latest = matching.iter().max_by_key(|row| row.updated_at);
+            DashboardMessageIndicator {
+                kind: required.kind.to_string(),
+                label: required.label.to_string(),
+                unread_count: matching.len() as i64,
+                route_target: latest.map(|row| format!("/messages/{}", row.record_id)),
+            }
+        })
+        .collect()
+}
+
+fn dashboard_message_kind(channel: &str) -> &'static str {
+    let normalized = channel.trim().to_ascii_lowercase();
+    if normalized.contains("customer") || normalized.contains("shipper") {
+        "customer"
+    } else if normalized.contains("carrier") || normalized.contains("driver") {
+        "carrier"
+    } else {
+        "internal"
+    }
+}
+
+fn dashboard_required_message_kinds() -> &'static [DashboardRequiredMessageKind] {
+    &[
+        DashboardRequiredMessageKind {
+            kind: "customer",
+            label: "Cust",
+        },
+        DashboardRequiredMessageKind {
+            kind: "carrier",
+            label: "Carr",
+        },
+        DashboardRequiredMessageKind {
+            kind: "internal",
+            label: "Int",
+        },
+    ]
+}
+
 fn dashboard_document_readiness(
     load_id: Uuid,
     rows: &[DashboardDocumentRow],
@@ -4301,7 +4481,7 @@ async fn dashboard_exceptions(
                 when lower(tasks.title) like '%late delivery%' then 'high'
                 else 'medium'
             end as severity,
-            coalesce(tasks.entity_id::text, tasks.id::text) as source_record_id,
+            coalesce(tasks.source_record_ref, tasks.entity_id::text, tasks.id::text) as source_record_id,
             tasks.entity_type as source_record_kind,
             users.email as owner,
             tasks.status,
@@ -4365,7 +4545,7 @@ async fn dashboard_exception_record(
                 when lower(tasks.title) like '%late delivery%' then 'high'
                 else 'medium'
             end as severity,
-            coalesce(tasks.entity_id::text, tasks.id::text) as source_record_id,
+            coalesce(tasks.source_record_ref, tasks.entity_id::text, tasks.id::text) as source_record_id,
             tasks.entity_type as source_record_kind,
             users.email as owner,
             tasks.status,
@@ -4403,7 +4583,7 @@ async fn dashboard_tasks(
             tasks.status,
             users.email as owner,
             tasks.due_at,
-            tasks.entity_id as source_record_id,
+            coalesce(tasks.source_record_ref, tasks.entity_id::text) as source_record_id,
             tasks.entity_type as source_record_kind
         from tasks
         left join users on users.id = tasks.assigned_user_id
@@ -4460,7 +4640,7 @@ async fn dashboard_task_record(
             tasks.status,
             users.email as owner,
             tasks.due_at,
-            tasks.entity_id as source_record_id,
+            coalesce(tasks.source_record_ref, tasks.entity_id::text) as source_record_id,
             tasks.entity_type as source_record_kind
         from tasks
         left join users on users.id = tasks.assigned_user_id
@@ -5510,6 +5690,14 @@ struct DashboardTrackingEventRow {
     occurred_at: DateTime<Utc>,
 }
 
+#[derive(Debug, FromRow)]
+struct DashboardMessageRow {
+    load_id: Uuid,
+    record_id: Uuid,
+    channel: String,
+    updated_at: DateTime<Utc>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DashboardRequiredDocumentKind {
     kind: &'static str,
@@ -5524,6 +5712,12 @@ struct DashboardRequiredAccountingKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DashboardRequiredTrackingKind {
+    kind: &'static str,
+    label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardRequiredMessageKind {
     kind: &'static str,
     label: &'static str,
 }
@@ -5558,6 +5752,7 @@ impl From<DashboardLoadRow> for DashboardLoad {
             document_readiness: Vec::new(),
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
+            message_indicators: Vec::new(),
         }
     }
 }
@@ -5618,7 +5813,7 @@ struct DashboardTaskRow {
     status: String,
     owner: Option<String>,
     due_at: Option<DateTime<Utc>>,
-    source_record_id: Option<Uuid>,
+    source_record_id: Option<String>,
     source_record_kind: Option<String>,
 }
 
@@ -5631,7 +5826,7 @@ impl From<DashboardTaskRow> for DashboardTask {
             status: row.status,
             owner: row.owner,
             due_at: row.due_at,
-            source_record_id: row.source_record_id.map(|id| id.to_string()),
+            source_record_id: row.source_record_id,
             source_record_kind: row.source_record_kind,
             route_target: format!("/tasks/{id}"),
         }
@@ -5673,6 +5868,7 @@ fn route_for_record(record_kind: &str, record_id: &str) -> String {
         "document" => format!("/documents/{record_id}"),
         "message" => format!("/messages/{record_id}"),
         "invoice" => format!("/accounting/invoices/{record_id}"),
+        "health" => format!("/dashboard?section=operational-health&provider={record_id}"),
         _ => "/dashboard".to_string(),
     }
 }
@@ -6285,6 +6481,31 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_create_task_accepts_activity_and_health_sources() {
+        assert!(
+            validate_dashboard_create_task_request(&DashboardCreateTaskRequest {
+                title: "Review activity".to_string(),
+                source_record_kind: Some("activity".to_string()),
+                source_record_id: Some(Uuid::new_v4().to_string()),
+                assignee_email: None,
+                due_at: None,
+            })
+            .is_ok()
+        );
+
+        assert!(
+            validate_dashboard_create_task_request(&DashboardCreateTaskRequest {
+                title: "Review provider".to_string(),
+                source_record_kind: Some("health".to_string()),
+                source_record_id: Some("loadboard".to_string()),
+                assignee_email: None,
+                due_at: None,
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn dashboard_query_layer_contract_covers_all_sections() {
         let routes = dashboard_query_layer_contract();
         let names: Vec<&str> = routes.iter().map(|route| route.name).collect();
@@ -6529,6 +6750,24 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_assignment_workflow_covers_load_task_and_exception_records() {
+        let source = include_str!("dashboard.rs");
+        let migration =
+            include_str!("../../migrations/0022_load_assignment.sql").to_ascii_lowercase();
+
+        assert!(migration.contains("alter table loads"));
+        assert!(migration.contains("assigned_user_id"));
+        assert!(source.contains("dashboard_assign_record"));
+        assert!(source.contains("match record_kind"));
+        assert!(source.contains("\"load\""));
+        assert!(source.contains("update loads"));
+        assert!(source.contains("left join users load_owner"));
+        assert!(source.contains("dashboard_load_record(db, company_name, record_id)"));
+        assert!(source.contains("\"POST /api/dashboard/actions/assign\""));
+        assert!(source.contains("inspector_assign"));
+    }
+
+    #[test]
     fn dashboard_loadboard_push_action_validates_eligibility_and_route_contract() {
         let source = include_str!("dashboard.rs");
         let mut load = DashboardLoad {
@@ -6553,6 +6792,7 @@ mod tests {
             document_readiness: Vec::new(),
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
+            message_indicators: Vec::new(),
             route_target: "/loads/00000000-0000-0000-0000-00000000000b".to_string(),
         };
 
@@ -7000,6 +7240,7 @@ mod tests {
             document_readiness: Vec::new(),
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
+            message_indicators: Vec::new(),
         };
         let rows = vec![DashboardTrackingEventRow {
             load_id,
@@ -7065,6 +7306,7 @@ mod tests {
             document_readiness: Vec::new(),
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
+            message_indicators: Vec::new(),
         };
 
         let readiness = dashboard_tracking_readiness(&load, &[], now);
@@ -7099,6 +7341,81 @@ mod tests {
         assert!(source.contains("load.tracking_readiness.clear()"));
         assert!(source.contains("load_events.event_data ?| array"));
         assert!(source.contains("/tracking?load_id="));
+    }
+
+    #[test]
+    fn dashboard_message_indicators_count_unread_by_source_without_content() {
+        let load_id = Uuid::from_u128(51);
+        let customer_message_id = Uuid::from_u128(52);
+        let carrier_message_id = Uuid::from_u128(53);
+        let internal_message_id = Uuid::from_u128(54);
+        let now = Utc::now();
+        let rows = vec![
+            DashboardMessageRow {
+                load_id,
+                record_id: customer_message_id,
+                channel: "customer_email".to_string(),
+                updated_at: now,
+            },
+            DashboardMessageRow {
+                load_id,
+                record_id: carrier_message_id,
+                channel: "carrier_portal".to_string(),
+                updated_at: now - Duration::minutes(1),
+            },
+            DashboardMessageRow {
+                load_id,
+                record_id: internal_message_id,
+                channel: "ops_note".to_string(),
+                updated_at: now - Duration::minutes(2),
+            },
+        ];
+
+        let indicators = dashboard_message_indicators(&rows);
+
+        assert_eq!(
+            indicators
+                .iter()
+                .map(|item| (item.kind.as_str(), item.label.as_str(), item.unread_count))
+                .collect::<Vec<_>>(),
+            vec![
+                ("customer", "Cust", 1),
+                ("carrier", "Carr", 1),
+                ("internal", "Int", 1)
+            ]
+        );
+        assert_eq!(
+            indicators[0].route_target.as_deref(),
+            Some(format!("/messages/{customer_message_id}").as_str())
+        );
+        assert_eq!(
+            indicators[1].route_target.as_deref(),
+            Some(format!("/messages/{carrier_message_id}").as_str())
+        );
+        assert_eq!(
+            indicators[2].route_target.as_deref(),
+            Some(format!("/messages/{internal_message_id}").as_str())
+        );
+    }
+
+    #[test]
+    fn dashboard_message_indicators_contract_is_permission_filtered_and_documented() {
+        let source = include_str!("dashboard.rs");
+        let types = include_str!("dashboard_types.rs");
+        let indicator_query = source
+            .split("async fn dashboard_attach_message_indicators")
+            .nth(1)
+            .and_then(|body| body.split("fn dashboard_message_indicators").next())
+            .expect("message indicator query section");
+
+        assert!(types.contains("message_indicators"));
+        assert!(types.contains("struct DashboardMessageIndicator"));
+        assert!(source.contains("dashboard_attach_message_indicators"));
+        assert!(source.contains("load.message_indicators.clear()"));
+        assert!(indicator_query.contains("messages.entity_type = 'load'"));
+        assert!(indicator_query.contains("lower(messages.status) in ('unread', 'new', 'open')"));
+        assert!(!indicator_query.contains("messages.body"));
+        assert!(!indicator_query.contains("messages.subject"));
     }
 
     #[test]

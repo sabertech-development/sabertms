@@ -78,6 +78,8 @@ pub struct DashboardLoad {
     pub accounting_readiness: Vec<DashboardAccountingReadiness>,
     #[serde(default)]
     pub tracking_readiness: Vec<DashboardTrackingReadiness>,
+    #[serde(default)]
+    pub message_indicators: Vec<DashboardMessageIndicator>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -103,6 +105,15 @@ pub struct DashboardTrackingReadiness {
     pub kind: String,
     pub label: String,
     pub state: String,
+    #[serde(default)]
+    pub route_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardMessageIndicator {
+    pub kind: String,
+    pub label: String,
+    pub unread_count: i64,
     #[serde(default)]
     pub route_target: Option<String>,
 }

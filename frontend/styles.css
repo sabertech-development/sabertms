@@ -927,6 +927,52 @@ tr:focus-visible td {
   padding: 12px;
 }
 
+.dashboard-assignment-panel {
+  display: grid;
+  gap: 10px;
+  margin: 12px;
+  padding: 12px;
+  border: 1px solid rgba(118, 188, 226, 0.28);
+  background: rgba(7, 15, 24, 0.72);
+}
+
+.dashboard-assignment-panel > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #e8f2ff;
+}
+
+.dashboard-assignment-panel label {
+  display: grid;
+  gap: 6px;
+  color: #9eb2c7;
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.dashboard-assignment-panel input {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid rgba(136, 196, 226, 0.4);
+  background: rgba(3, 9, 16, 0.92);
+  color: #eef7ff;
+  padding: 9px 10px;
+}
+
+.dashboard-assignment-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dashboard-assignment-error {
+  margin: 0;
+  color: #ffb4a8;
+  font-weight: 800;
+}
+
 .dashboard-inspector-action {
   display: inline-flex;
   min-height: 36px;
@@ -1109,6 +1155,47 @@ tr:focus-visible td {
 .dashboard-track-risk {
   border-color: #75444a;
   color: #eba0a8;
+}
+
+.dashboard-msg-indicators {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 130px;
+}
+
+.dashboard-msg-chip {
+  display: inline-flex;
+  min-height: 22px;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #344a5d;
+  background: #101820;
+  color: #d7e5ee;
+  padding: 0 6px;
+  text-decoration: none;
+  font-size: 0.68rem;
+  font-weight: 820;
+}
+
+.dashboard-msg-chip strong {
+  color: #ffffff;
+  font-size: 0.7rem;
+}
+
+.dashboard-msg-customer {
+  border-color: #3f6787;
+  color: #acd8ff;
+}
+
+.dashboard-msg-carrier {
+  border-color: #5d5d82;
+  color: #c6c7f7;
+}
+
+.dashboard-msg-internal {
+  border-color: #52685f;
+  color: #b9dfcd;
 }
 
 .dashboard-status-entered {
