@@ -1,4 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
+use chrono_tz::Tz;
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use leptos::*;
@@ -350,6 +351,8 @@ struct LoadPreferences {
     inspector_width_px: u16,
     #[serde(default)]
     timeline_filter: String,
+    #[serde(default)]
+    display_timezone: Option<String>,
     saved_views: Vec<LoadSavedFilter>,
 }
 
@@ -1030,6 +1033,9 @@ pub fn LoadsPage() -> impl IntoView {
             .map(|preferences| normalize_load_timeline_filter(Some(&preferences.timeline_filter)))
             .unwrap_or_else(|| "all".to_string()),
     );
+    let display_timezone = create_rw_signal(initial_preferences.as_ref().and_then(|preferences| {
+        normalize_load_display_timezone(preferences.display_timezone.as_deref())
+    }));
 
     let restore_navigate = navigate.clone();
     spawn_local(async move {
@@ -1106,6 +1112,7 @@ pub fn LoadsPage() -> impl IntoView {
                 selected_saved_view.set(preferences.selected_view.clone());
                 inspector_width.set(preferences.inspector_width_px);
                 timeline_filter.set(preferences.timeline_filter.clone());
+                display_timezone.set(preferences.display_timezone.clone());
                 if query_map
                     .get_untracked()
                     .to_query_string()
@@ -1130,6 +1137,7 @@ pub fn LoadsPage() -> impl IntoView {
             &command_filters.get(),
             inspector_width.get(),
             &timeline_filter.get(),
+            display_timezone.get().as_deref(),
             &custom_saved_views.get(),
         );
         write_load_preferences(&preferences_key.get(), &payload);
@@ -1949,7 +1957,8 @@ pub fn LoadsPage() -> impl IntoView {
                                                             }
                                                         >
                                                             {visible_columns.iter().copied().map(|column| {
-                                                                view! { <td>{load_cell(&load, column)}</td> }
+                                                                let user_timezone = display_timezone.get();
+                                                                view! { <td>{load_cell(&load, column, user_timezone.as_deref())}</td> }
                                                             }).collect_view()}
                                                         </tr>
                                                         }
@@ -2013,6 +2022,7 @@ pub fn LoadsPage() -> impl IntoView {
                             load,
                             &user_permissions.get(),
                             &timeline_filter.get(),
+                            display_timezone.get().as_deref(),
                             timeline_filter.write_only(),
                         ).into_view(),
                         None if loading.get() && load_inspector_is_open(&filters) => view! {
@@ -2088,6 +2098,7 @@ fn load_inspector_view(
     load: &LoadRecord,
     permissions: &[String],
     timeline_filter: &str,
+    user_display_timezone: Option<&str>,
     set_timeline_filter: WriteSignal<String>,
 ) -> View {
     let timeline_filter = normalize_load_timeline_filter(Some(timeline_filter));
@@ -2102,7 +2113,7 @@ fn load_inspector_view(
             </header>
             {load_action_strip(load_action_buttons(load, permissions))}
             <div class="loads-inspector-body">
-                {load_inspector_section("Summary", load_summary_items(load, permissions))}
+                {load_inspector_section("Summary", load_summary_items(load, permissions, user_display_timezone))}
                 {load_inspector_section("Alerts", load_operational_alert_items(load, permissions))}
                 {load_inspector_section("Customer Tender", load_customer_tender_items(load, permissions))}
                 {load_inspector_section("Templates", load_template_items(load, permissions))}
@@ -3073,14 +3084,24 @@ fn load_has_stloads_sync_loading(loads: &[LoadRecord]) -> bool {
     })
 }
 
-fn load_summary_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
-    load_summary_items_at(load, permissions, &Utc::now().to_rfc3339())
+fn load_summary_items(
+    load: &LoadRecord,
+    permissions: &[String],
+    user_display_timezone: Option<&str>,
+) -> Vec<(String, String)> {
+    load_summary_items_at(
+        load,
+        permissions,
+        &Utc::now().to_rfc3339(),
+        user_display_timezone,
+    )
 }
 
 fn load_summary_items_at(
     load: &LoadRecord,
     permissions: &[String],
     now: &str,
+    user_display_timezone: Option<&str>,
 ) -> Vec<(String, String)> {
     let eta = load_eta_risk(load, now);
     let mut items = vec![
@@ -3110,16 +3131,25 @@ fn load_summary_items_at(
             "Pickup".to_string(),
             load.pickup_at
                 .as_deref()
-                .map(compact_timestamp)
-                .filter(|value| !value.trim().is_empty())
+                .map(|timestamp| {
+                    load_schedule_timestamp(load, "pickup", Some(timestamp), user_display_timezone)
+                })
+                .filter(|value| !value.trim().is_empty() && value != "-")
                 .unwrap_or_else(missing_cell),
         ),
         (
             "Delivery".to_string(),
             load.delivery_at
                 .as_deref()
-                .map(compact_timestamp)
-                .filter(|value| !value.trim().is_empty())
+                .map(|timestamp| {
+                    load_schedule_timestamp(
+                        load,
+                        "delivery",
+                        Some(timestamp),
+                        user_display_timezone,
+                    )
+                })
+                .filter(|value| !value.trim().is_empty() && value != "-")
                 .unwrap_or_else(missing_cell),
         ),
         (
@@ -6675,6 +6705,7 @@ fn load_default_preferences() -> LoadPreferences {
         filters: LoadCommandFilters::default(),
         inspector_width_px: LOADS_INSPECTOR_WIDTH_DEFAULT,
         timeline_filter: "all".to_string(),
+        display_timezone: None,
         saved_views: Vec::new(),
     }
 }
@@ -6686,6 +6717,7 @@ fn load_preferences_payload(
     filters: &LoadCommandFilters,
     inspector_width_px: u16,
     timeline_filter: &str,
+    display_timezone: Option<&str>,
     saved_views: &[LoadSavedFilter],
 ) -> LoadPreferences {
     let mut filters = filters.clone();
@@ -6702,6 +6734,7 @@ fn load_preferences_payload(
         filters,
         inspector_width_px: normalize_load_inspector_width(inspector_width_px),
         timeline_filter: normalize_load_timeline_filter(Some(timeline_filter)),
+        display_timezone: normalize_load_display_timezone(display_timezone),
         saved_views: saved_views
             .iter()
             .filter(|view| !view.builtin && !view.label.trim().is_empty())
@@ -6744,6 +6777,8 @@ fn normalize_load_preferences(mut preferences: LoadPreferences) -> LoadPreferenc
     preferences.inspector_width_px = normalize_load_inspector_width(preferences.inspector_width_px);
     preferences.timeline_filter =
         normalize_load_timeline_filter(Some(&preferences.timeline_filter));
+    preferences.display_timezone =
+        normalize_load_display_timezone(preferences.display_timezone.as_deref());
     preferences.saved_views = preferences
         .saved_views
         .into_iter()
@@ -7243,7 +7278,7 @@ fn is_terminal_load_status(status: &str) -> bool {
     )
 }
 
-fn load_cell(load: &LoadRecord, column: LoadColumn) -> View {
+fn load_cell(load: &LoadRecord, column: LoadColumn, user_display_timezone: Option<&str>) -> View {
     match column.id {
         "load" => view! { <a href=format!("/loads/{}", load.id)>{load.load_number.clone()}</a> }
             .into_view(),
@@ -7260,20 +7295,18 @@ fn load_cell(load: &LoadRecord, column: LoadColumn) -> View {
             load.destination.as_deref(),
             load.destination_location_id.as_deref(),
         )),
-        "pickup" => text_cell(
-            &load
-                .pickup_at
-                .as_deref()
-                .map(compact_timestamp)
-                .unwrap_or_else(empty_cell),
-        ),
-        "delivery" => text_cell(
-            &load
-                .delivery_at
-                .as_deref()
-                .map(compact_timestamp)
-                .unwrap_or_else(empty_cell),
-        ),
+        "pickup" => text_cell(&load_schedule_timestamp(
+            load,
+            "pickup",
+            load.pickup_at.as_deref(),
+            user_display_timezone,
+        )),
+        "delivery" => text_cell(&load_schedule_timestamp(
+            load,
+            "delivery",
+            load.delivery_at.as_deref(),
+            user_display_timezone,
+        )),
         "carrier" => text_cell(&load.carrier.as_deref().unwrap_or("-")),
         "driver" => text_cell(&load.driver_contact.as_deref().unwrap_or("-")),
         "references" => text_cell(&load.references.as_deref().unwrap_or("-")),
@@ -7329,6 +7362,65 @@ fn compact_timestamp(value: &str) -> String {
         .split_once('T')
         .map(|(date, time)| format!("{} {}", date, time.chars().take(5).collect::<String>()))
         .unwrap_or_else(|| value.to_string())
+}
+
+fn load_schedule_timestamp(
+    load: &LoadRecord,
+    stop_type: &str,
+    timestamp: Option<&str>,
+    user_display_timezone: Option<&str>,
+) -> String {
+    let Some(timestamp) = timestamp.map(str::trim).filter(|value| !value.is_empty()) else {
+        return empty_cell();
+    };
+    let Some(timezone) = load_stop_timezone(load, stop_type, user_display_timezone) else {
+        return compact_timestamp(timestamp);
+    };
+    display_timestamp_in_timezone(timestamp, &timezone)
+}
+
+fn load_stop_timezone(
+    load: &LoadRecord,
+    stop_type: &str,
+    user_display_timezone: Option<&str>,
+) -> Option<String> {
+    let stop_type = stop_type.trim().to_ascii_lowercase();
+    load.appointment_records
+        .iter()
+        .find(|record| {
+            record
+                .stop_type
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+                == Some(stop_type.as_str())
+        })
+        .and_then(|record| normalize_load_display_timezone(record.facility_timezone.as_deref()))
+        .or_else(|| normalize_load_display_timezone(load.appointment_timezone.as_deref()))
+        .or_else(|| normalize_load_display_timezone(user_display_timezone))
+}
+
+fn display_timestamp_in_timezone(timestamp: &str, timezone: &str) -> String {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(timestamp) else {
+        return compact_timestamp(timestamp);
+    };
+    let Some(timezone) = normalize_load_display_timezone(Some(timezone)) else {
+        return compact_timestamp(timestamp);
+    };
+    let Ok(timezone) = timezone.parse::<Tz>() else {
+        return compact_timestamp(timestamp);
+    };
+    parsed
+        .with_timezone(&timezone)
+        .format("%Y-%m-%d %H:%M %Z")
+        .to_string()
+}
+
+fn normalize_load_display_timezone(value: Option<&str>) -> Option<String> {
+    let value = value.map(str::trim).filter(|value| !value.is_empty())?;
+    value.parse::<Tz>().ok()?;
+    Some(value.to_string())
 }
 
 fn load_column_storage_key(user_email: Option<&str>) -> String {
@@ -7565,7 +7657,7 @@ mod tests {
             "PO-1"
         );
 
-        let items = load_summary_items(&load, &["search.loads".to_string()]);
+        let items = load_summary_items(&load, &["search.loads".to_string()], None);
         assert!(items
             .iter()
             .any(|(label, value)| label == "Refs" && value.contains("PO PO-1")));
@@ -8283,8 +8375,12 @@ mod tests {
         load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
         load.delivery_at = Some("2026-05-24T09:30:00Z".to_string());
 
-        let items =
-            load_summary_items_at(&load, &["search.loads".to_string()], "2026-05-24T10:00:00Z");
+        let items = load_summary_items_at(
+            &load,
+            &["search.loads".to_string()],
+            "2026-05-24T10:00:00Z",
+            None,
+        );
 
         assert!(items.iter().any(|(label, value)| {
             label == "ETA"
@@ -8856,6 +8952,7 @@ mod tests {
             &filters,
             440,
             "tracking",
+            Some("America/New_York"),
             &[custom_load_saved_view("Covered Dallas", &filters)],
         );
 
@@ -8867,6 +8964,10 @@ mod tests {
         assert_eq!(payload.filters.status, "covered");
         assert_eq!(payload.inspector_width_px, 440);
         assert_eq!(payload.timeline_filter, "tracking");
+        assert_eq!(
+            payload.display_timezone.as_deref(),
+            Some("America/New_York")
+        );
         assert_eq!(payload.saved_views.len(), 1);
         assert_eq!(
             decode_load_preferences(&encode_load_preferences(&payload)),
@@ -8881,11 +8982,13 @@ mod tests {
             &filters,
             900,
             "bad",
+            Some("Not/AZone"),
             &[],
         );
         assert_eq!(normalized.sort, "updated_desc");
         assert_eq!(normalized.inspector_width_px, LOADS_INSPECTOR_WIDTH_MAX);
         assert_eq!(normalized.timeline_filter, "all");
+        assert_eq!(normalized.display_timezone, None);
     }
 
     #[test]
@@ -8901,6 +9004,7 @@ mod tests {
             },
             inspector_width_px: 420,
             timeline_filter: "document".to_string(),
+            display_timezone: Some("America/Chicago".to_string()),
             saved_views: Vec::new(),
         };
         let backend = LoadPreferences {
@@ -8914,6 +9018,7 @@ mod tests {
             },
             inspector_width_px: 460,
             timeline_filter: "stloads".to_string(),
+            display_timezone: Some("America/New_York".to_string()),
             saved_views: Vec::new(),
         };
 
@@ -9288,7 +9393,7 @@ mod tests {
     #[test]
     fn load_summary_inspector_section_uses_required_terse_fields() {
         let load = test_load_record();
-        let items = load_summary_items(&load, &["search.loads".to_string()]);
+        let items = load_summary_items(&load, &["search.loads".to_string()], None);
 
         assert_eq!(
             items
@@ -9319,7 +9424,7 @@ mod tests {
         load.delivery_at = None;
         load.owner = Some("ops@saber.test".to_string());
 
-        let permitted = load_summary_items(&load, &["search.loads".to_string()]);
+        let permitted = load_summary_items(&load, &["search.loads".to_string()], None);
         assert!(permitted
             .iter()
             .any(|(label, value)| label == "Cust" && value == "Missing"));
@@ -9330,7 +9435,7 @@ mod tests {
             .iter()
             .any(|(label, value)| label == "Delivery" && value == "Missing"));
 
-        let denied = load_summary_items(&load, &[]);
+        let denied = load_summary_items(&load, &[], None);
         assert!(denied.iter().all(|(label, _)| label != "Owner"));
     }
 
@@ -10634,6 +10739,7 @@ mod tests {
             &filters,
             380,
             "tracking",
+            None,
             &[],
         );
 
@@ -10644,6 +10750,92 @@ mod tests {
 
         restored.timeline_filter = "not-real".to_string();
         assert_eq!(normalize_load_preferences(restored).timeline_filter, "all");
+    }
+
+    #[test]
+    fn load_timezone_display_uses_facility_then_user_timezone_and_handles_dst_boundaries() {
+        let mut load = test_load_record();
+        load.pickup_at = Some("2026-03-08T07:30:00Z".to_string());
+        load.delivery_at = Some("2026-03-08T08:30:00Z".to_string());
+        load.appointment_records = vec![
+            LoadAppointmentRecord {
+                id: Some("pickup-appt".to_string()),
+                stop_type: Some("pickup".to_string()),
+                facility_timezone: Some("America/Chicago".to_string()),
+                ..Default::default()
+            },
+            LoadAppointmentRecord {
+                id: Some("delivery-appt".to_string()),
+                stop_type: Some("delivery".to_string()),
+                facility_timezone: Some("America/Chicago".to_string()),
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(
+            load_schedule_timestamp(
+                &load,
+                "pickup",
+                load.pickup_at.as_deref(),
+                Some("America/New_York")
+            ),
+            "2026-03-08 01:30 CST"
+        );
+        assert_eq!(
+            load_schedule_timestamp(
+                &load,
+                "delivery",
+                load.delivery_at.as_deref(),
+                Some("America/New_York")
+            ),
+            "2026-03-08 03:30 CDT"
+        );
+
+        load.appointment_records.clear();
+        load.appointment_timezone = None;
+        assert_eq!(
+            load_schedule_timestamp(
+                &load,
+                "pickup",
+                load.pickup_at.as_deref(),
+                Some("America/New_York")
+            ),
+            "2026-03-08 03:30 EDT"
+        );
+        assert_eq!(
+            load_schedule_timestamp(&load, "pickup", Some("bad-date"), Some("America/New_York")),
+            "bad-date"
+        );
+    }
+
+    #[test]
+    fn load_timezone_contract_documents_utc_storage_and_no_new_route() {
+        let source = include_str!("loads.rs");
+        for expected in [
+            "chrono_tz::Tz",
+            "load_schedule_timestamp",
+            "load_stop_timezone",
+            "display_timezone",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing loads timezone frontend contract {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads timezone handling",
+            "stored as UTC",
+            "facility timezone",
+            "user display timezone",
+            "This adds no new backend route",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing loads timezone route doc {expected}"
+            );
+        }
     }
 
     #[test]

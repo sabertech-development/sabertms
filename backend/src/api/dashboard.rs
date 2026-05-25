@@ -5150,7 +5150,7 @@ async fn dashboard_tasks(
             and (documents.company_name = tasks.company_name or tasks.company_name is null)
         left join invoices on (
             (tasks.entity_type = 'invoice' and invoices.id = tasks.entity_id)
-            or (invoices.entity_type = tasks.entity_type and invoices.entity_id = tasks.entity_id)
+            or (tasks.entity_type = 'load' and invoices.load_id = tasks.entity_id)
         )
             and (invoices.company_name = tasks.company_name or tasks.company_name is null)
         left join lateral (
@@ -8866,6 +8866,26 @@ mod tests {
                 "missing task search field {expected}"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_tasks_invoice_search_matches_current_invoice_schema() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+        let invoice_migration = include_str!("../../migrations/0005_search_indexes.sql");
+
+        assert!(invoice_migration.contains("load_id uuid references loads(id)"));
+        assert!(
+            tasks_query.contains("tasks.entity_type = 'invoice' and invoices.id = tasks.entity_id")
+        );
+        assert!(tasks_query
+            .contains("tasks.entity_type = 'load' and invoices.load_id = tasks.entity_id"));
+        assert!(!tasks_query.contains("invoices.entity_type"));
+        assert!(!tasks_query.contains("invoices.entity_id"));
     }
 
     #[test]
