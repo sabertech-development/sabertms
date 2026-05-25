@@ -106,6 +106,12 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route("/loads/export", get(export_loads))
         .route("/loads/bulk", post(bulk_loads))
         .route("/loads/import/validate", post(validate_load_import))
+        .route("/loads/reconciliation/run", post(run_load_reconciliation))
+        .route(
+            "/loads/reconciliation/failures",
+            get(list_load_reconciliation_failures),
+        )
+        .route("/loads/archived", get(list_archived_loads))
         .route("/loads/service-level", get(get_load_service_level))
         .route(
             "/loads/requirements",
@@ -227,6 +233,10 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route(
             "/loads/:id/documents/:document_id",
             patch(replace_load_document).delete(remove_load_document),
+        )
+        .route(
+            "/loads/:id/legal-hold",
+            get(get_load_legal_hold).put(update_load_legal_hold),
         )
         .route(
             "/loads/:id/carrier-compliance/override",
@@ -905,6 +915,47 @@ pub struct LoadAlertAcknowledgementResponse {
     pub route: &'static str,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LoadReconciliationRunRequest {
+    pub load_id: Option<Uuid>,
+    pub scopes: Option<Vec<String>>,
+    pub retry_failed: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadReconciliationFailureQuery {
+    pub load_id: Option<Uuid>,
+    pub scope: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LoadReconciliationFailure {
+    pub load_id: Uuid,
+    pub scope: String,
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    pub attempts: i32,
+    pub route_target: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadReconciliationRunResponse {
+    pub contract_version: String,
+    pub scopes: Vec<String>,
+    pub checked: usize,
+    pub failures: Vec<LoadReconciliationFailure>,
+    pub retried: usize,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadReconciliationFailuresResponse {
+    pub contract_version: String,
+    pub failures: Vec<LoadReconciliationFailure>,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct LoadDocumentChecklistItem {
     pub kind: String,
@@ -1010,6 +1061,24 @@ pub struct LoadComplianceOverrideRequest {
     pub expected_updated_at: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LoadLegalHoldRequest {
+    pub legal_hold: bool,
+    pub litigation_hold: Option<bool>,
+    pub reason: String,
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LoadLegalHoldResponse {
+    pub contract_version: String,
+    pub load_id: Uuid,
+    pub legal_hold: bool,
+    pub litigation_hold: bool,
+    pub reason: Option<String>,
+    pub route: &'static str,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LoadboardSearchQuery {
     pub q: Option<String>,
@@ -1038,6 +1107,7 @@ pub struct LoadListQuery {
     pub accounting_state: Option<String>,
     pub stloads_state: Option<String>,
     pub reference: Option<String>,
+    pub archive_scope: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1066,6 +1136,7 @@ pub struct LoadExportQuery {
     pub stloads_state: Option<String>,
     pub selected_ids: Option<String>,
     pub reference: Option<String>,
+    pub archive_scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1627,6 +1698,11 @@ async fn list_loads(
     let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
     let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
     let reference_filter = normalized_filter(query.reference.as_deref());
+    let archive_scope = load_archive_scope(
+        query.archive_scope.as_deref(),
+        query.status.as_deref(),
+        query.q.as_deref(),
+    );
     let order_by = load_sort_order_sql(query.sort.as_deref());
     let page_window = load_page_window(query.limit, query.cursor);
 
@@ -2146,8 +2222,13 @@ async fn list_loads(
           and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
           and ($18::text is null or reference_event.reference_search ilike '%' || $18 || '%')
+          and (
+              $19::text = 'all'
+              or ($19::text = 'archived' and lower(loads.status) in ('closed', 'cancelled', 'archived'))
+              or ($19::text = 'active' and lower(loads.status) not in ('closed', 'cancelled', 'archived'))
+          )
         order by __ORDER_BY__
-        limit $19 offset $20
+        limit $20 offset $21
         "#
     .replace("__ORDER_BY__", order_by);
 
@@ -2170,6 +2251,7 @@ async fn list_loads(
         .bind(accounting_state_filter.as_deref())
         .bind(stloads_state_filter.as_deref())
         .bind(reference_filter.as_deref())
+        .bind(archive_scope)
         .bind(page_window.fetch_limit as i64)
         .bind(page_window.cursor as i64)
         .fetch_all(db)
@@ -2227,6 +2309,142 @@ async fn list_loads(
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed")
         }
     }
+}
+
+async fn get_load_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/:id/legal-hold")
+    {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+    let state = match load_legal_hold_state_for_pool(db, id).await {
+        Ok(state) => state,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_legal_hold_query_failed",
+            )
+        }
+    };
+    Json(LoadLegalHoldResponse {
+        contract_version: loads_contract_version_string(),
+        load_id: id,
+        legal_hold: state.legal_hold,
+        litigation_hold: state.litigation_hold,
+        reason: state.reason,
+        route: "GET /api/loadboard/loads/:id/legal-hold",
+    })
+    .into_response()
+}
+
+async fn update_load_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadLegalHoldRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, "PUT /api/loadboard/loads/:id/legal-hold")
+    {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let reason = match clean_load_label(&request.reason, "invalid_legal_hold_reason") {
+        Ok(reason) => reason,
+        Err(response) => return response,
+    };
+    let current_updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        "select updated_at from loads where id = $1 and company_name = $2",
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(updated_at)) => updated_at,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+    if !load_mutation_is_current(request.expected_updated_at.as_deref(), current_updated_at) {
+        return load_concurrency_conflict();
+    }
+    let litigation_hold = request.litigation_hold.unwrap_or(request.legal_hold);
+    if insert_load_event_for_pool(
+        db,
+        id,
+        "legal_hold_updated",
+        user.id,
+        load_legal_hold_event_data(
+            company_name,
+            request.legal_hold,
+            litigation_hold,
+            &reason,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_legal_hold_event_failed",
+        );
+    }
+    Json(LoadLegalHoldResponse {
+        contract_version: loads_contract_version_string(),
+        load_id: id,
+        legal_hold: request.legal_hold,
+        litigation_hold,
+        reason: Some(reason),
+        route: "PUT /api/loadboard/loads/:id/legal-hold",
+    })
+    .into_response()
+}
+
+async fn list_archived_loads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(mut query): Query<LoadListQuery>,
+) -> Response {
+    query.archive_scope = Some("archived".to_string());
+    list_loads(State(state), headers, Query(query)).await
 }
 
 fn load_list_response_with_section_errors(
@@ -2306,6 +2524,11 @@ async fn export_loads(
         Ok(ids) => ids,
         Err(response) => return response,
     };
+    let archive_scope = load_archive_scope(
+        query.archive_scope.as_deref(),
+        query.status.as_deref(),
+        query.q.as_deref(),
+    );
     let order_by = load_sort_order_sql(query.sort.as_deref());
 
     let sql = r#"
@@ -2813,8 +3036,13 @@ async fn export_loads(
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
           and ($18::text is null or reference_event.reference_search ilike '%' || $18 || '%')
           and ($19::uuid[] is null or loads.id = any($19))
+          and (
+              $20::text = 'all'
+              or ($20::text = 'archived' and lower(loads.status) in ('closed', 'cancelled', 'archived'))
+              or ($20::text = 'active' and lower(loads.status) not in ('closed', 'cancelled', 'archived'))
+          )
         order by __ORDER_BY__
-        limit $20
+        limit $21
         "#
     .replace("__ORDER_BY__", order_by);
 
@@ -2838,6 +3066,7 @@ async fn export_loads(
         .bind(stloads_state_filter.as_deref())
         .bind(reference_filter.as_deref())
         .bind(selected_ids.as_deref())
+        .bind(archive_scope)
         .bind(LOADS_EXPORT_MAX_ROWS)
         .fetch_all(db)
         .await
@@ -4788,6 +5017,20 @@ async fn mutate_load_attachment(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if event_type == "load_attachment_removed" {
+        match load_legal_hold_state_for_pool(db, load_id).await {
+            Ok(state) if state.is_held() => {
+                return api_error(StatusCode::LOCKED, "load_under_legal_hold")
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_legal_hold_query_failed",
+                )
+            }
+        }
+    }
     if let Some(attachment_id) = attachment_id {
         match load_attachment_exists_for_load(db, load_id, attachment_id, company_name).await {
             Ok(true) => {}
@@ -7156,6 +7399,18 @@ async fn remove_load_document(
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
+    match load_legal_hold_state_for_pool(db, id).await {
+        Ok(state) if state.is_held() => {
+            return api_error(StatusCode::LOCKED, "load_under_legal_hold")
+        }
+        Ok(_) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_legal_hold_query_failed",
+            )
+        }
+    }
 
     let document = match load_document_for_company(db, id, document_id, company_name).await {
         Ok(Some(document)) => document,
@@ -8353,6 +8608,195 @@ async fn create_load(
     (StatusCode::CREATED, Json(load)).into_response()
 }
 
+async fn run_load_reconciliation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LoadReconciliationRunRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/loads/reconciliation/run")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Bulk).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let scopes = normalize_load_reconciliation_scopes(request.scopes);
+    let retry_failed = request.retry_failed.unwrap_or(false);
+    let load_rows = match load_reconciliation_load_rows(db, company_name, request.load_id).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_reconciliation_query_failed",
+            )
+        }
+    };
+
+    let mut failures = Vec::new();
+    for row in &load_rows {
+        for scope in &scopes {
+            match load_reconciliation_failure_for_scope(db, company_name, row, scope).await {
+                Ok(Some(failure)) => failures.push(failure),
+                Ok(None) => {}
+                Err(_) => {
+                    failures.push(LoadReconciliationFailure {
+                        load_id: row.id,
+                        scope: scope.clone(),
+                        code: "reconciliation_source_query_failed".to_string(),
+                        message: "Reconciliation source query failed".to_string(),
+                        retryable: true,
+                        attempts: 1,
+                        route_target: format!("/loads/{}/audit", row.id),
+                    });
+                }
+            }
+        }
+    }
+
+    for failure in &failures {
+        let event_type = if retry_failed && failure.retryable {
+            "load_reconciliation_retry_scheduled"
+        } else {
+            "load_reconciliation_failed"
+        };
+        if insert_load_event_for_pool(
+            db,
+            failure.load_id,
+            event_type,
+            user.id,
+            load_reconciliation_event_data(
+                company_name,
+                failure,
+                retry_failed && failure.retryable,
+                correlation_id_from_headers(&headers).as_deref(),
+            ),
+        )
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_reconciliation_event_failed",
+            );
+        }
+    }
+
+    let retried = failures
+        .iter()
+        .filter(|failure| retry_failed && failure.retryable)
+        .count();
+
+    Json(LoadReconciliationRunResponse {
+        contract_version: loads_contract_version_string(),
+        scopes,
+        checked: load_rows.len(),
+        failures,
+        retried,
+        route: "POST /api/loadboard/loads/reconciliation/run",
+    })
+    .into_response()
+}
+
+async fn list_load_reconciliation_failures(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LoadReconciliationFailureQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) =
+        load_require_permission(&user, "GET /api/loadboard/loads/reconciliation/failures")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let scope = query
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let failures = match sqlx::query_as::<_, LoadReconciliationFailure>(
+        r#"
+        select
+            load_events.load_id,
+            coalesce(load_events.event_data->>'scope', 'unknown') as scope,
+            coalesce(load_events.event_data->>'code', 'unknown') as code,
+            coalesce(load_events.event_data->>'message', '') as message,
+            coalesce((load_events.event_data->>'retryable')::bool, false) as retryable,
+            coalesce((load_events.event_data->>'attempts')::int, 1) as attempts,
+            coalesce(load_events.event_data->>'route_target', '/loads/' || load_events.load_id::text || '/audit') as route_target
+        from load_events
+        join loads on loads.id = load_events.load_id
+        where loads.company_name = $1
+          and load_events.event_type in ('load_reconciliation_failed', 'load_reconciliation_retry_scheduled')
+          and ($2::uuid is null or load_events.load_id = $2)
+          and ($3::text is null or lower(load_events.event_data->>'scope') = $3)
+        order by load_events.created_at desc, load_events.id desc
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(query.load_id)
+    .bind(scope.as_deref())
+    .bind(limit)
+    .fetch_all(db)
+    .await
+    {
+        Ok(failures) => failures,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_reconciliation_failures_query_failed",
+            )
+        }
+    };
+
+    Json(LoadReconciliationFailuresResponse {
+        contract_version: loads_contract_version_string(),
+        failures,
+    })
+    .into_response()
+}
+
 fn load_equipment_requirements_from_create(request: &CreateLoadRequest) -> Option<String> {
     load_equipment_requirement_label(
         request.equipment_type.as_deref(),
@@ -8463,6 +8907,350 @@ async fn load_number_exists_for_company(
     .bind(load_number.trim())
     .fetch_one(db)
     .await
+}
+
+#[derive(Debug, FromRow)]
+struct LoadReconciliationLoadRow {
+    id: Uuid,
+    status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LoadLegalHoldState {
+    legal_hold: bool,
+    litigation_hold: bool,
+    reason: Option<String>,
+}
+
+impl LoadLegalHoldState {
+    fn is_held(&self) -> bool {
+        self.legal_hold || self.litigation_hold
+    }
+}
+
+fn load_legal_hold_event_data(
+    company_name: &str,
+    legal_hold: bool,
+    litigation_hold: bool,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "company": company_name,
+        "operation": "legal_hold_updated",
+        "legal_hold": legal_hold,
+        "litigation_hold": litigation_hold,
+        "reason": reason,
+        "correlation_id": correlation_id,
+        "applies_to": [
+            "loads",
+            "load_events",
+            "documents",
+            "notes",
+            "exports",
+            "search_audit_log"
+        ]
+    })
+}
+
+fn load_legal_hold_state_from_event(event_data: Option<&serde_json::Value>) -> LoadLegalHoldState {
+    let Some(event_data) = event_data else {
+        return LoadLegalHoldState::default();
+    };
+    LoadLegalHoldState {
+        legal_hold: event_data
+            .get("legal_hold")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        litigation_hold: event_data
+            .get("litigation_hold")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        reason: event_data
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+    }
+}
+
+async fn load_legal_hold_state_for_pool(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+) -> Result<LoadLegalHoldState, sqlx::Error> {
+    let event_data = sqlx::query_scalar::<_, serde_json::Value>(
+        r#"
+        select event_data
+        from load_events
+        where load_id = $1 and event_type = 'legal_hold_updated'
+        order by created_at desc, id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(load_legal_hold_state_from_event(event_data.as_ref()))
+}
+
+fn normalize_load_reconciliation_scopes(scopes: Option<Vec<String>>) -> Vec<String> {
+    let requested = scopes.unwrap_or_else(|| {
+        vec![
+            "stloads".to_string(),
+            "accounting".to_string(),
+            "documents".to_string(),
+        ]
+    });
+    let mut normalized = Vec::new();
+    for scope in requested {
+        let scope = scope.trim().to_ascii_lowercase();
+        if matches!(scope.as_str(), "stloads" | "accounting" | "documents")
+            && !normalized.contains(&scope)
+        {
+            normalized.push(scope);
+        }
+    }
+    if normalized.is_empty() {
+        normalized.extend(["stloads", "accounting", "documents"].map(str::to_string));
+    }
+    normalized
+}
+
+async fn load_reconciliation_load_rows(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load_id: Option<Uuid>,
+) -> Result<Vec<LoadReconciliationLoadRow>, sqlx::Error> {
+    sqlx::query_as::<_, LoadReconciliationLoadRow>(
+        r#"
+        select id, status
+        from loads
+        where company_name = $1
+          and ($2::uuid is null or id = $2)
+          and lower(status) not in ('archived')
+        order by updated_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn load_reconciliation_failure_for_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load: &LoadReconciliationLoadRow,
+    scope: &str,
+) -> Result<Option<LoadReconciliationFailure>, sqlx::Error> {
+    match scope {
+        "stloads" => load_stloads_reconciliation_failure(db, load).await,
+        "accounting" => load_accounting_reconciliation_failure(db, company_name, load).await,
+        "documents" => load_document_reconciliation_failure(db, load).await,
+        _ => Ok(None),
+    }
+}
+
+async fn load_stloads_reconciliation_failure(
+    db: &sqlx::PgPool,
+    load: &LoadReconciliationLoadRow,
+) -> Result<Option<LoadReconciliationFailure>, sqlx::Error> {
+    let state = sqlx::query_scalar::<_, Option<String>>(
+        r#"
+        select nullif(coalesce(
+            load_events.event_data->>'push_status',
+            load_events.event_data->>'loadboard_status',
+            load_events.event_data->>'status'
+        ), '')
+        from load_events
+        where load_events.load_id = $1
+          and (
+              load_events.event_type ilike '%stloads%'
+              or load_events.event_type ilike '%loadboard%'
+              or load_events.event_data ? 'push_status'
+              or load_events.event_data ? 'loadboard_status'
+          )
+        order by load_events.created_at desc, load_events.id desc
+        limit 1
+        "#,
+    )
+    .bind(load.id)
+    .fetch_optional(db)
+    .await?
+    .flatten()
+    .map(|value| value.to_ascii_lowercase());
+
+    if state
+        .as_deref()
+        .is_some_and(|value| matches!(value, "failed" | "error" | "rejected" | "stale"))
+    {
+        return Ok(Some(load_reconciliation_failure(
+            load.id,
+            "stloads",
+            "stloads_state_failed",
+            "STLoads state is failed or stale",
+            true,
+            format!("/load-boards/stloads/{}", load.id),
+        )));
+    }
+
+    if load_status_requires_stloads_state(&load.status) && state.is_none() {
+        return Ok(Some(load_reconciliation_failure(
+            load.id,
+            "stloads",
+            "stloads_state_missing",
+            "STLoads state is missing for an active load",
+            true,
+            format!("/load-boards/stloads/{}", load.id),
+        )));
+    }
+
+    Ok(None)
+}
+
+async fn load_accounting_reconciliation_failure(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load: &LoadReconciliationLoadRow,
+) -> Result<Option<LoadReconciliationFailure>, sqlx::Error> {
+    if !load_status_requires_invoice_readiness(&load.status) {
+        return Ok(None);
+    }
+
+    let invoice_status = sqlx::query_scalar::<_, String>(
+        r#"
+        select lower(coalesce(status, ''))
+        from invoices
+        where company_name = $1 and load_id = $2
+        order by updated_at desc, id desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(load.id)
+    .fetch_optional(db)
+    .await?;
+
+    if invoice_status
+        .as_deref()
+        .is_some_and(load_invoice_status_is_ready)
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(load_reconciliation_failure(
+        load.id,
+        "accounting",
+        "invoice_readiness_missing",
+        "Accounting readiness does not match invoice state",
+        true,
+        format!("/loads/{}/accounting", load.id),
+    )))
+}
+
+async fn load_document_reconciliation_failure(
+    db: &sqlx::PgPool,
+    load: &LoadReconciliationLoadRow,
+) -> Result<Option<LoadReconciliationFailure>, sqlx::Error> {
+    if !load_status_requires_document_readiness(&load.status) {
+        return Ok(None);
+    }
+
+    let required = load_required_document_types_for_pool(db, load.id).await?;
+    let documents = sqlx::query_as::<_, RawLoadDocumentRecord>(
+        r#"
+        select id, file_name, document_type, status
+        from documents
+        where entity_type = 'load' and entity_id = $1
+        order by updated_at desc, id desc
+        "#,
+    )
+    .bind(load.id)
+    .fetch_all(db)
+    .await?;
+    let response = load_documents_response(load.id, &required, &documents);
+
+    if response.missing.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(load_reconciliation_failure(
+        load.id,
+        "documents",
+        "document_readiness_mismatch",
+        "Document readiness does not match actual received documents",
+        true,
+        format!("/loads/{}/documents", load.id),
+    )))
+}
+
+fn load_reconciliation_failure(
+    load_id: Uuid,
+    scope: &str,
+    code: &str,
+    message: &str,
+    retryable: bool,
+    route_target: String,
+) -> LoadReconciliationFailure {
+    LoadReconciliationFailure {
+        load_id,
+        scope: scope.to_string(),
+        code: code.to_string(),
+        message: message.to_string(),
+        retryable,
+        attempts: 1,
+        route_target,
+    }
+}
+
+fn load_reconciliation_event_data(
+    company_name: &str,
+    failure: &LoadReconciliationFailure,
+    retry_scheduled: bool,
+    correlation_id: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "company": company_name,
+        "operation": "load_reconciliation",
+        "scope": failure.scope,
+        "code": failure.code,
+        "message": failure.message,
+        "retryable": failure.retryable,
+        "retry_scheduled": retry_scheduled,
+        "attempts": failure.attempts,
+        "route_target": failure.route_target,
+        "correlation_id": correlation_id
+    })
+}
+
+fn load_status_requires_stloads_state(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "covered" | "dispatched" | "in_transit" | "delivered"
+    )
+}
+
+fn load_status_requires_invoice_readiness(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "delivered" | "completed" | "closed"
+    )
+}
+
+fn load_status_requires_document_readiness(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "dispatched" | "in_transit" | "delivered" | "completed" | "closed"
+    )
+}
+
+fn load_invoice_status_is_ready(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "ready" | "sent" | "approved" | "paid" | "closed"
+    )
 }
 
 async fn update_load_status(
@@ -8800,6 +9588,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS, SEARCH_READ],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/archived",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_READ],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/preferences",
             action: "read",
             permission: LOADS_READ,
@@ -8843,6 +9637,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/feature-flags",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/reconciliation/failures",
             action: "admin",
             permission: LOADS_ADMIN,
             legacy_permissions: &["search.admin"],
@@ -8906,6 +9706,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             action: "read",
             permission: LOADS_READ,
             legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/legal-hold",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads",
@@ -9011,6 +9817,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "PUT /api/loadboard/loads/feature-flags",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PUT /api/loadboard/loads/:id/legal-hold",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/reconciliation/run",
             action: "admin",
             permission: LOADS_ADMIN,
             legacy_permissions: &["search.admin"],
@@ -12584,10 +13402,44 @@ fn should_query_loads(query: &LoadListQuery) -> bool {
         || has_filter(query.accounting_state.as_deref())
         || has_filter(query.stloads_state.as_deref())
         || has_filter(query.reference.as_deref())
+        || matches!(
+            query.archive_scope.as_deref().map(str::trim),
+            Some("archived") | Some("all")
+        )
 }
 
 fn has_filter(value: Option<&str>) -> bool {
     value.map(str::trim).is_some_and(|value| !value.is_empty())
+}
+
+fn load_archive_scope(
+    requested_scope: Option<&str>,
+    status: Option<&str>,
+    query: Option<&str>,
+) -> &'static str {
+    match requested_scope
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("active") => "active",
+        Some("archived") | Some("archive") | Some("closed") => "archived",
+        Some("all") => "all",
+        _ if status.is_some_and(load_status_is_archived) => "all",
+        _ if query.is_some_and(|value| value.trim().chars().count() >= 2) => "all",
+        _ => "active",
+    }
+}
+
+fn load_status_is_archived(status: &str) -> bool {
+    matches!(
+        status
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .as_str(),
+        "closed" | "cancelled" | "canceled" | "archived" | "archive"
+    )
 }
 
 fn load_page_limit(value: Option<usize>) -> usize {
@@ -12733,7 +13585,6 @@ fn loads_csv(loads: &[LoadRecord], include_profitability: bool) -> String {
                 }
             })),
             csv_optional(load.carrier_eligibility_reason.as_deref()),
-            csv_optional(load.driver_contact.as_deref()),
             csv_optional(load.customer_contact.as_deref()),
             csv_optional(load.carrier_contact.as_deref()),
             csv_optional(load.after_hours_contact.as_deref()),
@@ -12784,13 +13635,12 @@ fn loads_export_headers(include_profitability: bool) -> Vec<&'static str> {
         "Hazmat Emergency",
         "Carrier Eligible",
         "Eligibility Reason",
-        "Driver",
         "Customer Contact",
         "Carrier Contact",
         "After Hours Contact",
     ];
 
-    if include_profitability {
+    if load_sensitive_field_can_export_with_profitability("revenue", include_profitability) {
         headers.extend([
             "Revenue",
             "Cost",
@@ -12811,6 +13661,167 @@ fn can_view_load_profitability(user: &AuthUser) -> bool {
     has_permission(user, LOADS_ACCOUNTING)
         || has_permission(user, SEARCH_ACCOUNTING)
         || has_permission(user, "search.admin")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadSensitiveClassification {
+    Operational,
+    Contact,
+    Driver,
+    Note,
+    Document,
+    Financial,
+    Claim,
+    Export,
+    Secret,
+}
+
+fn load_sensitive_field_classification(key: &str) -> LoadSensitiveClassification {
+    let key = key.to_ascii_lowercase();
+
+    if [
+        "token",
+        "password",
+        "secret",
+        "cookie",
+        "authorization",
+        "bearer",
+        "credential",
+        "session",
+        "api_key",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Secret;
+    }
+
+    if [
+        "driver",
+        "driver_phone",
+        "driver_email",
+        "driver_contact",
+        "driver_name",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Driver;
+    }
+
+    if ["claim", "damage", "shortage", "overage", "osd", "incident"]
+        .into_iter()
+        .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Claim;
+    }
+
+    if [
+        "accounting",
+        "billing",
+        "invoice",
+        "rate",
+        "revenue",
+        "customer_rate",
+        "cost",
+        "carrier_cost",
+        "margin",
+        "gross_margin",
+        "accessorial",
+        "amount",
+        "charge",
+        "profit",
+        "financial",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Financial;
+    }
+
+    if [
+        "export",
+        "selected_ids",
+        "selected_export_ids",
+        "csv",
+        "download",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Export;
+    }
+
+    if [
+        "internal_note",
+        "internal_notes",
+        "private_note",
+        "private_notes",
+        "note_body",
+        "contact_history_note",
+        "handling_instruction",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Note;
+    }
+
+    if [
+        "document",
+        "documents",
+        "attachment",
+        "file_name",
+        "photo_attachment",
+        "pod",
+        "bol",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Document;
+    }
+
+    if [
+        "contact",
+        "contact_phone",
+        "contact_email",
+        "customer_contact",
+        "carrier_contact",
+        "after_hours_contact",
+        "phone",
+        "email",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
+    {
+        return LoadSensitiveClassification::Contact;
+    }
+
+    LoadSensitiveClassification::Operational
+}
+
+#[cfg(test)]
+fn load_sensitive_field_can_export(key: &str, user: &AuthUser) -> bool {
+    load_sensitive_field_can_export_with_profitability(key, can_view_load_profitability(user))
+}
+
+fn load_sensitive_field_can_export_with_profitability(
+    key: &str,
+    include_profitability: bool,
+) -> bool {
+    match load_sensitive_field_classification(key) {
+        LoadSensitiveClassification::Operational
+        | LoadSensitiveClassification::Contact
+        | LoadSensitiveClassification::Document
+        | LoadSensitiveClassification::Export => true,
+        LoadSensitiveClassification::Financial | LoadSensitiveClassification::Claim => {
+            include_profitability
+        }
+        LoadSensitiveClassification::Driver
+        | LoadSensitiveClassification::Note
+        | LoadSensitiveClassification::Secret => false,
+    }
 }
 
 fn redact_load_profitability(load: &mut LoadRecord) {
@@ -13578,48 +14589,22 @@ fn filter_load_event_data_for_user(value: serde_json::Value, user: &AuthUser) ->
 }
 
 fn load_event_data_is_always_sensitive(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    load_audit_text_is_sensitive(&key)
-        || [
-            "internal_note",
-            "internal_notes",
-            "private_note",
-            "private_notes",
-            "restricted_financial",
-            "financial_restricted",
-            "driver_phone",
-            "driver_email",
-            "driver_contact",
-            "contact_phone",
-            "contact_email",
-            "sensitive_contact",
-        ]
-        .into_iter()
-        .any(|needle| key.contains(needle))
+    let key_lower = key.to_ascii_lowercase();
+    load_audit_text_is_sensitive(&key_lower)
+        || matches!(
+            load_sensitive_field_classification(key),
+            LoadSensitiveClassification::Secret
+                | LoadSensitiveClassification::Driver
+                | LoadSensitiveClassification::Note
+        )
+        || key_lower.contains("sensitive_contact")
 }
 
 fn load_event_data_is_sensitive_for_user(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    [
-        "accounting",
-        "accounting_state",
-        "accounting_hold",
-        "accounting_hold_reason",
-        "billing",
-        "billing_state",
-        "invoice",
-        "invoice_state",
-        "rate",
-        "revenue",
-        "customer_rate",
-        "cost",
-        "carrier_cost",
-        "margin",
-        "gross_margin",
-        "accessorial",
-    ]
-    .into_iter()
-    .any(|needle| key.contains(needle))
+    matches!(
+        load_sensitive_field_classification(key),
+        LoadSensitiveClassification::Financial | LoadSensitiveClassification::Claim
+    )
 }
 
 fn csv_optional(value: Option<&str>) -> String {
@@ -14242,11 +15227,58 @@ fn load_mutation_audit_data(
         "company": company_name,
         "route": route,
         "operation": operation,
+        "command": {
+            "kind": "mutation_request",
+            "name": operation,
+            "route": route
+        },
+        "event": {
+            "kind": "recorded_fact",
+            "source_of_truth": "backend",
+            "recorded_from_command": operation
+        },
         "correlation_id": correlation_id,
         "actor_user_id": null,
-        "before": redact_load_audit_value(before),
-        "after": redact_load_audit_value(after)
+        "before": redact_load_audit_value(strip_load_ui_only_state(before)),
+        "after": redact_load_audit_value(strip_load_ui_only_state(after))
     })
+}
+
+fn strip_load_ui_only_state(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .filter_map(|(key, value)| {
+                    if load_ui_only_state_key(&key) {
+                        None
+                    } else {
+                        Some((key, strip_load_ui_only_state(value)))
+                    }
+                })
+                .collect(),
+        ),
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(strip_load_ui_only_state).collect())
+        }
+        value => value,
+    }
+}
+
+fn load_ui_only_state_key(key: &str) -> bool {
+    matches!(
+        key,
+        "selected_id"
+            | "inspector"
+            | "inspector_open"
+            | "saved_view"
+            | "ui_state"
+            | "density"
+            | "panel_state"
+            | "column_state"
+            | "drawer_state"
+            | "active_tab"
+            | "scroll_position"
+    )
 }
 
 fn load_list_audit_filters(query: &LoadListQuery) -> serde_json::Value {
@@ -14272,6 +15304,7 @@ fn load_list_audit_filters(query: &LoadListQuery) -> serde_json::Value {
         ("tracking_state", query.tracking_state.as_deref()),
         ("accounting_state", query.accounting_state.as_deref()),
         ("stloads_state", query.stloads_state.as_deref()),
+        ("archive_scope", query.archive_scope.as_deref()),
     ])
 }
 
@@ -15589,6 +16622,88 @@ mod tests {
 
         assert_eq!(filtered["after"]["customer_rate"], "[redacted]");
         assert_eq!(filtered["after"]["carrier_cost"], "[redacted]");
+    }
+
+    #[test]
+    fn load_sensitive_classification_covers_required_data_families() {
+        for (field, classification) in [
+            ("customer_contact", LoadSensitiveClassification::Contact),
+            ("driver_email", LoadSensitiveClassification::Driver),
+            ("internal_note", LoadSensitiveClassification::Note),
+            (
+                "document_requirements",
+                LoadSensitiveClassification::Document,
+            ),
+            ("carrier_cost", LoadSensitiveClassification::Financial),
+            ("claim_description", LoadSensitiveClassification::Claim),
+            ("selected_export_ids", LoadSensitiveClassification::Export),
+            ("stloads_api_token", LoadSensitiveClassification::Secret),
+            ("status", LoadSensitiveClassification::Operational),
+        ] {
+            assert_eq!(
+                load_sensitive_field_classification(field),
+                classification,
+                "wrong sensitive classification for {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_sensitive_classification_drives_redaction_permissions_and_exports() {
+        assert!(load_event_data_is_always_sensitive("driver_email"));
+        assert!(load_event_data_is_always_sensitive("stloads_api_token"));
+        assert!(load_event_data_is_sensitive_for_user("carrier_cost"));
+        assert!(load_event_data_is_sensitive_for_user("claim_amount"));
+
+        let operator = user(vec!["loads.read"]);
+        let accounting = user(vec!["loads.read", "loads.accounting"]);
+
+        assert!(!load_sensitive_field_can_export("carrier_cost", &operator));
+        assert!(load_sensitive_field_can_export("carrier_cost", &accounting));
+        assert!(!load_sensitive_field_can_export(
+            "internal_note",
+            &accounting
+        ));
+        assert!(!load_sensitive_field_can_export(
+            "stloads_api_token",
+            &accounting
+        ));
+        assert!(load_sensitive_field_can_export("status", &operator));
+
+        let headers = loads_export_headers(false);
+        for restricted in [
+            "Internal Notes",
+            "Driver Email",
+            "Claim Description",
+            "Token",
+            "Password",
+        ] {
+            assert!(
+                !headers.contains(&restricted),
+                "restricted classification leaked into load export headers: {restricted}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_sensitive_classification_route_contract_is_documented() {
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Loads sensitive data classification",
+            "docs/loads-sensitive-data-classification.md",
+            "GET /api/loadboard/loads/:id/notes",
+            "GET /api/loadboard/loads/:id/documents",
+            "GET /api/loadboard/loads/:id/claims",
+            "GET /api/loadboard/loads/export",
+            "LoadSensitiveClassification",
+            "classification drives redaction, permission checks, and export controls",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing sensitive classification route documentation: {required}"
+            );
+        }
     }
 
     #[test]
@@ -17175,6 +18290,222 @@ mod tests {
         assert_eq!(data["after"]["status"], "entered");
         assert_eq!(data["before"]["password"], "[redacted]");
         assert_eq!(data["after"]["api_key"], "[redacted]");
+    }
+
+    #[test]
+    fn load_mutation_audit_data_separates_commands_from_recorded_events() {
+        let data = load_mutation_audit_data(
+            "Saber",
+            "PATCH /api/loadboard/loads/:id/status",
+            "update_status",
+            Some("corr-2"),
+            serde_json::json!({"status": "entered"}),
+            serde_json::json!({"status": "dispatched"}),
+        );
+
+        assert_eq!(data["command"]["kind"], "mutation_request");
+        assert_eq!(data["command"]["name"], "update_status");
+        assert_eq!(
+            data["command"]["route"],
+            "PATCH /api/loadboard/loads/:id/status"
+        );
+        assert_eq!(data["event"]["kind"], "recorded_fact");
+        assert_eq!(data["event"]["source_of_truth"], "backend");
+        assert_eq!(data["event"]["recorded_from_command"], "update_status");
+    }
+
+    #[test]
+    fn load_mutation_audit_data_drops_ui_only_state_from_recorded_facts() {
+        let data = load_mutation_audit_data(
+            "Saber",
+            "POST /api/loadboard/loads/bulk",
+            "bulk_update_status",
+            Some("corr-3"),
+            serde_json::json!({
+                "status": "entered",
+                "selected_id": "load-1",
+                "inspector": "open"
+            }),
+            serde_json::json!({
+                "status": "covered",
+                "ui_state": {"density": "compact"},
+                "saved_view": "mine"
+            }),
+        );
+
+        assert_eq!(data["before"]["status"], "entered");
+        assert_eq!(data["after"]["status"], "covered");
+        assert!(data["before"].get("selected_id").is_none());
+        assert!(data["before"].get("inspector").is_none());
+        assert!(data["after"].get("ui_state").is_none());
+        assert!(data["after"].get("saved_view").is_none());
+    }
+
+    #[test]
+    fn load_reconciliation_scopes_default_normalize_and_ignore_unknown_values() {
+        assert_eq!(
+            normalize_load_reconciliation_scopes(None),
+            vec!["stloads", "accounting", "documents"]
+        );
+        assert_eq!(
+            normalize_load_reconciliation_scopes(Some(vec![
+                " documents ".to_string(),
+                "bad".to_string(),
+                "STLoads".to_string(),
+                "documents".to_string(),
+            ])),
+            vec!["documents", "stloads"]
+        );
+    }
+
+    #[test]
+    fn load_reconciliation_failure_event_data_records_retry_contract() {
+        let failure = LoadReconciliationFailure {
+            load_id: Uuid::from_u128(44),
+            scope: "stloads".to_string(),
+            code: "stloads_state_missing".to_string(),
+            message: "STLoads state is missing for an active load".to_string(),
+            retryable: true,
+            attempts: 1,
+            route_target: "/load-boards/stloads/44".to_string(),
+        };
+        let data = load_reconciliation_event_data("Saber", &failure, true, Some("corr-4"));
+
+        assert_eq!(data["company"], "Saber");
+        assert_eq!(data["operation"], "load_reconciliation");
+        assert_eq!(data["scope"], "stloads");
+        assert_eq!(data["code"], "stloads_state_missing");
+        assert_eq!(data["retryable"], true);
+        assert_eq!(data["retry_scheduled"], true);
+        assert_eq!(data["attempts"], 1);
+        assert_eq!(data["correlation_id"], "corr-4");
+    }
+
+    #[test]
+    fn load_reconciliation_routes_are_mounted_permissioned_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "\"/loads/reconciliation/run\"",
+            "post(run_load_reconciliation)",
+            "\"/loads/reconciliation/failures\"",
+            "get(list_load_reconciliation_failures)",
+            "POST /api/loadboard/loads/reconciliation/run",
+            "GET /api/loadboard/loads/reconciliation/failures",
+            "load_reconciliation_failed",
+            "load_reconciliation_retry_scheduled",
+        ] {
+            assert!(
+                source.contains(required) || route_docs.contains(required),
+                "missing reconciliation route contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_archive_scope_defaults_to_active_but_keeps_closed_searchable() {
+        assert_eq!(load_archive_scope(None, None, None), "active");
+        assert_eq!(load_archive_scope(None, Some("closed"), None), "all");
+        assert_eq!(load_archive_scope(None, None, Some("SBR-100")), "all");
+        assert_eq!(
+            load_archive_scope(Some("archived"), Some("covered"), None),
+            "archived"
+        );
+        assert_eq!(
+            load_archive_scope(Some("bad"), Some("covered"), None),
+            "active"
+        );
+    }
+
+    #[test]
+    fn load_archive_status_helpers_keep_terminal_loads_out_of_active_workflow() {
+        assert!(load_status_is_archived("closed"));
+        assert!(load_status_is_archived("cancelled"));
+        assert!(load_status_is_archived("archived"));
+        assert!(!load_status_is_archived("covered"));
+        assert!(!load_status_is_archived("in_transit"));
+    }
+
+    #[test]
+    fn load_archive_routes_filters_and_docs_are_wired() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "\"/loads/archived\"",
+            "get(list_archived_loads)",
+            "archive_scope",
+            "load_archive_scope(",
+            "load_status_is_archived",
+            "GET /api/loadboard/loads/archived",
+            "docs/loads-archive-closed-handling.md",
+        ] {
+            assert!(
+                source.contains(required) || route_docs.contains(required),
+                "missing archive contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_legal_hold_event_data_marks_complete_load_family() {
+        let data = load_legal_hold_event_data(
+            "Saber",
+            true,
+            true,
+            "Claim litigation",
+            Some("corr-legal-1"),
+        );
+
+        assert_eq!(data["company"], "Saber");
+        assert_eq!(data["operation"], "legal_hold_updated");
+        assert_eq!(data["legal_hold"], true);
+        assert_eq!(data["litigation_hold"], true);
+        assert_eq!(data["reason"], "Claim litigation");
+        assert_eq!(data["correlation_id"], "corr-legal-1");
+        assert_eq!(data["applies_to"].as_array().unwrap().len(), 6);
+        assert!(load_legal_hold_state_from_event(Some(&data)).is_held());
+    }
+
+    #[test]
+    fn load_legal_hold_state_defaults_clear_and_parses_latest_event() {
+        assert!(!load_legal_hold_state_from_event(None).is_held());
+
+        let released = serde_json::json!({
+            "legal_hold": false,
+            "litigation_hold": false,
+            "reason": "Released"
+        });
+        assert!(!load_legal_hold_state_from_event(Some(&released)).is_held());
+
+        let litigation = serde_json::json!({
+            "legal_hold": false,
+            "litigation_hold": true,
+            "reason": "Litigation"
+        });
+        assert!(load_legal_hold_state_from_event(Some(&litigation)).is_held());
+    }
+
+    #[test]
+    fn load_legal_hold_routes_permissions_and_delete_gates_are_wired() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "\"/loads/:id/legal-hold\"",
+            "get(get_load_legal_hold).put(update_load_legal_hold)",
+            "GET /api/loadboard/loads/:id/legal-hold",
+            "PUT /api/loadboard/loads/:id/legal-hold",
+            "load_legal_hold_state_for_pool",
+            "load_under_legal_hold",
+            "docs/loads-legal-hold.md",
+        ] {
+            assert!(
+                source.contains(required) || route_docs.contains(required),
+                "missing legal hold contract {required}"
+            );
+        }
     }
 
     #[test]

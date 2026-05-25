@@ -249,6 +249,17 @@ struct TaskLinkedRecord {
     sensitive: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskAssignmentRecord {
+    id: String,
+    field: String,
+    from_value: String,
+    to_value: String,
+    actor: String,
+    timestamp: String,
+    reason: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct TaskDetail {
@@ -1526,11 +1537,7 @@ fn task_inspector_sections(
         },
         TaskInspectorSection {
             title: "Assignment".to_string(),
-            items: vec![
-                ("Owner".to_string(), row.owner_label.clone()),
-                ("Queue".to_string(), row.queue_label.clone()),
-                ("History".to_string(), "No history".to_string()),
-            ],
+            items: task_assignment_items(row, permissions, &[]),
         },
         TaskInspectorSection {
             title: "SLA".to_string(),
@@ -1866,6 +1873,105 @@ fn task_link_is_permitted(kind: &str, permissions: &[String]) -> bool {
 fn task_link_can_create(permissions: &[String]) -> bool {
     has_task_permission(permissions, "search.documents")
         || has_task_permission(permissions, "search.admin")
+}
+
+fn task_assignment_items(
+    row: &TaskTableRow,
+    permissions: &[String],
+    history: &[TaskAssignmentRecord],
+) -> Vec<(String, String)> {
+    let mut items = vec![
+        ("Owner".to_string(), task_summary_value(&row.owner_label)),
+        ("Queue".to_string(), task_summary_value(&row.queue_label)),
+    ];
+
+    if history.is_empty() {
+        items.push(("Hist".to_string(), "No history".to_string()));
+        items.push((
+            "List".to_string(),
+            format!("GET {}", task_assignments_api_route(row)),
+        ));
+        items.push((
+            "Assign".to_string(),
+            task_assignment_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+        ));
+        return items;
+    }
+
+    let mut sorted = history.to_vec();
+    sorted.sort_by(|left, right| {
+        right
+            .timestamp
+            .cmp(&left.timestamp)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+
+    for record in sorted {
+        items.push((
+            "Change".to_string(),
+            format!(
+                "{} {} -> {}",
+                task_assignment_field_label(&record.field),
+                task_summary_value(&record.from_value),
+                task_summary_value(&record.to_value)
+            ),
+        ));
+        items.push(("Actor".to_string(), task_summary_value(&record.actor)));
+        items.push((
+            "Time".to_string(),
+            task_summary_value(&compact_date(&record.timestamp)),
+        ));
+        items.push((
+            "Reason".to_string(),
+            task_assignment_reason_label(&record.reason),
+        ));
+        items.push((
+            "Act".to_string(),
+            format!("GET {}", task_activity_api_route(row)),
+        ));
+    }
+
+    items.push((
+        "Assign".to_string(),
+        task_assignment_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+    ));
+    items
+}
+
+fn task_assignments_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/assignments", row.id.trim())
+}
+
+fn task_assignment_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    if task_assignment_can_reassign(permissions) {
+        Some(format!("PATCH /api/tasks/{}/assignment", row.id.trim()))
+    } else {
+        None
+    }
+}
+
+fn task_assignment_can_reassign(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "search.admin")
+}
+
+fn task_assignment_field_label(field: &str) -> &'static str {
+    match normalize_task_related_kind(field).as_str() {
+        "queue" => "Queue",
+        _ => "Owner",
+    }
+}
+
+fn task_assignment_reason_label(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return "Missing".to_string();
+    }
+
+    if task_comment_text_is_sensitive(reason) {
+        "[redacted]".to_string()
+    } else {
+        reason.to_string()
+    }
 }
 
 fn task_related_snapshot_items(
@@ -3294,6 +3400,103 @@ mod tests {
     }
 
     #[test]
+    fn tasks_assignment_history_uses_route_owned_empty_state_without_placeholders() {
+        let row = test_task_table_row("task-1001");
+        let items = task_assignment_items(&row, &["search.read".to_string()], &[]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Owner", "ops@saber.example"),
+                ("Queue", "STLoads"),
+                ("Hist", "No history"),
+                ("List", "GET /api/tasks/task-1001/assignments"),
+                ("Assign", "Not permitted"),
+            ]
+        );
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_assignment_history_shows_owner_queue_actor_time_and_reason() {
+        let row = test_task_table_row("task-1001");
+        let history = vec![
+            test_task_assignment(
+                "assignment-1",
+                "owner",
+                "ops@saber.example",
+                "tracking@saber.example",
+                "dispatcher@saber.example",
+                "2026-05-24T09:00:00Z",
+                "STLoads follow-up",
+            ),
+            test_task_assignment(
+                "assignment-2",
+                "queue",
+                "STLoads",
+                "Tracking",
+                "lead@saber.example",
+                "2026-05-24T10:30:00Z",
+                "Coverage handoff",
+            ),
+        ];
+
+        let items = task_assignment_items(&row, &["search.admin".to_string()], &history);
+        let changes = items
+            .iter()
+            .filter(|(label, _)| label == "Change")
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            changes,
+            vec![
+                "Queue STLoads -> Tracking",
+                "Owner ops@saber.example -> tracking@saber.example"
+            ]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Actor" && value == "lead@saber.example"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Time" && value == "2026-05-24 10:30"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Reason" && value == "Coverage handoff"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Assign"
+                && value == "PATCH /api/tasks/task-1001/assignment"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Act" && value == "GET /api/tasks/task-1001/activity"));
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_assignment_history_redacts_sensitive_reasons() {
+        let row = test_task_table_row("task-1001");
+        let history = vec![test_task_assignment(
+            "assignment-secret",
+            "owner",
+            "ops@saber.example",
+            "billing@saber.example",
+            "lead@saber.example",
+            "2026-05-24T10:30:00Z",
+            "Bearer token abc123",
+        )];
+
+        let items = task_assignment_items(&row, &["search.admin".to_string()], &history);
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Reason" && value == "[redacted]"));
+    }
+
+    #[test]
     fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
         let source = include_str!("tasks.rs");
         let styles = include_str!("../../styles.css");
@@ -3494,6 +3697,26 @@ mod tests {
             route_target: route_target.to_string(),
             body: format!("{label} linked to task"),
             sensitive: false,
+        }
+    }
+
+    fn test_task_assignment(
+        id: &str,
+        field: &str,
+        from_value: &str,
+        to_value: &str,
+        actor: &str,
+        timestamp: &str,
+        reason: &str,
+    ) -> TaskAssignmentRecord {
+        TaskAssignmentRecord {
+            id: id.to_string(),
+            field: field.to_string(),
+            from_value: from_value.to_string(),
+            to_value: to_value.to_string(),
+            actor: actor.to_string(),
+            timestamp: timestamp.to_string(),
+            reason: reason.to_string(),
         }
     }
 }

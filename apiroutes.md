@@ -366,6 +366,19 @@ Message route:       /messages/:message_id
 
 The `/tasks` inspector Links section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. Until dedicated task document/message routes are implemented, it renders a true `No documents or messages` state plus the planned documents, messages, and link mutation routes; it does not render demo documents, placeholder messages, seeded attachments, or STLoads stand-in records. Future linked rows may show document and message kind, title, permissioned route, redacted body/preview, and the task activity route that must record link changes. Document and message visibility is permission-gated through document/message visibility (`search.documents` or admin until narrower task-link permissions exist). Restricted documents, message bodies, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. Link mutations must be company-scoped, permission-gated, idempotent where retryable, and must write task activity/audit records with actor, company, route, task id, linked record kind/id, correlation id, backend timestamp, and redacted before/after values. STLoads remains the loadboard of record; task links can reference Saber documents/messages related to STLoads workflows but must not mutate STLoads board state.
 
+Tasks assignment history:
+
+```text
+Browser route:      /tasks?selected_id={task_id}&inspector=open
+Data route:         GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
+History route:      GET /api/tasks/:task_id/assignments (planned)
+Reassignment route: PATCH /api/tasks/:task_id/assignment (planned)
+Activity route:     GET /api/tasks/:task_id/activity (planned)
+Dashboard assign:   POST /api/dashboard/actions/assign
+```
+
+The `/tasks` inspector Assignment section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. It always shows the current owner and queue from the selected backend row. Until the dedicated assignment history route is implemented, it renders a true `No history` state plus the planned history and reassignment routes; it does not render demo assignment rows or inferred placeholder history. Future history rows show owner and queue changes, actor, backend timestamp, redacted reason, and the task activity route that records assignment changes. Reassignment is admin-gated until a narrower task assignment permission exists, must be company-scoped, must validate target user/queue visibility inside the same company, and must write task activity/audit records with actor, company, route, task id, old owner/queue, new owner/queue, reason, correlation id, backend timestamp, and redacted values. `POST /api/dashboard/actions/assign` remains the existing dashboard-wide assignment action route; the planned task-owned reassignment route should align with its permission, audit, CSRF, and idempotency behavior. STLoads remains the loadboard of record; task assignment changes are Saber TMS operator workflow state and must not mutate STLoads board ownership.
+
 Tasks search behavior:
 
 The `/tasks` browser route debounces text search navigation before writing `q` into the URL. Broad one-character searches are suppressed unless another filter is present, so operators cannot accidentally issue broad task searches from an empty command bar. `GET /api/dashboard/tasks` applies the same company-scoped search contract to task id, title, assigned owner, source, source record reference, related load number, related customer, related carrier, related document file name, and related invoice number. STLoads remains queryable through task source/source-record fields and the `stloads_issues` saved view.
@@ -403,6 +416,52 @@ The Loads tab currently uses the loadboard route family for load-owned reads/wri
 Loads reference numbers:
 
 `GET /api/loadboard/loads`, `GET /api/loadboard/loads/:id`, and `GET /api/loadboard/loads/export` return the `references` read-model field for operator-visible reference numbers. The route family supports `reference={reference}` as a filter and includes references in the broad `q` search. Supported reference types include PO, BOL, PRO, customer reference, pickup number, delivery number, and custom references, read from `load_events.event_data` reference keys such as `po_number`, `bol_number`, `pro_number`, `customer_reference`, `pickup_number`, `delivery_number`, and `custom_reference`. The `/loads` browser route shows references in the table `Refs` column, the Reference command filter, the load detail summary, and the inspector. This adds no new backend route.
+
+Loads command and event boundaries:
+
+Load mutation routes treat incoming requests as commands and persisted load event rows as recorded facts. Covered routes include `POST /api/loadboard/loads`, `PATCH /api/loadboard/loads/:id/status`, `POST /api/loadboard/loads/bulk`, `POST /api/loadboard/stloads/push?load_id={load_id}`, and load-owned mutations under `/api/loadboard/loads/:id/*`. Mutation event payloads include `command.kind=mutation_request`, `event.kind=recorded_fact`, `event.source_of_truth=backend`, redacted `before` and `after` facts, company, route, operation, and correlation id. UI-only route state such as selected row, inspector state, saved view, density, column state, drawer state, active tab, and scroll position is stripped before persistence so Leptos view state cannot become the load source of truth. PostgreSQL load records and `load_events` remain the Saber broker workflow source of truth; STLoads remains the source of truth for published marketplace state. Boundary details are documented in `docs/loads-command-event-boundaries.md`.
+
+Loads reconciliation jobs:
+
+```
+POST /api/loadboard/loads/reconciliation/run
+GET  /api/loadboard/loads/reconciliation/failures?load_id={load_id}&scope={stloads|accounting|documents}&limit={limit}
+```
+
+`POST /api/loadboard/loads/reconciliation/run` runs company-scoped reconciliation for Saber load workflow state against STLoads handoff/webhook state, accounting readiness against invoice state, and document readiness against received load documents. The request accepts optional `load_id`, `scopes`, and `retry_failed`; omitted or invalid scopes default to `stloads`, `accounting`, and `documents`. The run writes `load_reconciliation_failed` events for mismatches and `load_reconciliation_retry_scheduled` events when `retry_failed=true` and the failure is retryable. `GET /api/loadboard/loads/reconciliation/failures` returns recent reconciliation failure records from `load_events`. Both routes require authentication and `loads.admin` or compatible admin permission; the run route requires `x-sabertms-csrf: loads.v1`, uses the Loads bulk rate-limit bucket, and records retry behavior without mutating STLoads directly. Details are documented in `docs/loads-reconciliation-jobs.md`.
+
+Loads archive and closed handling:
+
+```
+GET /api/loadboard/loads?archive_scope={active|archived|all}
+GET /api/loadboard/loads/archived
+GET /api/loadboard/loads/export?archive_scope={active|archived|all}
+```
+
+`GET /api/loadboard/loads` defaults to `archive_scope=active`, excluding `closed`, `cancelled`, and `archived` records from the default dispatcher workflow. Closed loads remain searchable: `status=closed` or a two-character `q` search uses `archive_scope=all` unless the caller explicitly supplies `active` or `archived`. `GET /api/loadboard/loads/archived` forces the archived path for terminal records so active load scans stay separate from archived load scans. `GET /api/loadboard/loads/export` applies the same archive-scope rules. Load detail, events, documents, accounting, tracking, and STLoads history remain available through existing company-scoped routes for closed and archived loads, preserving audit and retention evidence in `load_events`. Details are documented in `docs/loads-archive-closed-handling.md`.
+
+Loads legal hold and litigation hold:
+
+```
+GET /api/loadboard/loads/:id/legal-hold
+PUT /api/loadboard/loads/:id/legal-hold
+```
+
+`GET /api/loadboard/loads/:id/legal-hold` returns the latest company-scoped legal hold state from `load_events`. `PUT /api/loadboard/loads/:id/legal-hold` records `legal_hold_updated` with `legal_hold`, `litigation_hold`, reason, actor, company, route correlation id, and the affected record family: loads, load events, documents, notes, exports, and search audit rows. Both routes require `loads.admin` or compatible admin permission; `PUT` requires `x-sabertms-csrf: loads.v1` and current-update conflict protection. While either hold flag is active, `DELETE /api/loadboard/loads/:id/documents/:document_id` and `DELETE /api/loadboard/loads/:id/attachments/:attachment_id` return `load_under_legal_hold`. Export/audit evidence remains retained, and retention cleanup must skip held loads until a release event is recorded and normal retention review allows cleanup. Details are documented in `docs/loads-legal-hold.md`.
+
+Loads sensitive data classification:
+
+```text
+GET /api/loadboard/loads
+GET /api/loadboard/loads/:id
+GET /api/loadboard/loads/:id/events
+GET /api/loadboard/loads/:id/notes
+GET /api/loadboard/loads/:id/documents
+GET /api/loadboard/loads/:id/claims
+GET /api/loadboard/loads/export
+```
+
+No new HTTP route is added. The backend `LoadSensitiveClassification` policy classifies load fields as operational, contact, driver, note, document, financial, claim, export, or secret data. The classification drives redaction, permission checks, and export controls across load list/detail reads, event payload filtering, notes, documents, claims, load CSV export, route audit filters, and load mutation audit payloads. Secrets are always redacted; driver and private note data are redacted from event and audit payloads; financial and claim data require accounting or admin permission; document route data requires document route permission where the document endpoint is used; export metadata requires export permission and is retained as audit metadata only. Details are documented in `docs/loads-sensitive-data-classification.md`.
 
 Loads accessorial workflow:
 
