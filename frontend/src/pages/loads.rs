@@ -1170,6 +1170,10 @@ struct NewLoadStopDraft {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct NewLoadDraft {
+    intake_mode: String,
+    source_record_id: String,
+    source_record_label: String,
+    source_already_created: bool,
     load_number: String,
     customer: String,
     customer_contact: String,
@@ -1191,16 +1195,39 @@ struct NewLoadDraft {
     equipment_type: String,
     weight: String,
     temperature_range: String,
+    equipment_length_ft: String,
+    weight_lbs: String,
+    temperature_min: String,
+    temperature_max: String,
+    team_required: bool,
+    hazmat_required: bool,
+    hazmat_un_number: String,
+    hazmat_class: String,
+    hazmat_packing_group: String,
+    hazmat_emergency_contact: String,
+    special_handling: String,
     customer_rate: String,
     carrier_cost: String,
+    fuel_surcharge: String,
+    accessorial_expectations: String,
+    currency: String,
     carrier: String,
     driver_contact: String,
+    carrier_contact: String,
+    carrier_equipment: String,
+    carrier_compliance_state: String,
+    carrier_assignment_state: String,
     required_documents: String,
+    document_upload_required: bool,
     internal_notes: String,
 }
 
 fn new_load_workspace_sections() -> Vec<NewLoadSection> {
     vec![
+        NewLoadSection {
+            id: "intake",
+            label: "Intake",
+        },
         NewLoadSection {
             id: "identity",
             label: "Identity",
@@ -1288,6 +1315,65 @@ fn new_load_has_reference(draft: &NewLoadDraft) -> bool {
     .into_iter()
     .any(|value| new_load_trimmed_value(value).is_some())
         || !new_load_custom_reference_values(&draft.custom_references).is_empty()
+}
+
+fn new_load_intake_mode(value: &str) -> &'static str {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "customer_tender" | "tender" => "customer_tender",
+        "template" | "load_template" => "template",
+        "recurring_template" | "recurring" | "recurring_lane_template" => "recurring_template",
+        _ => "blank",
+    }
+}
+
+fn new_load_intake_route(draft: &NewLoadDraft) -> String {
+    let source_id = new_load_trimmed_value(&draft.source_record_id).unwrap_or("{source_id}");
+    match new_load_intake_mode(&draft.intake_mode) {
+        "customer_tender" => {
+            format!("/api/loadboard/loads/tenders/{source_id}/accept")
+        }
+        "template" => {
+            format!("/api/loadboard/loads/templates/{source_id}/create-load")
+        }
+        "recurring_template" => {
+            format!("/api/loadboard/loads/templates/{source_id}/recurrences")
+        }
+        _ => NEW_LOAD_CREATE_ROUTE.to_string(),
+    }
+}
+
+fn new_load_intake_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let mode = new_load_intake_mode(&draft.intake_mode);
+    if mode != "blank" && new_load_trimmed_value(&draft.source_record_id).is_none() {
+        errors.push("source_record_required");
+    }
+    if mode == "customer_tender" && draft.source_already_created {
+        errors.push("duplicate_tender_source");
+    }
+    errors
+}
+
+fn new_load_intake_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
+    let mode = new_load_intake_mode(&draft.intake_mode);
+    let mut payload = vec![("source_mode".to_string(), mode.to_string())];
+    if mode == "blank" {
+        return payload;
+    }
+    for (key, value) in [
+        ("source_id", draft.source_record_id.as_str()),
+        ("source_label", draft.source_record_label.as_str()),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            payload.push((key.to_string(), value.to_string()));
+        }
+    }
+    payload
 }
 
 fn new_load_identity_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
@@ -1425,6 +1511,521 @@ fn new_load_lane_stop_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
     }
 
     payload
+}
+
+fn new_load_valid_positive_i32(value: &str) -> bool {
+    value.trim().parse::<i32>().is_ok_and(|parsed| parsed > 0)
+}
+
+fn new_load_valid_optional_i32(value: &str) -> bool {
+    value.trim().is_empty() || value.trim().parse::<i32>().is_ok()
+}
+
+fn new_load_hazmat_un_number_valid(value: &str) -> bool {
+    let value = value.trim();
+    value.len() == 6 && value.starts_with("UN") && value[2..].chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn new_load_hazmat_class_valid(value: &str) -> bool {
+    matches!(
+        value.trim(),
+        "1" | "2"
+            | "3"
+            | "4"
+            | "4.1"
+            | "4.2"
+            | "4.3"
+            | "5"
+            | "5.1"
+            | "5.2"
+            | "6"
+            | "6.1"
+            | "6.2"
+            | "7"
+            | "8"
+            | "9"
+    )
+}
+
+fn new_load_hazmat_packing_group_valid(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_uppercase().as_str(),
+        "I" | "II" | "III"
+    )
+}
+
+fn new_load_has_equipment_requirement(draft: &NewLoadDraft) -> bool {
+    [
+        draft.equipment_type.as_str(),
+        draft.equipment_length_ft.as_str(),
+        draft.weight_lbs.as_str(),
+        draft.weight.as_str(),
+        draft.temperature_min.as_str(),
+        draft.temperature_max.as_str(),
+        draft.temperature_range.as_str(),
+        draft.special_handling.as_str(),
+    ]
+    .into_iter()
+    .any(|value| new_load_trimmed_value(value).is_some())
+        || draft.team_required
+        || draft.hazmat_required
+}
+
+fn new_load_equipment_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+
+    if new_load_has_equipment_requirement(draft)
+        && new_load_trimmed_value(&draft.equipment_type).is_none()
+    {
+        errors.push("equipment_type_required");
+    }
+    if !draft.equipment_length_ft.trim().is_empty()
+        && !new_load_valid_positive_i32(&draft.equipment_length_ft)
+    {
+        errors.push("length_ft_invalid");
+    }
+    if !draft.weight_lbs.trim().is_empty() && !new_load_valid_positive_i32(&draft.weight_lbs) {
+        errors.push("weight_lbs_invalid");
+    }
+    if !draft.weight.trim().is_empty() && !new_load_valid_positive_i32(&draft.weight) {
+        errors.push("weight_lbs_invalid");
+    }
+    if !new_load_valid_optional_i32(&draft.temperature_min)
+        || !new_load_valid_optional_i32(&draft.temperature_max)
+    {
+        errors.push("temperature_invalid");
+    } else if let (Ok(min), Ok(max)) = (
+        draft.temperature_min.trim().parse::<i32>(),
+        draft.temperature_max.trim().parse::<i32>(),
+    ) {
+        if min > max {
+            errors.push("temperature_range_invalid");
+        }
+    }
+
+    if draft.hazmat_required {
+        if new_load_trimmed_value(&draft.hazmat_un_number).is_none() {
+            errors.push("hazmat_un_number_required");
+        } else if !new_load_hazmat_un_number_valid(&draft.hazmat_un_number) {
+            errors.push("hazmat_un_number_invalid");
+        }
+        if new_load_trimmed_value(&draft.hazmat_class).is_none() {
+            errors.push("hazmat_class_required");
+        } else if !new_load_hazmat_class_valid(&draft.hazmat_class) {
+            errors.push("hazmat_class_invalid");
+        }
+        if new_load_trimmed_value(&draft.hazmat_packing_group).is_none() {
+            errors.push("hazmat_packing_group_required");
+        } else if !new_load_hazmat_packing_group_valid(&draft.hazmat_packing_group) {
+            errors.push("hazmat_packing_group_invalid");
+        }
+        if new_load_trimmed_value(&draft.hazmat_emergency_contact).is_none() {
+            errors.push("hazmat_emergency_contact_required");
+        }
+    }
+
+    errors.sort_unstable();
+    errors.dedup();
+    errors
+}
+
+fn new_load_equipment_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
+    let mut payload = Vec::new();
+
+    for (key, value) in [
+        ("equipment_type", draft.equipment_type.as_str()),
+        ("length_ft", draft.equipment_length_ft.as_str()),
+        (
+            "weight_lbs",
+            if draft.weight_lbs.trim().is_empty() {
+                draft.weight.as_str()
+            } else {
+                draft.weight_lbs.as_str()
+            },
+        ),
+        ("temperature_min", draft.temperature_min.as_str()),
+        ("temperature_max", draft.temperature_max.as_str()),
+        ("hazmat_un_number", draft.hazmat_un_number.as_str()),
+        ("hazmat_class", draft.hazmat_class.as_str()),
+        ("hazmat_packing_group", draft.hazmat_packing_group.as_str()),
+        (
+            "hazmat_emergency_contact",
+            draft.hazmat_emergency_contact.as_str(),
+        ),
+        ("special_requirements", draft.special_handling.as_str()),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            payload.push((key.to_string(), value.to_string()));
+        }
+    }
+
+    if draft.team_required {
+        payload.push(("team_required".to_string(), "true".to_string()));
+    }
+    if draft.hazmat_required {
+        payload.push(("hazmat_required".to_string(), "true".to_string()));
+    }
+
+    payload.sort_by(|left, right| {
+        let order = [
+            "equipment_type",
+            "length_ft",
+            "weight_lbs",
+            "temperature_min",
+            "temperature_max",
+            "team_required",
+            "hazmat_required",
+            "hazmat_un_number",
+            "hazmat_class",
+            "hazmat_packing_group",
+            "hazmat_emergency_contact",
+            "special_requirements",
+        ];
+        let left_index = order
+            .iter()
+            .position(|key| key == &left.0)
+            .unwrap_or(order.len());
+        let right_index = order
+            .iter()
+            .position(|key| key == &right.0)
+            .unwrap_or(order.len());
+        left_index.cmp(&right_index).then(left.0.cmp(&right.0))
+    });
+    payload
+}
+
+fn new_load_equipment_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
+    let errors = new_load_equipment_errors(draft);
+    let mut blockers = Vec::new();
+
+    if errors.iter().any(|error| {
+        matches!(
+            *error,
+            "equipment_type_required"
+                | "length_ft_invalid"
+                | "weight_lbs_invalid"
+                | "temperature_invalid"
+                | "temperature_range_invalid"
+        )
+    }) {
+        blockers.push("Equipment requirement incomplete".to_string());
+    }
+    if errors.iter().any(|error| error.starts_with("hazmat_")) {
+        blockers.push("Hazmat compliance incomplete".to_string());
+    }
+
+    blockers
+}
+
+fn new_load_can_view_financials(permissions: &[String]) -> bool {
+    has_load_permission(permissions, "loads.accounting")
+}
+
+fn new_load_decimal_value(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if value.is_empty() || value.starts_with('-') || value.contains(',') {
+        return None;
+    }
+    let mut parts = value.split('.');
+    let dollars = parts.next()?;
+    if dollars.is_empty() || !dollars.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let cents = parts.next().unwrap_or("");
+    if parts.next().is_some() || cents.len() > 2 || !cents.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let cents = match cents.len() {
+        0 => 0,
+        1 => cents.parse::<i64>().ok()? * 10,
+        _ => cents.parse::<i64>().ok()?,
+    };
+    dollars
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(cents)
+}
+
+fn new_load_optional_money_valid(value: &str) -> bool {
+    value.trim().is_empty() || new_load_decimal_value(value).is_some()
+}
+
+fn new_load_currency(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some("USD".to_string());
+    }
+    let upper = value.to_ascii_uppercase();
+    (upper.len() == 3 && upper.chars().all(|ch| ch.is_ascii_uppercase())).then_some(upper)
+}
+
+fn new_load_financial_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if !new_load_optional_money_valid(&draft.customer_rate) {
+        errors.push("customer_rate_invalid");
+    }
+    if !new_load_optional_money_valid(&draft.carrier_cost) {
+        errors.push("carrier_cost_invalid");
+    }
+    if !new_load_optional_money_valid(&draft.fuel_surcharge) {
+        errors.push("fuel_surcharge_invalid");
+    }
+    if new_load_currency(&draft.currency).is_none() {
+        errors.push("currency_invalid");
+    }
+    errors
+}
+
+fn new_load_financial_payload(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    if !new_load_can_view_financials(permissions) {
+        return Vec::new();
+    }
+
+    let mut payload = Vec::new();
+    for (key, value) in [
+        ("customer_rate", draft.customer_rate.as_str()),
+        ("carrier_cost", draft.carrier_cost.as_str()),
+        ("fuel_surcharge", draft.fuel_surcharge.as_str()),
+        (
+            "accessorial_expectations",
+            draft.accessorial_expectations.as_str(),
+        ),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            payload.push((key.to_string(), value.to_string()));
+        }
+    }
+    if let Some(currency) = new_load_currency(&draft.currency) {
+        if !payload.is_empty() {
+            payload.push(("currency".to_string(), currency));
+        }
+    }
+    payload
+}
+
+fn new_load_margin_preview(draft: &NewLoadDraft, permissions: &[String]) -> Option<String> {
+    if !new_load_can_view_financials(permissions) {
+        return None;
+    }
+    let customer_rate = new_load_decimal_value(&draft.customer_rate)?;
+    let carrier_cost = new_load_decimal_value(&draft.carrier_cost)?;
+    let fuel = if draft.fuel_surcharge.trim().is_empty() {
+        0
+    } else {
+        new_load_decimal_value(&draft.fuel_surcharge)?
+    };
+    let currency = new_load_currency(&draft.currency)?;
+    let margin_cents = customer_rate.checked_sub(carrier_cost)?.checked_sub(fuel)?;
+    Some(format!(
+        "{}.{:02} {}",
+        margin_cents / 100,
+        margin_cents.abs() % 100,
+        currency
+    ))
+}
+
+fn new_load_carrier_assignment_state(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "selected" | "assigned" | "covered" => "selected",
+        "dispatch_ready" | "dispatch-ready" | "ready" => "dispatch_ready",
+        _ => "unassigned",
+    }
+}
+
+fn new_load_carrier_compliance_state(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "eligible" | "approved" | "compliant" | "ok" => Some("eligible"),
+        "pending" | "review" | "needs_review" | "needs-review" => Some("pending"),
+        "failed" | "blocked" | "ineligible" | "expired" => Some("failed"),
+        _ => Some("pending"),
+    }
+}
+
+fn new_load_carrier_equipment_matches(draft: &NewLoadDraft) -> bool {
+    let Some(required) = new_load_trimmed_value(&draft.equipment_type) else {
+        return true;
+    };
+    let Some(carrier_equipment) = new_load_trimmed_value(&draft.carrier_equipment) else {
+        return false;
+    };
+    carrier_equipment
+        .to_ascii_lowercase()
+        .contains(&required.to_ascii_lowercase())
+}
+
+fn new_load_carrier_assignment_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let state = new_load_carrier_assignment_state(&draft.carrier_assignment_state);
+
+    if state == "dispatch_ready" {
+        if new_load_trimmed_value(&draft.carrier).is_none() {
+            errors.push("carrier_required");
+        }
+        if !new_load_carrier_equipment_matches(draft) {
+            errors.push("carrier_equipment_mismatch");
+        }
+        match new_load_carrier_compliance_state(&draft.carrier_compliance_state) {
+            Some("eligible") => {}
+            Some("failed") => errors.push("carrier_compliance_failed"),
+            _ => errors.push("carrier_compliance_missing"),
+        }
+    }
+
+    errors
+}
+
+fn new_load_carrier_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
+    new_load_carrier_assignment_errors(draft)
+        .into_iter()
+        .map(|error| match error {
+            "carrier_required" => "Carrier missing",
+            "carrier_equipment_mismatch" => "Carrier equipment mismatch",
+            "carrier_compliance_failed" => "Carrier compliance failed",
+            "carrier_compliance_missing" => "Carrier compliance missing",
+            _ => "Carrier assignment blocked",
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn new_load_carrier_assignment_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
+    let mut payload = Vec::new();
+    let state = new_load_carrier_assignment_state(&draft.carrier_assignment_state);
+    payload.push(("carrier_assignment_state".to_string(), state.to_string()));
+
+    for (key, value) in [
+        ("carrier", draft.carrier.as_str()),
+        ("driver_contact", draft.driver_contact.as_str()),
+        ("carrier_contact", draft.carrier_contact.as_str()),
+        ("carrier_equipment", draft.carrier_equipment.as_str()),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            payload.push((key.to_string(), value.to_string()));
+        }
+    }
+    if let Some(compliance) = new_load_carrier_compliance_state(&draft.carrier_compliance_state) {
+        payload.push((
+            "carrier_compliance_state".to_string(),
+            compliance.to_string(),
+        ));
+    }
+
+    payload
+}
+
+fn new_load_document_kind(value: &str) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let normalized = match normalized.as_str() {
+        "" => return None,
+        "bill_of_lading" | "bol" => "bol".to_string(),
+        "proof_of_delivery" | "pod" => "pod".to_string(),
+        "rate_confirmation" | "rate_confirm" | "ratecon" => "rate_confirmation".to_string(),
+        "lumper" | "lumper_receipt" => "lumper_receipt".to_string(),
+        "hazmat" | "hazmat_certificate" | "hazmat_certification" => {
+            "hazmat_certification".to_string()
+        }
+        other => other.to_string(),
+    };
+    (normalized.len() <= 64
+        && normalized
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_'))
+    .then_some(normalized)
+}
+
+fn new_load_document_label(kind: &str) -> String {
+    match new_load_document_kind(kind).as_deref() {
+        Some("bol") => "BOL".to_string(),
+        Some("pod") => "POD".to_string(),
+        Some("rate_confirmation") => "Rate confirmation".to_string(),
+        Some("lumper_receipt") => "Lumper receipt".to_string(),
+        Some("hazmat_certification") => "Hazmat certification".to_string(),
+        Some(value) => value
+            .split('_')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => "Document".to_string(),
+    }
+}
+
+fn new_load_document_requirements(draft: &NewLoadDraft) -> Vec<String> {
+    let mut required = Vec::new();
+    for raw in draft
+        .required_documents
+        .split([',', '\n', ';'])
+        .filter_map(new_load_document_kind)
+    {
+        if !required.contains(&raw) {
+            required.push(raw);
+        }
+    }
+    if required.is_empty() {
+        required.extend(
+            ["bol", "pod", "rate_confirmation"]
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
+    if draft.hazmat_required {
+        let hazmat = "hazmat_certification".to_string();
+        if !required.contains(&hazmat) {
+            required.push(hazmat);
+        }
+    }
+    required
+}
+
+fn new_load_document_readiness_items(draft: &NewLoadDraft) -> Vec<(String, String)> {
+    new_load_document_requirements(draft)
+        .into_iter()
+        .map(|kind| (new_load_document_label(&kind), "Required".to_string()))
+        .collect()
+}
+
+fn new_load_document_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    if draft.document_upload_required {
+        vec!["required_document_upload_required"]
+    } else {
+        Vec::new()
+    }
+}
+
+fn new_load_document_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
+    new_load_document_errors(draft)
+        .into_iter()
+        .map(|error| match error {
+            "required_document_upload_required" => "Document upload required",
+            _ => "Document readiness blocked",
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn new_load_document_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
+    vec![
+        (
+            "required_documents".to_string(),
+            new_load_document_requirements(draft).join(","),
+        ),
+        ("document_readiness".to_string(), "pending".to_string()),
+        (
+            "document_route".to_string(),
+            "GET /api/loadboard/loads/:id/documents".to_string(),
+        ),
+    ]
 }
 
 fn new_load_next_stop_id(stops: &[NewLoadStopDraft]) -> String {
@@ -9114,12 +9715,20 @@ fn write_load_sort(_key: &str, sort: &str) {
     let _ = normalize_load_sort(Some(sort));
 }
 
+fn event_target_checked(event: &ev::Event) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .is_some_and(|input| input.checked())
+}
+
 #[component]
 pub fn NewLoadPage() -> impl IntoView {
     let draft_key = create_rw_signal(new_load_draft_storage_key(None));
     let draft =
         create_rw_signal(read_new_load_draft(&draft_key.get_untracked()).unwrap_or_default());
     let save_state = create_rw_signal("Draft held in this session".to_string());
+    let user_permissions = create_rw_signal(Vec::<String>::new());
 
     spawn_local(async move {
         let Ok(response) = Request::get(LOADS_SESSION_ROUTE).send().await else {
@@ -9135,6 +9744,7 @@ pub fn NewLoadPage() -> impl IntoView {
             return;
         };
 
+        let _ = user_permissions.try_set(user.permissions.clone());
         let user_key = new_load_draft_storage_key(Some(&user.email));
         if let Some(restored) = read_new_load_draft(&user_key) {
             let _ = draft.try_set(restored);
@@ -9152,6 +9762,9 @@ pub fn NewLoadPage() -> impl IntoView {
     let field_count = move || {
         let draft = draft.get();
         let primary_count = [
+            draft.intake_mode.as_str(),
+            draft.source_record_id.as_str(),
+            draft.source_record_label.as_str(),
             draft.load_number.as_str(),
             draft.customer.as_str(),
             draft.customer_contact.as_str(),
@@ -9170,12 +9783,28 @@ pub fn NewLoadPage() -> impl IntoView {
             draft.appointment_state.as_str(),
             draft.facility_notes.as_str(),
             draft.equipment_type.as_str(),
+            draft.equipment_length_ft.as_str(),
+            draft.weight_lbs.as_str(),
             draft.weight.as_str(),
+            draft.temperature_min.as_str(),
+            draft.temperature_max.as_str(),
             draft.temperature_range.as_str(),
+            draft.hazmat_un_number.as_str(),
+            draft.hazmat_class.as_str(),
+            draft.hazmat_packing_group.as_str(),
+            draft.hazmat_emergency_contact.as_str(),
+            draft.special_handling.as_str(),
             draft.customer_rate.as_str(),
             draft.carrier_cost.as_str(),
+            draft.fuel_surcharge.as_str(),
+            draft.accessorial_expectations.as_str(),
+            draft.currency.as_str(),
             draft.carrier.as_str(),
             draft.driver_contact.as_str(),
+            draft.carrier_contact.as_str(),
+            draft.carrier_equipment.as_str(),
+            draft.carrier_compliance_state.as_str(),
+            draft.carrier_assignment_state.as_str(),
             draft.required_documents.as_str(),
             draft.internal_notes.as_str(),
         ]
@@ -9184,6 +9813,8 @@ pub fn NewLoadPage() -> impl IntoView {
         .count();
 
         primary_count
+            + usize::from(draft.source_already_created)
+            + usize::from(draft.document_upload_required)
             + draft
                 .additional_stops
                 .iter()
@@ -9220,6 +9851,21 @@ pub fn NewLoadPage() -> impl IntoView {
 
             <form class="new-load-grid" aria-label="New Load workspace">
                 <div class="new-load-form-stack">
+                    <section id="new-load-intake" class="new-load-panel">
+                        <h2>"Intake"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Mode"<select prop:value=move || draft.get().intake_mode on:change=move |event| draft.update(|next| next.intake_mode = event_target_value(&event))>
+                                <option value="blank">"Blank"</option>
+                                <option value="customer_tender">"Customer tender"</option>
+                                <option value="template">"Template"</option>
+                                <option value="recurring_template">"Recurring template"</option>
+                            </select></label>
+                            <label>"Source id"<input type="text" autocomplete="off" prop:value=move || draft.get().source_record_id on:input=move |event| draft.update(|next| next.source_record_id = event_target_value(&event))/></label>
+                            <label>"Source label"<input type="text" autocomplete="off" prop:value=move || draft.get().source_record_label on:input=move |event| draft.update(|next| next.source_record_label = event_target_value(&event))/></label>
+                            <label>"Source used"<input type="checkbox" prop:checked=move || draft.get().source_already_created on:change=move |event| draft.update(|next| next.source_already_created = event_target_checked(&event))/></label>
+                        </div>
+                    </section>
+
                     <section id="new-load-identity" class="new-load-panel">
                         <h2>"Identity"</h2>
                         <div class="new-load-field-grid">
@@ -9369,17 +10015,35 @@ pub fn NewLoadPage() -> impl IntoView {
                         <h2>"Equipment"</h2>
                         <div class="new-load-field-grid">
                             <label>"Equipment"<input type="text" autocomplete="off" prop:value=move || draft.get().equipment_type on:input=move |event| draft.update(|next| next.equipment_type = event_target_value(&event))/></label>
-                            <label>"Weight"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().weight on:input=move |event| draft.update(|next| next.weight = event_target_value(&event))/></label>
-                            <label>"Temperature"<input type="text" autocomplete="off" prop:value=move || draft.get().temperature_range on:input=move |event| draft.update(|next| next.temperature_range = event_target_value(&event))/></label>
+                            <label>"Length ft"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().equipment_length_ft on:input=move |event| draft.update(|next| next.equipment_length_ft = event_target_value(&event))/></label>
+                            <label>"Weight lbs"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().weight_lbs on:input=move |event| draft.update(|next| next.weight_lbs = event_target_value(&event))/></label>
+                            <label>"Temp min"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_min on:input=move |event| draft.update(|next| next.temperature_min = event_target_value(&event))/></label>
+                            <label>"Temp max"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_max on:input=move |event| draft.update(|next| next.temperature_max = event_target_value(&event))/></label>
+                            <label>"Team"<input type="checkbox" prop:checked=move || draft.get().team_required on:change=move |event| draft.update(|next| next.team_required = event_target_checked(&event))/></label>
+                            <label>"Hazmat"<input type="checkbox" prop:checked=move || draft.get().hazmat_required on:change=move |event| draft.update(|next| next.hazmat_required = event_target_checked(&event))/></label>
+                            <label>"UN number"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_un_number on:input=move |event| draft.update(|next| next.hazmat_un_number = event_target_value(&event))/></label>
+                            <label>"Hazmat class"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_class on:input=move |event| draft.update(|next| next.hazmat_class = event_target_value(&event))/></label>
+                            <label>"Packing group"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_packing_group on:input=move |event| draft.update(|next| next.hazmat_packing_group = event_target_value(&event))/></label>
+                            <label>"Emergency contact"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_emergency_contact on:input=move |event| draft.update(|next| next.hazmat_emergency_contact = event_target_value(&event))/></label>
                         </div>
+                        <label>"Special handling"<textarea prop:value=move || draft.get().special_handling on:input=move |event| draft.update(|next| next.special_handling = event_target_value(&event))></textarea></label>
                     </section>
 
                     <section id="new-load-financials" class="new-load-panel">
                         <h2>"Financials"</h2>
-                        <div class="new-load-field-grid">
-                            <label>"Customer rate"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().customer_rate on:input=move |event| draft.update(|next| next.customer_rate = event_target_value(&event))/></label>
-                            <label>"Carrier cost"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().carrier_cost on:input=move |event| draft.update(|next| next.carrier_cost = event_target_value(&event))/></label>
-                        </div>
+                        {move || if new_load_can_view_financials(&user_permissions.get()) {
+                            view! {
+                                <div class="new-load-field-grid">
+                                    <label>"Customer rate"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().customer_rate on:input=move |event| draft.update(|next| next.customer_rate = event_target_value(&event))/></label>
+                                    <label>"Carrier cost"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().carrier_cost on:input=move |event| draft.update(|next| next.carrier_cost = event_target_value(&event))/></label>
+                                    <label>"Fuel"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().fuel_surcharge on:input=move |event| draft.update(|next| next.fuel_surcharge = event_target_value(&event))/></label>
+                                    <label>"Currency"<input type="text" autocomplete="off" prop:value=move || draft.get().currency on:input=move |event| draft.update(|next| next.currency = event_target_value(&event))/></label>
+                                </div>
+                                <label>"Accessorial expectations"<textarea prop:value=move || draft.get().accessorial_expectations on:input=move |event| draft.update(|next| next.accessorial_expectations = event_target_value(&event))></textarea></label>
+                            }.into_view()
+                        } else {
+                            view! { <p class="new-load-restricted">"Not permitted"</p> }.into_view()
+                        }}
                     </section>
 
                     <section id="new-load-carrier" class="new-load-panel">
@@ -9387,12 +10051,32 @@ pub fn NewLoadPage() -> impl IntoView {
                         <div class="new-load-field-grid">
                             <label>"Carrier"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier on:input=move |event| draft.update(|next| next.carrier = event_target_value(&event))/></label>
                             <label>"Driver contact"<input type="text" autocomplete="off" prop:value=move || draft.get().driver_contact on:input=move |event| draft.update(|next| next.driver_contact = event_target_value(&event))/></label>
+                            <label>"Carrier contact"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier_contact on:input=move |event| draft.update(|next| next.carrier_contact = event_target_value(&event))/></label>
+                            <label>"Carrier equipment"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier_equipment on:input=move |event| draft.update(|next| next.carrier_equipment = event_target_value(&event))/></label>
+                            <label>"Compliance"<select prop:value=move || draft.get().carrier_compliance_state on:change=move |event| draft.update(|next| next.carrier_compliance_state = event_target_value(&event))>
+                                <option value=""></option>
+                                <option value="eligible">"Eligible"</option>
+                                <option value="pending">"Pending"</option>
+                                <option value="failed">"Failed"</option>
+                            </select></label>
+                            <label>"Assignment"<select prop:value=move || draft.get().carrier_assignment_state on:change=move |event| draft.update(|next| next.carrier_assignment_state = event_target_value(&event))>
+                                <option value="unassigned">"Unassigned"</option>
+                                <option value="selected">"Selected"</option>
+                                <option value="dispatch_ready">"Dispatch-ready"</option>
+                            </select></label>
                         </div>
                     </section>
 
                     <section id="new-load-documents" class="new-load-panel">
                         <h2>"Documents"</h2>
                         <label>"Required documents"<textarea prop:value=move || draft.get().required_documents on:input=move |event| draft.update(|next| next.required_documents = event_target_value(&event))></textarea></label>
+                        <label>"Upload before create"<input type="checkbox" prop:checked=move || draft.get().document_upload_required on:change=move |event| draft.update(|next| next.document_upload_required = event_target_checked(&event))/></label>
+                        <div class="new-load-mini-table" role="table" aria-label="Document readiness">
+                            <div role="row"><span role="columnheader">"Document"</span><span role="columnheader">"State"</span></div>
+                            {move || new_load_document_readiness_items(&draft.get()).into_iter().map(|(label, state)| view! {
+                                <div role="row"><span role="cell">{label}</span><span role="cell">{state}</span></div>
+                            }).collect_view()}
+                        </div>
                     </section>
 
                     <section id="new-load-notes" class="new-load-panel">
@@ -9410,6 +10094,10 @@ pub fn NewLoadPage() -> impl IntoView {
                             <div><dt>"Validate"</dt><dd>{NEW_LOAD_IMPORT_VALIDATE_CONTRACT}</dd></div>
                             <div><dt>"Templates"</dt><dd>{NEW_LOAD_TEMPLATE_CREATE_CONTRACT}</dd></div>
                             <div><dt>"Tenders"</dt><dd>{NEW_LOAD_TENDER_ACCEPT_CONTRACT}</dd></div>
+                            <div><dt>"Intake"</dt><dd>{move || {
+                                let errors = new_load_intake_errors(&draft.get());
+                                if errors.is_empty() { new_load_intake_route(&draft.get()) } else { errors.join(", ") }
+                            }}</dd></div>
                             <div><dt>"Identity"</dt><dd>{move || {
                                 let errors = new_load_identity_errors(&draft.get());
                                 if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
@@ -9418,8 +10106,41 @@ pub fn NewLoadPage() -> impl IntoView {
                                 let errors = new_load_lane_errors(&draft.get());
                                 if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
                             }}</dd></div>
+                            <div><dt>"Equipment"</dt><dd>{move || {
+                                let errors = new_load_equipment_errors(&draft.get());
+                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                            }}</dd></div>
+                            <div><dt>"Blockers"</dt><dd>{move || {
+                                let current = draft.get();
+                                let mut blockers = new_load_equipment_dispatch_blockers(&current);
+                                blockers.extend(new_load_carrier_dispatch_blockers(&current));
+                                blockers.extend(new_load_document_dispatch_blockers(&current));
+                                if blockers.is_empty() { "None".to_string() } else { blockers.join(", ") }
+                            }}</dd></div>
+                            <div><dt>"Carrier"</dt><dd>{move || {
+                                let errors = new_load_carrier_assignment_errors(&draft.get());
+                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                            }}</dd></div>
+                            <div><dt>"Documents"</dt><dd>{move || {
+                                let errors = new_load_document_errors(&draft.get());
+                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                            }}</dd></div>
+                            <div><dt>"Financials"</dt><dd>{move || {
+                                let permissions = user_permissions.get();
+                                if !new_load_can_view_financials(&permissions) {
+                                    "Not permitted".to_string()
+                                } else {
+                                    let errors = new_load_financial_errors(&draft.get());
+                                    if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                }
+                            }}</dd></div>
+                            <div><dt>"Margin"</dt><dd>{move || {
+                                new_load_margin_preview(&draft.get(), &user_permissions.get()).unwrap_or_else(|| "Not posted".to_string())
+                            }}</dd></div>
                             <div><dt>"Stops"</dt><dd>{move || draft.get().additional_stops.len()}</dd></div>
                             <div><dt>"Refs"</dt><dd>{move || new_load_identity_reference_payload(&draft.get()).len()}</dd></div>
+                            <div><dt>"Reqs"</dt><dd>{move || new_load_equipment_payload(&draft.get()).len()}</dd></div>
+                            <div><dt>"Docs"</dt><dd>{move || new_load_document_requirements(&draft.get()).len()}</dd></div>
                             <div><dt>"Fields"</dt><dd>{move || field_count()}</dd></div>
                             <div><dt>"Draft"</dt><dd>{move || save_state.get()}</dd></div>
                         </dl>
@@ -9514,6 +10235,7 @@ mod tests {
         assert_eq!(
             sections,
             vec![
+                "Intake",
                 "Identity",
                 "Customer",
                 "Lane",
@@ -9562,6 +10284,70 @@ mod tests {
         assert!(contract.stloads_publication_separate);
         assert_eq!(contract.csrf_header, "x-sabertms-csrf: loads.v1");
         assert_eq!(contract.idempotency_header, "idempotency-key");
+    }
+
+    #[test]
+    fn new_load_intake_modes_preserve_source_metadata_and_routes() {
+        let mut draft = NewLoadDraft {
+            intake_mode: "customer tender".to_string(),
+            source_record_id: "tender-123".to_string(),
+            source_record_label: "Acme Dallas tender".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(new_load_intake_mode(&draft.intake_mode), "customer_tender");
+        assert_eq!(
+            new_load_intake_route(&draft),
+            "/api/loadboard/loads/tenders/tender-123/accept"
+        );
+        assert_eq!(
+            new_load_intake_payload(&draft),
+            vec![
+                ("source_mode".to_string(), "customer_tender".to_string()),
+                ("source_id".to_string(), "tender-123".to_string()),
+                ("source_label".to_string(), "Acme Dallas tender".to_string()),
+            ]
+        );
+        assert!(new_load_intake_errors(&draft).is_empty());
+        assert!(!new_load_intake_payload(&draft)
+            .iter()
+            .any(|(key, _)| key.starts_with("stloads")));
+
+        draft.source_already_created = true;
+        assert_eq!(
+            new_load_intake_errors(&draft),
+            vec!["duplicate_tender_source"]
+        );
+
+        draft.source_already_created = false;
+        draft.intake_mode = "template".to_string();
+        assert_eq!(
+            new_load_intake_route(&draft),
+            "/api/loadboard/loads/templates/tender-123/create-load"
+        );
+
+        draft.intake_mode = "recurring lane template".to_string();
+        assert_eq!(
+            new_load_intake_mode(&draft.intake_mode),
+            "recurring_template"
+        );
+        assert_eq!(
+            new_load_intake_route(&draft),
+            "/api/loadboard/loads/templates/tender-123/recurrences"
+        );
+
+        draft.source_record_id.clear();
+        assert_eq!(
+            new_load_intake_errors(&draft),
+            vec!["source_record_required"]
+        );
+
+        draft.intake_mode = "blank".to_string();
+        assert_eq!(new_load_intake_route(&draft), "/api/loadboard/loads");
+        assert_eq!(
+            new_load_intake_payload(&draft),
+            vec![("source_mode".to_string(), "blank".to_string())]
+        );
     }
 
     #[test]
@@ -9692,6 +10478,277 @@ mod tests {
         draft.additional_stops[0].window_start = "2026-05-25T12:00".to_string();
         draft.additional_stops[0].window_end = "2026-05-25T11:00".to_string();
         assert!(new_load_lane_errors(&draft).contains(&"stop_window_invalid"));
+    }
+
+    #[test]
+    fn new_load_equipment_requirements_capture_validate_and_block_dispatch() {
+        let mut draft = NewLoadDraft {
+            equipment_type: " Reefer ".to_string(),
+            equipment_length_ft: "53".to_string(),
+            weight_lbs: "42000".to_string(),
+            temperature_min: "-10".to_string(),
+            temperature_max: "34".to_string(),
+            team_required: true,
+            hazmat_required: true,
+            hazmat_un_number: "UN1203".to_string(),
+            hazmat_class: "3".to_string(),
+            hazmat_packing_group: "II".to_string(),
+            hazmat_emergency_contact: "CHEMTREC 800-424-9300".to_string(),
+            special_handling: "Food-grade trailer".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            new_load_equipment_errors(&draft),
+            Vec::<&'static str>::new()
+        );
+        assert_eq!(
+            new_load_equipment_payload(&draft),
+            vec![
+                ("equipment_type".to_string(), "Reefer".to_string()),
+                ("length_ft".to_string(), "53".to_string()),
+                ("weight_lbs".to_string(), "42000".to_string()),
+                ("temperature_min".to_string(), "-10".to_string()),
+                ("temperature_max".to_string(), "34".to_string()),
+                ("team_required".to_string(), "true".to_string()),
+                ("hazmat_required".to_string(), "true".to_string()),
+                ("hazmat_un_number".to_string(), "UN1203".to_string()),
+                ("hazmat_class".to_string(), "3".to_string()),
+                ("hazmat_packing_group".to_string(), "II".to_string()),
+                (
+                    "hazmat_emergency_contact".to_string(),
+                    "CHEMTREC 800-424-9300".to_string()
+                ),
+                (
+                    "special_requirements".to_string(),
+                    "Food-grade trailer".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            new_load_equipment_dispatch_blockers(&draft),
+            Vec::<String>::new()
+        );
+
+        draft.equipment_type.clear();
+        assert!(new_load_equipment_errors(&draft).contains(&"equipment_type_required"));
+        assert!(new_load_equipment_dispatch_blockers(&draft)
+            .contains(&"Equipment requirement incomplete".to_string()));
+        draft.equipment_type = "Reefer".to_string();
+        draft.hazmat_un_number.clear();
+        draft.hazmat_class.clear();
+        draft.hazmat_packing_group.clear();
+        draft.hazmat_emergency_contact.clear();
+        assert_eq!(
+            new_load_equipment_errors(&draft),
+            vec![
+                "hazmat_class_required",
+                "hazmat_emergency_contact_required",
+                "hazmat_packing_group_required",
+                "hazmat_un_number_required",
+            ]
+        );
+        assert!(new_load_equipment_dispatch_blockers(&draft)
+            .contains(&"Hazmat compliance incomplete".to_string()));
+    }
+
+    #[test]
+    fn new_load_financial_entry_is_permissioned_and_uses_explicit_values_only() {
+        let draft = NewLoadDraft {
+            customer_rate: "2500.00".to_string(),
+            carrier_cost: "1950.00".to_string(),
+            fuel_surcharge: "125.50".to_string(),
+            accessorial_expectations: "Detention possible".to_string(),
+            currency: "usd".to_string(),
+            ..Default::default()
+        };
+
+        assert!(new_load_can_view_financials(&[
+            "loads.accounting".to_string()
+        ]));
+        assert!(new_load_can_view_financials(&[
+            "search.accounting".to_string()
+        ]));
+        assert!(!new_load_can_view_financials(&["loads.create".to_string()]));
+        assert_eq!(
+            new_load_financial_errors(&draft),
+            Vec::<&'static str>::new()
+        );
+        assert_eq!(
+            new_load_financial_payload(&draft, &["loads.accounting".to_string()]),
+            vec![
+                ("customer_rate".to_string(), "2500.00".to_string()),
+                ("carrier_cost".to_string(), "1950.00".to_string()),
+                ("fuel_surcharge".to_string(), "125.50".to_string()),
+                (
+                    "accessorial_expectations".to_string(),
+                    "Detention possible".to_string()
+                ),
+                ("currency".to_string(), "USD".to_string()),
+            ]
+        );
+        assert!(new_load_financial_payload(&draft, &["loads.create".to_string()]).is_empty());
+        assert_eq!(
+            new_load_margin_preview(&draft, &["loads.accounting".to_string()]).as_deref(),
+            Some("424.50 USD")
+        );
+
+        let partial = NewLoadDraft {
+            customer_rate: "2500.00".to_string(),
+            currency: "USD".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            new_load_margin_preview(&partial, &["loads.accounting".to_string()]),
+            None
+        );
+        assert_eq!(
+            new_load_margin_preview(&draft, &["loads.create".to_string()]),
+            None
+        );
+
+        let invalid = NewLoadDraft {
+            customer_rate: "2,500".to_string(),
+            carrier_cost: "-1".to_string(),
+            fuel_surcharge: "abc".to_string(),
+            currency: "US".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            new_load_financial_errors(&invalid),
+            vec![
+                "customer_rate_invalid",
+                "carrier_cost_invalid",
+                "fuel_surcharge_invalid",
+                "currency_invalid",
+            ]
+        );
+    }
+
+    #[test]
+    fn new_load_carrier_assignment_preparation_allows_unassigned_and_blocks_unsafe_dispatch_ready()
+    {
+        let mut draft = NewLoadDraft {
+            equipment_type: "Reefer".to_string(),
+            carrier_assignment_state: "unassigned".to_string(),
+            ..Default::default()
+        };
+
+        assert!(new_load_carrier_assignment_errors(&draft).is_empty());
+        assert_eq!(
+            new_load_carrier_assignment_payload(&draft),
+            vec![(
+                "carrier_assignment_state".to_string(),
+                "unassigned".to_string()
+            )]
+        );
+
+        draft.carrier = "Blue Line Logistics".to_string();
+        draft.driver_contact = "driver@blue.test".to_string();
+        draft.carrier_contact = "dispatch@blue.test".to_string();
+        draft.carrier_equipment = "53 Reefer".to_string();
+        draft.carrier_compliance_state = "eligible".to_string();
+        draft.carrier_assignment_state = "dispatch_ready".to_string();
+
+        assert!(new_load_carrier_assignment_errors(&draft).is_empty());
+        assert_eq!(
+            new_load_carrier_dispatch_blockers(&draft),
+            Vec::<String>::new()
+        );
+        let payload = new_load_carrier_assignment_payload(&draft);
+        assert!(payload.contains(&("carrier".to_string(), "Blue Line Logistics".to_string())));
+        assert!(payload.contains(&(
+            "carrier_contact".to_string(),
+            "dispatch@blue.test".to_string()
+        )));
+        assert!(payload.contains(&("carrier_equipment".to_string(), "53 Reefer".to_string())));
+        assert!(!payload.iter().any(|(key, _)| key.starts_with("stloads")));
+
+        draft.carrier_equipment = "Dry Van".to_string();
+        assert_eq!(
+            new_load_carrier_assignment_errors(&draft),
+            vec!["carrier_equipment_mismatch"]
+        );
+        assert_eq!(
+            new_load_carrier_dispatch_blockers(&draft),
+            vec!["Carrier equipment mismatch".to_string()]
+        );
+
+        draft.carrier_equipment = "53 Reefer".to_string();
+        draft.carrier_compliance_state = "failed".to_string();
+        assert_eq!(
+            new_load_carrier_assignment_errors(&draft),
+            vec!["carrier_compliance_failed"]
+        );
+        assert_eq!(
+            new_load_carrier_dispatch_blockers(&draft),
+            vec!["Carrier compliance failed".to_string()]
+        );
+    }
+
+    #[test]
+    fn new_load_document_readiness_captures_checklist_without_requiring_uploads() {
+        let mut draft = NewLoadDraft {
+            required_documents: "BOL, POD, rate confirmation, lumper, customer packet".to_string(),
+            hazmat_required: true,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            new_load_document_requirements(&draft),
+            vec![
+                "bol",
+                "pod",
+                "rate_confirmation",
+                "lumper_receipt",
+                "customer_packet",
+                "hazmat_certification",
+            ]
+        );
+        assert_eq!(
+            new_load_document_readiness_items(&draft),
+            vec![
+                ("BOL".to_string(), "Required".to_string()),
+                ("POD".to_string(), "Required".to_string()),
+                ("Rate confirmation".to_string(), "Required".to_string()),
+                ("Lumper receipt".to_string(), "Required".to_string()),
+                ("Customer Packet".to_string(), "Required".to_string()),
+                ("Hazmat certification".to_string(), "Required".to_string()),
+            ]
+        );
+        assert!(new_load_document_errors(&draft).is_empty());
+        assert!(new_load_document_dispatch_blockers(&draft).is_empty());
+        assert_eq!(
+            new_load_document_payload(&draft),
+            vec![
+                (
+                    "required_documents".to_string(),
+                    "bol,pod,rate_confirmation,lumper_receipt,customer_packet,hazmat_certification"
+                        .to_string()
+                ),
+                ("document_readiness".to_string(), "pending".to_string()),
+                (
+                    "document_route".to_string(),
+                    "GET /api/loadboard/loads/:id/documents".to_string()
+                ),
+            ]
+        );
+
+        draft.document_upload_required = true;
+        assert_eq!(
+            new_load_document_errors(&draft),
+            vec!["required_document_upload_required"]
+        );
+        assert_eq!(
+            new_load_document_dispatch_blockers(&draft),
+            vec!["Document upload required".to_string()]
+        );
+
+        let blank = NewLoadDraft::default();
+        assert_eq!(
+            new_load_document_requirements(&blank),
+            vec!["bol", "pod", "rate_confirmation"]
+        );
     }
 
     #[test]

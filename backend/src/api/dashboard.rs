@@ -3619,9 +3619,15 @@ async fn dashboard_insert_task(
             updated_at,
             case
                 when status in ('done', 'closed', 'cancelled') then 'closed'
-                when due_at is null then 'no_due_date'
                 when due_at < now() then 'overdue'
                 when due_at <= now() + interval '24 hours' then 'due_soon'
+                when updated_at <= now() - (case
+                    when lower(coalesce(priority, '')) in ('critical', 'high') then 4
+                    when lower(coalesce(priority, '')) = 'low' then 72
+                    when coalesce(nullif(task_type, ''), 'load_follow_up') in ('stloads_sync_issue', 'tracking_check') then 6
+                    else 24
+                end * interval '1 hour') then 'stale'
+                when due_at is null then 'no_due_date'
                 else 'open'
             end as sla_state
         "#,
@@ -5347,9 +5353,32 @@ async fn dashboard_tasks(
             tasks.updated_at,
             case
                 when tasks.status in ('done', 'closed', 'cancelled') then 'closed'
-                when tasks.due_at is null then 'no_due_date'
+                when tasks.status = 'blocked' and (
+                    coalesce(nullif(tasks.task_type, ''), case
+                        when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                        when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                        when tasks.entity_type = 'document' or tasks.title ilike '%document%' then 'document_request'
+                        when tasks.entity_type in ('accounting', 'invoice') or tasks.title ilike '%billing%' then 'billing_review'
+                        else 'load_follow_up'
+                    end) in ('stloads_sync_issue', 'tracking_check', 'document_request', 'billing_review')
+                    or tasks.source = 'stloads'
+                    or tasks.entity_type in ('load', 'document', 'accounting', 'invoice')
+                    or tasks.queue ilike any(array['%close%', '%billing%', '%accounting%', '%document%', '%tracking%', '%stloads%'])
+                    or tasks.title ilike any(array['%close%', '%closeout%', '%billing%', '%invoice%', '%document%', '%pod%', '%tracking%', '%check call%', '%stloads%'])
+                ) then 'blocked'
                 when tasks.due_at < now() then 'overdue'
                 when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
+                when tasks.updated_at <= now() - (case
+                    when lower(coalesce(tasks.priority, '')) in ('critical', 'high') then 4
+                    when lower(coalesce(tasks.priority, '')) = 'low' then 72
+                    when coalesce(nullif(tasks.task_type, ''), case
+                        when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                        when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                        else 'load_follow_up'
+                    end) in ('stloads_sync_issue', 'tracking_check') then 6
+                    else 24
+                end * interval '1 hour') then 'stale'
+                when tasks.due_at is null then 'no_due_date'
                 else 'open'
             end as sla_state
         from tasks
@@ -5470,6 +5499,29 @@ async fn dashboard_tasks(
               $17::text is null
               or ($17::text = 'overdue' and tasks.due_at < now())
               or ($17::text = 'due_soon' and tasks.due_at >= now() and tasks.due_at <= now() + interval '24 hours')
+              or ($17::text = 'blocked' and tasks.status = 'blocked' and (
+                    coalesce(nullif(tasks.task_type, ''), case
+                        when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                        when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                        when tasks.entity_type = 'document' or tasks.title ilike '%document%' then 'document_request'
+                        when tasks.entity_type in ('accounting', 'invoice') or tasks.title ilike '%billing%' then 'billing_review'
+                        else 'load_follow_up'
+                    end) in ('stloads_sync_issue', 'tracking_check', 'document_request', 'billing_review')
+                    or tasks.source = 'stloads'
+                    or tasks.entity_type in ('load', 'document', 'accounting', 'invoice')
+                    or tasks.queue ilike any(array['%close%', '%billing%', '%accounting%', '%document%', '%tracking%', '%stloads%'])
+                    or tasks.title ilike any(array['%close%', '%closeout%', '%billing%', '%invoice%', '%document%', '%pod%', '%tracking%', '%check call%', '%stloads%'])
+              ))
+              or ($17::text = 'stale' and (tasks.due_at is null or tasks.due_at >= now() + interval '24 hours') and tasks.updated_at <= now() - (case
+                    when lower(coalesce(tasks.priority, '')) in ('critical', 'high') then 4
+                    when lower(coalesce(tasks.priority, '')) = 'low' then 72
+                    when coalesce(nullif(tasks.task_type, ''), case
+                        when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                        when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                        else 'load_follow_up'
+                    end) in ('stloads_sync_issue', 'tracking_check') then 6
+                    else 24
+                end * interval '1 hour'))
               or ($17::text = 'open' and (tasks.due_at is null or tasks.due_at > now() + interval '24 hours'))
           )
           and (
@@ -5524,18 +5576,40 @@ async fn dashboard_tasks(
             case when $19::text = 'sla_desc' then
                 case
                     when tasks.status in ('done', 'closed', 'cancelled') then 0
+                    when tasks.status = 'blocked' then 4
                     when tasks.due_at is null then 1
-                    when tasks.due_at < now() then 3
-                    when tasks.due_at <= now() + interval '24 hours' then 2
+                    when tasks.due_at < now() then 5
+                    when tasks.due_at <= now() + interval '24 hours' then 3
+                    when tasks.updated_at <= now() - (case
+                        when lower(coalesce(tasks.priority, '')) in ('critical', 'high') then 4
+                        when lower(coalesce(tasks.priority, '')) = 'low' then 72
+                        when coalesce(nullif(tasks.task_type, ''), case
+                            when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                            when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                            else 'load_follow_up'
+                        end) in ('stloads_sync_issue', 'tracking_check') then 6
+                        else 24
+                    end * interval '1 hour') then 2
                     else 1
                 end
             end desc,
             case when $19::text = 'sla_asc' then
                 case
                     when tasks.status in ('done', 'closed', 'cancelled') then 0
+                    when tasks.status = 'blocked' then 4
                     when tasks.due_at is null then 1
-                    when tasks.due_at < now() then 3
-                    when tasks.due_at <= now() + interval '24 hours' then 2
+                    when tasks.due_at < now() then 5
+                    when tasks.due_at <= now() + interval '24 hours' then 3
+                    when tasks.updated_at <= now() - (case
+                        when lower(coalesce(tasks.priority, '')) in ('critical', 'high') then 4
+                        when lower(coalesce(tasks.priority, '')) = 'low' then 72
+                        when coalesce(nullif(tasks.task_type, ''), case
+                            when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                            when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                            else 'load_follow_up'
+                        end) in ('stloads_sync_issue', 'tracking_check') then 6
+                        else 24
+                    end * interval '1 hour') then 2
                     else 1
                 end
             end asc,
@@ -5614,9 +5688,32 @@ async fn dashboard_task_record(
             tasks.updated_at,
             case
                 when tasks.status in ('done', 'closed', 'cancelled') then 'closed'
-                when tasks.due_at is null then 'no_due_date'
+                when tasks.status = 'blocked' and (
+                    coalesce(nullif(tasks.task_type, ''), case
+                        when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                        when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                        when tasks.entity_type = 'document' or tasks.title ilike '%document%' then 'document_request'
+                        when tasks.entity_type in ('accounting', 'invoice') or tasks.title ilike '%billing%' then 'billing_review'
+                        else 'load_follow_up'
+                    end) in ('stloads_sync_issue', 'tracking_check', 'document_request', 'billing_review')
+                    or tasks.source = 'stloads'
+                    or tasks.entity_type in ('load', 'document', 'accounting', 'invoice')
+                    or tasks.queue ilike any(array['%close%', '%billing%', '%accounting%', '%document%', '%tracking%', '%stloads%'])
+                    or tasks.title ilike any(array['%close%', '%closeout%', '%billing%', '%invoice%', '%document%', '%pod%', '%tracking%', '%check call%', '%stloads%'])
+                ) then 'blocked'
                 when tasks.due_at < now() then 'overdue'
                 when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
+                when tasks.updated_at <= now() - (case
+                    when lower(coalesce(tasks.priority, '')) in ('critical', 'high') then 4
+                    when lower(coalesce(tasks.priority, '')) = 'low' then 72
+                    when coalesce(nullif(tasks.task_type, ''), case
+                        when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                        when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                        else 'load_follow_up'
+                    end) in ('stloads_sync_issue', 'tracking_check') then 6
+                    else 24
+                end * interval '1 hour') then 'stale'
+                when tasks.due_at is null then 'no_due_date'
                 else 'open'
             end as sla_state
         from tasks
@@ -6919,7 +7016,7 @@ fn normalize_task_saved_view(raw: Option<&str>) -> Result<&'static str, &'static
 
     match value.as_str() {
         "my_tasks" | "my-tasks" => Ok("my_tasks"),
-        "unassigned" => Ok("unassigned"),
+        "unassigned" | "unassigned_queue" | "unassigned-queue" => Ok("unassigned"),
         "overdue" => Ok("overdue"),
         "due_today" | "due-today" => Ok("due_today"),
         "exceptions" => Ok("exceptions"),
@@ -6994,6 +7091,20 @@ fn dashboard_task_type_token(value: &str) -> Option<&'static str> {
         "internal" | "internal_admin" | "admin" => Some("internal_admin"),
         _ => None,
     }
+}
+
+fn dashboard_normalize_task_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace("st loads", "stloads")
+        .replace("os&d", "osd")
+        .replace("o s d", "osd")
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 fn dashboard_task_type_is_permitted(task_type: &str, user: &AuthUser) -> bool {
@@ -7107,6 +7218,105 @@ fn dashboard_task_due_state(
     }
 }
 
+fn dashboard_task_stale_after_hours(task_type: &str, priority: &str) -> i64 {
+    match dashboard_task_priority_token(priority).unwrap_or("normal") {
+        "critical" | "high" => 4,
+        "low" => 72,
+        _ => match dashboard_task_type_token(task_type).unwrap_or("load_follow_up") {
+            "stloads_sync_issue" | "tracking_check" => 6,
+            _ => 24,
+        },
+    }
+}
+
+fn dashboard_task_blocker_category(
+    task_type: &str,
+    source: &str,
+    related_kind: &str,
+    queue: &str,
+    title: &str,
+) -> Option<&'static str> {
+    let task_type = dashboard_task_type_token(task_type).unwrap_or("load_follow_up");
+    let source = dashboard_normalize_task_token(source);
+    let related_kind = dashboard_normalize_task_token(related_kind);
+    let queue = dashboard_normalize_task_token(queue);
+    let title = dashboard_normalize_task_token(title);
+
+    if task_type == "document_request"
+        || related_kind == "document"
+        || queue.contains("document")
+        || title.contains("document")
+        || title.contains("pod")
+    {
+        return Some("documents");
+    }
+    if task_type == "billing_review"
+        || matches!(related_kind.as_str(), "invoice" | "accounting")
+        || queue.contains("billing")
+        || queue.contains("accounting")
+        || title.contains("billing")
+        || title.contains("invoice")
+    {
+        return Some("billing");
+    }
+    if task_type == "tracking_check"
+        || queue.contains("tracking")
+        || title.contains("tracking")
+        || title.contains("check_call")
+    {
+        return Some("tracking");
+    }
+    if task_type == "stloads_sync_issue"
+        || source == "stloads"
+        || queue.contains("stloads")
+        || title.contains("stloads")
+    {
+        return Some("stloads_sync");
+    }
+    if related_kind == "load"
+        && (queue.contains("close")
+            || title.contains("close")
+            || title.contains("closeout")
+            || title.contains("load_close"))
+    {
+        return Some("load_close");
+    }
+    None
+}
+
+fn dashboard_task_blocker_reason(category: &str) -> &'static str {
+    match category {
+        "load_close" => "Load close blocked",
+        "billing" => "Billing blocked",
+        "documents" => "Documents blocked",
+        "tracking" => "Tracking blocked",
+        "stloads_sync" => "STLoads sync blocked",
+        _ => "Blocked",
+    }
+}
+
+fn dashboard_task_sla_state(
+    status: &str,
+    task_type: &str,
+    priority: &str,
+    due_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> &'static str {
+    match dashboard_task_due_state(status, due_at, now) {
+        "closed" => "closed",
+        "overdue" => "overdue",
+        "due_soon" => "due_soon",
+        _ if updated_at
+            <= now - Duration::hours(dashboard_task_stale_after_hours(task_type, priority)) =>
+        {
+            "stale"
+        }
+        "no_due_date" => "no_due_date",
+        _ => "open",
+    }
+}
+
 fn normalize_task_sla_filter(raw: Option<&str>) -> Result<Option<&'static str>, &'static str> {
     let Some(value) = raw
         .map(str::trim)
@@ -7119,6 +7329,8 @@ fn normalize_task_sla_filter(raw: Option<&str>) -> Result<Option<&'static str>, 
     match value.as_str() {
         "overdue" => Ok(Some("overdue")),
         "due_soon" | "due-soon" => Ok(Some("due_soon")),
+        "stale" => Ok(Some("stale")),
+        "blocked" => Ok(Some("blocked")),
         "open" => Ok(Some("open")),
         _ => Err("invalid_task_sla_filter"),
     }
@@ -9286,6 +9498,199 @@ mod tests {
         assert!(tasks_query.contains("tasks.entity_type = 'exception'"));
         assert!(tasks_query.contains("tasks.entity_type = 'load'"));
         assert!(tasks_query.contains("tasks.source = 'stloads'"));
+    }
+
+    #[test]
+    fn dashboard_tasks_unassigned_queue_workflow_filters_and_assignment_routes() {
+        let source = include_str!("dashboard.rs");
+        let api_docs = include_str!("../../../apiroutes.md");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+
+        let query = normalize_dashboard_tasks_query(DashboardTasksQuery {
+            view: Some("unassigned_queue".to_string()),
+            queue: Some("STLoads exceptions".to_string()),
+            sort: Some("queue_asc".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(query.view, "unassigned");
+        assert_eq!(
+            query.queue_pattern,
+            Some("%STLoads exceptions%".to_string())
+        );
+        assert_eq!(query.sort.as_str(), "queue_asc");
+        assert!(tasks_query.contains("$9::text <> 'unassigned' or tasks.assigned_user_id is null"));
+        assert!(tasks_query.contains("tasks.queue ilike $14"));
+        assert!(source.contains("DASHBOARD_ASSIGN_ROUTE"));
+        assert!(api_docs.contains("PATCH /api/tasks/:task_id/assignment (planned)"));
+    }
+
+    #[test]
+    fn dashboard_task_stale_detection_uses_priority_type_thresholds_and_filters() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+        let now = DateTime::parse_from_rfc3339("2026-05-25T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        assert_eq!(
+            dashboard_task_stale_after_hours("load_follow_up", "critical"),
+            4
+        );
+        assert_eq!(
+            dashboard_task_stale_after_hours("stloads_sync_issue", "normal"),
+            6
+        );
+        assert_eq!(
+            dashboard_task_stale_after_hours("tracking_check", "normal"),
+            6
+        );
+        assert_eq!(
+            dashboard_task_stale_after_hours("load_follow_up", "low"),
+            72
+        );
+        assert_eq!(
+            dashboard_task_stale_after_hours("load_follow_up", "normal"),
+            24
+        );
+        assert_eq!(
+            dashboard_task_sla_state(
+                "open",
+                "stloads_sync_issue",
+                "normal",
+                Some(now + Duration::days(2)),
+                now - Duration::hours(7),
+                now,
+            ),
+            "stale"
+        );
+        assert_eq!(
+            dashboard_task_sla_state(
+                "open",
+                "load_follow_up",
+                "critical",
+                Some(now + Duration::days(2)),
+                now - Duration::hours(4),
+                now,
+            ),
+            "stale"
+        );
+        assert_eq!(
+            dashboard_task_sla_state(
+                "open",
+                "load_follow_up",
+                "critical",
+                Some(now - Duration::minutes(1)),
+                now - Duration::hours(12),
+                now,
+            ),
+            "overdue"
+        );
+        assert_eq!(
+            normalize_task_sla_filter(Some("stale")).unwrap(),
+            Some("stale")
+        );
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                sla: Some("stale".to_string()),
+                ..Default::default()
+            })
+            .unwrap()
+            .sla_filter,
+            Some("stale".to_string())
+        );
+        assert!(tasks_query.contains("$17::text = 'stale'"));
+        assert!(tasks_query.contains("tasks.updated_at <= now() -"));
+    }
+
+    #[test]
+    fn dashboard_tasks_blocking_indicators_classify_categories_and_filter() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+
+        assert_eq!(
+            dashboard_task_blocker_category(
+                "load_follow_up",
+                "dashboard",
+                "load",
+                "Closeout",
+                "Block load closeout",
+            ),
+            Some("load_close")
+        );
+        assert_eq!(
+            dashboard_task_blocker_category(
+                "billing_review",
+                "dashboard",
+                "invoice",
+                "Billing",
+                "Billing hold",
+            ),
+            Some("billing")
+        );
+        assert_eq!(
+            dashboard_task_blocker_category(
+                "document_request",
+                "dashboard",
+                "document",
+                "Documents",
+                "Missing POD",
+            ),
+            Some("documents")
+        );
+        assert_eq!(
+            dashboard_task_blocker_category(
+                "tracking_check",
+                "dashboard",
+                "load",
+                "Tracking",
+                "Tracking exception",
+            ),
+            Some("tracking")
+        );
+        assert_eq!(
+            dashboard_task_blocker_category(
+                "stloads_sync_issue",
+                "stloads",
+                "load",
+                "STLoads",
+                "STLoads publish failed",
+            ),
+            Some("stloads_sync")
+        );
+        assert_eq!(
+            dashboard_task_blocker_reason("stloads_sync"),
+            "STLoads sync blocked"
+        );
+        assert_eq!(
+            normalize_task_sla_filter(Some("blocked")).unwrap(),
+            Some("blocked")
+        );
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                sla: Some("blocked".to_string()),
+                ..Default::default()
+            })
+            .unwrap()
+            .sla_filter,
+            Some("blocked".to_string())
+        );
+        assert!(tasks_query.contains("$17::text = 'blocked'"));
+        assert!(tasks_query.contains("tasks.status = 'blocked'"));
+        assert!(tasks_query.contains("stloads_sync_issue"));
     }
 
     #[test]

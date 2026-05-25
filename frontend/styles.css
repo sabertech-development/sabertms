@@ -2707,6 +2707,13 @@ tr:focus-visible td {
   border-bottom: 1px solid #26313a;
 }
 
+.tasks-queue-summary {
+  margin: 2px 0 0;
+  color: #9fb0bd;
+  font-size: 0.72rem;
+  font-weight: 750;
+}
+
 .table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -3153,6 +3160,19 @@ td {
 .tasks-row:focus-visible td {
   background: #152532;
   box-shadow: inset 3px 0 0 #78c7f0;
+}
+
+.tasks-row-stale td {
+  color: #e3d6b8;
+}
+
+.tasks-row-blocking td {
+  background: #1b1715;
+  color: #f0ded0;
+}
+
+.tasks-row-unassigned td {
+  background: #101922;
 }
 
 .tasks-row-priority-unassigned td {

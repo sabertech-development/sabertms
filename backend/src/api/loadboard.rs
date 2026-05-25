@@ -1080,6 +1080,23 @@ pub struct CreateLoadRequest {
     pub length_ft: Option<i32>,
     pub weight_lbs: Option<i32>,
     pub special_requirements: Option<String>,
+    pub customer_rate: Option<String>,
+    pub carrier_cost: Option<String>,
+    pub fuel_surcharge: Option<String>,
+    pub accessorial_expectations: Option<String>,
+    pub currency: Option<String>,
+    pub carrier: Option<String>,
+    pub driver_contact: Option<String>,
+    pub carrier_contact: Option<String>,
+    pub carrier_equipment: Option<String>,
+    pub carrier_compliance_state: Option<String>,
+    pub carrier_assignment_state: Option<String>,
+    pub required_documents: Option<Vec<String>>,
+    pub document_upload_required: Option<bool>,
+    pub source_mode: Option<String>,
+    pub source_id: Option<Uuid>,
+    pub source_label: Option<String>,
+    pub source_already_created: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -8730,6 +8747,27 @@ async fn create_load(
         return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
     };
 
+    if let Some(error) = validate_create_load_equipment_requirements(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if create_load_has_financial_fields(&request)
+        && !create_load_user_can_submit_financials(&user, &request)
+    {
+        return api_error(StatusCode::FORBIDDEN, "load_financial_permission_forbidden");
+    }
+    if let Some(error) = validate_create_load_financial_fields(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Some(error) = validate_create_load_carrier_assignment(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Some(error) = validate_create_load_document_readiness(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Some(error) = validate_create_load_source_metadata(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
     let idempotency =
         match loads_idempotency_claim(db, &user, &headers, "POST /api/loadboard/loads", &request)
             .await
@@ -8751,6 +8789,10 @@ async fn create_load(
     }
 
     let equipment_requirements = load_equipment_requirements_from_create(&request);
+    let financial_event_data = create_load_financial_event_data(&request);
+    let carrier_assignment_event_data = create_load_carrier_assignment_event_data(&request);
+    let document_readiness_event_data = create_load_document_readiness_event_data(&request);
+    let source_event_data = create_load_source_event_data(&request);
     let load_id = Uuid::new_v4();
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
@@ -8767,9 +8809,9 @@ async fn create_load(
                   origin_location_id, null::text as origin,
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
-                  null::text as carrier, null::text as driver_contact,
+                  $13::text as carrier, $14::text as driver_contact,
                   null::text as customer_contact,
-                  null::text as carrier_contact,
+                  $15::text as carrier_contact,
                   null::text as after_hours_contact,
                   null::text as contact_history,
                   null::text as rate, null::text as revenue, null::text as cost, null::text as margin,
@@ -8779,8 +8821,8 @@ async fn create_load(
                   null::text as exception_state, null::text as exception_severity,
                   null::text as appointment_state, null::text as appointment_timezone,
                   $8::text as equipment_requirements,
-                  null::bool as carrier_eligible,
-                  null::text as carrier_eligibility_reason,
+                  $16::bool as carrier_eligible,
+                  $17::text as carrier_eligibility_reason,
                   $9::bool as hazmat_required,
                   null::text as hazmat_compliance_state,
                   $10::text as hazmat_un_number,
@@ -8804,6 +8846,27 @@ async fn create_load(
     .bind(request.hazmat_un_number.as_deref())
     .bind(request.hazmat_class.as_deref())
     .bind(request.hazmat_emergency_contact.as_deref())
+    .bind(carrier_assignment_event_data.get("carrier").and_then(|value| value.as_str()))
+    .bind(
+        carrier_assignment_event_data
+            .get("driver_contact")
+            .and_then(|value| value.as_str()),
+    )
+    .bind(
+        carrier_assignment_event_data
+            .get("carrier_contact")
+            .and_then(|value| value.as_str()),
+    )
+    .bind(
+        carrier_assignment_event_data
+            .get("carrier_eligible")
+            .and_then(|value| value.as_bool()),
+    )
+    .bind(
+        carrier_assignment_event_data
+            .get("carrier_eligibility_reason")
+            .and_then(|value| value.as_str()),
+    )
     .fetch_one(&mut *tx)
     .await
     {
@@ -8842,7 +8905,29 @@ async fn create_load(
                 "length_ft": request.length_ft,
                 "weight_lbs": request.weight_lbs,
                 "special_requirements": request.special_requirements.as_deref().map(str::trim).filter(|value| !value.is_empty()),
-                "equipment_requirements": equipment_requirements
+                "equipment_requirements": equipment_requirements,
+                "customer_rate": financial_event_data.get("customer_rate").cloned(),
+                "carrier_cost": financial_event_data.get("carrier_cost").cloned(),
+                "fuel_surcharge": financial_event_data.get("fuel_surcharge").cloned(),
+                "accessorial_expectations": financial_event_data.get("accessorial_expectations").cloned(),
+                "currency": financial_event_data.get("currency").cloned(),
+                "margin_preview": financial_event_data.get("margin_preview").cloned(),
+                "carrier": carrier_assignment_event_data.get("carrier").cloned(),
+                "driver_contact": carrier_assignment_event_data.get("driver_contact").cloned(),
+                "carrier_contact": carrier_assignment_event_data.get("carrier_contact").cloned(),
+                "carrier_equipment": carrier_assignment_event_data.get("carrier_equipment").cloned(),
+                "carrier_compliance_state": carrier_assignment_event_data.get("carrier_compliance_state").cloned(),
+                "carrier_assignment_state": carrier_assignment_event_data.get("carrier_assignment_state").cloned(),
+                "carrier_eligible": carrier_assignment_event_data.get("carrier_eligible").cloned(),
+                "carrier_eligibility_reason": carrier_assignment_event_data.get("carrier_eligibility_reason").cloned(),
+                "required_documents": document_readiness_event_data.get("required_documents").cloned(),
+                "document_readiness": document_readiness_event_data.get("document_readiness").cloned(),
+                "document_upload_required": document_readiness_event_data.get("document_upload_required").cloned(),
+                "document_route": document_readiness_event_data.get("document_route").cloned(),
+                "source_mode": source_event_data.get("source_mode").cloned(),
+                "source_id": source_event_data.get("source_id").cloned(),
+                "source_label": source_event_data.get("source_label").cloned(),
+                "source_route": source_event_data.get("source_route").cloned()
             }),
         ),
     )
@@ -9120,12 +9205,544 @@ fn load_hazmat_compliance_state_from_create(request: &CreateLoadRequest) -> &'st
         .as_deref()
         .map(str::trim)
         .is_some_and(|value| !value.is_empty());
+    let has_packing_group = request
+        .hazmat_packing_group
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
 
-    if has_un_number && has_class && has_contact {
+    if has_un_number && has_class && has_packing_group && has_contact {
         "ready"
     } else {
         "incomplete"
     }
+}
+
+fn validate_create_load_equipment_requirements(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+
+    if let (Some(min), Some(max)) = (request.temperature_min, request.temperature_max) {
+        if min > max {
+            errors.push("temperature_range_invalid");
+        }
+    }
+    if request.length_ft.is_some_and(|value| value <= 0) {
+        errors.push("length_ft_invalid");
+    }
+    if request.weight_lbs.is_some_and(|value| value <= 0) {
+        errors.push("weight_lbs_invalid");
+    }
+
+    if request.hazmat_required.unwrap_or(false) {
+        match request
+            .hazmat_un_number
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) if load_hazmat_un_number_valid(value) => {}
+            Some(_) => errors.push("hazmat_un_number_invalid"),
+            None => errors.push("hazmat_un_number_required"),
+        }
+        match request
+            .hazmat_class
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) if load_hazmat_class_valid(value) => {}
+            Some(_) => errors.push("hazmat_class_invalid"),
+            None => errors.push("hazmat_class_required"),
+        }
+        match request
+            .hazmat_packing_group
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) if load_hazmat_packing_group_valid(value) => {}
+            Some(_) => errors.push("hazmat_packing_group_invalid"),
+            None => errors.push("hazmat_packing_group_required"),
+        }
+        if request
+            .hazmat_emergency_contact
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            errors.push("hazmat_emergency_contact_required");
+        }
+    }
+
+    errors.dedup();
+    errors
+}
+
+fn create_load_has_financial_fields(request: &CreateLoadRequest) -> bool {
+    [
+        request.customer_rate.as_deref(),
+        request.carrier_cost.as_deref(),
+        request.fuel_surcharge.as_deref(),
+        request.accessorial_expectations.as_deref(),
+        request.currency.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| !value.trim().is_empty())
+}
+
+fn create_load_user_can_submit_financials(user: &AuthUser, request: &CreateLoadRequest) -> bool {
+    !create_load_has_financial_fields(request)
+        || has_permission(user, LOADS_ACCOUNTING)
+        || has_permission(user, "search.accounting")
+        || has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn parse_load_money_cents(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if value.is_empty() || value.starts_with('-') || value.contains(',') {
+        return None;
+    }
+    let mut parts = value.split('.');
+    let dollars = parts.next()?;
+    if dollars.is_empty() || !dollars.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let cents = parts.next().unwrap_or("");
+    if parts.next().is_some() || cents.len() > 2 || !cents.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let cents = match cents.len() {
+        0 => 0,
+        1 => cents.parse::<i64>().ok()? * 10,
+        _ => cents.parse::<i64>().ok()?,
+    };
+    dollars
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(cents)
+}
+
+fn validate_optional_load_money(value: Option<&str>, error: &'static str) -> Option<&'static str> {
+    let value = value?.trim();
+    if value.is_empty() || parse_load_money_cents(value).is_some() {
+        None
+    } else {
+        Some(error)
+    }
+}
+
+fn normalize_load_currency(value: Option<&str>) -> Option<String> {
+    let value = value.unwrap_or("USD").trim();
+    if value.is_empty() {
+        return Some("USD".to_string());
+    }
+    let value = value.to_ascii_uppercase();
+    (value.len() == 3 && value.chars().all(|ch| ch.is_ascii_uppercase())).then_some(value)
+}
+
+fn validate_create_load_financial_fields(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if let Some(error) =
+        validate_optional_load_money(request.customer_rate.as_deref(), "customer_rate_invalid")
+    {
+        errors.push(error);
+    }
+    if let Some(error) =
+        validate_optional_load_money(request.carrier_cost.as_deref(), "carrier_cost_invalid")
+    {
+        errors.push(error);
+    }
+    if let Some(error) =
+        validate_optional_load_money(request.fuel_surcharge.as_deref(), "fuel_surcharge_invalid")
+    {
+        errors.push(error);
+    }
+    if normalize_load_currency(request.currency.as_deref()).is_none() {
+        errors.push("currency_invalid");
+    }
+    errors
+}
+
+fn load_money_string(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    (!value.is_empty()).then_some(value.to_string())
+}
+
+fn format_load_money_cents(cents: i64) -> String {
+    format!("{}.{:02}", cents / 100, cents.abs() % 100)
+}
+
+fn create_load_financial_event_data(request: &CreateLoadRequest) -> serde_json::Value {
+    let mut data = serde_json::Map::new();
+    let customer_rate = load_money_string(request.customer_rate.as_deref());
+    let carrier_cost = load_money_string(request.carrier_cost.as_deref());
+    let fuel_surcharge = load_money_string(request.fuel_surcharge.as_deref());
+    let accessorial_expectations = request
+        .accessorial_expectations
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let currency =
+        normalize_load_currency(request.currency.as_deref()).unwrap_or_else(|| "USD".to_string());
+
+    let margin_preview = customer_rate
+        .as_deref()
+        .and_then(parse_load_money_cents)
+        .zip(carrier_cost.as_deref().and_then(parse_load_money_cents))
+        .and_then(|(customer_rate, carrier_cost)| {
+            let fuel = fuel_surcharge
+                .as_deref()
+                .and_then(parse_load_money_cents)
+                .unwrap_or(0);
+            customer_rate
+                .checked_sub(carrier_cost)?
+                .checked_sub(fuel)
+                .map(format_load_money_cents)
+        });
+
+    for (key, value) in [
+        ("customer_rate", customer_rate),
+        ("carrier_cost", carrier_cost),
+        ("fuel_surcharge", fuel_surcharge),
+        ("accessorial_expectations", accessorial_expectations),
+        ("margin_preview", margin_preview),
+    ] {
+        if let Some(value) = value {
+            data.insert(key.to_string(), serde_json::Value::String(value));
+        }
+    }
+    if create_load_has_financial_fields(request) {
+        data.insert("currency".to_string(), serde_json::Value::String(currency));
+    }
+    serde_json::Value::Object(data)
+}
+
+fn normalize_create_load_carrier_assignment_state(value: Option<&str>) -> &'static str {
+    match value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("unassigned")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "selected" | "assigned" | "covered" => "selected",
+        "dispatch_ready" | "dispatch-ready" | "ready" => "dispatch_ready",
+        _ => "unassigned",
+    }
+}
+
+fn normalize_create_load_carrier_compliance_state(value: Option<&str>) -> Option<&'static str> {
+    match value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "eligible" | "approved" | "compliant" | "ok" => Some("eligible"),
+        "failed" | "blocked" | "ineligible" | "expired" => Some("failed"),
+        _ => Some("pending"),
+    }
+}
+
+fn create_load_clean_operator_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| value.len() <= 180 && !load_audit_text_is_sensitive(value))
+        .map(str::to_string)
+}
+
+fn create_load_carrier_equipment_matches(request: &CreateLoadRequest) -> bool {
+    let Some(required) = request
+        .equipment_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    let Some(carrier_equipment) = request
+        .carrier_equipment
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+
+    carrier_equipment
+        .to_ascii_lowercase()
+        .contains(&required.to_ascii_lowercase())
+}
+
+fn validate_create_load_carrier_assignment(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+
+    for (value, error) in [
+        (request.carrier.as_deref(), "carrier_invalid"),
+        (request.driver_contact.as_deref(), "driver_contact_invalid"),
+        (
+            request.carrier_contact.as_deref(),
+            "carrier_contact_invalid",
+        ),
+        (
+            request.carrier_equipment.as_deref(),
+            "carrier_equipment_invalid",
+        ),
+    ] {
+        if value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_some_and(|value| value.len() > 180 || load_audit_text_is_sensitive(value))
+        {
+            errors.push(error);
+        }
+    }
+
+    if normalize_create_load_carrier_assignment_state(request.carrier_assignment_state.as_deref())
+        == "dispatch_ready"
+    {
+        if create_load_clean_operator_text(request.carrier.as_deref()).is_none() {
+            errors.push("carrier_required");
+        }
+        if !create_load_carrier_equipment_matches(request) {
+            errors.push("carrier_equipment_mismatch");
+        }
+        match normalize_create_load_carrier_compliance_state(
+            request.carrier_compliance_state.as_deref(),
+        ) {
+            Some("eligible") => {}
+            Some("failed") => errors.push("carrier_compliance_failed"),
+            _ => errors.push("carrier_compliance_missing"),
+        }
+    }
+
+    errors
+}
+
+fn create_load_carrier_assignment_event_data(request: &CreateLoadRequest) -> serde_json::Value {
+    let mut data = serde_json::Map::new();
+    let state =
+        normalize_create_load_carrier_assignment_state(request.carrier_assignment_state.as_deref());
+    let carrier = create_load_clean_operator_text(request.carrier.as_deref());
+    let driver_contact = create_load_clean_operator_text(request.driver_contact.as_deref());
+    let carrier_contact = create_load_clean_operator_text(request.carrier_contact.as_deref());
+    let carrier_equipment = create_load_clean_operator_text(request.carrier_equipment.as_deref());
+    let compliance =
+        normalize_create_load_carrier_compliance_state(request.carrier_compliance_state.as_deref());
+    let eligible = state == "dispatch_ready"
+        && carrier.is_some()
+        && create_load_carrier_equipment_matches(request)
+        && compliance == Some("eligible");
+
+    data.insert(
+        "carrier_assignment_state".to_string(),
+        serde_json::Value::String(state.to_string()),
+    );
+    data.insert(
+        "carrier_eligible".to_string(),
+        serde_json::Value::Bool(eligible),
+    );
+    if state == "unassigned" {
+        data.insert(
+            "carrier_eligibility_reason".to_string(),
+            serde_json::Value::String("Carrier unassigned".to_string()),
+        );
+    } else if !eligible {
+        let reason = if carrier.is_none() {
+            "Carrier missing"
+        } else if !create_load_carrier_equipment_matches(request) {
+            "Carrier equipment mismatch"
+        } else if compliance == Some("failed") {
+            "Carrier compliance failed"
+        } else {
+            "Carrier compliance missing"
+        };
+        data.insert(
+            "carrier_eligibility_reason".to_string(),
+            serde_json::Value::String(reason.to_string()),
+        );
+    }
+
+    for (key, value) in [
+        ("carrier", carrier),
+        ("driver_contact", driver_contact),
+        ("carrier_contact", carrier_contact),
+        ("carrier_equipment", carrier_equipment),
+        ("carrier_compliance_state", compliance.map(str::to_string)),
+    ] {
+        if let Some(value) = value {
+            data.insert(key.to_string(), serde_json::Value::String(value));
+        }
+    }
+
+    serde_json::Value::Object(data)
+}
+
+fn create_load_required_documents(request: &CreateLoadRequest) -> Vec<String> {
+    let mut required = normalize_required_document_types(
+        request
+            .required_documents
+            .as_deref()
+            .unwrap_or(&[] as &[String]),
+    );
+    if request.hazmat_required.unwrap_or(false) {
+        let hazmat = "hazmat_certification".to_string();
+        if !required.contains(&hazmat) {
+            required.push(hazmat);
+        }
+    }
+    required
+}
+
+fn create_load_document_type_is_allowed(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= 64
+        && kind
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+}
+
+fn validate_create_load_document_readiness(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if request
+        .required_documents
+        .as_ref()
+        .is_some_and(|documents| {
+            documents.iter().any(|document| {
+                let kind = normalize_document_kind(document);
+                !create_load_document_type_is_allowed(&kind)
+            })
+        })
+    {
+        errors.push("invalid_required_document_type");
+    }
+    if request.document_upload_required.unwrap_or(false) {
+        errors.push("required_document_upload_required");
+    }
+    errors
+}
+
+fn create_load_document_readiness_event_data(request: &CreateLoadRequest) -> serde_json::Value {
+    serde_json::json!({
+        "required_documents": create_load_required_documents(request),
+        "document_readiness": "pending",
+        "document_upload_required": request.document_upload_required.unwrap_or(false),
+        "document_route": "GET /api/loadboard/loads/:id/documents"
+    })
+}
+
+fn normalize_create_load_source_mode(value: Option<&str>) -> &'static str {
+    match value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("blank")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "customer_tender" | "tender" => "customer_tender",
+        "template" | "load_template" => "template",
+        "recurring_template" | "recurring" | "recurring_lane_template" => "recurring_template",
+        _ => "blank",
+    }
+}
+
+fn create_load_source_route(mode: &str, source_id: Option<Uuid>) -> Option<String> {
+    let source_id = source_id?;
+    match mode {
+        "customer_tender" => Some(format!(
+            "POST /api/loadboard/loads/tenders/{source_id}/accept"
+        )),
+        "template" => Some(format!(
+            "POST /api/loadboard/loads/templates/{source_id}/create-load"
+        )),
+        "recurring_template" => Some(format!(
+            "POST /api/loadboard/loads/templates/{source_id}/recurrences"
+        )),
+        _ => None,
+    }
+}
+
+fn validate_create_load_source_metadata(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let mode = normalize_create_load_source_mode(request.source_mode.as_deref());
+    if mode != "blank" && request.source_id.is_none() {
+        errors.push("source_record_required");
+    }
+    if request
+        .source_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some_and(|value| value.len() > 180 || load_audit_text_is_sensitive(value))
+    {
+        errors.push("invalid_source_label");
+    }
+    if mode == "customer_tender" && request.source_already_created.unwrap_or(false) {
+        errors.push("duplicate_tender_source");
+    }
+    errors
+}
+
+fn create_load_source_event_data(request: &CreateLoadRequest) -> serde_json::Value {
+    let mode = normalize_create_load_source_mode(request.source_mode.as_deref());
+    let mut data = serde_json::Map::new();
+    data.insert(
+        "source_mode".to_string(),
+        serde_json::Value::String(mode.to_string()),
+    );
+    if let Some(source_id) = request.source_id {
+        data.insert(
+            "source_id".to_string(),
+            serde_json::Value::String(source_id.to_string()),
+        );
+    }
+    if let Some(label) = create_load_clean_operator_text(request.source_label.as_deref()) {
+        data.insert("source_label".to_string(), serde_json::Value::String(label));
+    }
+    if let Some(route) = create_load_source_route(mode, request.source_id) {
+        data.insert("source_route".to_string(), serde_json::Value::String(route));
+    }
+    serde_json::Value::Object(data)
+}
+
+fn load_hazmat_un_number_valid(value: &str) -> bool {
+    let value = value.trim();
+    value.len() == 6 && value.starts_with("UN") && value[2..].chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn load_hazmat_class_valid(value: &str) -> bool {
+    matches!(
+        value.trim(),
+        "1" | "2"
+            | "3"
+            | "4"
+            | "4.1"
+            | "4.2"
+            | "4.3"
+            | "5"
+            | "5.1"
+            | "5.2"
+            | "6"
+            | "6.1"
+            | "6.2"
+            | "7"
+            | "8"
+            | "9"
+    )
+}
+
+fn load_hazmat_packing_group_valid(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_uppercase().as_str(),
+        "I" | "II" | "III"
+    )
 }
 
 fn load_equipment_requirement_label(
@@ -9693,14 +10310,18 @@ async fn update_load_status(
             cross join lateral jsonb_array_elements_text(
                 coalesce(
                     load_events.event_data->'required_documents',
+                    load_events.event_data->'after'->'required_documents',
                     load_events.event_data->'document_requirements',
+                    load_events.event_data->'after'->'document_requirements',
                     '[]'::jsonb
                 )
             ) as requirement(value)
             where load_events.load_id = loads.id
               and jsonb_typeof(coalesce(
                   load_events.event_data->'required_documents',
+                  load_events.event_data->'after'->'required_documents',
                   load_events.event_data->'document_requirements',
+                  load_events.event_data->'after'->'document_requirements',
                   '[]'::jsonb
               )) = 'array'
         ) required_document_state on true
@@ -11626,14 +12247,18 @@ async fn load_lifecycle_readiness_for_pool(
             cross join lateral jsonb_array_elements_text(
                 coalesce(
                     load_events.event_data->'required_documents',
+                    load_events.event_data->'after'->'required_documents',
                     load_events.event_data->'document_requirements',
+                    load_events.event_data->'after'->'document_requirements',
                     '[]'::jsonb
                 )
             ) as requirement(value)
             where load_events.load_id = loads.id
               and jsonb_typeof(coalesce(
                   load_events.event_data->'required_documents',
+                  load_events.event_data->'after'->'required_documents',
                   load_events.event_data->'document_requirements',
+                  load_events.event_data->'after'->'document_requirements',
                   '[]'::jsonb
               )) = 'array'
         ) required_document_state on true
@@ -12171,14 +12796,18 @@ async fn load_required_document_types_for_pool(
                 cross join lateral jsonb_array_elements_text(
                     coalesce(
                         load_events.event_data->'required_documents',
+                        load_events.event_data->'after'->'required_documents',
                         load_events.event_data->'document_requirements',
+                        load_events.event_data->'after'->'document_requirements',
                         '[]'::jsonb
                     )
                 ) as requirement(value)
                 where load_events.load_id = $1
                   and jsonb_typeof(coalesce(
                       load_events.event_data->'required_documents',
+                      load_events.event_data->'after'->'required_documents',
                       load_events.event_data->'document_requirements',
+                      load_events.event_data->'after'->'document_requirements',
                       '[]'::jsonb
                   )) = 'array'
             ),
@@ -16093,11 +16722,453 @@ mod tests {
             length_ft: None,
             weight_lbs: None,
             special_requirements: None,
+            customer_rate: None,
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: None,
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: None,
+            required_documents: None,
+            document_upload_required: None,
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
         };
 
         assert_eq!(
             request.status.unwrap_or_else(|| "entered".to_string()),
             "entered"
+        );
+    }
+
+    #[test]
+    fn create_load_equipment_requirements_validate_hazmat_and_ranges() {
+        let mut request = CreateLoadRequest {
+            load_number: "SBR-1".to_string(),
+            status: None,
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            equipment_type: Some(" Reefer ".to_string()),
+            hazmat_required: Some(true),
+            hazmat_un_number: Some("UN1203".to_string()),
+            hazmat_class: Some("3".to_string()),
+            hazmat_packing_group: Some("II".to_string()),
+            hazmat_emergency_contact: Some("CHEMTREC 800-424-9300".to_string()),
+            team_required: Some(true),
+            temperature_min: Some(-10),
+            temperature_max: Some(34),
+            length_ft: Some(53),
+            weight_lbs: Some(42000),
+            special_requirements: Some("Food-grade trailer".to_string()),
+            customer_rate: None,
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: None,
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: None,
+            required_documents: None,
+            document_upload_required: None,
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
+        };
+
+        assert_eq!(
+            validate_create_load_equipment_requirements(&request),
+            Vec::<&'static str>::new()
+        );
+        assert_eq!(
+            load_equipment_requirements_from_create(&request).as_deref(),
+            Some("Reefer | Hazmat | Team | Temp -10 to 34 F | 53 ft | 42000 lbs | Food-grade trailer")
+        );
+        assert_eq!(load_hazmat_compliance_state_from_create(&request), "ready");
+
+        request.hazmat_un_number = None;
+        request.hazmat_class = Some(" ".to_string());
+        request.hazmat_packing_group = None;
+        request.hazmat_emergency_contact = None;
+        assert_eq!(
+            validate_create_load_equipment_requirements(&request),
+            vec![
+                "hazmat_un_number_required",
+                "hazmat_class_required",
+                "hazmat_packing_group_required",
+                "hazmat_emergency_contact_required",
+            ]
+        );
+        assert_eq!(
+            load_hazmat_compliance_state_from_create(&request),
+            "incomplete"
+        );
+
+        request.hazmat_required = Some(false);
+        request.temperature_min = Some(40);
+        request.temperature_max = Some(30);
+        request.length_ft = Some(0);
+        request.weight_lbs = Some(0);
+        assert_eq!(
+            validate_create_load_equipment_requirements(&request),
+            vec![
+                "temperature_range_invalid",
+                "length_ft_invalid",
+                "weight_lbs_invalid",
+            ]
+        );
+    }
+
+    #[test]
+    fn create_load_financial_fields_require_accounting_permission_and_safe_values() {
+        let mut request = CreateLoadRequest {
+            load_number: "SBR-1".to_string(),
+            status: None,
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            equipment_type: None,
+            hazmat_required: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: None,
+            weight_lbs: None,
+            special_requirements: None,
+            customer_rate: Some("2500.00".to_string()),
+            carrier_cost: Some("1950.00".to_string()),
+            fuel_surcharge: Some("125.50".to_string()),
+            accessorial_expectations: Some("Detention possible".to_string()),
+            currency: Some("usd".to_string()),
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: None,
+            required_documents: None,
+            document_upload_required: None,
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
+        };
+        let operator = user(vec!["loads.create"]);
+        let accounting = user(vec!["loads.create", "loads.accounting"]);
+
+        assert!(create_load_has_financial_fields(&request));
+        assert!(!create_load_user_can_submit_financials(&operator, &request));
+        assert!(create_load_user_can_submit_financials(
+            &accounting,
+            &request
+        ));
+        assert_eq!(
+            validate_create_load_financial_fields(&request),
+            Vec::<&'static str>::new()
+        );
+        assert_eq!(
+            create_load_financial_event_data(&request),
+            serde_json::json!({
+                "customer_rate": "2500.00",
+                "carrier_cost": "1950.00",
+                "fuel_surcharge": "125.50",
+                "accessorial_expectations": "Detention possible",
+                "currency": "USD",
+                "margin_preview": "424.50"
+            })
+        );
+
+        request.customer_rate = Some("2,500".to_string());
+        request.carrier_cost = Some("-1".to_string());
+        request.fuel_surcharge = Some("abc".to_string());
+        request.currency = Some("US".to_string());
+        assert_eq!(
+            validate_create_load_financial_fields(&request),
+            vec![
+                "customer_rate_invalid",
+                "carrier_cost_invalid",
+                "fuel_surcharge_invalid",
+                "currency_invalid",
+            ]
+        );
+    }
+
+    #[test]
+    fn create_load_carrier_assignment_preparation_allows_unassigned_and_blocks_unsafe_dispatch_ready(
+    ) {
+        let mut request = CreateLoadRequest {
+            load_number: "SBR-2".to_string(),
+            status: Some("entered".to_string()),
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            equipment_type: Some("Reefer".to_string()),
+            hazmat_required: Some(false),
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: Some(false),
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: None,
+            weight_lbs: None,
+            special_requirements: None,
+            customer_rate: None,
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: None,
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: Some("unassigned".to_string()),
+            required_documents: None,
+            document_upload_required: None,
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
+        };
+
+        assert!(validate_create_load_carrier_assignment(&request).is_empty());
+        assert_eq!(
+            create_load_carrier_assignment_event_data(&request),
+            serde_json::json!({
+                "carrier_assignment_state": "unassigned",
+                "carrier_eligible": false,
+                "carrier_eligibility_reason": "Carrier unassigned"
+            })
+        );
+
+        request.carrier = Some("Blue Line Logistics".to_string());
+        request.driver_contact = Some("driver@blue.test".to_string());
+        request.carrier_contact = Some("dispatch@blue.test".to_string());
+        request.carrier_equipment = Some("53 Reefer".to_string());
+        request.carrier_compliance_state = Some("eligible".to_string());
+        request.carrier_assignment_state = Some("dispatch_ready".to_string());
+
+        assert!(validate_create_load_carrier_assignment(&request).is_empty());
+        let event_data = create_load_carrier_assignment_event_data(&request);
+        assert_eq!(event_data["carrier"], "Blue Line Logistics");
+        assert_eq!(event_data["driver_contact"], "driver@blue.test");
+        assert_eq!(event_data["carrier_contact"], "dispatch@blue.test");
+        assert_eq!(event_data["carrier_equipment"], "53 Reefer");
+        assert_eq!(event_data["carrier_compliance_state"], "eligible");
+        assert_eq!(event_data["carrier_assignment_state"], "dispatch_ready");
+        assert_eq!(event_data["carrier_eligible"], true);
+        assert!(event_data.get("stloads_publish").is_none());
+
+        request.carrier_equipment = Some("Dry Van".to_string());
+        assert_eq!(
+            validate_create_load_carrier_assignment(&request),
+            vec!["carrier_equipment_mismatch"]
+        );
+
+        request.carrier_equipment = Some("53 Reefer".to_string());
+        request.carrier_compliance_state = Some("failed".to_string());
+        assert_eq!(
+            validate_create_load_carrier_assignment(&request),
+            vec!["carrier_compliance_failed"]
+        );
+
+        request.carrier_compliance_state = None;
+        assert_eq!(
+            validate_create_load_carrier_assignment(&request),
+            vec!["carrier_compliance_missing"]
+        );
+    }
+
+    #[test]
+    fn create_load_document_readiness_captures_checklist_without_requiring_uploads() {
+        let mut request = CreateLoadRequest {
+            load_number: "SBR-3".to_string(),
+            status: Some("entered".to_string()),
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            equipment_type: None,
+            hazmat_required: Some(true),
+            hazmat_un_number: Some("UN1203".to_string()),
+            hazmat_class: Some("3".to_string()),
+            hazmat_packing_group: Some("II".to_string()),
+            hazmat_emergency_contact: Some("CHEMTREC 800-424-9300".to_string()),
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: None,
+            weight_lbs: None,
+            special_requirements: None,
+            customer_rate: None,
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: None,
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: None,
+            required_documents: Some(vec![
+                "BOL".to_string(),
+                "POD".to_string(),
+                "rate confirmation".to_string(),
+                "lumper".to_string(),
+                "customer packet".to_string(),
+            ]),
+            document_upload_required: Some(false),
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
+        };
+
+        assert!(validate_create_load_document_readiness(&request).is_empty());
+        assert_eq!(
+            create_load_required_documents(&request),
+            vec![
+                "bol",
+                "pod",
+                "rate_confirmation",
+                "lumper_receipt",
+                "customer_packet",
+                "hazmat_certification",
+            ]
+        );
+        assert_eq!(
+            create_load_document_readiness_event_data(&request),
+            serde_json::json!({
+                "required_documents": ["bol", "pod", "rate_confirmation", "lumper_receipt", "customer_packet", "hazmat_certification"],
+                "document_readiness": "pending",
+                "document_upload_required": false,
+                "document_route": "GET /api/loadboard/loads/:id/documents"
+            })
+        );
+
+        request.document_upload_required = Some(true);
+        assert_eq!(
+            validate_create_load_document_readiness(&request),
+            vec!["required_document_upload_required"]
+        );
+
+        request.document_upload_required = Some(false);
+        request.required_documents = Some(vec!["../../../secret".to_string()]);
+        assert_eq!(
+            validate_create_load_document_readiness(&request),
+            vec!["invalid_required_document_type"]
+        );
+    }
+
+    #[test]
+    fn create_load_source_metadata_preserves_tender_template_and_recurring_modes() {
+        let source_id = Uuid::from_u128(42);
+        let mut request = CreateLoadRequest {
+            load_number: "SBR-4".to_string(),
+            status: Some("entered".to_string()),
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            equipment_type: None,
+            hazmat_required: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: None,
+            weight_lbs: None,
+            special_requirements: None,
+            customer_rate: None,
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: None,
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: None,
+            required_documents: None,
+            document_upload_required: None,
+            source_mode: Some("customer tender".to_string()),
+            source_id: Some(source_id),
+            source_label: Some("Acme Dallas tender".to_string()),
+            source_already_created: Some(false),
+        };
+
+        assert!(validate_create_load_source_metadata(&request).is_empty());
+        assert_eq!(
+            create_load_source_event_data(&request),
+            serde_json::json!({
+                "source_mode": "customer_tender",
+                "source_id": source_id.to_string(),
+                "source_label": "Acme Dallas tender",
+                "source_route": format!("POST /api/loadboard/loads/tenders/{source_id}/accept")
+            })
+        );
+
+        request.source_already_created = Some(true);
+        assert_eq!(
+            validate_create_load_source_metadata(&request),
+            vec!["duplicate_tender_source"]
+        );
+
+        request.source_already_created = Some(false);
+        request.source_mode = Some("template".to_string());
+        assert_eq!(
+            create_load_source_route(
+                normalize_create_load_source_mode(request.source_mode.as_deref()),
+                request.source_id,
+            )
+            .as_deref(),
+            Some(format!("POST /api/loadboard/loads/templates/{source_id}/create-load").as_str())
+        );
+
+        request.source_mode = Some("recurring lane template".to_string());
+        assert_eq!(
+            normalize_create_load_source_mode(request.source_mode.as_deref()),
+            "recurring_template"
+        );
+        assert_eq!(
+            create_load_source_route(
+                normalize_create_load_source_mode(request.source_mode.as_deref()),
+                request.source_id,
+            )
+            .as_deref(),
+            Some(format!("POST /api/loadboard/loads/templates/{source_id}/recurrences").as_str())
+        );
+
+        request.source_id = None;
+        assert_eq!(
+            validate_create_load_source_metadata(&request),
+            vec!["source_record_required"]
+        );
+
+        request.source_mode = Some("blank".to_string());
+        assert!(validate_create_load_source_metadata(&request).is_empty());
+        assert_eq!(
+            create_load_source_event_data(&request),
+            serde_json::json!({ "source_mode": "blank", "source_label": "Acme Dallas tender" })
         );
     }
 

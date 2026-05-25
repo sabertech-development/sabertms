@@ -969,6 +969,7 @@ pub fn TasksPage() -> impl IntoView {
                             <option value="">"SLA"</option>
                             <option value="overdue">"Overdue"</option>
                             <option value="due_soon">"Due Soon"</option>
+                            <option value="stale">"Stale"</option>
                             <option value="open">"Open"</option>
                         </select>
                         <select
@@ -1045,6 +1046,9 @@ pub fn TasksPage() -> impl IntoView {
                             <div>
                                 <p class="eyebrow">"Live queue"</p>
                                 <h2>"Task Table"</h2>
+                                <p class="tasks-queue-summary">
+                                    {move || task_unassigned_queue_summary(&rows.get())}
+                                </p>
                             </div>
                         </div>
 
@@ -1668,6 +1672,15 @@ fn move_task_selection(rows: &[TaskTableRow], selected_id: &str, delta: isize) -
 
 fn selectable_task_row_class(row: &TaskTableRow, selected_id: &str) -> String {
     let mut classes = vec!["tasks-row"];
+    if task_is_stale(row) {
+        classes.push("tasks-row-stale");
+    }
+    if task_is_blocking(row) {
+        classes.push("tasks-row-blocking");
+    }
+    if task_is_unassigned(row) {
+        classes.push("tasks-row-unassigned");
+    }
     if task_is_high_priority_unassigned(row) {
         classes.push("tasks-row-priority-unassigned");
     }
@@ -1804,6 +1817,19 @@ fn task_action_buttons(
             ),
             true,
             "task_action_audit",
+        ),
+        task_action_button(
+            "refresh",
+            "Refresh",
+            format!("GET /api/dashboard/tasks?selected_id={task_id}"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.read",
+                "Requires task read permission",
+            ),
+            false,
+            "dashboard_task_refresh",
         ),
         task_action_button(
             "reassign",
@@ -2575,7 +2601,12 @@ fn task_assignment_items(
     let mut items = vec![
         ("Owner".to_string(), task_summary_value(&row.owner_label)),
         ("Queue".to_string(), task_summary_value(&row.queue_label)),
+        ("Q Owner".to_string(), task_queue_owner_label(row)),
     ];
+
+    if let Some(alert) = task_unassigned_alert_label(row) {
+        items.push(("Alert".to_string(), alert));
+    }
 
     if history.is_empty() {
         items.push(("Hist".to_string(), "No history".to_string()));
@@ -2694,10 +2725,19 @@ fn task_sla_items(
         ));
     }
 
+    if let Some(reason) = task_blocker_reason(row) {
+        items.push(("Block".to_string(), reason.to_string()));
+    }
+    if let Some(route) = task_blocker_readiness_route(row, permissions) {
+        items.push(("Ready".to_string(), format!("GET {route}")));
+    }
     items.push((
         "Route".to_string(),
         format!("GET {}", task_sla_api_route(row)),
     ));
+    if task_is_stale(row) {
+        items.push(("Refresh".to_string(), task_refresh_route(row)));
+    }
     items.push((
         "Esc".to_string(),
         task_escalation_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
@@ -2707,6 +2747,10 @@ fn task_sla_items(
 
 fn task_sla_api_route(row: &TaskTableRow) -> String {
     format!("/api/tasks/{}/sla", row.id.trim())
+}
+
+fn task_refresh_route(row: &TaskTableRow) -> String {
+    format!("GET /api/dashboard/tasks?selected_id={}", row.id.trim())
 }
 
 fn task_escalation_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
@@ -2734,6 +2778,14 @@ fn task_sla_state_label(value: &str) -> String {
         _ => return task_related_kind_label(value),
     }
     .to_string()
+}
+
+fn task_sla_table_label(row: &TaskTableRow) -> String {
+    if let Some(reason) = task_blocker_reason(row) {
+        format!("{} - {}", row.sla_label.trim(), reason)
+    } else {
+        row.sla_label.clone()
+    }
 }
 
 fn task_escalation_reason_label(record: &TaskEscalationRecord) -> String {
@@ -3243,10 +3295,132 @@ fn task_due_filter_tokens() -> Vec<&'static str> {
     ]
 }
 
-fn task_is_high_priority_unassigned(row: &TaskTableRow) -> bool {
+fn task_is_stale(row: &TaskTableRow) -> bool {
+    normalize_task_related_kind(&row.sla_label) == "stale"
+}
+
+fn task_is_blocking(row: &TaskTableRow) -> bool {
+    normalize_task_related_kind(&row.sla_label) == "blocked"
+        || (normalize_task_related_kind(&row.status) == "blocked"
+            && task_blocker_category(row).is_some())
+}
+
+fn task_blocker_category(row: &TaskTableRow) -> Option<&'static str> {
+    let task_type = normalize_task_type_token(&row.task_type_label).unwrap_or("load_follow_up");
+    let source = normalize_task_related_kind(&row.source_label);
+    let related = normalize_task_related_kind(&row.related_record_kind);
+    let queue = normalize_task_related_kind(&row.queue_label);
+    let title = normalize_task_related_kind(&row.title);
+
+    if task_type == "document_request" || related == "document" || queue.contains("document") {
+        return Some("documents");
+    }
+    if task_type == "billing_review"
+        || matches!(related.as_str(), "invoice" | "accounting")
+        || queue.contains("billing")
+        || queue.contains("accounting")
+        || title.contains("billing")
+        || title.contains("invoice")
+    {
+        return Some("billing");
+    }
+    if task_type == "tracking_check" || queue.contains("tracking") || title.contains("tracking") {
+        return Some("tracking");
+    }
+    if task_type == "stloads_sync_issue"
+        || source == "stloads"
+        || queue.contains("stloads")
+        || title.contains("stloads")
+    {
+        return Some("stloads_sync");
+    }
+    if related == "load"
+        && (queue.contains("close")
+            || title.contains("close")
+            || title.contains("closeout")
+            || title.contains("load_close"))
+    {
+        return Some("load_close");
+    }
+    None
+}
+
+fn task_blocker_reason(row: &TaskTableRow) -> Option<&'static str> {
+    if !task_is_blocking(row) {
+        return None;
+    }
+
+    match task_blocker_category(row)? {
+        "load_close" => Some("Load close blocked"),
+        "billing" => Some("Billing blocked"),
+        "documents" => Some("Documents blocked"),
+        "tracking" => Some("Tracking blocked"),
+        "stloads_sync" => Some("STLoads sync blocked"),
+        _ => None,
+    }
+}
+
+fn task_blocker_readiness_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    let record_id = row.related_record_id.trim();
+    if record_id.is_empty() {
+        return None;
+    }
+
+    match task_blocker_category(row)? {
+        "stloads_sync" if task_related_route_is_permitted("loadboard", permissions) => {
+            Some(format!("/load-boards/stloads/{record_id}"))
+        }
+        "documents" if task_related_route_is_permitted("document", permissions) => {
+            Some(format!("/documents/{record_id}"))
+        }
+        "billing" if task_related_route_is_permitted("invoice", permissions) => {
+            Some(format!("/accounting/invoices/{record_id}"))
+        }
+        "load_close" | "tracking" if task_related_route_is_permitted("load", permissions) => {
+            Some(format!("/loads/{record_id}"))
+        }
+        _ => None,
+    }
+}
+
+fn task_is_unassigned(row: &TaskTableRow) -> bool {
     let owner = row.owner_label.trim();
-    task_priority_rank(&row.priority_label) >= task_priority_rank("high")
-        && (owner.is_empty() || matches!(owner, "-" | "Unassigned" | "Missing"))
+    owner.is_empty() || matches!(owner, "-" | "Unassigned" | "Missing")
+}
+
+fn task_queue_owner_label(row: &TaskTableRow) -> String {
+    if task_is_unassigned(row) {
+        "Unassigned".to_string()
+    } else {
+        task_summary_value(&row.owner_label)
+    }
+}
+
+fn task_unassigned_queue_summary(rows: &[TaskTableRow]) -> String {
+    let unassigned_count = rows.iter().filter(|row| task_is_unassigned(row)).count();
+    let priority_count = rows
+        .iter()
+        .filter(|row| task_is_high_priority_unassigned(row))
+        .count();
+    format!("Unassigned {unassigned_count} | Priority {priority_count}")
+}
+
+fn task_unassigned_alert_label(row: &TaskTableRow) -> Option<String> {
+    if !task_is_high_priority_unassigned(row) {
+        return None;
+    }
+
+    let priority = task_priority_label(Some(&row.priority_label));
+    let mut chars = priority.chars();
+    let label = chars
+        .next()
+        .map(|first| format!("{}{}", first.to_ascii_uppercase(), chars.as_str()))
+        .unwrap_or_else(|| "High".to_string());
+    Some(format!("{label} unassigned"))
+}
+
+fn task_is_high_priority_unassigned(row: &TaskTableRow) -> bool {
+    task_priority_rank(&row.priority_label) >= task_priority_rank("high") && task_is_unassigned(row)
 }
 
 #[cfg(test)]
@@ -3374,7 +3548,7 @@ fn task_table_cell(row: &TaskTableRow, column: &TaskTableColumn) -> View {
         "source" => view! { <td data-label="Source">{row.source_label.clone()}</td> }.into_view(),
         "created_by" => view! { <td data-label="Created By">{row.created_by_label.clone()}</td> }.into_view(),
         "updated" => view! { <td data-label="Updated">{row.updated_label.clone()}</td> }.into_view(),
-        "sla" => view! { <td data-label="SLA">{row.sla_label.clone()}</td> }.into_view(),
+        "sla" => view! { <td data-label="SLA">{task_sla_table_label(row)}</td> }.into_view(),
         _ => view! {}.into_view(),
     }
 }
@@ -4371,6 +4545,7 @@ mod tests {
             vec![
                 ("Owner", "ops@saber.example"),
                 ("Queue", "STLoads"),
+                ("Q Owner", "ops@saber.example"),
                 ("Hist", "No history"),
                 ("List", "GET /api/tasks/task-1001/assignments"),
                 ("Assign", "Not permitted"),
@@ -4492,6 +4667,104 @@ mod tests {
     }
 
     #[test]
+    fn tasks_stale_detection_marks_rows_and_surfaces_refresh_or_escalation() {
+        let mut row = test_task_table_row("task-stale");
+        row.sla_label = "stale".to_string();
+
+        assert!(task_is_stale(&row));
+        assert_eq!(
+            selectable_task_row_class(&row, ""),
+            "tasks-row tasks-row-stale"
+        );
+
+        let sla_items = task_sla_items(&row, &["search.admin".to_string()], None);
+        assert!(sla_items
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Stale"));
+        assert!(sla_items.iter().any(|(label, value)| label == "Refresh"
+            && value == "GET /api/dashboard/tasks?selected_id=task-stale"));
+        assert!(sla_items
+            .iter()
+            .any(|(label, value)| label == "Esc"
+                && value == "POST /api/tasks/task-stale/escalations"));
+
+        let actions = task_action_buttons(Some(&row), &["search.read".to_string()]);
+        assert!(actions.iter().any(|action| {
+            action.id == "refresh"
+                && action.enabled
+                && action.route == "GET /api/dashboard/tasks?selected_id=task-stale"
+                && !action.requires_idempotency_key
+        }));
+    }
+
+    #[test]
+    fn tasks_blocking_indicators_mark_categories_reason_and_readiness_routes() {
+        let mut load_close = test_task_table_row("task-close");
+        load_close.status = "blocked".to_string();
+        load_close.title = "Block load closeout".to_string();
+        load_close.task_type_label = "Load follow-up".to_string();
+        load_close.queue_label = "Closeout".to_string();
+        load_close.source_label = "dashboard".to_string();
+        load_close.sla_label = "blocked".to_string();
+
+        let mut billing = test_task_table_row("task-billing");
+        billing.status = "blocked".to_string();
+        billing.title = "Billing hold pending approval".to_string();
+        billing.task_type_label = "Billing review".to_string();
+        billing.related_record_kind = "invoice".to_string();
+        billing.related_record_id = "INV-1001".to_string();
+        billing.related_label = "Invoice INV-1001".to_string();
+        billing.queue_label = "Billing".to_string();
+        billing.source_label = "dashboard".to_string();
+        billing.sla_label = "blocked".to_string();
+
+        let mut documents = test_task_table_row("task-docs");
+        documents.status = "blocked".to_string();
+        documents.task_type_label = "Document request".to_string();
+        documents.related_record_kind = "document".to_string();
+        documents.related_record_id = "DOC-1001".to_string();
+        documents.related_label = "Document DOC-1001".to_string();
+        documents.queue_label = "Documents".to_string();
+        documents.source_label = "dashboard".to_string();
+        documents.sla_label = "blocked".to_string();
+
+        let mut tracking = test_task_table_row("task-track");
+        tracking.status = "blocked".to_string();
+        tracking.task_type_label = "Tracking check".to_string();
+        tracking.title = "Tracking exception blocks delivery update".to_string();
+        tracking.queue_label = "Tracking".to_string();
+        tracking.source_label = "dashboard".to_string();
+        tracking.sla_label = "blocked".to_string();
+
+        let mut stloads = test_task_table_row("task-stloads");
+        stloads.status = "blocked".to_string();
+        stloads.sla_label = "blocked".to_string();
+
+        for (row, category, reason) in [
+            (&load_close, "load_close", "Load close blocked"),
+            (&billing, "billing", "Billing blocked"),
+            (&documents, "documents", "Documents blocked"),
+            (&tracking, "tracking", "Tracking blocked"),
+            (&stloads, "stloads_sync", "STLoads sync blocked"),
+        ] {
+            assert!(task_is_blocking(row));
+            assert_eq!(task_blocker_category(row), Some(category));
+            assert_eq!(task_blocker_reason(row), Some(reason));
+            assert!(selectable_task_row_class(row, "").contains("tasks-row-blocking"));
+            assert!(task_sla_table_label(row).starts_with("blocked - "));
+        }
+
+        let items = task_sla_items(&stloads, &["search.admin".to_string()], None);
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Block" && value == "STLoads sync blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Ready" && value == "GET /load-boards/stloads/LD-1001"));
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
     fn tasks_sla_section_shows_escalation_owner_time_and_action_when_permitted() {
         let mut row = test_task_table_row("task-1001");
         row.sla_label = "escalated".to_string();
@@ -4548,6 +4821,7 @@ mod tests {
             vec![
                 "create",
                 "assign",
+                "refresh",
                 "reassign",
                 "update_status",
                 "change_priority",
@@ -4565,6 +4839,7 @@ mod tests {
         for expected in [
             ("create", "POST /api/dashboard/actions/create-task"),
             ("assign", "POST /api/dashboard/actions/assign"),
+            ("refresh", "GET /api/dashboard/tasks?selected_id=task-127"),
             ("reassign", "PATCH /api/tasks/task-127/assignment"),
             ("update_status", "POST /api/dashboard/actions/status"),
             ("change_priority", "PATCH /api/tasks/task-127/priority"),
@@ -5130,11 +5405,47 @@ mod tests {
         assert!(task_is_high_priority_unassigned(&row));
         assert_eq!(
             selectable_task_row_class(&row, "task-priority"),
-            "tasks-row tasks-row-priority-unassigned tasks-row-selected"
+            "tasks-row tasks-row-unassigned tasks-row-priority-unassigned tasks-row-selected"
         );
 
         row.owner_label = "ops@saber.example".to_string();
         assert!(!task_is_high_priority_unassigned(&row));
+    }
+
+    #[test]
+    fn tasks_unassigned_queue_workflow_surfaces_queue_ownership_and_alerts() {
+        let mut unassigned = test_task_table_row("task-unassigned");
+        unassigned.owner_label = "-".to_string();
+        unassigned.queue_label = "STLoads exceptions".to_string();
+        unassigned.priority_label = "critical".to_string();
+
+        let assigned = test_task_table_row("task-assigned");
+        let rows = vec![unassigned.clone(), assigned];
+
+        assert!(task_is_unassigned(&unassigned));
+        assert_eq!(task_queue_owner_label(&unassigned), "Unassigned");
+        assert_eq!(
+            task_unassigned_queue_summary(&rows),
+            "Unassigned 1 | Priority 1"
+        );
+        assert_eq!(
+            task_unassigned_alert_label(&unassigned),
+            Some("Critical unassigned".to_string())
+        );
+        assert_eq!(
+            selectable_task_row_class(&unassigned, ""),
+            "tasks-row tasks-row-unassigned tasks-row-priority-unassigned"
+        );
+
+        let items = task_assignment_items(&unassigned, &["search.admin".to_string()], &[]);
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Queue" && value == "STLoads exceptions"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Q Owner" && value == "Unassigned"));
+        assert!(items.iter().any(|(label, value)| label == "Assign"
+            && value == "PATCH /api/tasks/task-unassigned/assignment"));
     }
 
     #[test]
@@ -5146,7 +5457,9 @@ mod tests {
         assert!(styles.contains("min-width: 1840px"));
         assert!(styles.contains(".dense-tasks-table thead th"));
         assert!(styles.contains("position: sticky"));
+        assert!(styles.contains(".tasks-row-unassigned"));
         assert!(styles.contains(".tasks-row-priority-unassigned"));
+        assert!(styles.contains(".tasks-row-blocking"));
     }
 
     fn test_task_table_row(id: &str) -> TaskTableRow {
