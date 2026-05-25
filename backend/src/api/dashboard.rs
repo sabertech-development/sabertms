@@ -419,6 +419,34 @@ async fn dashboard_export_endpoint(
                 }
             }
         }
+        "tasks" => {
+            let export_query = DashboardTasksQuery {
+                q: query.q.clone(),
+                status: query.status.clone(),
+                owner: query.owner.clone(),
+                view: query.view.clone(),
+                priority: query.priority.clone(),
+                queue: query.queue.clone(),
+                due: query.due.clone(),
+                r#type: query.r#type.clone(),
+                source: query.source.clone(),
+                related_type: query.related_type.clone(),
+                related: query.related.clone(),
+                sla: query.sla.clone(),
+                escalation: query.escalation.clone(),
+                sort: query.sort.clone(),
+                limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
+                cursor: Some("0".to_string()),
+            };
+            match normalize_dashboard_tasks_query(export_query) {
+                Ok(spec) => dashboard_tasks_export_csv(db, company_name, &user, &spec).await,
+                Err(code) => {
+                    dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id)
+                        .await;
+                    return api_error(StatusCode::BAD_REQUEST, code);
+                }
+            }
+        }
         _ => unreachable!("dashboard_export_section limits supported sections"),
     };
 
@@ -1051,6 +1079,16 @@ struct DashboardExportQuery {
     owner: Option<String>,
     exception: Option<String>,
     sort: Option<String>,
+    view: Option<String>,
+    priority: Option<String>,
+    queue: Option<String>,
+    due: Option<String>,
+    r#type: Option<String>,
+    source: Option<String>,
+    related_type: Option<String>,
+    related: Option<String>,
+    sla: Option<String>,
+    escalation: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2968,6 +3006,7 @@ fn dashboard_export_section(section: Option<&str>) -> Option<&'static str> {
     match section.unwrap_or("loads").trim() {
         "" | "loads" | "load" | "load-console" | "load_console" => Some("loads"),
         "exceptions" | "exception" => Some("exceptions"),
+        "tasks" | "task" | "my-work" | "my_work" => Some("tasks"),
         _ => None,
     }
 }
@@ -3111,6 +3150,11 @@ async fn dashboard_export_audit(
         ("owner", query.owner.as_deref()),
         ("exception", query.exception.as_deref()),
         ("sort", query.sort.as_deref()),
+        ("view", query.view.as_deref()),
+        ("priority", query.priority.as_deref()),
+        ("due", query.due.as_deref()),
+        ("type", query.r#type.as_deref()),
+        ("related", query.related.as_deref()),
     ]);
     let mut filters = filters;
     if let Some(object) = filters.as_object_mut() {
@@ -3236,6 +3280,53 @@ async fn dashboard_exceptions_export_csv(
     }
 
     Ok((csv, count, "saber-dashboard-exceptions.csv".to_string()))
+}
+
+async fn dashboard_tasks_export_csv(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: &DashboardTasksQuerySpec,
+) -> Result<(String, usize, String), sqlx::Error> {
+    let (tasks, _) = dashboard_tasks(db, company_name, user, query).await?;
+    let count = tasks.len();
+    let mut csv = String::from(
+        "id,title,status,priority,owner,queue,due,source_kind,source_id,source,updated,sla,route\n",
+    );
+
+    for task in tasks {
+        csv.push_str(
+            &[
+                dashboard_csv_cell(&task.id),
+                dashboard_csv_cell(&task.title),
+                dashboard_csv_cell(&task.status),
+                dashboard_csv_cell(task.priority.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(task.owner.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(task.queue.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(
+                    &task
+                        .due_at
+                        .map(|value| value.to_rfc3339())
+                        .unwrap_or_default(),
+                ),
+                dashboard_csv_cell(task.source_record_kind.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(task.source_record_id.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(task.source.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(
+                    &task
+                        .updated_at
+                        .map(|value| value.to_rfc3339())
+                        .unwrap_or_default(),
+                ),
+                dashboard_csv_cell(task.sla_state.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(&task.route_target),
+            ]
+            .join(","),
+        );
+        csv.push('\n');
+    }
+
+    Ok((csv, count, "saber-dashboard-tasks.csv".to_string()))
 }
 
 fn dashboard_csv_response(csv: String, filename: &str) -> Response {
@@ -5047,18 +5138,177 @@ async fn dashboard_tasks(
         from tasks
         left join users on users.id = tasks.assigned_user_id
         left join users task_creator on task_creator.id = tasks.created_by_user_id
+        left join loads on tasks.entity_type = 'load'
+            and loads.id = tasks.entity_id
+            and loads.company_name = tasks.company_name
+        left join customers on customers.id = loads.customer_id
+            and (customers.company_name = tasks.company_name or tasks.company_name is null)
+        left join documents on (
+            (tasks.entity_type = 'document' and documents.id = tasks.entity_id)
+            or (documents.entity_type = tasks.entity_type and documents.entity_id = tasks.entity_id)
+        )
+            and (documents.company_name = tasks.company_name or tasks.company_name is null)
+        left join invoices on (
+            (tasks.entity_type = 'invoice' and invoices.id = tasks.entity_id)
+            or (invoices.entity_type = tasks.entity_type and invoices.entity_id = tasks.entity_id)
+        )
+            and (invoices.company_name = tasks.company_name or tasks.company_name is null)
+        left join lateral (
+            select nullif(load_events.event_data->>'carrier', '') as carrier
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_data ? 'carrier'
+            order by load_events.created_at desc
+            limit 1
+        ) carrier_event on true
         where tasks.status not in ('done', 'closed', 'cancelled')
-          and (tasks.assigned_user_id = $2 or ($3::bool and $4::text is not null))
           and ($4::text is null or ($3::bool and users.email ilike $4 escape '\'))
           and ($5::text is null or tasks.status ilike $5 escape '\')
           and ($6::text is null or (
-              tasks.title ilike $6 escape '\'
+              tasks.id::text ilike $6 escape '\'
+              or tasks.title ilike $6 escape '\'
+              or coalesce(tasks.source_record_ref, tasks.entity_id::text) ilike $6 escape '\'
               or tasks.status ilike $6 escape '\'
               or users.email ilike $6 escape '\'
               or tasks.entity_type ilike $6 escape '\'
+              or tasks.queue ilike $6 escape '\'
+              or tasks.source ilike $6 escape '\'
+              or tasks.source_record_ref ilike $6 escape '\'
+              or loads.load_number ilike $6 escape '\'
+              or customers.name ilike $6 escape '\'
+              or carrier_event.carrier ilike $6 escape '\'
+              or documents.file_name ilike $6 escape '\'
+              or invoices.invoice_number ilike $6 escape '\'
           ))
+          and (
+              $9::text <> 'my_tasks'
+              or tasks.assigned_user_id = $2
+              or ($3::bool and $4::text is not null)
+          )
+          and ($9::text <> 'unassigned' or tasks.assigned_user_id is null)
+          and ($9::text <> 'overdue' or tasks.due_at < now())
+          and (
+              $9::text <> 'due_today'
+              or (
+                  tasks.due_at >= date_trunc('day', now())
+                  and tasks.due_at < date_trunc('day', now()) + interval '1 day'
+              )
+          )
+          and ($9::text <> 'exceptions' or tasks.entity_type = 'exception')
+          and ($9::text <> 'load_followups' or tasks.entity_type = 'load')
+          and ($9::text <> 'document_followups' or tasks.entity_type = 'document')
+          and (
+              $9::text <> 'accounting_followups'
+              or tasks.entity_type in ('accounting', 'invoice')
+          )
+          and (
+              $9::text <> 'stloads_issues'
+              or tasks.source = 'stloads'
+              or tasks.title ilike '%stloads%'
+              or tasks.source_record_ref ilike '%stloads%'
+          )
+          and ($10::text is null or tasks.priority ilike $10 escape '\')
+          and (
+              $11::text is null
+              or ($11::text = 'overdue' and tasks.due_at < now())
+              or (
+                  $11::text = 'today'
+                  and tasks.due_at >= date_trunc('day', now())
+                  and tasks.due_at < date_trunc('day', now()) + interval '1 day'
+              )
+              or (
+                  $11::text = 'tomorrow'
+                  and tasks.due_at >= date_trunc('day', now()) + interval '1 day'
+                  and tasks.due_at < date_trunc('day', now()) + interval '2 days'
+              )
+              or (
+                  $11::text = 'this_week'
+                  and tasks.due_at >= date_trunc('day', now())
+                  and tasks.due_at < date_trunc('day', now()) + interval '7 days'
+              )
+          )
+          and ($12::text is null or tasks.entity_type ilike $12 escape '\')
+          and (
+              $13::text is null
+              or coalesce(tasks.source_record_ref, tasks.entity_id::text) ilike $13 escape '\'
+          )
+          and ($14::text is null or tasks.queue ilike $14 escape '\')
+          and ($15::text is null or tasks.source ilike $15 escape '\')
+          and ($16::text is null or tasks.entity_type ilike $16 escape '\')
+          and (
+              $17::text is null
+              or ($17::text = 'overdue' and tasks.due_at < now())
+              or ($17::text = 'due_soon' and tasks.due_at > now() and tasks.due_at <= now() + interval '24 hours')
+              or ($17::text = 'open' and (tasks.due_at is null or tasks.due_at > now() + interval '24 hours'))
+          )
+          and (
+              $18::text is null
+              or ($18::text = 'escalated' and (
+                  tasks.priority ilike 'critical'
+                  or tasks.priority ilike 'high'
+                  or tasks.due_at < now()
+                  or tasks.queue ilike '%escalat%'
+              ))
+              or ($18::text = 'normal' and not (
+                  tasks.priority ilike 'critical'
+                  or tasks.priority ilike 'high'
+                  or tasks.due_at < now()
+                  or tasks.queue ilike '%escalat%'
+              ))
+          )
           and tasks.company_name = $1
-        order by tasks.due_at asc nulls last, tasks.updated_at desc, tasks.id asc
+        order by
+            case when $19::text = 'priority_desc' then
+                case lower(coalesce(tasks.priority, ''))
+                    when 'critical' then 4
+                    when 'high' then 3
+                    when 'normal' then 2
+                    when 'low' then 1
+                    else 0
+                end
+            end desc,
+            case when $19::text = 'priority_asc' then
+                case lower(coalesce(tasks.priority, ''))
+                    when 'critical' then 4
+                    when 'high' then 3
+                    when 'normal' then 2
+                    when 'low' then 1
+                    else 0
+                end
+            end asc,
+            case when $19::text = 'due_asc' then tasks.due_at end asc nulls last,
+            case when $19::text = 'due_desc' then tasks.due_at end desc nulls last,
+            case when $19::text = 'status_asc' then tasks.status end asc,
+            case when $19::text = 'status_desc' then tasks.status end desc,
+            case when $19::text = 'owner_asc' then users.email end asc,
+            case when $19::text = 'owner_desc' then users.email end desc,
+            case when $19::text = 'queue_asc' then tasks.queue end asc,
+            case when $19::text = 'queue_desc' then tasks.queue end desc,
+            case when $19::text = 'related_asc' then coalesce(tasks.source_record_ref, tasks.entity_id::text) end asc,
+            case when $19::text = 'related_desc' then coalesce(tasks.source_record_ref, tasks.entity_id::text) end desc,
+            case when $19::text = 'source_asc' then tasks.source end asc,
+            case when $19::text = 'source_desc' then tasks.source end desc,
+            case when $19::text = 'updated_desc' then tasks.updated_at end desc,
+            case when $19::text = 'updated_asc' then tasks.updated_at end asc,
+            case when $19::text = 'sla_desc' then
+                case
+                    when tasks.status in ('done', 'closed', 'cancelled') then 0
+                    when tasks.due_at is null then 1
+                    when tasks.due_at < now() then 3
+                    when tasks.due_at <= now() + interval '24 hours' then 2
+                    else 1
+                end
+            end desc,
+            case when $19::text = 'sla_asc' then
+                case
+                    when tasks.status in ('done', 'closed', 'cancelled') then 0
+                    when tasks.due_at is null then 1
+                    when tasks.due_at < now() then 3
+                    when tasks.due_at <= now() + interval '24 hours' then 2
+                    else 1
+                end
+            end asc,
+            tasks.due_at asc nulls last, tasks.updated_at desc, tasks.id asc
         limit $7
         offset $8
         "#,
@@ -5071,6 +5321,17 @@ async fn dashboard_tasks(
     .bind(query.query_pattern.as_deref())
     .bind(limit_plus_one)
     .bind(query.cursor)
+    .bind(query.view.as_str())
+    .bind(query.priority_pattern.as_deref())
+    .bind(query.due_filter.as_deref())
+    .bind(query.task_type_pattern.as_deref())
+    .bind(query.related_pattern.as_deref())
+    .bind(query.queue_pattern.as_deref())
+    .bind(query.source_pattern.as_deref())
+    .bind(query.related_type_pattern.as_deref())
+    .bind(query.sla_filter.as_deref())
+    .bind(query.escalation_filter.as_deref())
+    .bind(query.sort.as_str())
     .fetch_all(db)
     .await?;
 
@@ -6211,6 +6472,17 @@ struct DashboardTasksQuery {
     q: Option<String>,
     status: Option<String>,
     owner: Option<String>,
+    view: Option<String>,
+    priority: Option<String>,
+    queue: Option<String>,
+    due: Option<String>,
+    r#type: Option<String>,
+    source: Option<String>,
+    related_type: Option<String>,
+    related: Option<String>,
+    sla: Option<String>,
+    escalation: Option<String>,
+    sort: Option<String>,
     limit: Option<String>,
     cursor: Option<String>,
 }
@@ -6220,6 +6492,17 @@ struct DashboardTasksQuerySpec {
     query_pattern: Option<String>,
     status_pattern: Option<String>,
     owner_pattern: Option<String>,
+    view: String,
+    priority_pattern: Option<String>,
+    queue_pattern: Option<String>,
+    due_filter: Option<String>,
+    task_type_pattern: Option<String>,
+    source_pattern: Option<String>,
+    related_type_pattern: Option<String>,
+    related_pattern: Option<String>,
+    sla_filter: Option<String>,
+    escalation_filter: Option<String>,
+    sort: DashboardTasksSort,
     limit: i64,
     cursor: i64,
 }
@@ -6230,8 +6513,90 @@ impl Default for DashboardTasksQuerySpec {
             query_pattern: None,
             status_pattern: None,
             owner_pattern: None,
+            view: "my_tasks".to_string(),
+            priority_pattern: None,
+            queue_pattern: None,
+            due_filter: None,
+            task_type_pattern: None,
+            source_pattern: None,
+            related_type_pattern: None,
+            related_pattern: None,
+            sla_filter: None,
+            escalation_filter: None,
+            sort: DashboardTasksSort::DueAsc,
             limit: DASHBOARD_LIMIT,
             cursor: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardTasksSort {
+    PriorityDesc,
+    PriorityAsc,
+    DueAsc,
+    DueDesc,
+    StatusAsc,
+    StatusDesc,
+    OwnerAsc,
+    OwnerDesc,
+    QueueAsc,
+    QueueDesc,
+    RelatedAsc,
+    RelatedDesc,
+    SourceAsc,
+    SourceDesc,
+    UpdatedDesc,
+    UpdatedAsc,
+    SlaDesc,
+    SlaAsc,
+}
+
+impl DashboardTasksSort {
+    fn from_raw(raw: Option<&str>) -> Result<Self, &'static str> {
+        match raw.unwrap_or("due_asc").trim() {
+            "" | "due_asc" => Ok(Self::DueAsc),
+            "due_desc" => Ok(Self::DueDesc),
+            "priority_desc" => Ok(Self::PriorityDesc),
+            "priority_asc" => Ok(Self::PriorityAsc),
+            "status" | "status_asc" => Ok(Self::StatusAsc),
+            "status_desc" => Ok(Self::StatusDesc),
+            "owner_asc" => Ok(Self::OwnerAsc),
+            "owner_desc" => Ok(Self::OwnerDesc),
+            "queue_asc" => Ok(Self::QueueAsc),
+            "queue_desc" => Ok(Self::QueueDesc),
+            "related_asc" => Ok(Self::RelatedAsc),
+            "related_desc" => Ok(Self::RelatedDesc),
+            "source_asc" => Ok(Self::SourceAsc),
+            "source_desc" => Ok(Self::SourceDesc),
+            "updated_desc" => Ok(Self::UpdatedDesc),
+            "updated_asc" => Ok(Self::UpdatedAsc),
+            "sla_desc" => Ok(Self::SlaDesc),
+            "sla_asc" => Ok(Self::SlaAsc),
+            _ => Err("invalid_sort"),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PriorityDesc => "priority_desc",
+            Self::PriorityAsc => "priority_asc",
+            Self::DueAsc => "due_asc",
+            Self::DueDesc => "due_desc",
+            Self::StatusAsc => "status_asc",
+            Self::StatusDesc => "status_desc",
+            Self::OwnerAsc => "owner_asc",
+            Self::OwnerDesc => "owner_desc",
+            Self::QueueAsc => "queue_asc",
+            Self::QueueDesc => "queue_desc",
+            Self::RelatedAsc => "related_asc",
+            Self::RelatedDesc => "related_desc",
+            Self::SourceAsc => "source_asc",
+            Self::SourceDesc => "source_desc",
+            Self::UpdatedDesc => "updated_desc",
+            Self::UpdatedAsc => "updated_asc",
+            Self::SlaDesc => "sla_desc",
+            Self::SlaAsc => "sla_asc",
         }
     }
 }
@@ -6243,9 +6608,101 @@ fn normalize_dashboard_tasks_query(
         query_pattern: like_filter(query.q.as_deref()),
         status_pattern: like_filter(query.status.as_deref()),
         owner_pattern: like_filter(query.owner.as_deref()),
+        view: normalize_task_saved_view(query.view.as_deref())?.to_string(),
+        priority_pattern: like_filter(query.priority.as_deref()),
+        queue_pattern: like_filter(query.queue.as_deref()),
+        due_filter: normalize_task_due_filter(query.due.as_deref())?.map(str::to_string),
+        task_type_pattern: like_filter(query.r#type.as_deref()),
+        source_pattern: like_filter(query.source.as_deref()),
+        related_type_pattern: like_filter(query.related_type.as_deref()),
+        related_pattern: like_filter(query.related.as_deref()),
+        sla_filter: normalize_task_sla_filter(query.sla.as_deref())?.map(str::to_string),
+        escalation_filter: normalize_task_escalation_filter(query.escalation.as_deref())?
+            .map(str::to_string),
+        sort: DashboardTasksSort::from_raw(query.sort.as_deref())?,
         limit: parse_dashboard_limit(query.limit.as_deref())?,
         cursor: parse_dashboard_cursor(query.cursor.as_deref())?,
     })
+}
+
+fn normalize_task_saved_view(raw: Option<&str>) -> Result<&'static str, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+    else {
+        return Ok("my_tasks");
+    };
+
+    match value.as_str() {
+        "my_tasks" | "my-tasks" => Ok("my_tasks"),
+        "unassigned" => Ok("unassigned"),
+        "overdue" => Ok("overdue"),
+        "due_today" | "due-today" => Ok("due_today"),
+        "exceptions" => Ok("exceptions"),
+        "load_followups" | "load-followups" | "load_follow-ups" => Ok("load_followups"),
+        "document_followups" | "document-followups" | "document_follow-ups" => {
+            Ok("document_followups")
+        }
+        "accounting_followups" | "accounting-followups" | "accounting_follow-ups" => {
+            Ok("accounting_followups")
+        }
+        "stloads_issues" | "stloads-issues" => Ok("stloads_issues"),
+        _ => Err("invalid_task_saved_view"),
+    }
+}
+
+fn normalize_task_due_filter(raw: Option<&str>) -> Result<Option<&'static str>, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+    else {
+        return Ok(None);
+    };
+
+    match value.as_str() {
+        "overdue" => Ok(Some("overdue")),
+        "today" | "due_today" | "due-today" => Ok(Some("today")),
+        "tomorrow" => Ok(Some("tomorrow")),
+        "this_week" | "this-week" => Ok(Some("this_week")),
+        _ => Err("invalid_task_due_filter"),
+    }
+}
+
+fn normalize_task_sla_filter(raw: Option<&str>) -> Result<Option<&'static str>, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+    else {
+        return Ok(None);
+    };
+
+    match value.as_str() {
+        "overdue" => Ok(Some("overdue")),
+        "due_soon" | "due-soon" => Ok(Some("due_soon")),
+        "open" => Ok(Some("open")),
+        _ => Err("invalid_task_sla_filter"),
+    }
+}
+
+fn normalize_task_escalation_filter(
+    raw: Option<&str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+    else {
+        return Ok(None);
+    };
+
+    match value.as_str() {
+        "escalated" => Ok(Some("escalated")),
+        "normal" => Ok(Some("normal")),
+        _ => Err("invalid_task_escalation_filter"),
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -8334,6 +8791,209 @@ mod tests {
         assert!(tasks_query.contains("tasks.title ilike"));
         assert!(tasks_query.contains("limit $"));
         assert!(tasks_query.contains("offset $"));
+    }
+
+    #[test]
+    fn dashboard_tasks_query_supports_saved_view_filters() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_health").next())
+            .expect("tasks query section");
+
+        assert!(source.contains("view: Option<String>"));
+        assert!(source.contains("normalize_task_saved_view"));
+        assert!(tasks_query.contains("tasks.assigned_user_id is null"));
+        assert!(tasks_query.contains("tasks.due_at < now()"));
+        assert!(tasks_query.contains("date_trunc('day', now())"));
+        assert!(tasks_query.contains("tasks.entity_type = 'exception'"));
+        assert!(tasks_query.contains("tasks.entity_type = 'load'"));
+        assert!(tasks_query.contains("tasks.source = 'stloads'"));
+    }
+
+    #[test]
+    fn dashboard_tasks_query_supports_command_bar_filters_and_export() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_health").next())
+            .expect("tasks query section");
+
+        for expected in [
+            "priority: Option<String>",
+            "due: Option<String>",
+            "r#type: Option<String>",
+            "related: Option<String>",
+            "normalize_task_due_filter",
+            "tasks.priority ilike",
+            "tasks.entity_type ilike",
+            "tasks.source_record_ref",
+            "dashboard_tasks_export_csv",
+            "\"tasks\" | \"task\" | \"my-work\" | \"my_work\"",
+        ] {
+            assert!(
+                source.contains(expected) || tasks_query.contains(expected),
+                "missing task command backend contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_tasks_search_covers_task_id_related_records_source_and_owner() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+
+        for expected in [
+            "tasks.id::text ilike",
+            "tasks.title ilike",
+            "users.email ilike",
+            "tasks.source ilike",
+            "tasks.source_record_ref ilike",
+            "customers.name ilike",
+            "carrier_event.carrier ilike",
+            "documents.file_name ilike",
+            "invoices.invoice_number ilike",
+            "loads.load_number ilike",
+        ] {
+            assert!(
+                tasks_query.contains(expected),
+                "missing task search field {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_tasks_query_supports_advanced_filter_predicates() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+
+        for expected in [
+            "queue: Option<String>",
+            "source: Option<String>",
+            "related_type: Option<String>",
+            "sla: Option<String>",
+            "escalation: Option<String>",
+            "queue_pattern",
+            "source_pattern",
+            "related_type_pattern",
+            "sla_filter",
+            "escalation_filter",
+            "tasks.queue ilike $14",
+            "tasks.source ilike $15",
+            "tasks.entity_type ilike $16",
+            "$17::text = 'overdue'",
+            "$18::text = 'escalated'",
+        ] {
+            assert!(
+                source.contains(expected) || tasks_query.contains(expected),
+                "missing advanced task filter contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_tasks_query_normalizes_stable_sort_tokens() {
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                sort: Some("priority_desc".to_string()),
+                ..Default::default()
+            })
+            .unwrap()
+            .sort,
+            DashboardTasksSort::PriorityDesc
+        );
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                sort: Some("due_asc".to_string()),
+                ..Default::default()
+            })
+            .unwrap()
+            .sort
+            .as_str(),
+            "due_asc"
+        );
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                sort: Some("customer;drop".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "invalid_sort"
+        );
+    }
+
+    #[test]
+    fn dashboard_tasks_query_supports_stable_sort_ordering() {
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+
+        for expected in [
+            "sort: Option<String>",
+            "DashboardTasksSort",
+            "case when $19::text = 'priority_desc'",
+            "case when $19::text = 'due_asc'",
+            "case when $19::text = 'status_asc'",
+            "case when $19::text = 'owner_asc'",
+            "case when $19::text = 'queue_asc'",
+            "case when $19::text = 'related_asc'",
+            "case when $19::text = 'source_asc'",
+            "case when $19::text = 'updated_desc'",
+            "case when $19::text = 'sla_desc'",
+            "tasks.id asc",
+        ] {
+            assert!(
+                source.contains(expected) || tasks_query.contains(expected),
+                "missing task sort backend contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_tasks_query_supports_bounded_pagination_contract() {
+        let query = normalize_dashboard_tasks_query(DashboardTasksQuery {
+            limit: Some("25".to_string()),
+            cursor: Some("75".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(query.limit, 25);
+        assert_eq!(query.cursor, 75);
+
+        let source = include_str!("dashboard.rs");
+        let tasks_query = source
+            .split("async fn dashboard_tasks(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_task_record").next())
+            .expect("tasks query section");
+
+        for expected in [
+            "let limit_plus_one = query.limit + 1",
+            "limit $7",
+            "offset $8",
+            "tasks.truncate(query.limit as usize)",
+            "Some((query.cursor + query.limit).to_string())",
+            "response.next_cursor = next_cursor",
+        ] {
+            assert!(
+                source.contains(expected) || tasks_query.contains(expected),
+                "missing task pagination backend contract {expected}"
+            );
+        }
     }
 
     #[test]

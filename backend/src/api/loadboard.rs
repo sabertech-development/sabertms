@@ -81,8 +81,72 @@ pub fn loadboard_routes() -> Router<AppState> {
             "/loads/preferences",
             get(get_load_preferences).put(put_load_preferences),
         )
+        .route(
+            "/loads/tenders",
+            get(list_customer_tenders).post(create_customer_tender),
+        )
+        .route(
+            "/loads/tenders/:tender_id/accept",
+            post(accept_customer_tender),
+        )
+        .route(
+            "/loads/tenders/:tender_id/reject",
+            post(reject_customer_tender),
+        )
+        .route(
+            "/loads/templates",
+            get(list_load_templates).post(create_load_template),
+        )
+        .route(
+            "/loads/templates/:template_id/create-load",
+            post(create_load_from_template),
+        )
+        .route(
+            "/loads/templates/:template_id/recurrences",
+            post(upsert_load_template_recurrence),
+        )
+        .route(
+            "/loads/:id/exceptions",
+            get(get_load_exceptions).post(create_load_exception),
+        )
+        .route(
+            "/loads/:id/exceptions/:exception_id/resolve",
+            post(resolve_load_exception),
+        )
+        .route(
+            "/loads/:id/exceptions/:exception_id/escalate",
+            post(escalate_load_exception),
+        )
+        .route(
+            "/loads/:id/appointments",
+            get(get_load_appointments).post(create_load_appointment),
+        )
+        .route(
+            "/loads/:id/appointments/:appointment_id/confirm",
+            post(confirm_load_appointment),
+        )
         .route("/loads", get(list_loads).post(create_load))
         .route("/loads/:id/events", get(get_load_events))
+        .route(
+            "/loads/:id/accessorials",
+            get(get_load_accessorials).post(create_load_accessorial),
+        )
+        .route(
+            "/loads/:id/accessorials/:accessorial_id",
+            patch(update_load_accessorial),
+        )
+        .route(
+            "/loads/:id/rate-confirmation",
+            get(get_load_rate_confirmation).post(generate_load_rate_confirmation),
+        )
+        .route(
+            "/loads/:id/rate-confirmation/send",
+            post(send_load_rate_confirmation),
+        )
+        .route(
+            "/loads/:id/rate-confirmation/acceptance",
+            post(accept_load_rate_confirmation),
+        )
         .route(
             "/loads/:id/tracking/events",
             post(create_load_tracking_event),
@@ -120,6 +184,13 @@ pub struct LoadRecord {
     pub driver_contact: Option<String>,
     pub rate: Option<String>,
     pub margin: Option<String>,
+    pub accessorials: Option<String>,
+    pub accessorial_state: Option<String>,
+    pub exception_state: Option<String>,
+    pub exception_severity: Option<String>,
+    pub appointment_state: Option<String>,
+    pub appointment_timezone: Option<String>,
+    pub references: Option<String>,
     pub documents: Option<String>,
     pub tracking: Option<String>,
     pub stloads_state: Option<String>,
@@ -278,6 +349,204 @@ pub struct LoadTrackingEventResponse {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct LoadAccessorialRequest {
+    pub kind: String,
+    pub status: Option<String>,
+    pub amount: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadAccessorialStatusRequest {
+    pub status: String,
+    pub amount: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LoadAccessorialRecord {
+    pub id: Uuid,
+    pub kind: String,
+    pub label: String,
+    pub status: String,
+    pub amount: Option<String>,
+    pub billing_state: String,
+    pub margin_impact: Option<String>,
+    pub note: Option<String>,
+    pub route_target: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadAccessorialsResponse {
+    pub load_id: Uuid,
+    pub accessorials: Vec<LoadAccessorialRecord>,
+    pub readiness: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadAccessorialMutationResponse {
+    pub load_id: Uuid,
+    pub accessorial_id: Uuid,
+    pub kind: String,
+    pub status: String,
+    pub event_id: Uuid,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadExceptionRequest {
+    pub reason_code: Option<String>,
+    pub owner: Option<String>,
+    pub severity: Option<String>,
+    pub due_at: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadExceptionResolutionRequest {
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadExceptionEscalationRequest {
+    pub severity: Option<String>,
+    pub owner: Option<String>,
+    pub due_at: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LoadExceptionRecord {
+    pub id: Uuid,
+    pub reason_code: String,
+    pub reason_label: String,
+    pub owner: Option<String>,
+    pub severity: String,
+    pub state: String,
+    pub due_at: Option<DateTime<Utc>>,
+    pub resolution_note: Option<String>,
+    pub route_target: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadExceptionsResponse {
+    pub load_id: Uuid,
+    pub exceptions: Vec<LoadExceptionRecord>,
+    pub open_count: usize,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadExceptionMutationResponse {
+    pub load_id: Uuid,
+    pub exception_id: Uuid,
+    pub state: String,
+    pub severity: String,
+    pub event_id: Uuid,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadAppointmentRequest {
+    pub stop_type: Option<String>,
+    pub requested_start_at: Option<String>,
+    pub requested_end_at: Option<String>,
+    pub confirmed_start_at: Option<String>,
+    pub confirmed_end_at: Option<String>,
+    pub facility_timezone: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadAppointmentConfirmationRequest {
+    pub confirmed_start_at: Option<String>,
+    pub confirmed_end_at: Option<String>,
+    pub facility_timezone: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LoadAppointmentRecord {
+    pub id: Uuid,
+    pub stop_type: String,
+    pub requested_start_at: Option<DateTime<Utc>>,
+    pub requested_end_at: Option<DateTime<Utc>>,
+    pub confirmed_start_at: Option<DateTime<Utc>>,
+    pub confirmed_end_at: Option<DateTime<Utc>>,
+    pub facility_timezone: String,
+    pub state: String,
+    pub note: Option<String>,
+    pub route_target: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadAppointmentsResponse {
+    pub load_id: Uuid,
+    pub appointments: Vec<LoadAppointmentRecord>,
+    pub state: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadAppointmentMutationResponse {
+    pub load_id: Uuid,
+    pub appointment_id: Uuid,
+    pub state: String,
+    pub event_id: Uuid,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadRateConfirmationGenerateRequest {
+    pub carrier_name: Option<String>,
+    pub carrier_contact: Option<String>,
+    pub rate: Option<String>,
+    pub notes: Option<String>,
+    pub require_acceptance_before_dispatch: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadRateConfirmationSendRequest {
+    pub sent_to: Option<String>,
+    pub send_method: Option<String>,
+    pub mark_sent: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadRateConfirmationAcceptanceRequest {
+    pub accepted_by: Option<String>,
+    pub accepted_at: Option<String>,
+    pub file_name: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadRateConfirmationResponse {
+    pub load_id: Uuid,
+    pub state: String,
+    pub carrier: String,
+    pub rate: String,
+    pub sent_to: Option<String>,
+    pub accepted_by: Option<String>,
+    pub document_id: Option<Uuid>,
+    pub document_route: Option<String>,
+    pub dispatch_blocked: bool,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadRateConfirmationMutationResponse {
+    pub load_id: Uuid,
+    pub state: String,
+    pub event_id: Uuid,
+    pub document_id: Option<Uuid>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LoadAlertAcknowledgementRequest {
     pub note: Option<String>,
     pub expected_updated_at: Option<String>,
@@ -394,6 +663,7 @@ pub struct LoadListQuery {
     pub tracking_state: Option<String>,
     pub accounting_state: Option<String>,
     pub stloads_state: Option<String>,
+    pub reference: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -421,6 +691,7 @@ pub struct LoadExportQuery {
     pub accounting_state: Option<String>,
     pub stloads_state: Option<String>,
     pub selected_ids: Option<String>,
+    pub reference: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -546,6 +817,111 @@ pub struct LoadImportRowWarning {
     pub code: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CustomerTenderIntakeRequest {
+    pub source: Option<String>,
+    pub customer: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_at: Option<String>,
+    pub delivery_at: Option<String>,
+    pub rate: Option<String>,
+    pub references: Option<Vec<String>>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CustomerTenderDecisionRequest {
+    pub load_number: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq)]
+pub struct CustomerTenderRecord {
+    pub id: Uuid,
+    pub source: String,
+    pub customer: String,
+    pub origin: String,
+    pub destination: String,
+    pub pickup_at: DateTime<Utc>,
+    pub delivery_at: DateTime<Utc>,
+    pub rate: Option<String>,
+    pub references: Vec<String>,
+    pub notes: Option<String>,
+    pub state: String,
+    pub load_id: Option<Uuid>,
+    pub route_target: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderListResponse {
+    pub tenders: Vec<CustomerTenderRecord>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderMutationResponse {
+    pub tender_id: Uuid,
+    pub state: String,
+    pub load_id: Option<Uuid>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadTemplateRequest {
+    pub name: Option<String>,
+    pub customer: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub equipment: Option<String>,
+    pub references: Option<Vec<String>>,
+    pub stops: Option<Vec<String>>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadTemplateCreateLoadRequest {
+    pub load_number: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadTemplateRecurrenceRequest {
+    pub frequency: Option<String>,
+    pub start_at: Option<String>,
+    pub end_at: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq)]
+pub struct LoadTemplateRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub customer: String,
+    pub origin: String,
+    pub destination: String,
+    pub equipment: Option<String>,
+    pub references: Vec<String>,
+    pub stops: Vec<String>,
+    pub recurrence: Option<String>,
+    pub route_target: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LoadTemplateListResponse {
+    pub templates: Vec<LoadTemplateRecord>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LoadTemplateMutationResponse {
+    pub template_id: Uuid,
+    pub load_id: Option<Uuid>,
+    pub recurrence_id: Option<Uuid>,
+    pub route: &'static str,
+}
+
 #[derive(Debug, FromRow)]
 struct LoadLifecycleReadiness {
     status: String,
@@ -559,6 +935,8 @@ struct LoadLifecycleReadiness {
     received_document_count: i64,
     required_document_types: Vec<String>,
     received_document_types: Vec<String>,
+    rate_confirmation_required_before_dispatch: bool,
+    rate_confirmation_accepted: bool,
 }
 
 async fn search_loadboard(
@@ -840,6 +1218,7 @@ async fn list_loads(
     let tracking_state_filter = normalized_filter(query.tracking_state.as_deref());
     let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
     let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
+    let reference_filter = normalized_filter(query.reference.as_deref());
     let order_by = load_sort_order_sql(query.sort.as_deref());
     let page_window = load_page_window(query.limit, query.cursor);
 
@@ -860,6 +1239,13 @@ async fn list_loads(
             driver_contact.driver_contact,
             financial_event.rate,
             financial_event.margin,
+            accessorial_event.accessorials,
+            accessorial_event.accessorial_state,
+            exception_event.exception_state,
+            exception_event.exception_severity,
+            appointment_event.appointment_state,
+            appointment_event.appointment_timezone,
+            reference_event.references,
             (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
             (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
             document_state.documents,
@@ -956,6 +1342,58 @@ async fn list_loads(
             limit 1
         ) financial_event on true
         left join lateral (
+            select
+                nullif(string_agg(accessorial_label || ' ' || accessorial_status || coalesce(' ' || accessorial_amount, ''), ' | '), '') as accessorials,
+                coalesce(
+                    max(accessorial_status) filter (where accessorial_status in ('requested', 'approved', 'rejected', 'billed')),
+                    'none'
+                ) as accessorial_state
+            from (
+                select
+                    case lower(coalesce(load_events.event_data->>'kind', load_events.event_data->>'accessorial_kind', 'misc'))
+                        when 'detention' then 'Detention'
+                        when 'layover' then 'Layover'
+                        when 'tonu' then 'TONU'
+                        when 'lumper' then 'Lumper'
+                        when 'extra_stop' then 'Extra stop'
+                        when 'fuel' then 'Fuel'
+                        else 'Misc'
+                    end as accessorial_label,
+                    lower(coalesce(load_events.event_data->>'status', load_events.event_data->>'accessorial_status', 'requested')) as accessorial_status,
+                    nullif(coalesce(load_events.event_data->>'amount', load_events.event_data->>'charge_amount'), '') as accessorial_amount
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_type ilike '%accessorial%'
+                      or load_events.event_data ? 'accessorial_kind'
+                      or load_events.event_data ? 'accessorial_status'
+                  )
+            ) accessorial_values
+        ) accessorial_event on true
+        left join lateral (
+            select
+                coalesce(
+                    max(state) filter (where state in ('open', 'escalated')),
+                    max(state),
+                    'none'
+                ) as exception_state,
+                max(severity) filter (where state in ('open', 'escalated')) as exception_severity
+            from load_exceptions
+            where load_exceptions.load_id = loads.id
+              and load_exceptions.company_name = loads.company_name
+        ) exception_event on true
+        left join lateral (
+            select
+                coalesce(
+                    max(state) filter (where state in ('changed', 'missing', 'requested', 'confirmed')),
+                    'missing'
+                ) as appointment_state,
+                max(facility_timezone) as appointment_timezone
+            from load_appointments
+            where load_appointments.load_id = loads.id
+              and load_appointments.company_name = loads.company_name
+        ) appointment_event on true
+        left join lateral (
             select count(*)::text || ' docs' as documents
             from documents
             where documents.entity_type = 'load'
@@ -1000,20 +1438,38 @@ async fn list_loads(
             limit 1
         ) tracking_event on true
         left join lateral (
-            select nullif(coalesce(
-                load_events.event_data->>'reference_number',
-                load_events.event_data->>'reference',
-                load_events.event_data->>'ref'
-            ), '') as reference_number
-            from load_events
-            where load_events.load_id = loads.id
-              and (
-                  load_events.event_data ? 'reference_number'
-                  or load_events.event_data ? 'reference'
-                  or load_events.event_data ? 'ref'
-              )
-            order by load_events.created_at desc
-            limit 1
+            select
+                nullif(string_agg(reference_label || ' ' || reference_value, ' | '), '') as references,
+                nullif(string_agg(reference_value, ' '), '') as reference_search
+            from (
+                select
+                    case reference_kind
+                        when 'po_number' then 'PO'
+                        when 'po' then 'PO'
+                        when 'bol_number' then 'BOL'
+                        when 'bol' then 'BOL'
+                        when 'pro_number' then 'PRO'
+                        when 'pro' then 'PRO'
+                        when 'customer_reference' then 'Customer'
+                        when 'customer_ref' then 'Customer'
+                        when 'pickup_number' then 'Pickup'
+                        when 'delivery_number' then 'Delivery'
+                        when 'custom_reference' then 'Custom'
+                        when 'reference_number' then 'Ref'
+                        when 'reference' then 'Ref'
+                        else 'Ref'
+                    end as reference_label,
+                    nullif(reference_value, '') as reference_value
+                from load_events
+                cross join lateral jsonb_each_text(load_events.event_data) as refs(reference_kind, reference_value)
+                where load_events.load_id = loads.id
+                  and reference_kind in (
+                      'po_number', 'po', 'bol_number', 'bol', 'pro_number', 'pro',
+                      'customer_reference', 'customer_ref', 'pickup_number', 'delivery_number',
+                      'custom_reference', 'reference_number', 'reference', 'ref'
+                  )
+            ) reference_values
+            where reference_value is not null
         ) reference_event on true
         left join lateral (
             select nullif(coalesce(
@@ -1050,7 +1506,7 @@ async fn list_loads(
               or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
               or carrier_event.carrier ilike '%' || $2 || '%'
               or driver_contact.driver_contact ilike '%' || $2 || '%'
-              or reference_event.reference_number ilike '%' || $2 || '%'
+              or reference_event.reference_search ilike '%' || $2 || '%'
               or loadboard_event.stloads_state ilike '%' || $2 || '%'
           )
           and ($3::text is null or lower(loads.status) = lower($3))
@@ -1085,8 +1541,9 @@ async fn list_loads(
           )
           and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
+          and ($18::text is null or reference_event.reference_search ilike '%' || $18 || '%')
         order by __ORDER_BY__
-        limit $18 offset $19
+        limit $19 offset $20
         "#
     .replace("__ORDER_BY__", order_by);
 
@@ -1108,6 +1565,7 @@ async fn list_loads(
         .bind(tracking_state_filter.as_deref())
         .bind(accounting_state_filter.as_deref())
         .bind(stloads_state_filter.as_deref())
+        .bind(reference_filter.as_deref())
         .bind(page_window.fetch_limit as i64)
         .bind(page_window.cursor as i64)
         .fetch_all(db)
@@ -1229,6 +1687,7 @@ async fn export_loads(
     let tracking_state_filter = normalized_filter(query.tracking_state.as_deref());
     let accounting_state_filter = normalized_filter(query.accounting_state.as_deref());
     let stloads_state_filter = normalized_filter(query.stloads_state.as_deref());
+    let reference_filter = normalized_filter(query.reference.as_deref());
     let selected_ids = match optional_uuid_csv(query.selected_ids.as_deref()) {
         Ok(ids) => ids,
         Err(response) => return response,
@@ -1252,6 +1711,13 @@ async fn export_loads(
             driver_contact.driver_contact,
             financial_event.rate,
             financial_event.margin,
+            accessorial_event.accessorials,
+            accessorial_event.accessorial_state,
+            exception_event.exception_state,
+            exception_event.exception_severity,
+            appointment_event.appointment_state,
+            appointment_event.appointment_timezone,
+            reference_event.references,
             (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
             (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
             document_state.documents,
@@ -1348,6 +1814,58 @@ async fn export_loads(
             limit 1
         ) financial_event on true
         left join lateral (
+            select
+                nullif(string_agg(accessorial_label || ' ' || accessorial_status || coalesce(' ' || accessorial_amount, ''), ' | '), '') as accessorials,
+                coalesce(
+                    max(accessorial_status) filter (where accessorial_status in ('requested', 'approved', 'rejected', 'billed')),
+                    'none'
+                ) as accessorial_state
+            from (
+                select
+                    case lower(coalesce(load_events.event_data->>'kind', load_events.event_data->>'accessorial_kind', 'misc'))
+                        when 'detention' then 'Detention'
+                        when 'layover' then 'Layover'
+                        when 'tonu' then 'TONU'
+                        when 'lumper' then 'Lumper'
+                        when 'extra_stop' then 'Extra stop'
+                        when 'fuel' then 'Fuel'
+                        else 'Misc'
+                    end as accessorial_label,
+                    lower(coalesce(load_events.event_data->>'status', load_events.event_data->>'accessorial_status', 'requested')) as accessorial_status,
+                    nullif(coalesce(load_events.event_data->>'amount', load_events.event_data->>'charge_amount'), '') as accessorial_amount
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_type ilike '%accessorial%'
+                      or load_events.event_data ? 'accessorial_kind'
+                      or load_events.event_data ? 'accessorial_status'
+                  )
+            ) accessorial_values
+        ) accessorial_event on true
+        left join lateral (
+            select
+                coalesce(
+                    max(state) filter (where state in ('open', 'escalated')),
+                    max(state),
+                    'none'
+                ) as exception_state,
+                max(severity) filter (where state in ('open', 'escalated')) as exception_severity
+            from load_exceptions
+            where load_exceptions.load_id = loads.id
+              and load_exceptions.company_name = loads.company_name
+        ) exception_event on true
+        left join lateral (
+            select
+                coalesce(
+                    max(state) filter (where state in ('changed', 'missing', 'requested', 'confirmed')),
+                    'missing'
+                ) as appointment_state,
+                max(facility_timezone) as appointment_timezone
+            from load_appointments
+            where load_appointments.load_id = loads.id
+              and load_appointments.company_name = loads.company_name
+        ) appointment_event on true
+        left join lateral (
             select count(*)::text || ' docs' as documents
             from documents
             where documents.entity_type = 'load'
@@ -1392,6 +1910,40 @@ async fn export_loads(
             limit 1
         ) tracking_event on true
         left join lateral (
+            select
+                nullif(string_agg(reference_label || ' ' || reference_value, ' | '), '') as references,
+                nullif(string_agg(reference_value, ' '), '') as reference_search
+            from (
+                select
+                    case reference_kind
+                        when 'po_number' then 'PO'
+                        when 'po' then 'PO'
+                        when 'bol_number' then 'BOL'
+                        when 'bol' then 'BOL'
+                        when 'pro_number' then 'PRO'
+                        when 'pro' then 'PRO'
+                        when 'customer_reference' then 'Customer'
+                        when 'customer_ref' then 'Customer'
+                        when 'pickup_number' then 'Pickup'
+                        when 'delivery_number' then 'Delivery'
+                        when 'custom_reference' then 'Custom'
+                        when 'reference_number' then 'Ref'
+                        when 'reference' then 'Ref'
+                        else 'Ref'
+                    end as reference_label,
+                    nullif(reference_value, '') as reference_value
+                from load_events
+                cross join lateral jsonb_each_text(load_events.event_data) as refs(reference_kind, reference_value)
+                where load_events.load_id = loads.id
+                  and reference_kind in (
+                      'po_number', 'po', 'bol_number', 'bol', 'pro_number', 'pro',
+                      'customer_reference', 'customer_ref', 'pickup_number', 'delivery_number',
+                      'custom_reference', 'reference_number', 'reference', 'ref'
+                  )
+            ) reference_values
+            where reference_value is not null
+        ) reference_event on true
+        left join lateral (
             select nullif(coalesce(
                 load_events.event_data->>'push_status',
                 load_events.event_data->>'loadboard_status',
@@ -1426,6 +1978,7 @@ async fn export_loads(
               or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
               or carrier_event.carrier ilike '%' || $2 || '%'
               or driver_contact.driver_contact ilike '%' || $2 || '%'
+              or reference_event.reference_search ilike '%' || $2 || '%'
               or loadboard_event.stloads_state ilike '%' || $2 || '%'
           )
           and ($3::text is null or lower(loads.status) = lower($3))
@@ -1460,9 +2013,10 @@ async fn export_loads(
           )
           and ($16::text is null or financial_event.margin ilike '%' || $16 || '%' or financial_event.rate ilike '%' || $16 || '%')
           and ($17::text is null or loadboard_event.stloads_state ilike '%' || $17 || '%')
-          and ($18::uuid[] is null or loads.id = any($18))
+          and ($18::text is null or reference_event.reference_search ilike '%' || $18 || '%')
+          and ($19::uuid[] is null or loads.id = any($19))
         order by __ORDER_BY__
-        limit $19
+        limit $20
         "#
     .replace("__ORDER_BY__", order_by);
 
@@ -1484,6 +2038,7 @@ async fn export_loads(
         .bind(tracking_state_filter.as_deref())
         .bind(accounting_state_filter.as_deref())
         .bind(stloads_state_filter.as_deref())
+        .bind(reference_filter.as_deref())
         .bind(selected_ids.as_deref())
         .bind(LOADS_EXPORT_MAX_ROWS)
         .fetch_all(db)
@@ -1806,6 +2361,333 @@ async fn validate_load_import(
     }
 
     Json(response).into_response()
+}
+
+async fn list_customer_tenders(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/tenders") {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match sqlx::query_as::<_, CustomerTenderRecord>(
+        r#"
+        select id, source, customer, origin, destination, pickup_at, delivery_at,
+               rate, references, notes, state, load_id,
+               '/loads/tenders/' || id::text as route_target,
+               created_at, updated_at
+        from customer_tenders
+        where company_name = $1
+        order by updated_at desc, id desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+    {
+        Ok(tenders) => Json(CustomerTenderListResponse { tenders }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tenders_query_failed",
+        ),
+    }
+}
+
+async fn create_customer_tender(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CustomerTenderIntakeRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, "POST /api/loadboard/loads/tenders") {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let tender = match validate_customer_tender_intake(request) {
+        Ok(tender) => tender,
+        Err(response) => return response,
+    };
+    let tender_id = Uuid::new_v4();
+    let references = tender["references"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    if sqlx::query(
+        r#"
+        insert into customer_tenders (
+            id, company_name, source, customer, origin, destination, pickup_at, delivery_at,
+            rate, references, notes, state, created_by, updated_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz,
+                $9, $10, $11, 'received', $12, $12)
+        "#,
+    )
+    .bind(tender_id)
+    .bind(company_name)
+    .bind(tender["source"].as_str().unwrap_or("manual"))
+    .bind(tender["customer"].as_str().unwrap_or_default())
+    .bind(tender["origin"].as_str().unwrap_or_default())
+    .bind(tender["destination"].as_str().unwrap_or_default())
+    .bind(tender["pickup_at"].as_str().unwrap_or_default())
+    .bind(tender["delivery_at"].as_str().unwrap_or_default())
+    .bind(tender["rate"].as_str())
+    .bind(&references)
+    .bind(tender["notes"].as_str())
+    .bind(user.id)
+    .execute(db)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_create_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/tenders",
+            "manual_customer_tender_received",
+            None::<Uuid>,
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "tender_id": tender_id,
+                "source": tender["source"],
+                "email_api_edi_extension": true
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_customer_tender_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(CustomerTenderMutationResponse {
+            tender_id,
+            state: "received".to_string(),
+            load_id: None,
+            route: "POST /api/loadboard/loads/tenders",
+        }),
+    )
+        .into_response()
+}
+
+async fn accept_customer_tender(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderDecisionRequest>,
+) -> Response {
+    decide_customer_tender(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/accept",
+        "customer_tender_accepted",
+        true,
+    )
+    .await
+}
+
+async fn reject_customer_tender(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderDecisionRequest>,
+) -> Response {
+    decide_customer_tender(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/reject",
+        "customer_tender_rejected",
+        false,
+    )
+    .await
+}
+
+async fn decide_customer_tender(
+    state: AppState,
+    headers: HeaderMap,
+    tender_id: Uuid,
+    request: CustomerTenderDecisionRequest,
+    route: &'static str,
+    event_type: &'static str,
+    creates_load: bool,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let note = match optional_clean_tracking_text(
+        request.notes.as_deref(),
+        240,
+        "invalid_customer_tender_note",
+    ) {
+        Ok(note) => note,
+        Err(response) => return response,
+    };
+    let tender = match customer_tender_for_company(db, tender_id, company_name).await {
+        Ok(Some(tender)) => tender,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "customer_tender_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer_tender_query_failed",
+            )
+        }
+    };
+    if !matches!(tender.state.as_str(), "received" | "pending" | "review") {
+        return api_error(StatusCode::CONFLICT, "customer_tender_already_decided");
+    }
+
+    let load_id = if creates_load {
+        match create_load_from_customer_tender(
+            db,
+            company_name,
+            &user,
+            &tender,
+            request.load_number,
+        )
+        .await
+        {
+            Ok(load_id) => Some(load_id),
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
+    let next_state = if creates_load { "accepted" } else { "rejected" };
+
+    if sqlx::query(
+        r#"
+        update customer_tenders
+        set state = $4, load_id = $5, notes = coalesce($6, notes), updated_by = $3, updated_at = now()
+        where id = $1 and company_name = $2
+        "#,
+    )
+    .bind(tender_id)
+    .bind(company_name)
+    .bind(user.id)
+    .bind(next_state)
+    .bind(load_id)
+    .bind(note.as_deref())
+    .execute(db)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_decision_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            event_type,
+            load_id,
+            usize::from(load_id.is_some()),
+            started,
+            true,
+            serde_json::json!({
+                "tender_id": tender_id,
+                "load_id": load_id,
+                "state": next_state
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_customer_tender_audit_failed",
+        );
+    }
+
+    Json(CustomerTenderMutationResponse {
+        tender_id,
+        state: next_state.to_string(),
+        load_id,
+        route,
+    })
+    .into_response()
 }
 
 async fn get_load_preferences(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -2194,6 +3076,756 @@ async fn get_load_events(
     .into_response()
 }
 
+async fn get_load_accessorials(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) =
+        load_require_permission(&user, "GET /api/loadboard/loads/:id/accessorials")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let accessorials = match sqlx::query_as::<_, LoadAccessorialRecord>(
+        r#"
+        select
+            load_events.id,
+            lower(coalesce(load_events.event_data->>'kind', load_events.event_data->>'accessorial_kind', 'misc')) as kind,
+            case lower(coalesce(load_events.event_data->>'kind', load_events.event_data->>'accessorial_kind', 'misc'))
+                when 'detention' then 'Detention'
+                when 'layover' then 'Layover'
+                when 'tonu' then 'TONU'
+                when 'lumper' then 'Lumper'
+                when 'extra_stop' then 'Extra stop'
+                when 'fuel' then 'Fuel'
+                else 'Misc'
+            end as label,
+            lower(coalesce(load_events.event_data->>'status', load_events.event_data->>'accessorial_status', 'requested')) as status,
+            nullif(coalesce(load_events.event_data->>'amount', load_events.event_data->>'charge_amount'), '') as amount,
+            coalesce(load_events.event_data->>'billing_state', lower(coalesce(load_events.event_data->>'status', 'requested'))) as billing_state,
+            nullif(load_events.event_data->>'margin_impact', '') as margin_impact,
+            nullif(load_events.event_data->>'note', '') as note,
+            '/loads/' || loads.id::text || '/accessorials/' || load_events.id::text as route_target
+        from loads
+        join load_events on load_events.load_id = loads.id
+        where loads.id = $1
+          and loads.company_name = $2
+          and (
+              load_events.event_type ilike '%accessorial%'
+              or load_events.event_data ? 'accessorial_kind'
+              or load_events.event_data ? 'accessorial_status'
+          )
+        order by load_events.created_at desc, load_events.id asc
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+    {
+        Ok(records) => records,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_accessorial_query_failed"),
+    };
+
+    let readiness = load_accessorial_readiness(&accessorials);
+    Json(LoadAccessorialsResponse {
+        load_id: id,
+        accessorials,
+        readiness,
+    })
+    .into_response()
+}
+
+async fn get_load_exceptions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/:id/exceptions")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let exceptions = match sqlx::query_as::<_, LoadExceptionRecord>(
+        r#"
+        select id, reason_code, reason_label, owner, severity, state, due_at,
+               resolution_note,
+               '/loads/' || load_id::text || '/exceptions/' || id::text as route_target,
+               created_at, updated_at
+        from load_exceptions
+        where load_id = $1 and company_name = $2
+        order by
+            case severity
+                when 'critical' then 1
+                when 'high' then 2
+                when 'medium' then 3
+                else 4
+            end,
+            coalesce(due_at, updated_at) asc,
+            updated_at desc
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+    {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_exception_query_failed",
+            )
+        }
+    };
+    let open_count = exceptions
+        .iter()
+        .filter(|record| matches!(record.state.as_str(), "open" | "escalated"))
+        .count();
+
+    Json(LoadExceptionsResponse {
+        load_id: id,
+        exceptions,
+        open_count,
+    })
+    .into_response()
+}
+
+async fn create_load_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadExceptionRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/loads/:id/exceptions")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let payload = match validate_load_exception_request(request) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let exception_id = Uuid::new_v4();
+    let event_id = Uuid::new_v4();
+    let reason_code = payload["reason_code"].as_str().unwrap_or("custom");
+    let severity = payload["severity"].as_str().unwrap_or("medium");
+    let due_at = payload["due_at"].as_str();
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    if sqlx::query(
+        r#"
+        insert into load_exceptions (
+            id, load_id, company_name, reason_code, reason_label, owner, severity,
+            state, due_at, note, created_by, updated_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10, $10)
+        "#,
+    )
+    .bind(exception_id)
+    .bind(id)
+    .bind(company_name)
+    .bind(reason_code)
+    .bind(load_exception_reason_label(reason_code))
+    .bind(payload["owner"].as_str())
+    .bind(severity)
+    .bind(due_at)
+    .bind(payload["note"].as_str())
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_exception_create_failed",
+        );
+    }
+    if insert_load_event(
+        &mut tx,
+        id,
+        "load_exception_opened",
+        user.id,
+        load_exception_audit_data(
+            company_name,
+            "POST /api/loadboard/loads/:id/exceptions",
+            "load_exception_opened",
+            correlation_id_from_headers(&headers).as_deref(),
+            exception_id,
+            serde_json::Value::Null,
+            payload.clone(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_exception_event_failed",
+        );
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    if write_load_exception_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        exception_id,
+        "POST /api/loadboard/loads/:id/exceptions",
+        "load_exception_opened",
+        started,
+        &headers,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_exception_audit_failed",
+        );
+    }
+
+    Json(LoadExceptionMutationResponse {
+        load_id: id,
+        exception_id,
+        state: "open".to_string(),
+        severity: severity.to_string(),
+        event_id,
+        route: "POST /api/loadboard/loads/:id/exceptions",
+    })
+    .into_response()
+}
+
+async fn resolve_load_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((load_id, exception_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LoadExceptionResolutionRequest>,
+) -> Response {
+    mutate_load_exception_state(
+        state,
+        headers,
+        load_id,
+        exception_id,
+        "POST /api/loadboard/loads/:id/exceptions/:exception_id/resolve",
+        "load_exception_resolved",
+        Some(request),
+        None,
+    )
+    .await
+}
+
+async fn escalate_load_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((load_id, exception_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LoadExceptionEscalationRequest>,
+) -> Response {
+    mutate_load_exception_state(
+        state,
+        headers,
+        load_id,
+        exception_id,
+        "POST /api/loadboard/loads/:id/exceptions/:exception_id/escalate",
+        "load_exception_escalated",
+        None,
+        Some(request),
+    )
+    .await
+}
+
+async fn mutate_load_exception_state(
+    state: AppState,
+    headers: HeaderMap,
+    load_id: Uuid,
+    exception_id: Uuid,
+    route: &'static str,
+    event_type: &'static str,
+    resolution: Option<LoadExceptionResolutionRequest>,
+    escalation: Option<LoadExceptionEscalationRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let before = match load_exception_for_company(db, load_id, exception_id, company_name).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_exception_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_exception_query_failed",
+            )
+        }
+    };
+
+    let payload = if let Some(request) = resolution {
+        validate_load_exception_resolution(request)
+    } else if let Some(request) = escalation {
+        validate_load_exception_escalation(request)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_exception_mutation",
+        ))
+    };
+    let payload = match payload {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let state_value = payload["state"].as_str().unwrap_or("open").to_string();
+    let severity = payload["severity"]
+        .as_str()
+        .unwrap_or(before.severity.as_str())
+        .to_string();
+    let event_id = Uuid::new_v4();
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    let updated = if event_type == "load_exception_resolved" {
+        sqlx::query(
+            r#"
+            update load_exceptions
+            set state = 'resolved',
+                resolution_note = $4,
+                updated_by = $5,
+                updated_at = now()
+            where id = $1 and load_id = $2 and company_name = $3
+            "#,
+        )
+        .bind(exception_id)
+        .bind(load_id)
+        .bind(company_name)
+        .bind(payload["resolution_note"].as_str())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+    } else {
+        sqlx::query(
+            r#"
+            update load_exceptions
+            set state = 'escalated',
+                severity = $4,
+                owner = coalesce($5, owner),
+                due_at = coalesce($6::timestamptz, due_at),
+                note = coalesce($7, note),
+                updated_by = $8,
+                updated_at = now()
+            where id = $1 and load_id = $2 and company_name = $3
+            "#,
+        )
+        .bind(exception_id)
+        .bind(load_id)
+        .bind(company_name)
+        .bind(&severity)
+        .bind(payload["owner"].as_str())
+        .bind(payload["due_at"].as_str())
+        .bind(payload["note"].as_str())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+    };
+    if updated.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_exception_update_failed",
+        );
+    }
+    if insert_load_event(
+        &mut tx,
+        load_id,
+        event_type,
+        user.id,
+        load_exception_audit_data(
+            company_name,
+            route,
+            event_type,
+            correlation_id_from_headers(&headers).as_deref(),
+            exception_id,
+            serde_json::json!({
+                "state": before.state,
+                "severity": before.severity,
+                "owner": before.owner,
+                "due_at": before.due_at.map(|value| value.to_rfc3339()),
+                "resolution_note": before.resolution_note
+            }),
+            payload,
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_exception_event_failed",
+        );
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    if write_load_exception_audit(
+        db,
+        &user,
+        company_name,
+        load_id,
+        exception_id,
+        route,
+        event_type,
+        started,
+        &headers,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_exception_audit_failed",
+        );
+    }
+
+    Json(LoadExceptionMutationResponse {
+        load_id,
+        exception_id,
+        state: state_value,
+        severity,
+        event_id,
+        route,
+    })
+    .into_response()
+}
+
+async fn create_load_accessorial(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadAccessorialRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/loads/:id/accessorials")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    create_or_update_load_accessorial(
+        state,
+        headers,
+        user,
+        id,
+        None,
+        "POST /api/loadboard/loads/:id/accessorials",
+        "load_accessorial_requested",
+        request.kind,
+        request.status.unwrap_or_else(|| "requested".to_string()),
+        request.amount,
+        request.note,
+        started,
+    )
+    .await
+}
+
+async fn update_load_accessorial(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, accessorial_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LoadAccessorialStatusRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(
+        &user,
+        "PATCH /api/loadboard/loads/:id/accessorials/:accessorial_id",
+    ) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    create_or_update_load_accessorial(
+        state,
+        headers,
+        user,
+        id,
+        Some(accessorial_id),
+        "PATCH /api/loadboard/loads/:id/accessorials/:accessorial_id",
+        "load_accessorial_status_changed",
+        "misc".to_string(),
+        request.status,
+        request.amount,
+        request.note,
+        started,
+    )
+    .await
+}
+
+async fn create_or_update_load_accessorial(
+    state: AppState,
+    headers: HeaderMap,
+    user: AuthUser,
+    load_id: Uuid,
+    accessorial_id: Option<Uuid>,
+    route: &'static str,
+    event_type: &'static str,
+    kind: String,
+    status: String,
+    amount: Option<String>,
+    note: Option<String>,
+    started: Instant,
+) -> Response {
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_exists_for_company(db, load_id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let kind = match validate_load_accessorial_kind(&kind) {
+        Ok(kind) => kind,
+        Err(response) => return response,
+    };
+    let status = match validate_load_accessorial_status(&status) {
+        Ok(status) => status,
+        Err(response) => return response,
+    };
+    let amount =
+        match optional_clean_tracking_text(amount.as_deref(), 64, "invalid_accessorial_amount") {
+            Ok(amount) => amount,
+            Err(response) => return response,
+        };
+    let note = match optional_clean_tracking_text(note.as_deref(), 240, "invalid_accessorial_note")
+    {
+        Ok(note) => note,
+        Err(response) => return response,
+    };
+
+    let event_id = Uuid::new_v4();
+    let accessorial_id = accessorial_id.unwrap_or(event_id);
+    let billing_state = load_accessorial_billing_state(&status);
+    let margin_impact = load_accessorial_margin_impact(amount.as_deref(), &status);
+    let event_data = serde_json::json!({
+        "accessorial_id": accessorial_id,
+        "accessorial_kind": kind,
+        "kind": kind,
+        "accessorial_status": status,
+        "status": status,
+        "amount": amount,
+        "billing_state": billing_state,
+        "margin_impact": margin_impact,
+        "note": note
+    });
+
+    match sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(event_id)
+    .bind(load_id)
+    .bind(event_type)
+    .bind(user.id)
+    .bind(&event_data)
+    .execute(db)
+    .await
+    {
+        Ok(_) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_accessorial_write_failed",
+            )
+        }
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            event_type,
+            Some(load_id),
+            1,
+            started,
+            true,
+            event_data.clone(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_accessorial_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(LoadAccessorialMutationResponse {
+            load_id,
+            accessorial_id,
+            kind,
+            status,
+            event_id,
+            route,
+        }),
+    )
+        .into_response()
+}
+
 async fn create_load_tracking_event(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2438,6 +4070,626 @@ async fn acknowledge_load_alert(
     .into_response()
 }
 
+async fn list_load_templates(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/templates") {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match sqlx::query_as::<_, LoadTemplateRecord>(
+        r#"
+        select load_templates.id, load_templates.name, load_templates.customer,
+               load_templates.origin, load_templates.destination, load_templates.equipment,
+               load_templates.reference_patterns as references,
+               load_templates.stop_patterns as stops,
+               recurrence_state.frequency as recurrence,
+               '/loads/templates/' || load_templates.id::text as route_target,
+               load_templates.created_at, load_templates.updated_at
+        from load_templates
+        left join lateral (
+            select frequency
+            from load_template_recurrences
+            where template_id = load_templates.id
+              and company_name = load_templates.company_name
+              and enabled = true
+            order by updated_at desc, id desc
+            limit 1
+        ) recurrence_state on true
+        where load_templates.company_name = $1
+        order by load_templates.updated_at desc, load_templates.id desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+    {
+        Ok(templates) => Json(LoadTemplateListResponse { templates }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_templates_query_failed",
+        ),
+    }
+}
+
+async fn create_load_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LoadTemplateRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, "POST /api/loadboard/loads/templates") {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let template = match validate_load_template_request(request) {
+        Ok(template) => template,
+        Err(response) => return response,
+    };
+    let template_id = Uuid::new_v4();
+    let references = json_string_array(&template["references"]);
+    let stops = json_string_array(&template["stops"]);
+
+    if sqlx::query(
+        r#"
+        insert into load_templates (
+            id, company_name, name, customer, origin, destination, equipment,
+            reference_patterns, stop_patterns, notes, created_by, updated_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+        "#,
+    )
+    .bind(template_id)
+    .bind(company_name)
+    .bind(template["name"].as_str().unwrap_or_default())
+    .bind(template["customer"].as_str().unwrap_or_default())
+    .bind(template["origin"].as_str().unwrap_or_default())
+    .bind(template["destination"].as_str().unwrap_or_default())
+    .bind(template["equipment"].as_str())
+    .bind(&references)
+    .bind(&stops)
+    .bind(template["notes"].as_str())
+    .bind(user.id)
+    .execute(db)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_template_create_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/templates",
+            "load_template_created",
+            None::<Uuid>,
+            1,
+            started,
+            true,
+            serde_json::json!({ "template_id": template_id }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_template_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(LoadTemplateMutationResponse {
+            template_id,
+            load_id: None,
+            recurrence_id: None,
+            route: "POST /api/loadboard/loads/templates",
+        }),
+    )
+        .into_response()
+}
+
+async fn create_load_from_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<Uuid>,
+    Json(request): Json<LoadTemplateCreateLoadRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/templates/:template_id/create-load",
+    ) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let template = match load_template_for_company(db, template_id, company_name).await {
+        Ok(Some(template)) => template,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_template_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_template_query_failed",
+            )
+        }
+    };
+    let load_id =
+        match insert_load_from_template(db, company_name, &user, &template, request.load_number)
+            .await
+        {
+            Ok(load_id) => load_id,
+            Err(response) => return response,
+        };
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "load_created_from_template",
+            Some(load_id),
+            1,
+            started,
+            true,
+            serde_json::json!({ "template_id": template_id, "load_id": load_id }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_template_audit_failed",
+        );
+    }
+
+    Json(LoadTemplateMutationResponse {
+        template_id,
+        load_id: Some(load_id),
+        recurrence_id: None,
+        route: "POST /api/loadboard/loads/templates/:template_id/create-load",
+    })
+    .into_response()
+}
+
+async fn upsert_load_template_recurrence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<Uuid>,
+    Json(request): Json<LoadTemplateRecurrenceRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/templates/:template_id/recurrences",
+    ) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_template_for_company(db, template_id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_template_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_template_query_failed",
+            )
+        }
+    }
+    let recurrence = match validate_load_template_recurrence(request) {
+        Ok(recurrence) => recurrence,
+        Err(response) => return response,
+    };
+    let recurrence_id = Uuid::new_v4();
+    if sqlx::query(
+        r#"
+        insert into load_template_recurrences (
+            id, template_id, company_name, frequency, start_at, end_at, enabled, created_by, updated_by
+        )
+        values ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz, $7, $8, $8)
+        "#,
+    )
+    .bind(recurrence_id)
+    .bind(template_id)
+    .bind(company_name)
+    .bind(recurrence["frequency"].as_str().unwrap_or("weekly"))
+    .bind(recurrence["start_at"].as_str().unwrap_or_default())
+    .bind(recurrence["end_at"].as_str())
+    .bind(recurrence["enabled"].as_bool().unwrap_or(true))
+    .bind(user.id)
+    .execute(db)
+    .await
+    .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_template_recurrence_failed");
+    }
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/templates/:template_id/recurrences",
+            "load_template_recurrence_configured",
+            None::<Uuid>,
+            1,
+            started,
+            true,
+            serde_json::json!({ "template_id": template_id, "recurrence_id": recurrence_id }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_template_audit_failed",
+        );
+    }
+    Json(LoadTemplateMutationResponse {
+        template_id,
+        load_id: None,
+        recurrence_id: Some(recurrence_id),
+        route: "POST /api/loadboard/loads/templates/:template_id/recurrences",
+    })
+    .into_response()
+}
+
+async fn get_load_rate_confirmation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) =
+        load_require_permission(&user, "GET /api/loadboard/loads/:id/rate-confirmation")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    match load_rate_confirmation_response(db, id, company_name).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_rate_confirmation_query_failed",
+        ),
+    }
+}
+
+async fn generate_load_rate_confirmation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadRateConfirmationGenerateRequest>,
+) -> Response {
+    mutate_load_rate_confirmation(
+        state,
+        headers,
+        id,
+        "POST /api/loadboard/loads/:id/rate-confirmation",
+        "rate_confirmation_generated",
+        serde_json::json!({
+            "carrier_name": request.carrier_name,
+            "carrier_contact": request.carrier_contact,
+            "rate": request.rate,
+            "notes": request.notes,
+            "require_acceptance_before_dispatch": request.require_acceptance_before_dispatch.unwrap_or(false),
+            "rate_confirmation_state": "generated"
+        }),
+        None,
+    )
+    .await
+}
+
+async fn send_load_rate_confirmation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadRateConfirmationSendRequest>,
+) -> Response {
+    let state_label = if request.mark_sent.unwrap_or(true) {
+        "sent"
+    } else {
+        "pending_send"
+    };
+    mutate_load_rate_confirmation(
+        state,
+        headers,
+        id,
+        "POST /api/loadboard/loads/:id/rate-confirmation/send",
+        "rate_confirmation_sent",
+        serde_json::json!({
+            "sent_to": request.sent_to,
+            "send_method": request.send_method,
+            "mark_sent": request.mark_sent.unwrap_or(true),
+            "notes": request.notes,
+            "rate_confirmation_state": state_label
+        }),
+        None,
+    )
+    .await
+}
+
+async fn accept_load_rate_confirmation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadRateConfirmationAcceptanceRequest>,
+) -> Response {
+    let file_name = match optional_load_document_file_name(request.file_name.as_deref()) {
+        Ok(file_name) => file_name,
+        Err(response) => return response,
+    };
+    let accepted_at = match optional_tracking_timestamp(
+        request.accepted_at.as_deref(),
+        "invalid_rate_confirmation_accepted_at",
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+
+    mutate_load_rate_confirmation(
+        state,
+        headers,
+        id,
+        "POST /api/loadboard/loads/:id/rate-confirmation/acceptance",
+        "rate_confirmation_accepted",
+        serde_json::json!({
+            "accepted_by": request.accepted_by,
+            "accepted_at": accepted_at,
+            "file_name": file_name,
+            "notes": request.notes,
+            "rate_confirmation_state": "accepted"
+        }),
+        file_name,
+    )
+    .await
+}
+
+async fn mutate_load_rate_confirmation(
+    state: AppState,
+    headers: HeaderMap,
+    load_id: Uuid,
+    route: &'static str,
+    event_type: &'static str,
+    mut event_data: serde_json::Value,
+    file_name: Option<String>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_exists_for_company(db, load_id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let document_id = if event_type == "rate_confirmation_accepted" {
+        if let Some(file_name) = file_name {
+            let document_id = Uuid::new_v4();
+            if sqlx::query(
+                r#"
+                insert into documents (
+                    id, entity_type, entity_id, file_name, document_type, status, company_name
+                )
+                values ($1, 'load', $2, $3, 'rate_confirmation', 'accepted', $4)
+                "#,
+            )
+            .bind(document_id)
+            .bind(load_id)
+            .bind(&file_name)
+            .bind(company_name)
+            .execute(db)
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_rate_confirmation_document_failed",
+                );
+            }
+            Some(document_id)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(document_id) = document_id {
+        if let Some(object) = event_data.as_object_mut() {
+            object.insert(
+                "document_id".to_string(),
+                serde_json::Value::String(document_id.to_string()),
+            );
+        }
+    }
+
+    let event_id = Uuid::new_v4();
+    let event_audit_data = load_mutation_audit_data(
+        company_name,
+        route,
+        event_type,
+        correlation_id_from_headers(&headers).as_deref(),
+        serde_json::Value::Null,
+        event_data.clone(),
+    );
+
+    if sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(event_id)
+    .bind(load_id)
+    .bind(event_type)
+    .bind(user.id)
+    .bind(&event_audit_data)
+    .execute(db)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_rate_confirmation_write_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            event_type,
+            Some(load_id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "event_id": event_id,
+                "document_id": document_id
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_rate_confirmation_audit_failed",
+        );
+    }
+
+    let state = event_data
+        .get("rate_confirmation_state")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("generated")
+        .to_string();
+
+    (
+        StatusCode::CREATED,
+        Json(LoadRateConfirmationMutationResponse {
+            load_id,
+            state,
+            event_id,
+            document_id,
+            route,
+        }),
+    )
+        .into_response()
+}
+
 async fn get_load_documents(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2680,6 +4932,269 @@ async fn remove_load_document(
         .into_response()
 }
 
+async fn get_load_appointments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) =
+        load_require_permission(&user, "GET /api/loadboard/loads/:id/appointments")
+    {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+    let appointments = match load_appointments_for_company(db, id, company_name).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_appointment_query_failed",
+            )
+        }
+    };
+    let state = load_appointment_rollup_state(&appointments);
+    Json(LoadAppointmentsResponse {
+        load_id: id,
+        appointments,
+        state,
+    })
+    .into_response()
+}
+
+async fn create_load_appointment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadAppointmentRequest>,
+) -> Response {
+    mutate_load_appointment(
+        state,
+        headers,
+        id,
+        None,
+        "POST /api/loadboard/loads/:id/appointments",
+        "appointment_requested",
+        Some(request),
+        None,
+    )
+    .await
+}
+
+async fn confirm_load_appointment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((load_id, appointment_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LoadAppointmentConfirmationRequest>,
+) -> Response {
+    mutate_load_appointment(
+        state,
+        headers,
+        load_id,
+        Some(appointment_id),
+        "POST /api/loadboard/loads/:id/appointments/:appointment_id/confirm",
+        "appointment_confirmed",
+        None,
+        Some(request),
+    )
+    .await
+}
+
+async fn mutate_load_appointment(
+    state: AppState,
+    headers: HeaderMap,
+    load_id: Uuid,
+    appointment_id: Option<Uuid>,
+    route: &'static str,
+    event_type: &'static str,
+    request: Option<LoadAppointmentRequest>,
+    confirmation: Option<LoadAppointmentConfirmationRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_exists_for_company(db, load_id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let payload = if let Some(request) = request {
+        validate_load_appointment_request(request)
+    } else if let Some(confirmation) = confirmation {
+        validate_load_appointment_confirmation(confirmation)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_appointment_mutation",
+        ))
+    };
+    let payload = match payload {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let appointment_id = appointment_id.unwrap_or_else(Uuid::new_v4);
+    let event_id = Uuid::new_v4();
+    let state_value = payload["state"].as_str().unwrap_or("requested").to_string();
+    let facility_timezone = payload["facility_timezone"]
+        .as_str()
+        .unwrap_or("UTC")
+        .to_string();
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    let mutation = if event_type == "appointment_requested" {
+        sqlx::query(
+            r#"
+            insert into load_appointments (
+                id, load_id, company_name, stop_type, requested_start_at, requested_end_at,
+                confirmed_start_at, confirmed_end_at, facility_timezone, state, note,
+                created_by, updated_by
+            )
+            values ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz,
+                    $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $12)
+            "#,
+        )
+        .bind(appointment_id)
+        .bind(load_id)
+        .bind(company_name)
+        .bind(payload["stop_type"].as_str())
+        .bind(payload["requested_start_at"].as_str())
+        .bind(payload["requested_end_at"].as_str())
+        .bind(payload["confirmed_start_at"].as_str())
+        .bind(payload["confirmed_end_at"].as_str())
+        .bind(&facility_timezone)
+        .bind(&state_value)
+        .bind(payload["note"].as_str())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+    } else {
+        sqlx::query(
+            r#"
+            update load_appointments
+            set confirmed_start_at = $4::timestamptz,
+                confirmed_end_at = $5::timestamptz,
+                facility_timezone = $6,
+                state = 'confirmed',
+                note = coalesce($7, note),
+                updated_by = $8,
+                updated_at = now()
+            where id = $1 and load_id = $2 and company_name = $3
+            "#,
+        )
+        .bind(appointment_id)
+        .bind(load_id)
+        .bind(company_name)
+        .bind(payload["confirmed_start_at"].as_str())
+        .bind(payload["confirmed_end_at"].as_str())
+        .bind(&facility_timezone)
+        .bind(payload["note"].as_str())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+    };
+    if mutation.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_appointment_write_failed",
+        );
+    }
+    if insert_load_event(
+        &mut tx,
+        load_id,
+        event_type,
+        user.id,
+        load_appointment_audit_data(
+            company_name,
+            route,
+            event_type,
+            correlation_id_from_headers(&headers).as_deref(),
+            appointment_id,
+            payload.clone(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_appointment_event_failed",
+        );
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+    if write_load_appointment_audit(
+        db,
+        &user,
+        company_name,
+        load_id,
+        appointment_id,
+        route,
+        event_type,
+        started,
+        &headers,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_appointment_audit_failed",
+        );
+    }
+
+    Json(LoadAppointmentMutationResponse {
+        load_id,
+        appointment_id,
+        state: state_value,
+        event_id,
+        route,
+    })
+    .into_response()
+}
+
 async fn get_load(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2714,10 +5229,100 @@ async fn get_load(
                destination_location_id, null::text as destination,
                null::timestamptz as pickup_at, null::timestamptz as delivery_at,
                null::text as carrier, null::text as driver_contact,
-               null::text as rate, null::text as margin, null::text as documents,
+               null::text as rate, null::text as margin,
+               accessorial_event.accessorials, accessorial_event.accessorial_state,
+               exception_event.exception_state, exception_event.exception_severity,
+               appointment_event.appointment_state, appointment_event.appointment_timezone,
+               reference_event.references, null::text as documents,
                null::text as tracking, null::text as stloads_state, null::text as owner,
                created_at, updated_at
         from loads
+        left join lateral (
+            select
+                nullif(string_agg(accessorial_label || ' ' || accessorial_status || coalesce(' ' || accessorial_amount, ''), ' | '), '') as accessorials,
+                coalesce(
+                    max(accessorial_status) filter (where accessorial_status in ('requested', 'approved', 'rejected', 'billed')),
+                    'none'
+                ) as accessorial_state
+            from (
+                select
+                    case lower(coalesce(load_events.event_data->>'kind', load_events.event_data->>'accessorial_kind', 'misc'))
+                        when 'detention' then 'Detention'
+                        when 'layover' then 'Layover'
+                        when 'tonu' then 'TONU'
+                        when 'lumper' then 'Lumper'
+                        when 'extra_stop' then 'Extra stop'
+                        when 'fuel' then 'Fuel'
+                        else 'Misc'
+                    end as accessorial_label,
+                    lower(coalesce(load_events.event_data->>'status', load_events.event_data->>'accessorial_status', 'requested')) as accessorial_status,
+                    nullif(coalesce(load_events.event_data->>'amount', load_events.event_data->>'charge_amount'), '') as accessorial_amount
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_type ilike '%accessorial%'
+                      or load_events.event_data ? 'accessorial_kind'
+                      or load_events.event_data ? 'accessorial_status'
+                  )
+            ) accessorial_values
+        ) accessorial_event on true
+        left join lateral (
+            select
+                coalesce(
+                    max(state) filter (where state in ('open', 'escalated')),
+                    max(state),
+                    'none'
+                ) as exception_state,
+                max(severity) filter (where state in ('open', 'escalated')) as exception_severity
+            from load_exceptions
+            where load_exceptions.load_id = loads.id
+              and load_exceptions.company_name = loads.company_name
+        ) exception_event on true
+        left join lateral (
+            select
+                coalesce(
+                    max(state) filter (where state in ('changed', 'missing', 'requested', 'confirmed')),
+                    'missing'
+                ) as appointment_state,
+                max(facility_timezone) as appointment_timezone
+            from load_appointments
+            where load_appointments.load_id = loads.id
+              and load_appointments.company_name = loads.company_name
+        ) appointment_event on true
+        left join lateral (
+            select
+                nullif(string_agg(reference_label || ' ' || reference_value, ' | '), '') as references,
+                nullif(string_agg(reference_value, ' '), '') as reference_search
+            from (
+                select
+                    case reference_kind
+                        when 'po_number' then 'PO'
+                        when 'po' then 'PO'
+                        when 'bol_number' then 'BOL'
+                        when 'bol' then 'BOL'
+                        when 'pro_number' then 'PRO'
+                        when 'pro' then 'PRO'
+                        when 'customer_reference' then 'Customer'
+                        when 'customer_ref' then 'Customer'
+                        when 'pickup_number' then 'Pickup'
+                        when 'delivery_number' then 'Delivery'
+                        when 'custom_reference' then 'Custom'
+                        when 'reference_number' then 'Ref'
+                        when 'reference' then 'Ref'
+                        else 'Ref'
+                    end as reference_label,
+                    nullif(reference_value, '') as reference_value
+                from load_events
+                cross join lateral jsonb_each_text(load_events.event_data) as refs(reference_kind, reference_value)
+                where load_events.load_id = loads.id
+                  and reference_kind in (
+                      'po_number', 'po', 'bol_number', 'bol', 'pro_number', 'pro',
+                      'customer_reference', 'customer_ref', 'pickup_number', 'delivery_number',
+                      'custom_reference', 'reference_number', 'reference', 'ref'
+                  )
+            ) reference_values
+            where reference_value is not null
+        ) reference_event on true
         where id = $1 and company_name = $2
         "#,
     )
@@ -2801,7 +5406,11 @@ async fn create_load(
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
                   null::text as carrier, null::text as driver_contact,
-                  null::text as rate, null::text as margin, null::text as documents,
+                  null::text as rate, null::text as margin,
+                  null::text as accessorials, null::text as accessorial_state,
+                  null::text as exception_state, null::text as exception_severity,
+                  null::text as appointment_state, null::text as appointment_timezone,
+                  null::text as references, null::text as documents,
                   null::text as tracking, null::text as stloads_state, null::text as owner,
                   created_at, updated_at
         "#,
@@ -2964,7 +5573,9 @@ async fn update_load_status(
             carrier_event.carrier,
             coalesce(document_state.received_document_count, 0)::bigint as received_document_count,
             coalesce(required_document_state.required_document_types, array['bol', 'pod', 'rate_confirmation']::text[]) as required_document_types,
-            coalesce(document_state.received_document_types, array[]::text[]) as received_document_types
+            coalesce(document_state.received_document_types, array[]::text[]) as received_document_types,
+            coalesce(rate_confirmation_state.required_before_dispatch, false) as rate_confirmation_required_before_dispatch,
+            coalesce(rate_confirmation_state.accepted, false) as rate_confirmation_accepted
         from loads
         left join lateral (
             select
@@ -3030,6 +5641,19 @@ async fn update_load_status(
                   '[]'::jsonb
               )) = 'array'
         ) required_document_state on true
+        left join lateral (
+            select
+                bool_or(lower(coalesce(load_events.event_data->>'require_acceptance_before_dispatch', 'false')) in ('true', '1', 'yes')) as required_before_dispatch,
+                bool_or(load_events.event_type = 'rate_confirmation_accepted'
+                    or lower(coalesce(load_events.event_data->>'rate_confirmation_state', load_events.event_data->>'state', '')) in ('accepted', 'signed')) as accepted
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type like 'rate_confirmation_%'
+                  or load_events.event_data ? 'rate_confirmation_state'
+                  or load_events.event_data ? 'require_acceptance_before_dispatch'
+              )
+        ) rate_confirmation_state on true
         where loads.id = $1 and loads.company_name = $2
         for update
         "#,
@@ -3067,7 +5691,11 @@ async fn update_load_status(
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
                   null::text as carrier, null::text as driver_contact,
-                  null::text as rate, null::text as margin, null::text as documents,
+                  null::text as rate, null::text as margin,
+                  null::text as accessorials, null::text as accessorial_state,
+                  null::text as exception_state, null::text as exception_severity,
+                  null::text as appointment_state, null::text as appointment_timezone,
+                  null::text as references, null::text as documents,
                   null::text as tracking, null::text as stloads_state, null::text as owner,
                   created_at, updated_at
         "#,
@@ -3167,6 +5795,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/templates",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/requirements",
             action: "admin",
             permission: LOADS_ADMIN,
@@ -3197,6 +5837,30 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS, SEARCH_DOCUMENTS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/rate-confirmation",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/accessorials",
+            action: "view_accounting",
+            permission: LOADS_ACCOUNTING,
+            legacy_permissions: &[SEARCH_ACCOUNTING],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/exceptions",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/appointments",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads",
             action: "create",
             permission: LOADS_CREATE,
@@ -3206,6 +5870,72 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             route: "POST /api/loadboard/loads/import/validate",
             action: "create",
             permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/templates",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/templates/:template_id/create-load",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/templates/:template_id/recurrences",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/exceptions",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/exceptions/:exception_id/resolve",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/exceptions/:exception_id/escalate",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/appointments",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/appointments/:appointment_id/confirm",
+            action: "update",
+            permission: LOADS_UPDATE,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
@@ -3245,6 +5975,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/accessorials",
+            action: "update_accounting",
+            permission: LOADS_ACCOUNTING,
+            legacy_permissions: &[SEARCH_ACCOUNTING],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PATCH /api/loadboard/loads/:id/accessorials/:accessorial_id",
+            action: "update_accounting",
+            permission: LOADS_ACCOUNTING,
+            legacy_permissions: &[SEARCH_ACCOUNTING],
+        },
+        LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/bulk",
             action: "assign_carrier",
             permission: LOADS_ASSIGN_CARRIER,
@@ -3264,6 +6006,24 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/:id/documents",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/rate-confirmation",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/rate-confirmation/send",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/rate-confirmation/acceptance",
             action: "upload_documents",
             permission: LOADS_DOCUMENTS,
             legacy_permissions: &[SEARCH_DOCUMENTS],
@@ -3592,6 +6352,397 @@ fn stloads_webhook_audit_data(
         "decision": decision.as_str(),
         "correlation_id": correlation_id,
     }))
+}
+
+fn validate_customer_tender_intake(
+    request: CustomerTenderIntakeRequest,
+) -> Result<serde_json::Value, Response> {
+    let source =
+        optional_clean_tracking_text(request.source.as_deref(), 32, "invalid_tender_source")?
+            .unwrap_or_else(|| "manual".to_string())
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_");
+    let source = match source.as_str() {
+        "manual" | "email" | "api" | "edi" => source,
+        _ => return Err(api_error(StatusCode::BAD_REQUEST, "invalid_tender_source")),
+    };
+    let customer = required_tender_text(request.customer.as_deref(), "missing_tender_customer")?;
+    let origin = required_tender_text(request.origin.as_deref(), "missing_tender_origin")?;
+    let destination =
+        required_tender_text(request.destination.as_deref(), "missing_tender_destination")?;
+    let pickup_at =
+        required_tender_timestamp(request.pickup_at.as_deref(), "missing_tender_pickup")?;
+    let delivery_at =
+        required_tender_timestamp(request.delivery_at.as_deref(), "missing_tender_delivery")?;
+    if delivery_at <= pickup_at {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_tender_delivery_timing",
+        ));
+    }
+    let rate = optional_clean_tracking_text(request.rate.as_deref(), 64, "invalid_tender_rate")?;
+    let notes = optional_clean_tracking_text(
+        request.notes.as_deref(),
+        240,
+        "invalid_customer_tender_note",
+    )?;
+    let references = request
+        .references
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|reference| normalized_filter(Some(&reference)))
+        .take(12)
+        .collect::<Vec<_>>();
+
+    Ok(serde_json::json!({
+        "source": source,
+        "customer": customer,
+        "origin": origin,
+        "destination": destination,
+        "pickup_at": pickup_at.to_rfc3339(),
+        "delivery_at": delivery_at.to_rfc3339(),
+        "rate": rate,
+        "references": references,
+        "notes": notes
+    }))
+}
+
+fn required_tender_text(value: Option<&str>, error: &'static str) -> Result<String, Response> {
+    optional_clean_tracking_text(value, 160, error)?
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, error))
+}
+
+fn required_tender_timestamp(
+    value: Option<&str>,
+    error: &'static str,
+) -> Result<DateTime<Utc>, Response> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(api_error(StatusCode::BAD_REQUEST, error));
+    };
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, error))
+}
+
+async fn customer_tender_for_company(
+    db: &sqlx::PgPool,
+    tender_id: Uuid,
+    company_name: &str,
+) -> Result<Option<CustomerTenderRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CustomerTenderRecord>(
+        r#"
+        select id, source, customer, origin, destination, pickup_at, delivery_at,
+               rate, references, notes, state, load_id,
+               '/loads/tenders/' || id::text as route_target,
+               created_at, updated_at
+        from customer_tenders
+        where id = $1 and company_name = $2
+        "#,
+    )
+    .bind(tender_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn create_load_from_customer_tender(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    tender: &CustomerTenderRecord,
+    requested_load_number: Option<String>,
+) -> Result<Uuid, Response> {
+    let load_number = requested_load_number
+        .and_then(|value| normalized_filter(Some(&value)))
+        .unwrap_or_else(|| format!("TND-{}", tender.id.simple()));
+    if load_number_exists_for_company(db, company_name, &load_number)
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_duplicate_check_failed",
+            )
+        })?
+    {
+        return Err(api_error(StatusCode::CONFLICT, "duplicate_load_number"));
+    }
+
+    let load_id = Uuid::new_v4();
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"))?;
+    sqlx::query(
+        r#"
+        insert into loads (id, company_name, load_number, status)
+        values ($1, $2, $3, 'entered')
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(&load_number)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_load_failed",
+        )
+    })?;
+
+    insert_load_event(
+        &mut tx,
+        load_id,
+        "customer_tender_acceptance_load_created",
+        user.id,
+        load_mutation_audit_data(
+            company_name,
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "customer_tender_acceptance_load_created",
+            None,
+            serde_json::Value::Null,
+            serde_json::json!({
+                "tender_id": tender.id,
+                "source": tender.source,
+                "customer": tender.customer,
+                "origin": tender.origin,
+                "destination": tender.destination,
+                "pickup_at": tender.pickup_at,
+                "delivery_at": tender.delivery_at,
+                "rate": tender.rate,
+                "references": tender.references,
+                "load_number": load_number
+            }),
+        ),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_event_write_failed"))?;
+
+    tx.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        )
+    })?;
+    Ok(load_id)
+}
+
+fn validate_load_template_request(
+    request: LoadTemplateRequest,
+) -> Result<serde_json::Value, Response> {
+    let name = required_tender_text(request.name.as_deref(), "missing_load_template_name")?;
+    let customer = required_tender_text(
+        request.customer.as_deref(),
+        "missing_load_template_customer",
+    )?;
+    let origin = required_tender_text(request.origin.as_deref(), "missing_load_template_origin")?;
+    let destination = required_tender_text(
+        request.destination.as_deref(),
+        "missing_load_template_destination",
+    )?;
+    let equipment = optional_clean_tracking_text(
+        request.equipment.as_deref(),
+        96,
+        "invalid_load_template_equipment",
+    )?;
+    let notes =
+        optional_clean_tracking_text(request.notes.as_deref(), 240, "invalid_load_template_note")?;
+    let references = request
+        .references
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|value| normalized_filter(Some(&value)))
+        .take(24)
+        .collect::<Vec<_>>();
+    let stops = request
+        .stops
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|value| normalized_filter(Some(&value)))
+        .take(16)
+        .collect::<Vec<_>>();
+
+    Ok(serde_json::json!({
+        "name": name,
+        "customer": customer,
+        "origin": origin,
+        "destination": destination,
+        "equipment": equipment,
+        "references": references,
+        "stops": stops,
+        "notes": notes
+    }))
+}
+
+fn validate_load_template_recurrence(
+    request: LoadTemplateRecurrenceRequest,
+) -> Result<serde_json::Value, Response> {
+    let frequency = request
+        .frequency
+        .as_deref()
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_else(|| "weekly".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if !matches!(
+        frequency.as_str(),
+        "daily" | "weekly" | "biweekly" | "monthly"
+    ) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_template_recurrence_frequency",
+        ));
+    }
+    let start_at = required_tender_timestamp(
+        request.start_at.as_deref(),
+        "missing_load_template_recurrence_start",
+    )?;
+    let end_at = match request
+        .end_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => Some(
+            DateTime::parse_from_rfc3339(value)
+                .map(|value| value.with_timezone(&Utc))
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_load_template_recurrence_end",
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    if end_at.is_some_and(|end_at| end_at <= start_at) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_template_recurrence_window",
+        ));
+    }
+
+    Ok(serde_json::json!({
+        "frequency": frequency,
+        "start_at": start_at.to_rfc3339(),
+        "end_at": end_at.map(|value| value.to_rfc3339()),
+        "enabled": request.enabled.unwrap_or(true)
+    }))
+}
+
+fn json_string_array(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+async fn load_template_for_company(
+    db: &sqlx::PgPool,
+    template_id: Uuid,
+    company_name: &str,
+) -> Result<Option<LoadTemplateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LoadTemplateRecord>(
+        r#"
+        select load_templates.id, load_templates.name, load_templates.customer,
+               load_templates.origin, load_templates.destination, load_templates.equipment,
+               load_templates.reference_patterns as references,
+               load_templates.stop_patterns as stops,
+               null::text as recurrence,
+               '/loads/templates/' || load_templates.id::text as route_target,
+               load_templates.created_at, load_templates.updated_at
+        from load_templates
+        where load_templates.id = $1 and load_templates.company_name = $2
+        "#,
+    )
+    .bind(template_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_load_from_template(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    template: &LoadTemplateRecord,
+    requested_load_number: Option<String>,
+) -> Result<Uuid, Response> {
+    let load_number = requested_load_number
+        .and_then(|value| normalized_filter(Some(&value)))
+        .unwrap_or_else(|| format!("TPL-{}", template.id.simple()));
+    if load_number_exists_for_company(db, company_name, &load_number)
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_duplicate_check_failed",
+            )
+        })?
+    {
+        return Err(api_error(StatusCode::CONFLICT, "duplicate_load_number"));
+    }
+    let load_id = Uuid::new_v4();
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"))?;
+    sqlx::query(
+        r#"
+        insert into loads (id, company_name, load_number, status)
+        values ($1, $2, $3, 'entered')
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(&load_number)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_template_load_failed",
+        )
+    })?;
+    insert_load_event(
+        &mut tx,
+        load_id,
+        "load_created_from_template",
+        user.id,
+        load_mutation_audit_data(
+            company_name,
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "load_created_from_template",
+            None,
+            serde_json::Value::Null,
+            serde_json::json!({
+                "template_id": template.id,
+                "name": template.name,
+                "customer": template.customer,
+                "origin": template.origin,
+                "destination": template.destination,
+                "equipment": template.equipment,
+                "references": template.references,
+                "stops": template.stops,
+                "load_number": load_number
+            }),
+        ),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_event_write_failed"))?;
+    tx.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        )
+    })?;
+    Ok(load_id)
 }
 
 fn normalize_bulk_load_operation(operation: &str) -> Option<&'static str> {
@@ -4107,7 +7258,9 @@ async fn load_lifecycle_readiness_for_pool(
             carrier_event.carrier,
             coalesce(document_state.received_document_count, 0)::bigint as received_document_count,
             coalesce(required_document_state.required_document_types, array['bol', 'pod', 'rate_confirmation']::text[]) as required_document_types,
-            coalesce(document_state.received_document_types, array[]::text[]) as received_document_types
+            coalesce(document_state.received_document_types, array[]::text[]) as received_document_types,
+            coalesce(rate_confirmation_state.required_before_dispatch, false) as rate_confirmation_required_before_dispatch,
+            coalesce(rate_confirmation_state.accepted, false) as rate_confirmation_accepted
         from loads
         left join lateral (
             select
@@ -4173,6 +7326,19 @@ async fn load_lifecycle_readiness_for_pool(
                   '[]'::jsonb
               )) = 'array'
         ) required_document_state on true
+        left join lateral (
+            select
+                bool_or(lower(coalesce(load_events.event_data->>'require_acceptance_before_dispatch', 'false')) in ('true', '1', 'yes')) as required_before_dispatch,
+                bool_or(load_events.event_type = 'rate_confirmation_accepted'
+                    or lower(coalesce(load_events.event_data->>'rate_confirmation_state', load_events.event_data->>'state', '')) in ('accepted', 'signed')) as accepted
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type like 'rate_confirmation_%'
+                  or load_events.event_data ? 'rate_confirmation_state'
+                  or load_events.event_data ? 'require_acceptance_before_dispatch'
+              )
+        ) rate_confirmation_state on true
         where loads.id = $2 and loads.company_name = $1
         "#,
     )
@@ -4395,6 +7561,55 @@ async fn load_exists_for_company(
     .await
 }
 
+async fn load_exception_for_company(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    exception_id: Uuid,
+    company_name: &str,
+) -> Result<Option<LoadExceptionRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LoadExceptionRecord>(
+        r#"
+        select id, reason_code, reason_label, owner, severity, state, due_at,
+               resolution_note,
+               '/loads/' || load_id::text || '/exceptions/' || id::text as route_target,
+               created_at, updated_at
+        from load_exceptions
+        where id = $1 and load_id = $2 and company_name = $3
+        "#,
+    )
+    .bind(exception_id)
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn load_appointments_for_company(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<Vec<LoadAppointmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LoadAppointmentRecord>(
+        r#"
+        select id, stop_type, requested_start_at, requested_end_at,
+               confirmed_start_at, confirmed_end_at, facility_timezone,
+               state, note,
+               '/loads/' || load_id::text || '/appointments/' || id::text as route_target,
+               created_at, updated_at
+        from load_appointments
+        where load_id = $1 and company_name = $2
+        order by
+            case stop_type when 'pickup' then 1 when 'delivery' then 2 else 3 end,
+            coalesce(confirmed_start_at, requested_start_at, updated_at) asc,
+            id asc
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
 async fn load_document_for_company(
     db: &sqlx::PgPool,
     load_id: Uuid,
@@ -4416,6 +7631,108 @@ async fn load_document_for_company(
     .bind(company_name)
     .fetch_optional(db)
     .await
+}
+
+async fn load_rate_confirmation_response(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<LoadRateConfirmationResponse, sqlx::Error> {
+    let event_data = sqlx::query_scalar::<_, serde_json::Value>(
+        r#"
+        select event_data
+        from load_events
+        where load_id = $1
+          and event_type in (
+              'rate_confirmation_generated',
+              'rate_confirmation_sent',
+              'rate_confirmation_accepted'
+          )
+        order by created_at desc, id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .fetch_optional(db)
+    .await?;
+
+    let document = sqlx::query_as::<_, RawLoadDocumentRecord>(
+        r#"
+        select id, file_name, document_type, status
+        from documents
+        where entity_type = 'load'
+          and entity_id = $1
+          and company_name = $2
+          and lower(regexp_replace(document_type, '[^a-zA-Z0-9]+', '_', 'g')) = 'rate_confirmation'
+          and lower(coalesce(status, '')) in ('accepted', 'signed', 'received', 'ready', 'complete', 'completed', 'approved')
+        order by updated_at desc, id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await?;
+
+    let after = event_data
+        .as_ref()
+        .and_then(|value| value.get("after"))
+        .or(event_data.as_ref());
+    let state = after
+        .and_then(|value| value.get("rate_confirmation_state"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            if document.is_some() {
+                "accepted"
+            } else {
+                "not_generated"
+            }
+        })
+        .to_string();
+    let required = after
+        .and_then(|value| value.get("require_acceptance_before_dispatch"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let accepted = state == "accepted" || document.is_some();
+
+    Ok(LoadRateConfirmationResponse {
+        load_id,
+        state,
+        carrier: after
+            .and_then(|value| value.get("carrier_name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Missing")
+            .to_string(),
+        rate: after
+            .and_then(|value| value.get("rate"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Missing")
+            .to_string(),
+        sent_to: after
+            .and_then(|value| value.get("sent_to"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        accepted_by: after
+            .and_then(|value| value.get("accepted_by"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        document_id: document.as_ref().map(|document| document.id),
+        document_route: document.map(|document| format!("/documents/{}", document.id)),
+        dispatch_blocked: required && !accepted,
+        route: "GET /api/loadboard/loads/:id/rate-confirmation",
+    })
+}
+
+fn optional_load_document_file_name(value: Option<&str>) -> Result<Option<String>, Response> {
+    value
+        .map(validate_load_document_file_name)
+        .transpose()
+        .map_err(|_| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_rate_confirmation_file_name",
+            )
+        })
 }
 
 async fn load_required_document_types_for_pool(
@@ -5414,6 +8731,13 @@ fn load_required_field_errors(readiness: &LoadLifecycleReadiness, next: &str) ->
         errors.push("missing_carrier");
     }
 
+    if next == "dispatched"
+        && readiness.rate_confirmation_required_before_dispatch
+        && !readiness.rate_confirmation_accepted
+    {
+        errors.push("missing_rate_confirmation_acceptance");
+    }
+
     if next == "closed" && !required_documents_are_received(readiness) {
         errors.push("missing_required_documents");
     }
@@ -5449,6 +8773,7 @@ fn should_query_loads(query: &LoadListQuery) -> bool {
         || has_filter(query.tracking_state.as_deref())
         || has_filter(query.accounting_state.as_deref())
         || has_filter(query.stloads_state.as_deref())
+        || has_filter(query.reference.as_deref())
 }
 
 fn has_filter(value: Option<&str>) -> bool {
@@ -5582,6 +8907,7 @@ fn loads_csv(loads: &[LoadRecord]) -> String {
                 csv_optional(load.driver_contact.as_deref()),
                 csv_optional(load.rate.as_deref()),
                 csv_optional(load.margin.as_deref()),
+                csv_optional(load.references.as_deref()),
                 csv_optional(load.documents.as_deref()),
                 csv_optional(load.tracking.as_deref()),
                 csv_optional(load.stloads_state.as_deref()),
@@ -5595,7 +8921,7 @@ fn loads_csv(loads: &[LoadRecord]) -> String {
     rows.join("\n")
 }
 
-fn loads_export_headers() -> [&'static str; 16] {
+fn loads_export_headers() -> [&'static str; 17] {
     [
         "Load",
         "Status",
@@ -5608,6 +8934,7 @@ fn loads_export_headers() -> [&'static str; 16] {
         "Driver",
         "Rate",
         "Margin",
+        "Refs",
         "Docs",
         "Track",
         "Board",
@@ -5630,6 +8957,7 @@ fn load_event_category(event_type: &str) -> String {
         || normalized.contains("rate")
         || normalized.contains("margin")
         || normalized.contains("financial")
+        || normalized.contains("accessorial")
     {
         "accounting".to_string()
     } else if normalized.contains("carrier")
@@ -5768,6 +9096,410 @@ fn normalize_tracking_state(status: Option<&str>, source: &str) -> String {
     } else {
         "check_call".to_string()
     }
+}
+
+fn validate_load_accessorial_kind(value: &str) -> Result<String, Response> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "detention" => Ok("detention".to_string()),
+        "layover" => Ok("layover".to_string()),
+        "tonu" | "truck_order_not_used" => Ok("tonu".to_string()),
+        "lumper" => Ok("lumper".to_string()),
+        "extra_stop" | "stopoff" | "stop_off" => Ok("extra_stop".to_string()),
+        "fuel" | "fuel_surcharge" => Ok("fuel".to_string()),
+        "misc" | "miscellaneous" | "other" => Ok("misc".to_string()),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_accessorial_kind",
+        )),
+    }
+}
+
+fn validate_load_accessorial_status(value: &str) -> Result<String, Response> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "requested" | "request" | "pending" => Ok("requested".to_string()),
+        "approved" | "approve" => Ok("approved".to_string()),
+        "rejected" | "reject" | "denied" => Ok("rejected".to_string()),
+        "billed" | "billing" | "invoiced" => Ok("billed".to_string()),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_accessorial_status",
+        )),
+    }
+}
+
+fn load_accessorial_billing_state(status: &str) -> String {
+    match status {
+        "billed" => "billed",
+        "approved" => "approved_not_billed",
+        "rejected" => "rejected",
+        _ => "requested",
+    }
+    .to_string()
+}
+
+fn load_accessorial_margin_impact(amount: Option<&str>, status: &str) -> Option<String> {
+    let amount = amount.map(str::trim).filter(|value| !value.is_empty())?;
+    if status == "rejected" {
+        Some("$0".to_string())
+    } else {
+        Some(format!("-{amount}"))
+    }
+}
+
+fn load_accessorial_readiness(accessorials: &[LoadAccessorialRecord]) -> String {
+    if accessorials
+        .iter()
+        .any(|record| matches!(record.status.as_str(), "requested" | "approved"))
+    {
+        "review".to_string()
+    } else {
+        "clear".to_string()
+    }
+}
+
+fn validate_load_appointment_request(
+    request: LoadAppointmentRequest,
+) -> Result<serde_json::Value, Response> {
+    let stop_type = validate_load_appointment_stop_type(request.stop_type.as_deref())?;
+    let requested_start_at = optional_load_appointment_timestamp(
+        request.requested_start_at.as_deref(),
+        "invalid_load_appointment_requested_start",
+    )?;
+    let requested_end_at = optional_load_appointment_timestamp(
+        request.requested_end_at.as_deref(),
+        "invalid_load_appointment_requested_end",
+    )?;
+    validate_load_appointment_window(requested_start_at.as_deref(), requested_end_at.as_deref())?;
+    let confirmed_start_at = optional_load_appointment_timestamp(
+        request.confirmed_start_at.as_deref(),
+        "invalid_load_appointment_confirmed_start",
+    )?;
+    let confirmed_end_at = optional_load_appointment_timestamp(
+        request.confirmed_end_at.as_deref(),
+        "invalid_load_appointment_confirmed_end",
+    )?;
+    validate_load_appointment_window(confirmed_start_at.as_deref(), confirmed_end_at.as_deref())?;
+    let facility_timezone =
+        validate_load_appointment_timezone(request.facility_timezone.as_deref())?;
+    let note = optional_clean_tracking_text(
+        request.note.as_deref(),
+        240,
+        "invalid_load_appointment_note",
+    )?;
+    let state = if confirmed_start_at.is_some() && confirmed_end_at.is_some() {
+        "confirmed"
+    } else if requested_start_at.is_some() || requested_end_at.is_some() {
+        "requested"
+    } else {
+        "missing"
+    };
+
+    Ok(serde_json::json!({
+        "stop_type": stop_type,
+        "requested_start_at": requested_start_at,
+        "requested_end_at": requested_end_at,
+        "confirmed_start_at": confirmed_start_at,
+        "confirmed_end_at": confirmed_end_at,
+        "facility_timezone": facility_timezone,
+        "state": state,
+        "note": note
+    }))
+}
+
+fn validate_load_appointment_confirmation(
+    request: LoadAppointmentConfirmationRequest,
+) -> Result<serde_json::Value, Response> {
+    let confirmed_start_at = optional_load_appointment_timestamp(
+        request.confirmed_start_at.as_deref(),
+        "invalid_load_appointment_confirmed_start",
+    )?
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "missing_load_appointment_confirmed_start",
+        )
+    })?;
+    let confirmed_end_at = optional_load_appointment_timestamp(
+        request.confirmed_end_at.as_deref(),
+        "invalid_load_appointment_confirmed_end",
+    )?
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "missing_load_appointment_confirmed_end",
+        )
+    })?;
+    validate_load_appointment_window(Some(&confirmed_start_at), Some(&confirmed_end_at))?;
+    let facility_timezone =
+        validate_load_appointment_timezone(request.facility_timezone.as_deref())?;
+    let note = optional_clean_tracking_text(
+        request.note.as_deref(),
+        240,
+        "invalid_load_appointment_confirmation_note",
+    )?;
+
+    Ok(serde_json::json!({
+        "confirmed_start_at": confirmed_start_at,
+        "confirmed_end_at": confirmed_end_at,
+        "facility_timezone": facility_timezone,
+        "state": "confirmed",
+        "note": note
+    }))
+}
+
+fn validate_load_appointment_stop_type(value: Option<&str>) -> Result<String, Response> {
+    let stop_type = value
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match stop_type.as_str() {
+        "pickup" | "delivery" => Ok(stop_type),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_appointment_stop_type",
+        )),
+    }
+}
+
+fn validate_load_appointment_timezone(value: Option<&str>) -> Result<String, Response> {
+    let timezone = value
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_else(|| "UTC".to_string());
+    if timezone.len() > 64
+        || timezone.contains("..")
+        || timezone
+            .chars()
+            .any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '-' | '+')))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_appointment_timezone",
+        ));
+    }
+    Ok(timezone)
+}
+
+fn optional_load_appointment_timestamp(
+    value: Option<&str>,
+    code: &'static str,
+) -> Result<Option<String>, Response> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| Some(value.with_timezone(&Utc).to_rfc3339()))
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, code))
+}
+
+fn validate_load_appointment_window(
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Result<(), Response> {
+    if let (Some(start), Some(end)) = (start, end) {
+        let start = DateTime::parse_from_rfc3339(start)
+            .map(|value| value.with_timezone(&Utc))
+            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_load_appointment_window"))?;
+        let end = DateTime::parse_from_rfc3339(end)
+            .map(|value| value.with_timezone(&Utc))
+            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_load_appointment_window"))?;
+        if end <= start {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_load_appointment_window",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn load_appointment_rollup_state(appointments: &[LoadAppointmentRecord]) -> String {
+    if appointments.is_empty() {
+        "missing".to_string()
+    } else if appointments.iter().any(|record| record.state == "changed") {
+        "changed".to_string()
+    } else if appointments
+        .iter()
+        .any(|record| record.state == "requested")
+    {
+        "requested".to_string()
+    } else {
+        "confirmed".to_string()
+    }
+}
+
+fn load_appointment_audit_data(
+    company_name: &str,
+    route: &str,
+    operation: &str,
+    correlation_id: Option<&str>,
+    appointment_id: Uuid,
+    after: serde_json::Value,
+) -> serde_json::Value {
+    let mut data = load_mutation_audit_data(
+        company_name,
+        route,
+        operation,
+        correlation_id,
+        serde_json::Value::Null,
+        after,
+    );
+    if let Some(object) = data.as_object_mut() {
+        object.insert(
+            "appointment_id".to_string(),
+            serde_json::Value::String(appointment_id.to_string()),
+        );
+    }
+    data
+}
+
+fn validate_load_exception_reason(value: Option<&str>) -> Result<String, Response> {
+    let reason = value
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match reason.as_str() {
+        "late_pickup" | "late_delivery" | "missing_document" | "billing_hold" | "carrier_issue"
+        | "custom" => Ok(reason),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_exception_reason",
+        )),
+    }
+}
+
+fn validate_load_exception_severity(value: Option<&str>) -> Result<String, Response> {
+    let severity = value
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_else(|| "medium".to_string())
+        .to_ascii_lowercase();
+    match severity.as_str() {
+        "low" | "medium" | "high" | "critical" => Ok(severity),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_exception_severity",
+        )),
+    }
+}
+
+fn validate_load_exception_request(
+    request: LoadExceptionRequest,
+) -> Result<serde_json::Value, Response> {
+    let reason_code = validate_load_exception_reason(request.reason_code.as_deref())?;
+    let severity = validate_load_exception_severity(request.severity.as_deref())?;
+    let owner = optional_clean_tracking_text(
+        request.owner.as_deref(),
+        160,
+        "invalid_load_exception_owner",
+    )?;
+    let due_at = optional_load_exception_due_at(request.due_at.as_deref())?;
+    let note =
+        optional_clean_tracking_text(request.note.as_deref(), 240, "invalid_load_exception_note")?;
+
+    Ok(serde_json::json!({
+        "reason_code": reason_code,
+        "reason_label": load_exception_reason_label(&reason_code),
+        "owner": owner,
+        "severity": severity,
+        "due_at": due_at,
+        "note": note,
+        "state": "open"
+    }))
+}
+
+fn validate_load_exception_resolution(
+    request: LoadExceptionResolutionRequest,
+) -> Result<serde_json::Value, Response> {
+    let resolution_note = required_tender_text(
+        request.resolution_note.as_deref(),
+        "missing_load_exception_resolution",
+    )?;
+    Ok(serde_json::json!({
+        "state": "resolved",
+        "resolution_note": resolution_note
+    }))
+}
+
+fn validate_load_exception_escalation(
+    request: LoadExceptionEscalationRequest,
+) -> Result<serde_json::Value, Response> {
+    let severity = validate_load_exception_severity(request.severity.as_deref())?;
+    let owner = optional_clean_tracking_text(
+        request.owner.as_deref(),
+        160,
+        "invalid_load_exception_owner",
+    )?;
+    let due_at = optional_load_exception_due_at(request.due_at.as_deref())?;
+    let note = optional_clean_tracking_text(
+        request.note.as_deref(),
+        240,
+        "invalid_load_exception_escalation_note",
+    )?;
+
+    Ok(serde_json::json!({
+        "state": "escalated",
+        "severity": severity,
+        "owner": owner,
+        "due_at": due_at,
+        "note": note
+    }))
+}
+
+fn optional_load_exception_due_at(value: Option<&str>) -> Result<Option<String>, Response> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| Some(value.with_timezone(&Utc).to_rfc3339()))
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_load_exception_due_at"))
+}
+
+fn load_exception_reason_label(reason_code: &str) -> &'static str {
+    match reason_code {
+        "late_pickup" => "Late pickup",
+        "late_delivery" => "Late delivery",
+        "missing_document" => "Missing document",
+        "billing_hold" => "Billing hold",
+        "carrier_issue" => "Carrier issue",
+        _ => "Custom",
+    }
+}
+
+fn load_exception_audit_data(
+    company_name: &str,
+    route: &str,
+    operation: &str,
+    correlation_id: Option<&str>,
+    exception_id: Uuid,
+    before: serde_json::Value,
+    after: serde_json::Value,
+) -> serde_json::Value {
+    let mut data = load_mutation_audit_data(
+        company_name,
+        route,
+        operation,
+        correlation_id,
+        before,
+        after,
+    );
+    if let Some(object) = data.as_object_mut() {
+        object.insert(
+            "exception_id".to_string(),
+            serde_json::Value::String(exception_id.to_string()),
+        );
+    }
+    data
 }
 
 fn optional_tracking_timestamp(
@@ -6719,6 +10451,82 @@ async fn insert_load_event_for_pool(
     Ok(())
 }
 
+async fn write_load_exception_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    load_id: Uuid,
+    exception_id: Uuid,
+    route: &str,
+    operation: &str,
+    started: Instant,
+    headers: &HeaderMap,
+) -> Result<(), sqlx::Error> {
+    let load_id = load_id.to_string();
+    let exception_id = exception_id.to_string();
+    let filters = [
+        ("load_id", Some(load_id.as_str())),
+        ("exception_id", Some(exception_id.as_str())),
+        ("operation", Some(operation)),
+    ];
+    write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            Some(load_id.as_str()),
+            "load_exception",
+            audit_filters(&filters),
+            1,
+            started.elapsed().as_millis(),
+        )
+        .for_company(Some(company_name))
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("load_exception"), Some(exception_id.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id_from_headers(headers).as_deref()),
+    )
+    .await
+}
+
+async fn write_load_appointment_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    load_id: Uuid,
+    appointment_id: Uuid,
+    route: &str,
+    operation: &str,
+    started: Instant,
+    headers: &HeaderMap,
+) -> Result<(), sqlx::Error> {
+    let load_id = load_id.to_string();
+    let appointment_id = appointment_id.to_string();
+    let filters = [
+        ("load_id", Some(load_id.as_str())),
+        ("appointment_id", Some(appointment_id.as_str())),
+        ("operation", Some(operation)),
+    ];
+    write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            Some(load_id.as_str()),
+            "load_appointment",
+            audit_filters(&filters),
+            1,
+            started.elapsed().as_millis(),
+        )
+        .for_company(Some(company_name))
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("load_appointment"), Some(appointment_id.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id_from_headers(headers).as_deref()),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6755,6 +10563,8 @@ mod tests {
                     "pod".to_string(),
                     "rate_confirmation".to_string(),
                 ],
+                rate_confirmation_required_before_dispatch: false,
+                rate_confirmation_accepted: true,
             }
         }
     }
@@ -6992,6 +10802,13 @@ mod tests {
                 driver_contact: None,
                 rate: None,
                 margin: None,
+                accessorials: None,
+                accessorial_state: None,
+                exception_state: None,
+                exception_severity: None,
+                appointment_state: None,
+                appointment_timezone: None,
+                references: None,
                 documents: Some("missing pod".to_string()),
                 tracking: Some("stale eta".to_string()),
                 stloads_state: Some("failed".to_string()),
@@ -7015,6 +10832,13 @@ mod tests {
                 driver_contact: None,
                 rate: None,
                 margin: None,
+                accessorials: None,
+                accessorial_state: None,
+                exception_state: None,
+                exception_severity: None,
+                appointment_state: None,
+                appointment_timezone: None,
+                references: None,
                 documents: Some("ready".to_string()),
                 tracking: Some("current".to_string()),
                 stloads_state: Some("posted".to_string()),
@@ -7165,11 +10989,14 @@ mod tests {
         let source = include_str!("loadboard.rs");
         for route in [
             ".route(\"/loads\", get(list_loads).post(create_load))",
-            ".route(\n            \"/loads/preferences\",\n            get(get_load_preferences).put(put_load_preferences),\n        )",
+            "\"/loads/preferences\"",
+            "get(get_load_preferences).put(put_load_preferences)",
             ".route(\"/loads/:id\", get(get_load))",
             ".route(\"/loads/:id/events\", get(get_load_events))",
-            ".route(\n            \"/loads/:id/documents\",\n            get(get_load_documents).post(attach_load_document),\n        )",
-            ".route(\n            \"/loads/:id/documents/:document_id\",\n            patch(replace_load_document).delete(remove_load_document),\n        )",
+            "\"/loads/:id/documents\"",
+            "get(get_load_documents).post(attach_load_document)",
+            "\"/loads/:id/documents/:document_id\"",
+            "patch(replace_load_document).delete(remove_load_document)",
             ".route(\"/loads/:id/status\", patch(update_load_status))",
             ".route(\"/loads/export\", get(export_loads))",
             ".route(\"/stloads/push\", post(push_stloads_load))",
@@ -7481,7 +11308,8 @@ mod tests {
     fn load_tracking_ingestion_route_contract_is_documented_and_audited() {
         let source = include_str!("loadboard.rs");
         for contract in [
-            ".route(\n            \"/loads/:id/tracking/events\",\n            post(create_load_tracking_event),\n        )",
+            "\"/loads/:id/tracking/events\"",
+            "post(create_load_tracking_event)",
             "struct LoadTrackingEventRequest",
             "struct LoadTrackingEventResponse",
             "manual_check_call",
@@ -7509,7 +11337,8 @@ mod tests {
     fn load_alert_acknowledgement_route_contract_is_documented_and_audited() {
         let source = include_str!("loadboard.rs");
         for contract in [
-            ".route(\n            \"/loads/:id/alerts/:alert_kind/acknowledgements\",\n            post(acknowledge_load_alert),\n        )",
+            "\"/loads/:id/alerts/:alert_kind/acknowledgements\"",
+            "post(acknowledge_load_alert)",
             "struct LoadAlertAcknowledgementRequest",
             "struct LoadAlertAcknowledgementResponse",
             "validate_load_alert_kind",
@@ -7530,6 +11359,447 @@ mod tests {
             route_docs
                 .contains("POST  /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements"),
             "missing load alert acknowledgement route docs"
+        );
+    }
+
+    #[test]
+    fn load_rate_confirmation_workflow_is_route_owned_audited_and_dispatch_gated() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/:id/rate-confirmation\"",
+            "get(get_load_rate_confirmation).post(generate_load_rate_confirmation)",
+            "\"/loads/:id/rate-confirmation/send\"",
+            "post(send_load_rate_confirmation)",
+            "\"/loads/:id/rate-confirmation/acceptance\"",
+            "post(accept_load_rate_confirmation)",
+            "struct LoadRateConfirmationGenerateRequest",
+            "struct LoadRateConfirmationSendRequest",
+            "struct LoadRateConfirmationAcceptanceRequest",
+            "rate_confirmation_generated",
+            "rate_confirmation_sent",
+            "rate_confirmation_accepted",
+            "load_rate_confirmation_audit_failed",
+            "documents",
+            "'rate_confirmation'",
+            "missing_rate_confirmation_acceptance",
+            "rate_confirmation_required_before_dispatch",
+            "rate_confirmation_accepted",
+            "POST /api/loadboard/loads/:id/rate-confirmation/acceptance",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing rate confirmation contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads rate confirmation workflow",
+            "GET /api/loadboard/loads/:id/rate-confirmation",
+            "POST /api/loadboard/loads/:id/rate-confirmation",
+            "POST /api/loadboard/loads/:id/rate-confirmation/send",
+            "POST /api/loadboard/loads/:id/rate-confirmation/acceptance",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing rate confirmation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_required_fields_can_require_rate_confirmation_acceptance_for_dispatch() {
+        let mut readiness = LoadLifecycleReadiness::ready_for_close("covered");
+        readiness.rate_confirmation_required_before_dispatch = true;
+        readiness.rate_confirmation_accepted = false;
+
+        assert_eq!(
+            load_required_field_errors(&readiness, "dispatched"),
+            vec!["missing_rate_confirmation_acceptance"]
+        );
+
+        readiness.rate_confirmation_accepted = true;
+        assert!(load_required_field_errors(&readiness, "dispatched").is_empty());
+    }
+
+    #[test]
+    fn load_customer_tender_intake_workflow_is_route_owned_audited_and_convertible() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/tenders\"",
+            "get(list_customer_tenders).post(create_customer_tender)",
+            "\"/loads/tenders/:tender_id/accept\"",
+            "post(accept_customer_tender)",
+            "\"/loads/tenders/:tender_id/reject\"",
+            "post(reject_customer_tender)",
+            "struct CustomerTenderIntakeRequest",
+            "struct CustomerTenderDecisionRequest",
+            "struct CustomerTenderRecord",
+            "manual_customer_tender_received",
+            "customer_tender_accepted",
+            "customer_tender_rejected",
+            "customer_tender_acceptance_load_created",
+            "load_customer_tender_audit_failed",
+            "validate_customer_tender_intake",
+            "create_load_from_customer_tender",
+            "email_api_edi_extension",
+            "manual",
+            "load_number_exists_for_company(db, company_name, &load_number)",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing customer tender intake contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads customer tender intake workflow",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing customer tender route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_validation_preserves_required_manual_intake_fields() {
+        let valid = validate_customer_tender_intake(CustomerTenderIntakeRequest {
+            source: Some("manual".to_string()),
+            customer: Some("Acme".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            pickup_at: Some("2026-05-24T10:00:00Z".to_string()),
+            delivery_at: Some("2026-05-24T18:00:00Z".to_string()),
+            rate: Some("$1,250".to_string()),
+            references: Some(vec!["PO-1".to_string(), "BOL-2".to_string()]),
+            notes: Some("Manual tender".to_string()),
+        })
+        .expect("valid tender");
+
+        assert_eq!(valid["source"], "manual");
+        assert_eq!(valid["customer"], "Acme");
+        assert_eq!(valid["origin"], "Dallas, TX");
+        assert_eq!(valid["destination"], "Austin, TX");
+        assert_eq!(valid["rate"], "$1,250");
+        assert_eq!(valid["references"][0], "PO-1");
+
+        assert!(
+            validate_customer_tender_intake(CustomerTenderIntakeRequest {
+                source: None,
+                customer: None,
+                origin: Some("Dallas".to_string()),
+                destination: Some("Austin".to_string()),
+                pickup_at: None,
+                delivery_at: None,
+                rate: None,
+                references: None,
+                notes: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn load_template_and_recurring_workflow_is_route_owned_audited_and_convertible() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/templates\"",
+            "get(list_load_templates).post(create_load_template)",
+            "\"/loads/templates/:template_id/create-load\"",
+            "post(create_load_from_template)",
+            "\"/loads/templates/:template_id/recurrences\"",
+            "post(upsert_load_template_recurrence)",
+            "struct LoadTemplateRequest",
+            "struct LoadTemplateCreateLoadRequest",
+            "struct LoadTemplateRecurrenceRequest",
+            "struct LoadTemplateRecord",
+            "load_template_created",
+            "load_created_from_template",
+            "load_template_recurrence_configured",
+            "load_template_audit_failed",
+            "validate_load_template_request",
+            "validate_load_template_recurrence",
+            "load_templates",
+            "load_template_recurrences",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load template contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads template and recurring load workflow",
+            "GET /api/loadboard/loads/templates",
+            "POST /api/loadboard/loads/templates",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "POST /api/loadboard/loads/templates/:template_id/recurrences",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing load template route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_template_validation_preserves_lane_equipment_references_and_recurrence() {
+        let template = validate_load_template_request(LoadTemplateRequest {
+            name: Some("Dallas Austin Dry Van".to_string()),
+            customer: Some("Acme".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            equipment: Some("Dry van 53".to_string()),
+            references: Some(vec!["PO".to_string(), "BOL".to_string()]),
+            stops: Some(vec![
+                "Pickup Dallas".to_string(),
+                "Delivery Austin".to_string(),
+            ]),
+            notes: Some("Template note".to_string()),
+        })
+        .expect("valid template");
+
+        assert_eq!(template["name"], "Dallas Austin Dry Van");
+        assert_eq!(template["customer"], "Acme");
+        assert_eq!(template["equipment"], "Dry van 53");
+        assert_eq!(template["references"][0], "PO");
+        assert_eq!(template["stops"][1], "Delivery Austin");
+
+        let recurrence = validate_load_template_recurrence(LoadTemplateRecurrenceRequest {
+            frequency: Some("weekly".to_string()),
+            start_at: Some("2026-05-24T10:00:00Z".to_string()),
+            end_at: Some("2026-08-24T10:00:00Z".to_string()),
+            enabled: Some(true),
+        })
+        .expect("valid recurrence");
+        assert_eq!(recurrence["frequency"], "weekly");
+        assert_eq!(recurrence["enabled"], true);
+
+        assert!(validate_load_template_request(LoadTemplateRequest {
+            name: None,
+            customer: Some("Acme".to_string()),
+            origin: None,
+            destination: None,
+            equipment: None,
+            references: None,
+            stops: None,
+            notes: None,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn load_exception_management_workflow_is_route_owned_audited_and_escalatable() {
+        let source = include_str!("loadboard.rs");
+
+        for expected in [
+            "pub exception_state: Option<String>",
+            "pub exception_severity: Option<String>",
+            "struct LoadExceptionRequest",
+            "struct LoadExceptionResolutionRequest",
+            "struct LoadExceptionEscalationRequest",
+            "struct LoadExceptionRecord",
+            "\"/loads/:id/exceptions\"",
+            "get(get_load_exceptions).post(create_load_exception)",
+            "\"/loads/:id/exceptions/:exception_id/resolve\"",
+            "post(resolve_load_exception)",
+            "\"/loads/:id/exceptions/:exception_id/escalate\"",
+            "post(escalate_load_exception)",
+            "late_pickup",
+            "late_delivery",
+            "missing_document",
+            "billing_hold",
+            "carrier_issue",
+            "custom",
+            "low",
+            "medium",
+            "high",
+            "critical",
+            "load_exception_opened",
+            "load_exception_resolved",
+            "load_exception_escalated",
+            "validate_load_exception_reason",
+            "validate_load_exception_severity",
+            "validate_load_exception_request",
+            "exception_event.exception_state",
+            "exception_event.exception_severity",
+            "load_exception_audit_failed",
+            "load_exceptions",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing exception management contract {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads exception management workflow",
+            "GET /api/loadboard/loads/:id/exceptions",
+            "POST /api/loadboard/loads/:id/exceptions",
+            "POST /api/loadboard/loads/:id/exceptions/:exception_id/resolve",
+            "POST /api/loadboard/loads/:id/exceptions/:exception_id/escalate",
+            "late pickup, late delivery, missing document, billing hold, carrier issue, and custom",
+            "owner, severity, due time, and resolution note",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing exception route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_exception_validation_preserves_owner_severity_due_and_resolution() {
+        let opened = validate_load_exception_request(LoadExceptionRequest {
+            reason_code: Some("late pickup".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            severity: Some("critical".to_string()),
+            due_at: Some("2026-05-24T12:00:00Z".to_string()),
+            note: Some("Carrier missed appointment".to_string()),
+        })
+        .expect("valid exception");
+        assert_eq!(opened["reason_code"], "late_pickup");
+        assert_eq!(opened["owner"], "ops@saber.test");
+        assert_eq!(opened["severity"], "critical");
+        assert_eq!(opened["due_at"], "2026-05-24T12:00:00+00:00");
+
+        let escalation = validate_load_exception_escalation(LoadExceptionEscalationRequest {
+            severity: Some("high".to_string()),
+            owner: Some("lead@saber.test".to_string()),
+            due_at: Some("2026-05-24T14:00:00Z".to_string()),
+            note: Some("Escalated to lead".to_string()),
+        })
+        .expect("valid escalation");
+        assert_eq!(escalation["severity"], "high");
+        assert_eq!(escalation["owner"], "lead@saber.test");
+
+        let resolution = validate_load_exception_resolution(LoadExceptionResolutionRequest {
+            resolution_note: Some("Recovered appointment".to_string()),
+        })
+        .expect("valid resolution");
+        assert_eq!(resolution["resolution_note"], "Recovered appointment");
+
+        assert!(validate_load_exception_request(LoadExceptionRequest {
+            reason_code: Some("maybe late".to_string()),
+            owner: None,
+            severity: Some("high".to_string()),
+            due_at: None,
+            note: None,
+        })
+        .is_err());
+        assert!(
+            validate_load_exception_resolution(LoadExceptionResolutionRequest {
+                resolution_note: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn load_appointment_workflow_is_route_owned_audited_timezone_aware_and_confirmable() {
+        let source = include_str!("loadboard.rs");
+
+        for expected in [
+            "pub appointment_state: Option<String>",
+            "pub appointment_timezone: Option<String>",
+            "struct LoadAppointmentRequest",
+            "struct LoadAppointmentConfirmationRequest",
+            "struct LoadAppointmentRecord",
+            "\"/loads/:id/appointments\"",
+            "get(get_load_appointments).post(create_load_appointment)",
+            "\"/loads/:id/appointments/:appointment_id/confirm\"",
+            "post(confirm_load_appointment)",
+            "pickup",
+            "delivery",
+            "requested",
+            "confirmed",
+            "changed",
+            "missing",
+            "appointment_requested",
+            "appointment_confirmed",
+            "validate_load_appointment_request",
+            "validate_load_appointment_confirmation",
+            "appointment_event.appointment_state",
+            "appointment_event.appointment_timezone",
+            "load_appointments",
+            "load_appointment_audit_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing appointment workflow contract {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads appointment scheduling workflow",
+            "GET /api/loadboard/loads/:id/appointments",
+            "POST /api/loadboard/loads/:id/appointments",
+            "POST /api/loadboard/loads/:id/appointments/:appointment_id/confirm",
+            "requested and confirmed appointment windows",
+            "facility timezone",
+            "missing or changed appointments",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing appointment route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_appointment_validation_preserves_windows_confirmation_and_timezone() {
+        let requested = validate_load_appointment_request(LoadAppointmentRequest {
+            stop_type: Some("pickup".to_string()),
+            requested_start_at: Some("2026-05-24T10:00:00Z".to_string()),
+            requested_end_at: Some("2026-05-24T12:00:00Z".to_string()),
+            confirmed_start_at: None,
+            confirmed_end_at: None,
+            facility_timezone: Some("America/Chicago".to_string()),
+            note: Some("Dock request".to_string()),
+        })
+        .expect("valid appointment request");
+        assert_eq!(requested["stop_type"], "pickup");
+        assert_eq!(requested["state"], "requested");
+        assert_eq!(requested["facility_timezone"], "America/Chicago");
+
+        let confirmed =
+            validate_load_appointment_confirmation(LoadAppointmentConfirmationRequest {
+                confirmed_start_at: Some("2026-05-24T11:00:00Z".to_string()),
+                confirmed_end_at: Some("2026-05-24T13:00:00Z".to_string()),
+                facility_timezone: Some("America/Chicago".to_string()),
+                note: Some("Confirmed by facility".to_string()),
+            })
+            .expect("valid confirmation");
+        assert_eq!(confirmed["state"], "confirmed");
+        assert_eq!(confirmed["facility_timezone"], "America/Chicago");
+
+        assert!(validate_load_appointment_request(LoadAppointmentRequest {
+            stop_type: Some("yard".to_string()),
+            requested_start_at: None,
+            requested_end_at: None,
+            confirmed_start_at: None,
+            confirmed_end_at: None,
+            facility_timezone: None,
+            note: None,
+        })
+        .is_err());
+        assert!(
+            validate_load_appointment_confirmation(LoadAppointmentConfirmationRequest {
+                confirmed_start_at: Some("2026-05-24T13:00:00Z".to_string()),
+                confirmed_end_at: Some("2026-05-24T11:00:00Z".to_string()),
+                facility_timezone: None,
+                note: None,
+            })
+            .is_err()
         );
     }
 
@@ -8486,7 +12756,7 @@ mod tests {
 
         for contract in [
             "LOADS_EXPORT_MAX_ROWS",
-            "limit $19",
+            "limit $20",
             "LoadsRateLimitBucket::Export",
             "loads_rate_limited(",
             "load_export_audit_filters(",
@@ -8502,7 +12772,7 @@ mod tests {
         }
 
         let headers = loads_export_headers();
-        assert_eq!(headers.len(), 16);
+        assert_eq!(headers.len(), 17);
         for restricted in [
             "Customer ID",
             "Origin Location ID",
@@ -8963,6 +13233,95 @@ mod tests {
             "loadboard_event.stloads_state ilike",
         ] {
             assert!(source.contains(field), "missing {field}");
+        }
+    }
+
+    #[test]
+    fn loads_reference_numbers_are_returned_searchable_filterable_and_documented() {
+        let source = include_str!("loadboard.rs");
+
+        for expected in [
+            "pub references: Option<String>",
+            "pub reference: Option<String>",
+            "reference_event.references",
+            "reference_event.reference_search",
+            "reference_event.reference_search ilike '%' || $18 || '%'",
+            "reference_kind",
+            "po_number",
+            "bol_number",
+            "pro_number",
+            "customer_reference",
+            "pickup_number",
+            "delivery_number",
+            "custom_reference",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/:id",
+            "GET /api/loadboard/loads/export",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing load reference contract {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads reference numbers"));
+        assert!(route_docs.contains("reference={reference}"));
+        assert!(route_docs.contains("PO, BOL, PRO"));
+    }
+
+    #[test]
+    fn load_accessorial_workflow_is_event_backed_route_owned_and_documented() {
+        let source = include_str!("loadboard.rs");
+
+        for expected in [
+            "pub accessorials: Option<String>",
+            "pub accessorial_state: Option<String>",
+            "struct LoadAccessorialRequest",
+            "struct LoadAccessorialStatusRequest",
+            "struct LoadAccessorialRecord",
+            "\"/loads/:id/accessorials\"",
+            "get(get_load_accessorials).post(create_load_accessorial)",
+            "\"/loads/:id/accessorials/:accessorial_id\"",
+            "patch(update_load_accessorial)",
+            "load_accessorial_requested",
+            "load_accessorial_status_changed",
+            "validate_load_accessorial_kind",
+            "validate_load_accessorial_status",
+            "detention",
+            "layover",
+            "tonu",
+            "lumper",
+            "extra_stop",
+            "fuel",
+            "misc",
+            "requested",
+            "approved",
+            "rejected",
+            "billed",
+            "accessorial_event.accessorials",
+            "accessorial_event.accessorial_state",
+            "load_accessorial_audit_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing accessorial contract {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads accessorial workflow",
+            "GET /api/loadboard/loads/:id/accessorials",
+            "POST /api/loadboard/loads/:id/accessorials",
+            "PATCH /api/loadboard/loads/:id/accessorials/:accessorial_id",
+            "detention, layover, TONU, lumper, extra stop, fuel, and miscellaneous",
+            "requested, approved, rejected, and billed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing accessorial route doc {expected}"
+            );
         }
     }
 

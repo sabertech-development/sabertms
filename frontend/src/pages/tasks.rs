@@ -1,11 +1,16 @@
 use gloo_net::http::Request;
+use gloo_timers::callback::Timeout;
 use leptos::*;
-use leptos_router::{use_navigate, use_params_map};
-use serde::Deserialize;
+use leptos_router::{use_navigate, use_params_map, use_query_map};
+use serde::{Deserialize, Serialize};
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-const TASK_TABLE_ROUTE: &str = "/api/dashboard/tasks?limit=50";
+const TASK_TABLE_ROUTE: &str = "/api/dashboard/tasks";
 const TASK_SESSION_ROUTE: &str = "/api/auth/session";
+const DEFAULT_TASK_PAGE_LIMIT: &str = "50";
+const DEFAULT_TASK_SAVED_VIEW_ID: &str = "my_tasks";
 const TASK_TABLE_COLUMNS: &[TaskTableColumn] = &[
     TaskTableColumn {
         id: "id",
@@ -99,6 +104,12 @@ struct TaskTableColumn {
 struct TaskListContract {
     #[serde(default)]
     tasks: Vec<TaskListRecord>,
+    #[serde(default)]
+    next_cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    cursor: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -151,7 +162,53 @@ struct TaskSessionResponse {
 #[derive(Clone, Debug, Default, Deserialize)]
 struct TaskSessionUser {
     #[serde(default)]
+    email: String,
+    #[serde(default)]
     permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct TaskSavedView {
+    id: String,
+    label: String,
+    backend_view: String,
+    custom: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct TaskCommandFilters {
+    query: String,
+    owner: String,
+    status: String,
+    priority: String,
+    queue: String,
+    due: String,
+    task_type: String,
+    source: String,
+    related_type: String,
+    related: String,
+    sla: String,
+    escalation: String,
+    sort: String,
+    limit: String,
+    cursor: String,
+    selected_id: String,
+    inspector: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct TaskCommandPermissions {
+    can_filter: bool,
+    can_use_owner_filter: bool,
+    can_export: bool,
+    can_create: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskFilterChip {
+    id: &'static str,
+    label: &'static str,
+    value: String,
 }
 
 #[allow(dead_code)]
@@ -171,24 +228,44 @@ struct TaskDetail {
 #[component]
 pub fn TasksPage() -> impl IntoView {
     let navigate = use_navigate();
+    let query_map = use_query_map();
     let rows = create_rw_signal(Vec::<TaskTableRow>::new());
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
+    let next_cursor = create_rw_signal(None::<String>);
     let refresh_token = create_rw_signal(0_u64);
+    let navigation_token = create_rw_signal(0_u64);
     let permissions = create_rw_signal(Vec::<String>::new());
+    let command_filters = create_rw_signal(task_filters_with_stored_sort(
+        &query_map.get_untracked().to_query_string(),
+        None,
+    ));
+    let user_email = create_rw_signal(None::<String>);
+    let selected_view = create_rw_signal(read_selected_task_view(None));
+    let selected_task_id = create_rw_signal(task_selected_id_option(
+        &command_filters.get_untracked().selected_id,
+    ));
+    let custom_views = create_rw_signal(read_custom_task_saved_views(None));
+    let custom_view_name = create_rw_signal(String::new());
     let auth_navigate = navigate.clone();
+    let data_navigate = navigate.clone();
+    let navigate_for_keyboard = navigate.clone();
 
     create_effect(move |_| {
         spawn_local(async move {
             if let Ok(response) = Request::get(TASK_SESSION_ROUTE).send().await {
                 if response.ok() {
                     if let Ok(session) = response.json::<TaskSessionResponse>().await {
-                        permissions.set(
-                            session
-                                .user
-                                .map(|user| user.permissions)
-                                .unwrap_or_default(),
-                        );
+                        if let Some(user) = session.user {
+                            let email = Some(user.email);
+                            permissions.set(user.permissions);
+                            let query = query_map.get_untracked().to_query_string();
+                            command_filters
+                                .set(task_filters_with_stored_sort(&query, email.as_deref()));
+                            selected_view.set(read_selected_task_view(email.as_deref()));
+                            custom_views.set(read_custom_task_saved_views(email.as_deref()));
+                            user_email.set(email);
+                        }
                     }
                 }
             }
@@ -196,15 +273,51 @@ pub fn TasksPage() -> impl IntoView {
     });
 
     create_effect(move |_| {
+        let filters = task_filters_with_stored_sort(
+            &query_map.get().to_query_string(),
+            user_email.get_untracked().as_deref(),
+        );
+        if command_filters.get_untracked() != filters {
+            selected_task_id.set(task_selected_id_option(&filters.selected_id));
+            command_filters.set(filters);
+        }
+    });
+
+    create_effect(move |_| {
         refresh_token.get();
+        let filters = command_filters.get();
         loading.set(true);
         error.set(None);
         let auth_navigate = auth_navigate.clone();
+        let data_navigate = data_navigate.clone();
 
         spawn_local(async move {
-            match Request::get(task_table_route()).send().await {
+            let selected = selected_view.get_untracked();
+            let custom = custom_views.get_untracked();
+            if !should_request_tasks(&filters, &selected) {
+                rows.set(Vec::new());
+                selected_task_id.set(None);
+                loading.set(false);
+                return;
+            }
+            let route = task_table_route_for_view_and_filters(
+                &task_saved_view_by_id(&custom, &selected),
+                &filters,
+            );
+            match Request::get(&route).send().await {
                 Ok(response) if response.ok() => match response.json::<TaskListContract>().await {
-                    Ok(contract) => rows.set(task_rows_from_response(contract)),
+                    Ok(contract) => {
+                        next_cursor.set(contract.next_cursor.clone());
+                        let next_rows = task_rows_from_response(contract);
+                        let mut next_filters = filters.clone();
+                        clear_missing_task_selection(&mut next_filters, &next_rows);
+                        selected_task_id.set(task_selected_id_option(&next_filters.selected_id));
+                        if next_filters.selected_id != filters.selected_id {
+                            command_filters.set(next_filters.clone());
+                            data_navigate(&tasks_search_url(&next_filters), Default::default());
+                        }
+                        rows.set(next_rows);
+                    }
                     Err(_) => error.set(Some("Tasks unavailable".to_string())),
                 },
                 Ok(response) => {
@@ -222,30 +335,315 @@ pub fn TasksPage() -> impl IntoView {
         });
     });
 
+    let schedule_task_navigation: Rc<dyn Fn(TaskCommandFilters)> = {
+        let navigate = navigate.clone();
+        Rc::new(move |filters: TaskCommandFilters| {
+            navigation_token.update(|token| *token += 1);
+            let request_token = navigation_token.get_untracked();
+            let url = tasks_search_url(&filters);
+            let navigate = navigate.clone();
+            Timeout::new(350, move || {
+                if navigation_token.get_untracked() == request_token {
+                    navigate(&url, Default::default());
+                }
+            })
+            .forget();
+        })
+    };
+    let schedule_search_navigation = schedule_task_navigation.clone();
+    let schedule_owner_navigation = schedule_task_navigation.clone();
+    let schedule_related_navigation = schedule_task_navigation.clone();
+
     view! {
-        <section class="feature-page tasks-page">
+        <section
+            class="feature-page tasks-page"
+            tabindex="0"
+            on:keydown=move |event| {
+                let editing = event_target_is_editable(&event);
+                let key = event.key();
+                if !should_handle_task_shortcut(&key, editing) {
+                    return;
+                }
+
+                match key.as_str() {
+                    "ArrowDown" | "ArrowUp" => {
+                        event.prevent_default();
+                        let delta = if key == "ArrowDown" { 1 } else { -1 };
+                        if let Some(next_id) = move_task_selection(
+                            &rows.get_untracked(),
+                            selected_task_id.get_untracked().as_deref().unwrap_or_default(),
+                            delta,
+                        ) {
+                            let mut next = command_filters.get_untracked();
+                            next.selected_id = next_id.clone();
+                            selected_task_id.set(Some(next_id));
+                            command_filters.set(next.clone());
+                            navigate_for_keyboard(&tasks_search_url(&next), Default::default());
+                        }
+                    }
+                    "Enter" => {
+                        event.prevent_default();
+                        let mut next = command_filters.get_untracked();
+                        if next.selected_id.trim().is_empty() {
+                            if let Some(next_id) = selected_task_id
+                                .get_untracked()
+                                .or_else(|| rows.get_untracked().first().map(|row| row.id.clone()))
+                            {
+                                next.selected_id = next_id.clone();
+                                selected_task_id.set(Some(next_id));
+                            }
+                        }
+                        if !next.selected_id.trim().is_empty() {
+                            open_task_inspector(&mut next);
+                            command_filters.set(next.clone());
+                            navigate_for_keyboard(&tasks_search_url(&next), Default::default());
+                        }
+                    }
+                    "Escape" => {
+                        let mut next = command_filters.get_untracked();
+                        if task_inspector_is_open(&next) {
+                            close_task_inspector(&mut next);
+                            command_filters.set(next.clone());
+                            navigate_for_keyboard(&tasks_search_url(&next), Default::default());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        >
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Tasks"</h1>
                 </div>
-                <button
-                    class="primary-action permission-disabled"
-                    type="button"
-                    disabled=true
-                    title="Task creation route pending"
-                >
-                    "New Task"
-                </button>
             </header>
 
             <section class="work-area tasks-work-area">
-                <div class="grid-header">
-                    <div>
-                        <p class="eyebrow">"Live queue"</p>
-                        <h2>"Task Table"</h2>
+                <nav class="tasks-saved-views" aria-label="Task saved views">
+                    {move || all_task_saved_views(&custom_views.get()).into_iter().map(|view| {
+                        let view_id = view.id.clone();
+                        let active_id = view.id.clone();
+                        let label = view.label.clone();
+                        view! {
+                            <button
+                                type="button"
+                                class:active=move || selected_view.get() == active_id
+                                on:click=move |_| {
+                                    selected_view.set(view_id.clone());
+                                    write_selected_task_view(user_email.get_untracked().as_deref(), &view_id);
+                                    refresh_token.update(|token| *token += 1);
+                                }
+                            >
+                                {label}
+                            </button>
+                        }
+                    }).collect_view()}
+                    <form
+                        class="tasks-save-view"
+                        on:submit=move |event| {
+                            event.prevent_default();
+                            let selected = selected_view.get_untracked();
+                            let existing_views = custom_views.get_untracked();
+                            let selected_backend_view =
+                                task_saved_view_by_id(&existing_views, &selected).backend_view;
+                            if let Some(view) = build_custom_task_saved_view(
+                                &custom_view_name.get_untracked(),
+                                &selected_backend_view,
+                            ) {
+                                custom_views.update(|views| upsert_custom_task_saved_view(views, view));
+                                write_custom_task_saved_views(
+                                    user_email.get_untracked().as_deref(),
+                                    &custom_views.get_untracked(),
+                                );
+                                custom_view_name.set(String::new());
+                            }
+                        }
+                    >
+                        <input
+                            type="text"
+                            aria-label="Saved view name"
+                            placeholder="Save current view"
+                            prop:value=move || custom_view_name.get()
+                            on:input=move |event| custom_view_name.set(event_target_value(&event))
+                        />
+                        <button type="submit">"Save"</button>
+                    </form>
+                </nav>
+                <div class="tasks-command-bar" aria-label="Tasks command bar">
+                    <div class="tasks-command-filters">
+                        <input
+                            type="search"
+                            aria-label="Task search"
+                            placeholder="Search tasks"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().query
+                            on:input={
+                                let schedule_search_navigation = schedule_search_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.query = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_search_navigation(next);
+                                }
+                            }
+                        />
+                        <input
+                            type="search"
+                            aria-label="Assignee"
+                            placeholder="Assignee"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_use_owner_filter
+                            prop:value=move || command_filters.get().owner
+                            on:input={
+                                let schedule_owner_navigation = schedule_owner_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.owner = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_owner_navigation(next);
+                                }
+                            }
+                        />
+                        <select
+                            aria-label="Status"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().status
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.status = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Status"</option>
+                            <option value="open">"Open"</option>
+                            <option value="pending">"Pending"</option>
+                            <option value="in_progress">"In Progress"</option>
+                            <option value="blocked">"Blocked"</option>
+                        </select>
+                        <select
+                            aria-label="Priority"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().priority
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.priority = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Priority"</option>
+                            <option value="critical">"Critical"</option>
+                            <option value="high">"High"</option>
+                            <option value="normal">"Normal"</option>
+                            <option value="low">"Low"</option>
+                        </select>
+                        <select
+                            aria-label="Due date"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().due
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.due = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Due"</option>
+                            <option value="overdue">"Overdue"</option>
+                            <option value="today">"Today"</option>
+                            <option value="tomorrow">"Tomorrow"</option>
+                            <option value="this_week">"This Week"</option>
+                        </select>
+                        <select
+                            aria-label="Task sort"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().sort
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.sort = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    write_task_sort(user_email.get_untracked().as_deref(), &next.sort);
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Sort"</option>
+                            <option value="priority_desc">"Priority Desc"</option>
+                            <option value="priority_asc">"Priority Asc"</option>
+                            <option value="due_asc">"Due Asc"</option>
+                            <option value="due_desc">"Due Desc"</option>
+                            <option value="status_asc">"Status Asc"</option>
+                            <option value="status_desc">"Status Desc"</option>
+                            <option value="owner_asc">"Owner Asc"</option>
+                            <option value="owner_desc">"Owner Desc"</option>
+                            <option value="queue_asc">"Queue Asc"</option>
+                            <option value="queue_desc">"Queue Desc"</option>
+                            <option value="related_asc">"Related Asc"</option>
+                            <option value="related_desc">"Related Desc"</option>
+                            <option value="source_asc">"Source Asc"</option>
+                            <option value="source_desc">"Source Desc"</option>
+                            <option value="updated_desc">"Updated Desc"</option>
+                            <option value="updated_asc">"Updated Asc"</option>
+                            <option value="sla_desc">"SLA Desc"</option>
+                            <option value="sla_asc">"SLA Asc"</option>
+                        </select>
+                        <select
+                            aria-label="Task type"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().task_type
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.task_type = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Type"</option>
+                            <option value="load">"Load"</option>
+                            <option value="exception">"Exception"</option>
+                            <option value="document">"Document"</option>
+                            <option value="accounting">"Accounting"</option>
+                        </select>
+                        <input
+                            type="search"
+                            aria-label="Related entity"
+                            placeholder="Related"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().related
+                            on:input={
+                                let schedule_related_navigation = schedule_related_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.related = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_related_navigation(next);
+                                }
+                            }
+                        />
                     </div>
-                    <div class="grid-tools">
+                    <div class="tasks-command-actions">
                         <button
                             type="button"
                             disabled=move || loading.get()
@@ -253,6 +651,190 @@ pub fn TasksPage() -> impl IntoView {
                         >
                             "Refresh"
                         </button>
+                        <a
+                            href=move || tasks_export_url(&command_filters.get())
+                            class:disabled-action=move || !tasks_command_permissions(&permissions.get()).can_export || rows.get().is_empty()
+                            aria-disabled=move || (!tasks_command_permissions(&permissions.get()).can_export || rows.get().is_empty()).to_string()
+                            title=move || {
+                                if !tasks_command_permissions(&permissions.get()).can_export {
+                                    "Export requires permission"
+                                } else if rows.get().is_empty() {
+                                    "No task rows to export"
+                                } else {
+                                    "Export"
+                                }
+                            }
+                        >
+                            "Export"
+                        </a>
+                        <button
+                            type="button"
+                            class="primary-action"
+                            data-route="POST /api/dashboard/actions/create-task"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_create
+                            title=move || {
+                                if tasks_command_permissions(&permissions.get()).can_create {
+                                    "POST /api/dashboard/actions/create-task"
+                                } else {
+                                    "New Task requires permission"
+                                }
+                            }
+                        >
+                            "New Task"
+                        </button>
+                    </div>
+                </div>
+                <details class="tasks-advanced-filter-panel">
+                    <summary>"Advanced filters"</summary>
+                    <div class="tasks-advanced-filter-grid">
+                        <input
+                            type="search"
+                            aria-label="Queue"
+                            placeholder="Queue"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().queue
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.queue = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <input
+                            type="search"
+                            aria-label="Source"
+                            placeholder="Source"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().source
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.source = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <select
+                            aria-label="Related type"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().related_type
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.related_type = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Rel Type"</option>
+                            <option value="load">"Load"</option>
+                            <option value="exception">"Exception"</option>
+                            <option value="document">"Document"</option>
+                            <option value="invoice">"Invoice"</option>
+                            <option value="accounting">"Accounting"</option>
+                        </select>
+                        <select
+                            aria-label="SLA state"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().sla
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.sla = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"SLA"</option>
+                            <option value="overdue">"Overdue"</option>
+                            <option value="due_soon">"Due Soon"</option>
+                            <option value="open">"Open"</option>
+                        </select>
+                        <select
+                            aria-label="Escalation"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().escalation
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.escalation = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Escalation"</option>
+                            <option value="escalated">"Escalated"</option>
+                            <option value="normal">"Normal"</option>
+                        </select>
+                    </div>
+                </details>
+                {{
+                let chip_navigate = navigate.clone();
+                move || {
+                    let chips = active_task_filter_chips(&command_filters.get(), &permissions.get());
+                    if chips.is_empty() {
+                        view! {}.into_view()
+                    } else {
+                        view! {
+                            <div class="tasks-filter-chip-row" aria-label="Active task filters">
+                                {chips.into_iter().map(|chip| {
+                                    let id = chip.id;
+                                    let label = chip.label;
+                                    let value = chip.value;
+                                    let navigate = chip_navigate.clone();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            on:click=move |_| {
+                                                let next = clear_task_filter(command_filters.get_untracked(), id);
+                                                command_filters.set(next.clone());
+                                                navigate(&tasks_search_url(&next), Default::default());
+                                            }
+                                        >
+                                            <span>{label}</span>
+                                            <strong>{value}</strong>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                                <button
+                                    type="button"
+                                    on:click={
+                                        let navigate = chip_navigate.clone();
+                                        move |_| {
+                                            let next = clear_task_filter(command_filters.get_untracked(), "all");
+                                            command_filters.set(next.clone());
+                                            navigate(&tasks_search_url(&next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <span>"Clear"</span>
+                                    <strong>"All"</strong>
+                                </button>
+                            </div>
+                        }.into_view()
+                    }
+                }
+                }}
+                <div class="grid-header">
+                    <div>
+                        <p class="eyebrow">"Live queue"</p>
+                        <h2>"Task Table"</h2>
                     </div>
                 </div>
 
@@ -264,7 +846,11 @@ pub fn TasksPage() -> impl IntoView {
                     }
                 }}
 
-                <div class="tasks-table-scroll dense-tasks-table" tabindex="0" aria-label="Tasks table">
+                <div
+                    class="tasks-table-scroll dense-tasks-table"
+                    tabindex="0"
+                    aria-label="Tasks table"
+                >
                     <table>
                         <thead>
                             <tr>
@@ -275,13 +861,79 @@ pub fn TasksPage() -> impl IntoView {
                             </tr>
                         </thead>
                         <tbody>
-                            {move || task_table_body(
+                            {{
+                            let select_navigate = navigate.clone();
+                            move || task_table_body(
                                 rows.get(),
                                 loading.get(),
                                 visible_task_table_columns(&permissions.get()),
-                            )}
+                                selected_task_id.get(),
+                                {
+                                    let navigate = select_navigate.clone();
+                                    Rc::new(move |task_id: String| {
+                                        let mut next = command_filters.get_untracked();
+                                        next.selected_id = task_id.clone();
+                                        selected_task_id.set(Some(task_id));
+                                        command_filters.set(next.clone());
+                                        navigate(&tasks_search_url(&next), Default::default());
+                                    })
+                                },
+                            )
+                            }}
                         </tbody>
                     </table>
+                </div>
+                <div class="tasks-pagination-footer" aria-label="Tasks pagination">
+                    <button
+                        type="button"
+                        disabled=move || loading.get() || task_current_cursor(&command_filters.get()) == 0
+                        on:click={
+                            let navigate = navigate.clone();
+                            move |_| {
+                                let next = task_previous_page_filters(&command_filters.get_untracked());
+                                command_filters.set(next.clone());
+                                navigate(&tasks_search_url(&next), Default::default());
+                            }
+                        }
+                    >
+                        "Previous"
+                    </button>
+                    <select
+                        aria-label="Task page size"
+                        disabled=move || loading.get()
+                        prop:value=move || task_page_limit(&command_filters.get())
+                        on:change={
+                            let navigate = navigate.clone();
+                            move |event| {
+                                let mut next = command_filters.get_untracked();
+                                next.limit = event_target_value(&event);
+                                reset_task_cursor(&mut next);
+                                command_filters.set(next.clone());
+                                navigate(&tasks_search_url(&next), Default::default());
+                            }
+                        }
+                    >
+                        <option value="25">"25"</option>
+                        <option value="50">"50"</option>
+                        <option value="100">"100"</option>
+                    </select>
+                    <span>{move || task_page_label(&command_filters.get(), next_cursor.get().as_deref())}</span>
+                    <button
+                        type="button"
+                        disabled=move || loading.get() || next_cursor.get().is_none()
+                        on:click={
+                            let navigate = navigate.clone();
+                            move |_| {
+                                if let Some(cursor) = next_cursor.get_untracked() {
+                                    let next = task_next_page_filters(&command_filters.get_untracked(), &cursor);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        }
+                    >
+                        "Next"
+                    </button>
                 </div>
             </section>
         </section>
@@ -400,22 +1052,586 @@ fn compact_date(value: &str) -> String {
         .unwrap_or(compact)
 }
 
-fn task_table_route() -> &'static str {
-    TASK_TABLE_ROUTE
+fn task_table_route(view_id: &str) -> String {
+    let view = task_saved_view_by_id(&[], view_id);
+    task_table_route_for_view(&view)
 }
+
+fn task_table_route_for_view(view: &TaskSavedView) -> String {
+    task_table_route_for_view_and_filters(view, &TaskCommandFilters::default())
+}
+
+fn task_table_route_for_view_and_filters(
+    view: &TaskSavedView,
+    filters: &TaskCommandFilters,
+) -> String {
+    let mut route = format!(
+        "{TASK_TABLE_ROUTE}?limit={}&view={}",
+        task_page_limit(filters),
+        view.backend_view
+    );
+    let params = task_filter_params_for(filters, false, true, false);
+    if !params.is_empty() {
+        route.push('&');
+        route.push_str(&params.join("&"));
+    }
+    route
+}
+
+fn tasks_search_url(filters: &TaskCommandFilters) -> String {
+    let params = task_filter_params(filters);
+    if params.is_empty() {
+        "/tasks".to_string()
+    } else {
+        format!("/tasks?{}", params.join("&"))
+    }
+}
+
+fn tasks_export_url(filters: &TaskCommandFilters) -> String {
+    let mut params = vec!["section=tasks".to_string()];
+    params.extend(task_filter_params_for(filters, false, false, false));
+    format!("/api/dashboard/export?{}", params.join("&"))
+}
+
+fn task_filter_params(filters: &TaskCommandFilters) -> Vec<String> {
+    task_filter_params_for(filters, true, true, true)
+}
+
+fn task_filter_params_for(
+    filters: &TaskCommandFilters,
+    include_limit: bool,
+    include_cursor: bool,
+    include_selected: bool,
+) -> Vec<String> {
+    let mut params = Vec::<String>::new();
+    if include_limit && task_limit_is_non_default(&filters.limit) {
+        push_task_param(&mut params, "limit", &filters.limit);
+    }
+    if include_cursor {
+        push_task_param(&mut params, "cursor", &filters.cursor);
+    }
+    if task_query_is_searchable(&filters.query) || has_task_filters_except_query(filters) {
+        push_task_param(&mut params, "q", &filters.query);
+    }
+    push_task_param(&mut params, "owner", &filters.owner);
+    push_task_param(&mut params, "status", &filters.status);
+    push_task_param(&mut params, "priority", &filters.priority);
+    push_task_param(&mut params, "queue", &filters.queue);
+    push_task_param(&mut params, "due", &filters.due);
+    push_task_param(&mut params, "type", &filters.task_type);
+    push_task_param(&mut params, "source", &filters.source);
+    push_task_param(&mut params, "related_type", &filters.related_type);
+    push_task_param(&mut params, "related", &filters.related);
+    push_task_param(&mut params, "sla", &filters.sla);
+    push_task_param(&mut params, "escalation", &filters.escalation);
+    push_task_param(&mut params, "sort", &filters.sort);
+    if include_selected {
+        push_task_param(&mut params, "selected_id", &filters.selected_id);
+        push_task_param(&mut params, "inspector", &filters.inspector);
+    }
+    params
+}
+
+fn should_request_tasks(filters: &TaskCommandFilters, selected_view: &str) -> bool {
+    if !filters.query.trim().is_empty()
+        && !task_query_is_searchable(&filters.query)
+        && !has_task_filters_except_query(filters)
+        && selected_view == DEFAULT_TASK_SAVED_VIEW_ID
+    {
+        return false;
+    }
+
+    filters.query.trim().is_empty()
+        || task_query_is_searchable(&filters.query)
+        || has_task_filters_except_query(filters)
+        || selected_view != DEFAULT_TASK_SAVED_VIEW_ID
+}
+
+fn task_query_is_searchable(query: &str) -> bool {
+    query.trim().chars().count() >= 2
+}
+
+fn has_task_filters_except_query(filters: &TaskCommandFilters) -> bool {
+    [
+        filters.owner.as_str(),
+        filters.status.as_str(),
+        filters.priority.as_str(),
+        filters.queue.as_str(),
+        filters.due.as_str(),
+        filters.task_type.as_str(),
+        filters.source.as_str(),
+        filters.related_type.as_str(),
+        filters.related.as_str(),
+        filters.sla.as_str(),
+        filters.escalation.as_str(),
+        filters.sort.as_str(),
+        filters.cursor.as_str(),
+        filters.selected_id.as_str(),
+        filters.inspector.as_str(),
+        if task_limit_is_non_default(&filters.limit) {
+            filters.limit.as_str()
+        } else {
+            ""
+        },
+    ]
+    .iter()
+    .any(|value| !value.trim().is_empty())
+}
+
+fn push_task_param(params: &mut Vec<String>, key: &str, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() {
+        params.push(format!("{key}={}", urlencoding::encode(value)));
+    }
+}
+
+fn task_filters_from_query_string(query: &str) -> TaskCommandFilters {
+    let mut filters = TaskCommandFilters::default();
+    for pair in query.trim_start_matches('?').split('&') {
+        if pair.trim().is_empty() {
+            continue;
+        }
+        let mut parts = pair.splitn(2, '=');
+        let key = parts.next().unwrap_or_default();
+        let value = task_decode_query_value(parts.next().unwrap_or_default());
+        match key {
+            "q" => filters.query = value,
+            "owner" => filters.owner = value,
+            "status" => filters.status = value,
+            "priority" => filters.priority = value,
+            "queue" => filters.queue = value,
+            "due" => filters.due = value,
+            "type" => filters.task_type = value,
+            "source" => filters.source = value,
+            "related_type" => filters.related_type = value,
+            "related" => filters.related = value,
+            "sla" => filters.sla = value,
+            "escalation" => filters.escalation = value,
+            "sort" => filters.sort = value,
+            "limit" => filters.limit = value,
+            "cursor" => filters.cursor = value,
+            "selected_id" => filters.selected_id = value,
+            "inspector" => filters.inspector = value,
+            _ => {}
+        }
+    }
+    filters
+}
+
+fn task_filters_with_stored_sort(query: &str, user_email: Option<&str>) -> TaskCommandFilters {
+    let mut filters = task_filters_from_query_string(query);
+    if filters.sort.trim().is_empty() {
+        filters.sort = read_task_sort(user_email);
+    }
+    filters
+}
+
+fn active_task_filter_chips(
+    filters: &TaskCommandFilters,
+    permissions: &[String],
+) -> Vec<TaskFilterChip> {
+    let mut chips = Vec::<TaskFilterChip>::new();
+    push_task_filter_chip(&mut chips, "q", "Search", &filters.query);
+    if tasks_command_permissions(permissions).can_use_owner_filter {
+        push_task_filter_chip(&mut chips, "owner", "Assignee", &filters.owner);
+    }
+    push_task_filter_chip(&mut chips, "status", "Status", &filters.status);
+    push_task_filter_chip(&mut chips, "priority", "Priority", &filters.priority);
+    push_task_filter_chip(&mut chips, "queue", "Queue", &filters.queue);
+    push_task_filter_chip(&mut chips, "due", "Due", &filters.due);
+    push_task_filter_chip(&mut chips, "type", "Type", &filters.task_type);
+    push_task_filter_chip(&mut chips, "source", "Source", &filters.source);
+    push_task_filter_chip(
+        &mut chips,
+        "related_type",
+        "Rel Type",
+        &filters.related_type,
+    );
+    push_task_filter_chip(&mut chips, "related", "Related", &filters.related);
+    push_task_filter_chip(&mut chips, "sla", "SLA", &filters.sla);
+    push_task_filter_chip(&mut chips, "escalation", "Escalation", &filters.escalation);
+    chips
+}
+
+fn push_task_filter_chip(
+    chips: &mut Vec<TaskFilterChip>,
+    id: &'static str,
+    label: &'static str,
+    value: &str,
+) {
+    let value = value.trim();
+    if !value.is_empty() {
+        chips.push(TaskFilterChip {
+            id,
+            label,
+            value: value.to_string(),
+        });
+    }
+}
+
+fn clear_task_filter(mut filters: TaskCommandFilters, id: &str) -> TaskCommandFilters {
+    match id {
+        "q" => filters.query.clear(),
+        "owner" => filters.owner.clear(),
+        "status" => filters.status.clear(),
+        "priority" => filters.priority.clear(),
+        "queue" => filters.queue.clear(),
+        "due" => filters.due.clear(),
+        "type" => filters.task_type.clear(),
+        "source" => filters.source.clear(),
+        "related_type" => filters.related_type.clear(),
+        "related" => filters.related.clear(),
+        "sla" => filters.sla.clear(),
+        "escalation" => filters.escalation.clear(),
+        "sort" => filters.sort.clear(),
+        "cursor" => filters.cursor.clear(),
+        "limit" => filters.limit.clear(),
+        "selected_id" => filters.selected_id.clear(),
+        "inspector" => filters.inspector.clear(),
+        "all" => filters = TaskCommandFilters::default(),
+        _ => {}
+    }
+    if id != "cursor" && id != "limit" && id != "selected_id" && id != "inspector" {
+        reset_task_cursor(&mut filters);
+    }
+    filters
+}
+
+fn reset_task_cursor(filters: &mut TaskCommandFilters) {
+    filters.cursor.clear();
+}
+
+fn task_page_limit(filters: &TaskCommandFilters) -> String {
+    let value = filters.limit.trim();
+    if matches!(value, "25" | "50" | "100") {
+        value.to_string()
+    } else {
+        DEFAULT_TASK_PAGE_LIMIT.to_string()
+    }
+}
+
+fn task_limit_is_non_default(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value != DEFAULT_TASK_PAGE_LIMIT
+}
+
+fn task_current_cursor(filters: &TaskCommandFilters) -> i64 {
+    filters
+        .cursor
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|cursor| *cursor > 0)
+        .unwrap_or(0)
+}
+
+fn task_previous_page_filters(filters: &TaskCommandFilters) -> TaskCommandFilters {
+    let mut next = filters.clone();
+    let limit = task_page_limit(filters).parse::<i64>().unwrap_or(50);
+    let previous = task_current_cursor(filters).saturating_sub(limit);
+    if previous == 0 {
+        next.cursor.clear();
+    } else {
+        next.cursor = previous.to_string();
+    }
+    next
+}
+
+fn task_next_page_filters(filters: &TaskCommandFilters, cursor: &str) -> TaskCommandFilters {
+    let mut next = filters.clone();
+    next.cursor = cursor.trim().to_string();
+    next
+}
+
+fn task_selected_id_option(task_id: &str) -> Option<String> {
+    task_id
+        .trim()
+        .split_once('?')
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| task_id.trim())
+        .trim_matches('/')
+        .split('/')
+        .next_back()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+fn clear_missing_task_selection(filters: &mut TaskCommandFilters, rows: &[TaskTableRow]) {
+    if filters.selected_id.trim().is_empty() {
+        return;
+    }
+    if !rows.iter().any(|row| row.id == filters.selected_id) {
+        filters.selected_id.clear();
+    }
+}
+
+fn selected_task_index(rows: &[TaskTableRow], selected_id: &str) -> Option<usize> {
+    rows.iter().position(|row| row.id == selected_id)
+}
+
+fn move_task_selection(rows: &[TaskTableRow], selected_id: &str, delta: isize) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
+
+    let Some(current) = selected_task_index(rows, selected_id) else {
+        return Some(if delta < 0 {
+            rows[rows.len().saturating_sub(1)].id.clone()
+        } else {
+            rows[0].id.clone()
+        });
+    };
+    let next = current.saturating_add_signed(delta).min(rows.len() - 1);
+    Some(rows[next].id.clone())
+}
+
+fn selectable_task_row_class(row: &TaskTableRow, selected_id: &str) -> String {
+    if !selected_id.trim().is_empty() && row.id == selected_id {
+        "tasks-row tasks-row-selected".to_string()
+    } else {
+        "tasks-row".to_string()
+    }
+}
+
+fn open_task_inspector(filters: &mut TaskCommandFilters) {
+    if !filters.selected_id.trim().is_empty() {
+        filters.inspector = "open".to_string();
+    }
+}
+
+fn close_task_inspector(filters: &mut TaskCommandFilters) {
+    filters.inspector.clear();
+}
+
+fn task_inspector_is_open(filters: &TaskCommandFilters) -> bool {
+    filters.inspector == "open" && !filters.selected_id.trim().is_empty()
+}
+
+fn should_handle_task_shortcut(key: &str, editing: bool) -> bool {
+    match key {
+        "Escape" => true,
+        "ArrowDown" | "ArrowUp" | "Enter" => !editing,
+        _ => false,
+    }
+}
+
+fn event_target_is_editable(event: &ev::KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(|element| {
+            let tag = element.tag_name().to_ascii_lowercase();
+            matches!(tag.as_str(), "input" | "textarea" | "select")
+                || element.has_attribute("contenteditable")
+        })
+        .unwrap_or(false)
+}
+
+fn task_page_label(filters: &TaskCommandFilters, next_cursor: Option<&str>) -> String {
+    let current = task_current_cursor(filters);
+    let limit = task_page_limit(filters).parse::<i64>().unwrap_or(50);
+    let start = current + 1;
+    let end = current + limit;
+    if next_cursor.is_some() {
+        format!("{start}-{end}")
+    } else {
+        format!("{start}+")
+    }
+}
+
+fn task_decode_query_value(value: &str) -> String {
+    let normalized = value.replace('+', " ");
+    urlencoding::decode(&normalized)
+        .map(|value| value.into_owned())
+        .unwrap_or(normalized)
+}
+
+fn tasks_command_permissions(permissions: &[String]) -> TaskCommandPermissions {
+    TaskCommandPermissions {
+        can_filter: has_task_permission(permissions, "search.read"),
+        can_use_owner_filter: has_task_permission(permissions, "search.admin"),
+        can_export: has_task_permission(permissions, "search.export")
+            || has_task_permission(permissions, "search.admin"),
+        can_create: has_task_permission(permissions, "search.read"),
+    }
+}
+
+fn builtin_task_saved_views() -> Vec<TaskSavedView> {
+    [
+        ("my_tasks", "My Tasks"),
+        ("unassigned", "Unassigned"),
+        ("overdue", "Overdue"),
+        ("due_today", "Due Today"),
+        ("exceptions", "Exceptions"),
+        ("load_followups", "Load Follow-ups"),
+        ("document_followups", "Document Follow-ups"),
+        ("accounting_followups", "Accounting Follow-ups"),
+        ("stloads_issues", "STLoads Issues"),
+    ]
+    .into_iter()
+    .map(|(id, label)| TaskSavedView {
+        id: id.to_string(),
+        label: label.to_string(),
+        backend_view: id.to_string(),
+        custom: false,
+    })
+    .collect()
+}
+
+fn all_task_saved_views(custom_views: &[TaskSavedView]) -> Vec<TaskSavedView> {
+    let mut views = builtin_task_saved_views();
+    views.extend(custom_views.iter().filter(|view| view.custom).cloned());
+    views
+}
+
+fn task_saved_view_by_id(custom_views: &[TaskSavedView], id: &str) -> TaskSavedView {
+    all_task_saved_views(custom_views)
+        .into_iter()
+        .find(|view| view.id == id)
+        .unwrap_or_else(|| builtin_task_saved_views().remove(0))
+}
+
+fn build_custom_task_saved_view(label: &str, backend_view: &str) -> Option<TaskSavedView> {
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+
+    Some(TaskSavedView {
+        id: format!("custom-{}", task_storage_token(label)),
+        label: label.chars().take(32).collect(),
+        backend_view: backend_view.to_string(),
+        custom: true,
+    })
+}
+
+fn upsert_custom_task_saved_view(views: &mut Vec<TaskSavedView>, view: TaskSavedView) {
+    views.retain(|existing| existing.id != view.id);
+    views.push(view);
+}
+
+fn task_saved_view_storage_key(user_email: Option<&str>) -> String {
+    format!(
+        "sabertms.tasks.saved-views.{}",
+        task_user_storage_scope(user_email)
+    )
+}
+
+fn task_selected_view_storage_key(user_email: Option<&str>) -> String {
+    format!(
+        "sabertms.tasks.selected-view.{}",
+        task_user_storage_scope(user_email)
+    )
+}
+
+fn task_sort_storage_key(user_email: Option<&str>) -> String {
+    format!(
+        "sabertms.tasks.sort.{}",
+        task_user_storage_scope(user_email)
+    )
+}
+
+fn task_user_storage_scope(user_email: Option<&str>) -> String {
+    user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_else(|| "workspace".to_string())
+}
+
+fn task_storage_token(value: &str) -> String {
+    let token = value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+
+    if token.is_empty() {
+        "view".to_string()
+    } else {
+        token
+    }
+}
+
+fn read_selected_task_view(user_email: Option<&str>) -> String {
+    read_local_storage_value(&task_selected_view_storage_key(user_email))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_TASK_SAVED_VIEW_ID.to_string())
+}
+
+fn write_selected_task_view(user_email: Option<&str>, selected_view: &str) {
+    write_local_storage_value(&task_selected_view_storage_key(user_email), selected_view);
+}
+
+fn read_task_sort(user_email: Option<&str>) -> String {
+    read_local_storage_value(&task_sort_storage_key(user_email))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_default()
+}
+
+fn write_task_sort(user_email: Option<&str>, sort: &str) {
+    write_local_storage_value(&task_sort_storage_key(user_email), sort.trim());
+}
+
+fn read_custom_task_saved_views(user_email: Option<&str>) -> Vec<TaskSavedView> {
+    read_local_storage_value(&task_saved_view_storage_key(user_email))
+        .and_then(|value| serde_json::from_str::<Vec<TaskSavedView>>(&value).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|view| view.custom && !view.label.trim().is_empty())
+        .collect()
+}
+
+fn write_custom_task_saved_views(user_email: Option<&str>, views: &[TaskSavedView]) {
+    if let Ok(value) = serde_json::to_string(views) {
+        write_local_storage_value(&task_saved_view_storage_key(user_email), &value);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_local_storage_value(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_local_storage_value(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_local_storage_value(key: &str, value: &str) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_local_storage_value(_key: &str, _value: &str) {}
 
 fn visible_task_table_columns(permissions: &[String]) -> Vec<TaskTableColumn> {
     TASK_TABLE_COLUMNS
         .iter()
         .copied()
         .filter(|column| {
-            column.permission.is_none_or(|permission| {
-                permissions
-                    .iter()
-                    .any(|user_permission| user_permission.eq_ignore_ascii_case(permission))
-            })
+            column
+                .permission
+                .is_none_or(|permission| has_task_permission(permissions, permission))
         })
         .collect()
+}
+
+fn has_task_permission(permissions: &[String], permission: &str) -> bool {
+    permissions
+        .iter()
+        .any(|value| value.trim().eq_ignore_ascii_case(permission))
 }
 
 fn task_rows_from_response(response: TaskListContract) -> Vec<TaskTableRow> {
@@ -488,7 +1704,13 @@ fn task_sla_label(value: &str) -> String {
     value.trim().replace('_', " ")
 }
 
-fn task_table_body(rows: Vec<TaskTableRow>, loading: bool, columns: Vec<TaskTableColumn>) -> View {
+fn task_table_body(
+    rows: Vec<TaskTableRow>,
+    loading: bool,
+    columns: Vec<TaskTableColumn>,
+    selected_id: Option<String>,
+    select_task: Rc<dyn Fn(String)>,
+) -> View {
     let column_count = columns.len().max(1).to_string();
     if loading {
         return view! {
@@ -512,10 +1734,21 @@ fn task_table_body(rows: Vec<TaskTableRow>, loading: bool, columns: Vec<TaskTabl
         .into_view();
     }
 
+    let selected_id = selected_id.unwrap_or_default();
     rows.into_iter()
         .map(|row| {
+            let row_id = row.id.clone();
+            let class = selectable_task_row_class(&row, &selected_id);
+            let is_selected = row.id == selected_id;
+            let select_task = select_task.clone();
             view! {
-                <tr class="tasks-row">
+                <tr
+                    class=class
+                    tabindex="0"
+                    aria-selected=is_selected.to_string()
+                    on:click=move |_| select_task(row_id.clone())
+                    on:focus=move |_| {}
+                >
                     {columns.iter().map(|column| task_table_cell(&row, column)).collect_view()}
                 </tr>
             }
@@ -570,7 +1803,519 @@ mod tests {
 
     #[test]
     fn tasks_table_shell_uses_existing_backend_route() {
-        assert_eq!(task_table_route(), "/api/dashboard/tasks?limit=50");
+        assert_eq!(
+            task_table_route("my_tasks"),
+            "/api/dashboard/tasks?limit=50&view=my_tasks"
+        );
+    }
+
+    #[test]
+    fn tasks_saved_views_include_required_builtin_views_and_compact_labels() {
+        let views = builtin_task_saved_views();
+        let labels = views
+            .iter()
+            .map(|view| view.label.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec![
+                "My Tasks",
+                "Unassigned",
+                "Overdue",
+                "Due Today",
+                "Exceptions",
+                "Load Follow-ups",
+                "Document Follow-ups",
+                "Accounting Follow-ups",
+                "STLoads Issues"
+            ]
+        );
+        assert!(views.iter().all(|view| view.label.len() <= 22));
+        assert_eq!(
+            task_saved_view_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.tasks.saved-views.operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            task_selected_view_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.tasks.selected-view.operator@sabertechlogistics.com"
+        );
+    }
+
+    #[test]
+    fn tasks_saved_view_routes_preserve_backend_view_filter() {
+        let view = TaskSavedView {
+            id: "stloads_issues".to_string(),
+            label: "STLoads Issues".to_string(),
+            backend_view: "stloads_issues".to_string(),
+            custom: false,
+        };
+
+        assert_eq!(
+            task_table_route_for_view(&view),
+            "/api/dashboard/tasks?limit=50&view=stloads_issues"
+        );
+    }
+
+    #[test]
+    fn tasks_command_bar_preserves_filters_in_url_and_data_route() {
+        let filters = TaskCommandFilters {
+            query: "STLoads 204".to_string(),
+            owner: "ops@saber.example".to_string(),
+            status: "open".to_string(),
+            priority: "high".to_string(),
+            queue: String::new(),
+            due: "today".to_string(),
+            task_type: "load".to_string(),
+            source: String::new(),
+            related_type: String::new(),
+            related: "LD-1001".to_string(),
+            sla: String::new(),
+            escalation: String::new(),
+            sort: "priority_desc".to_string(),
+            limit: String::new(),
+            cursor: String::new(),
+            selected_id: String::new(),
+            inspector: String::new(),
+        };
+        let view = task_saved_view_by_id(&[], "stloads_issues");
+
+        assert_eq!(
+            tasks_search_url(&filters),
+            "/tasks?q=STLoads%20204&owner=ops%40saber.example&status=open&priority=high&due=today&type=load&related=LD-1001&sort=priority_desc"
+        );
+        assert_eq!(
+            task_table_route_for_view_and_filters(&view, &filters),
+            "/api/dashboard/tasks?limit=50&view=stloads_issues&q=STLoads%20204&owner=ops%40saber.example&status=open&priority=high&due=today&type=load&related=LD-1001&sort=priority_desc"
+        );
+        assert_eq!(
+            task_filters_from_query_string("q=STLoads%20204&owner=ops%40saber.example&status=open&priority=high&due=today&type=load&related=LD-1001&sort=priority_desc"),
+            filters
+        );
+        assert_eq!(
+            tasks_export_url(&filters),
+            "/api/dashboard/export?section=tasks&q=STLoads%20204&owner=ops%40saber.example&status=open&priority=high&due=today&type=load&related=LD-1001&sort=priority_desc"
+        );
+    }
+
+    #[test]
+    fn tasks_search_behavior_blocks_broad_short_queries_unless_filtered() {
+        let mut filters = TaskCommandFilters {
+            query: "s".to_string(),
+            ..Default::default()
+        };
+
+        assert!(!should_request_tasks(&filters, "my_tasks"));
+        assert_eq!(tasks_search_url(&filters), "/tasks");
+
+        filters.owner = "ops@saber.example".to_string();
+        assert!(should_request_tasks(&filters, "my_tasks"));
+        assert_eq!(
+            tasks_search_url(&filters),
+            "/tasks?q=s&owner=ops%40saber.example"
+        );
+
+        filters.query.clear();
+        assert!(should_request_tasks(&filters, "my_tasks"));
+        assert!(should_request_tasks(
+            &TaskCommandFilters::default(),
+            "stloads_issues"
+        ));
+    }
+
+    #[test]
+    fn tasks_search_input_is_debounced_before_url_navigation() {
+        let source = include_str!("tasks.rs");
+
+        assert!(source.contains("schedule_task_navigation"));
+        assert!(source.contains("Timeout::new(350"));
+        assert!(source.contains("let schedule_search_navigation"));
+        assert!(source.contains("on:input"));
+    }
+
+    #[test]
+    fn tasks_advanced_filters_round_trip_chips_and_clear_actions() {
+        let filters = TaskCommandFilters {
+            query: "STLoads".to_string(),
+            owner: "ops@saber.example".to_string(),
+            status: "open".to_string(),
+            priority: "high".to_string(),
+            queue: "Accounting".to_string(),
+            due: "today".to_string(),
+            task_type: "load".to_string(),
+            source: "stloads".to_string(),
+            related_type: "load".to_string(),
+            related: "LD-1001".to_string(),
+            sla: "overdue".to_string(),
+            escalation: "escalated".to_string(),
+            sort: String::new(),
+            limit: String::new(),
+            cursor: String::new(),
+            selected_id: String::new(),
+            inspector: String::new(),
+        };
+
+        assert_eq!(
+            tasks_search_url(&filters),
+            "/tasks?q=STLoads&owner=ops%40saber.example&status=open&priority=high&queue=Accounting&due=today&type=load&source=stloads&related_type=load&related=LD-1001&sla=overdue&escalation=escalated"
+        );
+        assert_eq!(
+            task_filters_from_query_string("q=STLoads&owner=ops%40saber.example&status=open&priority=high&queue=Accounting&due=today&type=load&source=stloads&related_type=load&related=LD-1001&sla=overdue&escalation=escalated"),
+            filters
+        );
+
+        let chips = active_task_filter_chips(&filters, &["search.admin".to_string()]);
+        assert_eq!(
+            chips
+                .iter()
+                .map(|chip| (chip.id, chip.label))
+                .collect::<Vec<_>>(),
+            vec![
+                ("q", "Search"),
+                ("owner", "Assignee"),
+                ("status", "Status"),
+                ("priority", "Priority"),
+                ("queue", "Queue"),
+                ("due", "Due"),
+                ("type", "Type"),
+                ("source", "Source"),
+                ("related_type", "Rel Type"),
+                ("related", "Related"),
+                ("sla", "SLA"),
+                ("escalation", "Escalation"),
+            ]
+        );
+
+        let cleared = clear_task_filter(filters.clone(), "queue");
+        assert!(cleared.queue.is_empty());
+        assert_eq!(cleared.source, filters.source);
+        assert_eq!(
+            clear_task_filter(filters, "all"),
+            TaskCommandFilters::default()
+        );
+    }
+
+    #[test]
+    fn tasks_advanced_filters_are_permission_aware_and_have_compact_styles() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("tasks-advanced-filter-panel"));
+        assert!(source.contains("aria-label=\"Queue\""));
+        assert!(source.contains("aria-label=\"Source\""));
+        assert!(source.contains("aria-label=\"Related type\""));
+        assert!(source.contains("aria-label=\"SLA state\""));
+        assert!(source.contains("aria-label=\"Escalation\""));
+        assert!(source.contains("active_task_filter_chips"));
+        assert!(source.contains("clear_task_filter"));
+        assert!(source.contains("can_use_owner_filter"));
+        assert!(styles.contains(".tasks-filter-chip-row"));
+        assert!(styles.contains(".tasks-advanced-filter-panel"));
+    }
+
+    #[test]
+    fn tasks_sort_options_are_stable_url_persisted_and_compact() {
+        let source = include_str!("tasks.rs");
+        let filters = TaskCommandFilters {
+            sort: "sla_desc".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(tasks_search_url(&filters), "/tasks?sort=sla_desc");
+        assert_eq!(
+            task_table_route_for_view_and_filters(
+                &task_saved_view_by_id(&[], "my_tasks"),
+                &filters
+            ),
+            "/api/dashboard/tasks?limit=50&view=my_tasks&sort=sla_desc"
+        );
+        assert_eq!(
+            task_filters_from_query_string("sort=sla_desc").sort,
+            "sla_desc"
+        );
+        assert_eq!(
+            task_sort_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms.tasks.sort.operator@sabertechlogistics.com"
+        );
+
+        for expected in [
+            "aria-label=\"Task sort\"",
+            "priority_desc",
+            "due_asc",
+            "status_asc",
+            "owner_asc",
+            "queue_asc",
+            "related_asc",
+            "source_asc",
+            "updated_desc",
+            "sla_desc",
+            "write_task_sort",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task sort frontend contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_pagination_round_trips_url_data_route_and_response_cursor() {
+        let filters = TaskCommandFilters {
+            limit: "25".to_string(),
+            cursor: "50".to_string(),
+            sort: "updated_desc".to_string(),
+            ..Default::default()
+        };
+        let view = task_saved_view_by_id(&[], "my_tasks");
+
+        assert_eq!(
+            tasks_search_url(&filters),
+            "/tasks?limit=25&cursor=50&sort=updated_desc"
+        );
+        assert_eq!(
+            task_table_route_for_view_and_filters(&view, &filters),
+            "/api/dashboard/tasks?limit=25&view=my_tasks&cursor=50&sort=updated_desc"
+        );
+        assert_eq!(
+            task_filters_from_query_string("limit=25&cursor=50&sort=updated_desc"),
+            filters
+        );
+
+        let response = serde_json::from_str::<TaskListContract>(
+            r#"{"tasks":[],"next_cursor":"75","limit":25,"cursor":50}"#,
+        )
+        .unwrap();
+        assert_eq!(response.next_cursor.as_deref(), Some("75"));
+        assert_eq!(response.limit, Some(25));
+        assert_eq!(response.cursor, Some(50));
+    }
+
+    #[test]
+    fn tasks_pagination_controls_are_compact_and_reset_cursor_on_filter_change() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let mut filters = TaskCommandFilters {
+            cursor: "50".to_string(),
+            sort: "due_desc".to_string(),
+            ..Default::default()
+        };
+
+        reset_task_cursor(&mut filters);
+        assert!(filters.cursor.is_empty());
+        assert_eq!(filters.sort, "due_desc");
+
+        for expected in [
+            "tasks-pagination-footer",
+            "aria-label=\"Task page size\"",
+            "Previous",
+            "Next",
+            "task_previous_page_filters",
+            "task_next_page_filters",
+            "reset_task_cursor",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task pagination frontend contract {expected}"
+            );
+        }
+        assert!(styles.contains(".tasks-pagination-footer"));
+        assert!(styles.contains("min-height: 42px"));
+    }
+
+    #[test]
+    fn tasks_selection_round_trips_url_and_clears_missing_records() {
+        let mut filters = TaskCommandFilters {
+            query: "STLoads".to_string(),
+            selected_id: "task-1001".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            tasks_search_url(&filters),
+            "/tasks?q=STLoads&selected_id=task-1001"
+        );
+        assert_eq!(
+            task_filters_from_query_string("q=STLoads&selected_id=task-1001").selected_id,
+            "task-1001"
+        );
+        assert_eq!(
+            task_table_route_for_view_and_filters(
+                &task_saved_view_by_id(&[], "my_tasks"),
+                &filters
+            ),
+            "/api/dashboard/tasks?limit=50&view=my_tasks&q=STLoads"
+        );
+
+        clear_missing_task_selection(&mut filters, &[test_task_table_row("task-1001")]);
+        assert_eq!(filters.selected_id, "task-1001");
+        clear_missing_task_selection(&mut filters, &[test_task_table_row("task-2002")]);
+        assert!(filters.selected_id.is_empty());
+    }
+
+    #[test]
+    fn tasks_selection_moves_within_visible_rows_and_marks_row_class() {
+        let rows = vec![
+            test_task_table_row("task-1001"),
+            test_task_table_row("task-2002"),
+            test_task_table_row("task-3003"),
+        ];
+
+        assert_eq!(
+            move_task_selection(&rows, "", 1).as_deref(),
+            Some("task-1001")
+        );
+        assert_eq!(
+            move_task_selection(&rows, "task-1001", 1).as_deref(),
+            Some("task-2002")
+        );
+        assert_eq!(
+            move_task_selection(&rows, "task-3003", 1).as_deref(),
+            Some("task-3003")
+        );
+        assert_eq!(
+            move_task_selection(&rows, "task-1001", -1).as_deref(),
+            Some("task-1001")
+        );
+        assert_eq!(move_task_selection(&[], "", 1), None);
+
+        assert_eq!(
+            selectable_task_row_class(&rows[0], "task-1001"),
+            "tasks-row tasks-row-selected"
+        );
+        assert_eq!(
+            selectable_task_row_class(&rows[0], "task-2002"),
+            "tasks-row"
+        );
+    }
+
+    #[test]
+    fn tasks_selection_frontend_contract_is_accessible_and_keyboard_owned() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+
+        for expected in [
+            "selected_task_id",
+            "selected_id",
+            "aria-selected",
+            "on:keydown",
+            "ArrowDown",
+            "ArrowUp",
+            "move_task_selection",
+            "clear_missing_task_selection",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task selection frontend contract {expected}"
+            );
+        }
+        assert!(styles.contains(".tasks-row-selected"));
+        assert!(styles.contains(".tasks-row:focus-visible"));
+    }
+
+    #[test]
+    fn tasks_keyboard_shortcuts_do_not_steal_text_input_keys() {
+        assert!(should_handle_task_shortcut("ArrowDown", false));
+        assert!(should_handle_task_shortcut("ArrowUp", false));
+        assert!(should_handle_task_shortcut("Enter", false));
+        assert!(should_handle_task_shortcut("Escape", false));
+        assert!(should_handle_task_shortcut("Escape", true));
+
+        assert!(!should_handle_task_shortcut("ArrowDown", true));
+        assert!(!should_handle_task_shortcut("ArrowUp", true));
+        assert!(!should_handle_task_shortcut("Enter", true));
+        assert!(!should_handle_task_shortcut("/", false));
+    }
+
+    #[test]
+    fn tasks_keyboard_open_and_close_inspector_round_trips_url() {
+        let mut filters = TaskCommandFilters {
+            selected_id: "task-1001".to_string(),
+            ..Default::default()
+        };
+
+        open_task_inspector(&mut filters);
+        assert!(task_inspector_is_open(&filters));
+        assert_eq!(
+            tasks_search_url(&filters),
+            "/tasks?selected_id=task-1001&inspector=open"
+        );
+        assert_eq!(
+            task_filters_from_query_string("selected_id=task-1001&inspector=open"),
+            filters
+        );
+        assert_eq!(
+            task_table_route_for_view_and_filters(
+                &task_saved_view_by_id(&[], "my_tasks"),
+                &filters
+            ),
+            "/api/dashboard/tasks?limit=50&view=my_tasks"
+        );
+        assert_eq!(
+            tasks_export_url(&filters),
+            "/api/dashboard/export?section=tasks"
+        );
+
+        close_task_inspector(&mut filters);
+        assert!(!task_inspector_is_open(&filters));
+        assert_eq!(tasks_search_url(&filters), "/tasks?selected_id=task-1001");
+    }
+
+    #[test]
+    fn tasks_keyboard_frontend_contract_uses_page_level_shortcuts() {
+        let source = include_str!("tasks.rs");
+
+        for expected in [
+            "event_target_is_editable",
+            "should_handle_task_shortcut",
+            "open_task_inspector",
+            "close_task_inspector",
+            "task_inspector_is_open",
+            "\"Enter\"",
+            "\"Escape\"",
+            "inspector=open",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task keyboard contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_command_bar_defines_required_controls_and_permission_gates() {
+        let styles = include_str!("../../styles.css");
+        let source = include_str!("tasks.rs");
+
+        for expected in [
+            "aria-label=\"Task search\"",
+            "aria-label=\"Assignee\"",
+            "aria-label=\"Status\"",
+            "aria-label=\"Priority\"",
+            "aria-label=\"Due date\"",
+            "aria-label=\"Task type\"",
+            "aria-label=\"Related entity\"",
+            "tasks_command_permissions",
+            "tasks_export_url",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task command control {expected}"
+            );
+        }
+
+        assert!(styles.contains(".tasks-command-bar"));
+        assert!(styles.contains(".tasks-command-filters"));
+        assert!(styles.contains(".tasks-command-actions"));
+
+        let read_only = tasks_command_permissions(&["search.read".to_string()]);
+        assert!(read_only.can_filter);
+        assert!(read_only.can_create);
+        assert!(!read_only.can_use_owner_filter);
+        assert!(!read_only.can_export);
+
+        let exporter = tasks_command_permissions(&["search.export".to_string()]);
+        assert!(exporter.can_export);
     }
 
     #[test]
@@ -632,6 +2377,9 @@ mod tests {
                 sla_state: Some("due_soon".to_string()),
                 route_target: "/tasks/task-1001".to_string(),
             }],
+            next_cursor: None,
+            limit: None,
+            cursor: None,
         };
 
         let rows = task_rows_from_response(response);
@@ -660,5 +2408,24 @@ mod tests {
         assert!(styles.contains("min-width: 1840px"));
         assert!(styles.contains(".dense-tasks-table thead th"));
         assert!(styles.contains("position: sticky"));
+    }
+
+    fn test_task_table_row(id: &str) -> TaskTableRow {
+        TaskTableRow {
+            id: id.to_string(),
+            title: "Resolve STLoads exception".to_string(),
+            status: "open".to_string(),
+            priority_label: "high".to_string(),
+            owner_label: "ops@saber.example".to_string(),
+            queue_label: "STLoads".to_string(),
+            due_label: "2026-05-24 14:00".to_string(),
+            related_type_label: "Load".to_string(),
+            related_label: "Load LD-1001".to_string(),
+            source_label: "stloads".to_string(),
+            created_by_label: "dispatcher@saber.example".to_string(),
+            updated_label: "2026-05-24 13:30".to_string(),
+            sla_label: "due soon".to_string(),
+            route_target: format!("/tasks/{id}"),
+        }
     }
 }
