@@ -12,6 +12,19 @@ const LOADS_DATA_ROUTE: &str = "/api/loadboard/loads";
 const LOADS_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const LOADS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
+#[cfg(test)]
+const LOADS_PERMISSION_TOKENS: &[&str] = &[
+    "loads.read",
+    "loads.create",
+    "loads.update",
+    "loads.assign_carrier",
+    "loads.accounting",
+    "loads.export",
+    "loads.documents",
+    "loads.stloads",
+    "loads.admin",
+    "loads.override",
+];
 const LOADS_INSPECTOR_WIDTH_DEFAULT: u16 = 380;
 const LOADS_INSPECTOR_WIDTH_MIN: u16 = 320;
 const LOADS_INSPECTOR_WIDTH_MAX: u16 = 520;
@@ -5069,21 +5082,59 @@ fn visible_load_columns(permissions: &[String]) -> Vec<LoadColumn> {
 }
 
 fn has_load_permission(permissions: &[String], required: &str) -> bool {
-    permissions
+    let has_exact = permissions
         .iter()
-        .any(|permission| permission.eq_ignore_ascii_case(required))
+        .any(|permission| permission.eq_ignore_ascii_case(required));
+    if has_exact
+        || permissions
+            .iter()
+            .any(|permission| permission.eq_ignore_ascii_case("loads.admin"))
+        || permissions
+            .iter()
+            .any(|permission| permission.eq_ignore_ascii_case("search.admin"))
+    {
+        return true;
+    }
+
+    let aliases: &[&str] = match required {
+        "search.loads" => &[
+            "loads.read",
+            "loads.create",
+            "loads.update",
+            "loads.assign_carrier",
+            "loads.stloads",
+        ],
+        "search.export" => &["loads.export"],
+        "search.accounting" => &["loads.accounting"],
+        "search.documents" => &["loads.documents"],
+        "search.read" => &["loads.read"],
+        "loads.read" => &["search.loads", "search.read"],
+        "loads.create" | "loads.update" | "loads.assign_carrier" | "loads.stloads" => {
+            &["search.loads"]
+        }
+        "loads.export" => &["search.export"],
+        "loads.accounting" => &["search.accounting"],
+        "loads.documents" => &["search.documents"],
+        _ => &[],
+    };
+
+    aliases.iter().any(|alias| {
+        permissions
+            .iter()
+            .any(|permission| permission.eq_ignore_ascii_case(alias))
+    })
 }
 
 fn loads_command_permissions(permissions: &[String]) -> LoadCommandPermissions {
-    let can_loads = has_load_permission(permissions, "search.loads");
-    let can_export = has_load_permission(permissions, "search.export")
-        || has_load_permission(permissions, "search.admin");
+    let can_filter = has_load_permission(permissions, "loads.read");
+    let can_export = has_load_permission(permissions, "loads.export");
+    let can_create_load = has_load_permission(permissions, "loads.create");
 
     LoadCommandPermissions {
-        can_filter: can_loads,
-        can_refresh: can_loads,
+        can_filter,
+        can_refresh: can_filter,
         can_export,
-        can_create_load: can_loads,
+        can_create_load,
     }
 }
 
@@ -5091,11 +5142,11 @@ fn load_permission_policy(
     load: Option<&LoadRecord>,
     permissions: &[String],
 ) -> LoadPermissionPolicy {
-    let can_loads = has_load_permission(permissions, "search.loads");
-    let can_export = has_load_permission(permissions, "search.export")
-        || has_load_permission(permissions, "search.admin");
-    let can_view_accounting = has_load_permission(permissions, "search.accounting");
-    let can_upload_documents_permission = has_load_permission(permissions, "search.documents");
+    let can_read_loads = has_load_permission(permissions, "loads.read");
+    let can_create_load = has_load_permission(permissions, "loads.create");
+    let can_export = has_load_permission(permissions, "loads.export");
+    let can_view_accounting = has_load_permission(permissions, "loads.accounting");
+    let can_upload_documents_permission = has_load_permission(permissions, "loads.documents");
     let terminal_load = load
         .map(|load| is_terminal_load_status(&load.status))
         .unwrap_or(false);
@@ -5114,7 +5165,7 @@ fn load_permission_policy(
     if !can_view_accounting {
         hidden_fields.push("accounting");
     }
-    if !can_loads {
+    if !can_read_loads {
         hidden_fields.push("owner");
         hidden_fields.push("stloads");
     }
@@ -5124,7 +5175,7 @@ fn load_permission_policy(
     }
 
     LoadPermissionPolicy {
-        can_create_load: can_loads,
+        can_create_load,
         can_update_load,
         can_export,
         can_view_accounting,
@@ -6987,6 +7038,22 @@ mod tests {
 
     #[test]
     fn load_permission_policy_gates_required_controls_and_restricted_data() {
+        assert_eq!(
+            LOADS_PERMISSION_TOKENS,
+            &[
+                "loads.read",
+                "loads.create",
+                "loads.update",
+                "loads.assign_carrier",
+                "loads.accounting",
+                "loads.export",
+                "loads.documents",
+                "loads.stloads",
+                "loads.admin",
+                "loads.override",
+            ]
+        );
+
         let mut load = test_load_record();
         load.documents = Some("Missing POD".to_string());
         let denied = load_permission_policy(Some(&load), &[]);

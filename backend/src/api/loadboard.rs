@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
     api::permissions::{
-        has_permission, require_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS,
+        has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
     api::search_types::SearchResponse,
     middleware::rate_limit::RateLimitTier,
@@ -30,6 +30,16 @@ use crate::{
 const LOADS_EXPORT_MAX_ROWS: i64 = 1000;
 const LOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LOADS_CSRF_TOKEN: &str = "loads.v1";
+const LOADS_READ: &str = "loads.read";
+const LOADS_CREATE: &str = "loads.create";
+const LOADS_UPDATE: &str = "loads.update";
+const LOADS_ASSIGN_CARRIER: &str = "loads.assign_carrier";
+const LOADS_ACCOUNTING: &str = "loads.accounting";
+const LOADS_EXPORT: &str = "loads.export";
+const LOADS_DOCUMENTS: &str = "loads.documents";
+const LOADS_STLOADS: &str = "loads.stloads";
+const LOADS_ADMIN: &str = "loads.admin";
+const LOADS_OVERRIDE: &str = "loads.override";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoadsRateLimitBucket {
@@ -38,6 +48,14 @@ enum LoadsRateLimitBucket {
     Bulk,
     Export,
     Stloads,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LoadsPermissionPolicyRoute {
+    route: &'static str,
+    action: &'static str,
+    permission: &'static str,
+    legacy_permissions: &'static [&'static str],
 }
 
 pub fn loadboard_routes() -> Router<AppState> {
@@ -402,6 +420,10 @@ async fn search_loadboard(
         Err(response) => return response,
     };
 
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/search") {
+        return response;
+    }
+
     if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
         return loads_rate_limited(correlation_id.as_deref());
     }
@@ -445,13 +467,15 @@ async fn push_stloads_load(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    if !has_loadboard_push_permission(&user) {
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/stloads/push?load_id={load_id}")
+    {
         let _ = write_search_audit(
             db,
             loadboard_push_audit_event(&user, &headers, query.load_id, "rejected", started),
         )
         .await;
-        return api_error(StatusCode::FORBIDDEN, "missing_loadboard_push_permission");
+        return response;
     }
 
     let company_name = match required_company_scope(&user) {
@@ -614,7 +638,7 @@ async fn list_loads(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads") {
         return response;
     }
 
@@ -956,8 +980,8 @@ async fn export_loads(
         Err(response) => return response,
     };
 
-    if !has_permission(&user, "search.export") && !has_permission(&user, "search.admin") {
-        return api_error(StatusCode::FORBIDDEN, "load_export_forbidden");
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/export") {
+        return response;
     }
 
     if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Export).await {
@@ -1314,7 +1338,7 @@ async fn bulk_loads(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "POST /api/loadboard/loads/bulk") {
         return response;
     }
 
@@ -1341,6 +1365,9 @@ async fn bulk_loads(
     let operation = normalize_bulk_load_operation(&request.operation);
     let response = match operation.as_deref() {
         Some("status") => {
+            if let Err(response) = load_require_bulk_operation_permission(&user, "status") {
+                return response;
+            }
             let Some(status) = request.status.as_deref().and_then(normalize_load_status) else {
                 return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
             };
@@ -1360,6 +1387,9 @@ async fn bulk_loads(
             }
         }
         Some("assign_owner") => {
+            if let Err(response) = load_require_bulk_operation_permission(&user, "assign_owner") {
+                return response;
+            }
             let Some(owner_email) = request
                 .owner_email
                 .as_deref()
@@ -1383,8 +1413,16 @@ async fn bulk_loads(
                 Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_failed"),
             }
         }
-        Some("export") => bulk_loads_export(&load_ids, skipped),
+        Some("export") => {
+            if let Err(response) = load_require_bulk_operation_permission(&user, "export") {
+                return response;
+            }
+            bulk_loads_export(&load_ids, skipped)
+        }
         Some("stloads_push") => {
+            if let Err(response) = load_require_bulk_operation_permission(&user, "stloads_push") {
+                return response;
+            }
             match bulk_loads_push_stloads(
                 db,
                 company_name,
@@ -1400,6 +1438,10 @@ async fn bulk_loads(
             }
         }
         Some("stloads_withdraw") => {
+            if let Err(response) = load_require_bulk_operation_permission(&user, "stloads_withdraw")
+            {
+                return response;
+            }
             match bulk_loads_withdraw_stloads(
                 db,
                 company_name,
@@ -1452,7 +1494,7 @@ async fn get_load_preferences(State(state): State<AppState>, headers: HeaderMap)
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/preferences") {
         return response;
     }
 
@@ -1477,7 +1519,7 @@ async fn put_load_preferences(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "PUT /api/loadboard/loads/preferences") {
         return response;
     }
 
@@ -1499,7 +1541,7 @@ async fn get_load_events(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/:id/events") {
         return response;
     }
 
@@ -1518,7 +1560,8 @@ async fn get_load_events(
 
     let can_view_accounting = has_permission(&user, SEARCH_ACCOUNTING)
         || has_permission(&user, "search.admin")
-        || has_permission(&user, "loads.accounting");
+        || has_permission(&user, LOADS_ADMIN)
+        || has_permission(&user, LOADS_ACCOUNTING);
 
     let category_filter = normalize_load_event_category_filter(query.category.as_deref());
 
@@ -1639,7 +1682,9 @@ async fn create_load_tracking_event(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/loads/:id/tracking/events")
+    {
         return response;
     }
 
@@ -1752,7 +1797,10 @@ async fn acknowledge_load_alert(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements",
+    ) {
         return response;
     }
 
@@ -1872,7 +1920,8 @@ async fn get_load_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/:id/documents")
+    {
         return response;
     }
 
@@ -1995,7 +2044,10 @@ async fn remove_load_document(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = load_require_permission(
+        &user,
+        "DELETE /api/loadboard/loads/:id/documents/:document_id",
+    ) {
         return response;
     }
 
@@ -2110,7 +2162,7 @@ async fn get_load(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/:id") {
         return response;
     }
 
@@ -2167,7 +2219,7 @@ async fn create_load(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "POST /api/loadboard/loads") {
         return response;
     }
 
@@ -2307,7 +2359,7 @@ async fn update_load_status(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_LOADS) {
+    if let Err(response) = load_require_permission(&user, "PATCH /api/loadboard/loads/:id/status") {
         return response;
     }
 
@@ -2534,8 +2586,199 @@ async fn update_load_status(
     Json(load).into_response()
 }
 
+fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
+    &[
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/search",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_READ],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_READ],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/preferences",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/events",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_ACCOUNTING],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/documents",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PATCH /api/loadboard/loads/:id/status",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PUT /api/loadboard/loads/preferences",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/tracking/events",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/bulk",
+            action: "assign_carrier",
+            permission: LOADS_ASSIGN_CARRIER,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/events",
+            action: "view_accounting",
+            permission: LOADS_ACCOUNTING,
+            legacy_permissions: &[SEARCH_ACCOUNTING],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/export",
+            action: "export",
+            permission: LOADS_EXPORT,
+            legacy_permissions: &["search.export"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/documents",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PATCH /api/loadboard/loads/:id/documents/:document_id",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "DELETE /api/loadboard/loads/:id/documents/:document_id",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/push?load_id={load_id}",
+            action: "push_stloads",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/bulk",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PATCH /api/loadboard/loads/:id/status",
+            action: "override",
+            permission: LOADS_OVERRIDE,
+            legacy_permissions: &["search.admin"],
+        },
+    ]
+}
+
+fn load_permission_route(route: &str) -> Option<&'static LoadsPermissionPolicyRoute> {
+    loads_permission_policy()
+        .iter()
+        .find(|policy| policy.route == route)
+}
+
+fn load_user_has_policy_permission(user: &AuthUser, policy: &LoadsPermissionPolicyRoute) -> bool {
+    has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+        || has_permission(user, policy.permission)
+        || policy
+            .legacy_permissions
+            .iter()
+            .any(|permission| has_permission(user, permission))
+}
+
+fn load_require_permission(user: &AuthUser, route: &str) -> Result<(), Response> {
+    let Some(policy) = load_permission_route(route) else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "loads_permission_forbidden",
+        ));
+    };
+
+    load_user_has_policy_permission(user, policy)
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "loads_permission_forbidden"))
+}
+
+fn load_require_bulk_operation_permission(
+    user: &AuthUser,
+    operation: &str,
+) -> Result<(), Response> {
+    match operation {
+        "status" => require_load_permission_token(user, LOADS_UPDATE, &[SEARCH_LOADS]),
+        "assign_owner" => {
+            require_load_permission_token(user, LOADS_ASSIGN_CARRIER, &[SEARCH_LOADS])
+        }
+        "export" => require_load_permission_token(user, LOADS_EXPORT, &["search.export"]),
+        "stloads_push" | "stloads_withdraw" => {
+            require_load_permission_token(user, LOADS_STLOADS, &[SEARCH_LOADS])
+        }
+        _ => Err(api_error(
+            StatusCode::FORBIDDEN,
+            "loads_permission_forbidden",
+        )),
+    }
+}
+
+fn require_load_permission_token(
+    user: &AuthUser,
+    permission: &str,
+    legacy_permissions: &[&str],
+) -> Result<(), Response> {
+    (has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+        || has_permission(user, permission)
+        || legacy_permissions
+            .iter()
+            .any(|legacy| has_permission(user, legacy)))
+    .then_some(())
+    .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "loads_permission_forbidden"))
+}
+
+#[cfg(test)]
 fn has_loadboard_push_permission(user: &AuthUser) -> bool {
-    has_permission(user, SEARCH_LOADS)
+    load_permission_route("POST /api/loadboard/stloads/push?load_id={load_id}")
+        .is_some_and(|policy| load_user_has_policy_permission(user, policy))
 }
 
 #[derive(Debug, FromRow)]
@@ -3372,7 +3615,12 @@ async fn mutate_load_document(
         return response;
     }
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    let route = match mutation {
+        LoadDocumentMutation::Attach => "POST /api/loadboard/loads/:id/documents",
+        LoadDocumentMutation::Replace => "PATCH /api/loadboard/loads/:id/documents/:document_id",
+    };
+
+    if let Err(response) = load_require_permission(&user, route) {
         return response;
     }
 
@@ -3421,10 +3669,6 @@ async fn mutate_load_document(
     };
 
     let document_id = document_id.unwrap_or_else(Uuid::new_v4);
-    let route = match mutation {
-        LoadDocumentMutation::Attach => "POST /api/loadboard/loads/:id/documents",
-        LoadDocumentMutation::Replace => "PATCH /api/loadboard/loads/:id/documents/:document_id",
-    };
 
     let result = match mutation {
         LoadDocumentMutation::Attach => {
@@ -4337,12 +4581,9 @@ fn normalize_load_event_category_filter(value: Option<&str>) -> Option<String> {
 }
 
 fn filter_load_event_data_for_user(value: serde_json::Value, user: &AuthUser) -> serde_json::Value {
-    if has_permission(user, SEARCH_ACCOUNTING)
+    let can_view_accounting = has_permission(user, SEARCH_ACCOUNTING)
         || has_permission(user, "search.admin")
-        || has_permission(user, "loads.accounting")
-    {
-        return value;
-    }
+        || has_permission(user, "loads.accounting");
 
     match value {
         serde_json::Value::Array(values) => serde_json::Value::Array(
@@ -4355,7 +4596,9 @@ fn filter_load_event_data_for_user(value: serde_json::Value, user: &AuthUser) ->
             values
                 .into_iter()
                 .map(|(key, value)| {
-                    if load_event_data_is_sensitive_for_user(&key) {
+                    if load_event_data_is_always_sensitive(&key)
+                        || (!can_view_accounting && load_event_data_is_sensitive_for_user(&key))
+                    {
                         (key, serde_json::Value::String("[redacted]".to_string()))
                     } else {
                         (key, filter_load_event_data_for_user(value, user))
@@ -4365,6 +4608,27 @@ fn filter_load_event_data_for_user(value: serde_json::Value, user: &AuthUser) ->
         ),
         value => value,
     }
+}
+
+fn load_event_data_is_always_sensitive(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    load_audit_text_is_sensitive(&key)
+        || [
+            "internal_note",
+            "internal_notes",
+            "private_note",
+            "private_notes",
+            "restricted_financial",
+            "financial_restricted",
+            "driver_phone",
+            "driver_email",
+            "driver_contact",
+            "contact_phone",
+            "contact_email",
+            "sensitive_contact",
+        ]
+        .into_iter()
+        .any(|needle| key.contains(needle))
 }
 
 fn load_event_data_is_sensitive_for_user(key: &str) -> bool {
@@ -4507,7 +4771,7 @@ fn load_route_audit_event(
         Some(user.id),
         load_id.as_deref(),
         "loads_mutation",
-        filters,
+        redact_load_audit_value(filters),
         result_count,
         started.elapsed().as_millis(),
     )
@@ -4603,6 +4867,18 @@ fn load_audit_text_is_sensitive(value: &str) -> bool {
         "bearer ",
         "api_key",
         "apikey",
+        "internal_note",
+        "internal_notes",
+        "private_note",
+        "private_notes",
+        "restricted_financial",
+        "financial_restricted",
+        "driver_phone",
+        "driver_email",
+        "driver_contact",
+        "contact_phone",
+        "contact_email",
+        "sensitive_contact",
     ]
     .into_iter()
     .any(|needle| value.contains(needle))
@@ -4806,13 +5082,14 @@ mod tests {
             "\"stloads_push_queued\"",
             "loadboard_source_id",
             "require_user(&state, &headers)",
-            "require_permission(&user, SEARCH_LOADS)",
+            "load_require_permission(&user, \"GET /api/loadboard/loads\")",
+            "load_require_permission(&user, \"POST /api/loadboard/loads\")",
             "\"search.export\"",
             "api_error(StatusCode::SERVICE_UNAVAILABLE, \"database_unconfigured\")",
             "api_error(StatusCode::NOT_FOUND, \"load_not_found\")",
             "api_error(StatusCode::BAD_REQUEST, \"missing_load_number\")",
             "api_error(StatusCode::BAD_REQUEST, \"missing_status\")",
-            "api_error(StatusCode::FORBIDDEN, \"missing_loadboard_push_permission\")",
+            "loads_permission_forbidden",
         ] {
             assert!(
                 source.contains(contract),
@@ -4836,6 +5113,140 @@ mod tests {
             "POST  /api/loadboard/stloads/push?load_id={load_id}",
         ] {
             assert!(route_docs.contains(route), "missing route doc {route}");
+        }
+    }
+
+    #[test]
+    fn loads_permission_policy_defines_required_actions_and_admin_fallback() {
+        let policy = loads_permission_policy();
+        let actions: Vec<&str> = policy.iter().map(|route| route.action).collect();
+
+        for required in [
+            "read",
+            "create",
+            "update",
+            "assign_carrier",
+            "view_accounting",
+            "export",
+            "upload_documents",
+            "push_stloads",
+            "admin",
+            "override",
+        ] {
+            assert!(
+                actions.contains(&required),
+                "missing Loads permission action {required}"
+            );
+        }
+
+        let admin = user(vec!["loads.admin"]);
+        for route in policy {
+            assert!(
+                load_user_has_policy_permission(&admin, route),
+                "loads.admin should satisfy {}",
+                route.action
+            );
+        }
+
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.read"]),
+            load_permission_route("GET /api/loadboard/loads").expect("read route")
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec!["loads.read"]),
+            load_permission_route("POST /api/loadboard/loads").expect("create route")
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.export"]),
+            load_permission_route("GET /api/loadboard/loads/export").expect("export route")
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.documents"]),
+            load_permission_route("POST /api/loadboard/loads/:id/documents").expect("docs route")
+        ));
+    }
+
+    #[test]
+    fn loads_permission_policy_preserves_legacy_search_permissions() {
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.loads"]),
+            load_permission_route("POST /api/loadboard/loads").expect("create route")
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.documents"]),
+            load_permission_route("PATCH /api/loadboard/loads/:id/documents/:document_id")
+                .expect("document route")
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.accounting"]),
+            load_permission_route("GET /api/loadboard/loads/:id/events").expect("events route")
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.export"]),
+            load_permission_route("GET /api/loadboard/loads/export").expect("export route")
+        ));
+    }
+
+    #[test]
+    fn loads_permission_policy_is_wired_to_backend_routes_and_docs() {
+        let source = include_str!("loadboard.rs");
+
+        for route in loads_permission_policy() {
+            assert!(
+                source.contains("load_require_permission(") && source.contains(route.route),
+                "missing permission check for {}",
+                route.route
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "Loads permission policy",
+            "loads.read",
+            "loads.create",
+            "loads.update",
+            "loads.assign_carrier",
+            "loads.accounting",
+            "loads.export",
+            "loads.documents",
+            "loads.stloads",
+            "loads.admin",
+            "loads.override",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/loads/:id/documents",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "loads_permission_forbidden",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Loads permission policy doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_permission_policy_is_reflected_in_frontend_controls() {
+        let frontend_source = include_str!("../../../frontend/src/pages/loads.rs");
+
+        for required in [
+            "loads.read",
+            "loads.create",
+            "loads.update",
+            "loads.assign_carrier",
+            "loads.accounting",
+            "loads.export",
+            "loads.documents",
+            "loads.stloads",
+            "loads.admin",
+            "loads.override",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "frontend missing Loads permission token {required}"
+            );
         }
     }
 
@@ -4907,6 +5318,42 @@ mod tests {
     }
 
     #[test]
+    fn loads_sensitive_redaction_always_removes_private_fields_from_event_data() {
+        let data = serde_json::json!({
+            "status": "covered",
+            "internal_notes": "do not expose",
+            "driver_phone": "555-0100",
+            "contact_email": "driver@example.com",
+            "stloads_api_token": "token-123",
+            "after": {
+                "customer_rate": "2500.00",
+                "carrier_cost": "1950.00",
+                "restricted_financial_data": "bank escrow",
+                "authorization_header": "Bearer abc"
+            }
+        });
+
+        let accounting = user(vec!["loads.read", "loads.accounting"]);
+        let filtered = filter_load_event_data_for_user(data.clone(), &accounting);
+
+        assert_eq!(filtered["status"], "covered");
+        assert_eq!(filtered["internal_notes"], "[redacted]");
+        assert_eq!(filtered["driver_phone"], "[redacted]");
+        assert_eq!(filtered["contact_email"], "[redacted]");
+        assert_eq!(filtered["stloads_api_token"], "[redacted]");
+        assert_eq!(filtered["after"]["customer_rate"], "2500.00");
+        assert_eq!(filtered["after"]["carrier_cost"], "1950.00");
+        assert_eq!(filtered["after"]["restricted_financial_data"], "[redacted]");
+        assert_eq!(filtered["after"]["authorization_header"], "[redacted]");
+
+        let operator = user(vec!["loads.read"]);
+        let filtered = filter_load_event_data_for_user(data, &operator);
+
+        assert_eq!(filtered["after"]["customer_rate"], "[redacted]");
+        assert_eq!(filtered["after"]["carrier_cost"], "[redacted]");
+    }
+
+    #[test]
     fn load_event_category_filter_normalizes_compact_timeline_tokens() {
         assert_eq!(
             normalize_load_event_category_filter(Some("docs")).as_deref(),
@@ -4937,7 +5384,7 @@ mod tests {
             "tracking_event_ingest_failed",
             "tracking_event_audit_failed",
             "POST /api/loadboard/loads/:id/tracking/events",
-            "require_permission(&user, SEARCH_LOADS)",
+            "load_require_permission(&user, \"POST /api/loadboard/loads\")",
         ] {
             assert!(
                 source.contains(contract),
@@ -4963,7 +5410,7 @@ mod tests {
             "\"load_alert_acknowledged\"",
             "\"POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements\"",
             "\"load_alert_acknowledge_audit_failed\"",
-            "require_permission(&user, SEARCH_LOADS)",
+            "load_require_permission(&user, \"PATCH /api/loadboard/loads/:id/status\")",
             "load_exists_for_company(db, id, company_name)",
         ] {
             assert!(
@@ -5291,7 +5738,7 @@ mod tests {
             "load_document_audit_failed",
             "invalid_load_document_type",
             "invalid_load_document_file_name",
-            "require_permission(&user, SEARCH_DOCUMENTS)",
+            "load_require_permission(&user, route)",
             "company_name = $3",
         ] {
             assert!(
@@ -5459,6 +5906,54 @@ mod tests {
         assert_eq!(data["after"]["status"], "entered");
         assert_eq!(data["before"]["password"], "[redacted]");
         assert_eq!(data["after"]["api_key"], "[redacted]");
+    }
+
+    #[test]
+    fn loads_sensitive_redaction_covers_route_audit_filters_and_policy_docs() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-correlation-id", "corr-1".parse().unwrap());
+        let actor = user(vec!["loads.read"]);
+        let event = load_route_audit_event(
+            &actor,
+            &headers,
+            "GET /api/loadboard/loads",
+            "list",
+            None,
+            1,
+            Instant::now(),
+            true,
+            serde_json::json!({
+                "q": "load 100",
+                "internal_note": "private handling instructions",
+                "driver_email": "driver@example.com",
+                "restricted_financial_data": "escrow",
+                "nested": {
+                    "session_cookie": "cookie=secret",
+                    "customer": "Acme"
+                }
+            }),
+        );
+
+        assert_eq!(event.filters["q"], "load 100");
+        assert_eq!(event.filters["internal_note"], "[redacted]");
+        assert_eq!(event.filters["driver_email"], "[redacted]");
+        assert_eq!(event.filters["restricted_financial_data"], "[redacted]");
+        assert_eq!(event.filters["nested"]["session_cookie"], "[redacted]");
+        assert_eq!(event.filters["nested"]["customer"], "Acme");
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads sensitive field redaction"),
+            "missing Loads redaction route docs"
+        );
+        assert!(
+            route_docs.contains("GET /api/loadboard/loads/:id/events"),
+            "missing load events redaction docs"
+        );
+        assert!(
+            route_docs.contains("GET /api/loadboard/loads/export"),
+            "missing export redaction docs"
+        );
     }
 
     #[test]
