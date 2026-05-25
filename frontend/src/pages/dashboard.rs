@@ -1882,14 +1882,14 @@ fn install_dashboard_offline_detection(offline: RwSignal<bool>) {
     };
 
     let offline_handler = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
-        offline.set(true);
+        let _ = offline.try_set(true);
     }) as Box<dyn FnMut()>);
     let _ = window
         .add_event_listener_with_callback("offline", offline_handler.as_ref().unchecked_ref());
     offline_handler.forget();
 
     let online_handler = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
-        offline.set(false);
+        let _ = offline.try_set(false);
     }) as Box<dyn FnMut()>);
     let _ =
         window.add_event_listener_with_callback("online", online_handler.as_ref().unchecked_ref());
@@ -2503,28 +2503,28 @@ pub fn DashboardPage() -> impl IntoView {
                 .user
                 .map(|user| user.permissions)
                 .unwrap_or_default();
-            current_user_email.set(user_email);
-            storage_key.set(user_key);
-            density_key.set(user_density_key);
-            column_key.set(user_column_key);
-            layout_key.set(user_layout_key);
-            saved_layout_key.set(user_saved_layout_key);
-            active_layout_key.set(user_active_layout_key);
-            inspector_key.set(user_inspector_key);
-            inspector_state_key.set(user_inspector_state_key);
-            inspector_history_key.set(user_inspector_history_key);
-            panel_state.set(restored.panel_state);
-            density.set(restored.density);
-            columns.set(restored.columns);
-            saved_layouts.set(restored.saved_layouts);
-            active_layout_id.set(restored.active_layout_id);
-            layout.set(restored.active_layout);
-            inspector_pane.set(restored.inspector_pane);
-            inspector_state.set(restored.inspector_state);
-            inspector_history.set(history);
-            user_permissions.set(permissions);
-            preference_save_error.set(None);
-            preference_api_ready.set(remote_preferences.is_some());
+            let _ = current_user_email.try_set(user_email);
+            let _ = storage_key.try_set(user_key);
+            let _ = density_key.try_set(user_density_key);
+            let _ = column_key.try_set(user_column_key);
+            let _ = layout_key.try_set(user_layout_key);
+            let _ = saved_layout_key.try_set(user_saved_layout_key);
+            let _ = active_layout_key.try_set(user_active_layout_key);
+            let _ = inspector_key.try_set(user_inspector_key);
+            let _ = inspector_state_key.try_set(user_inspector_state_key);
+            let _ = inspector_history_key.try_set(user_inspector_history_key);
+            let _ = panel_state.try_set(restored.panel_state);
+            let _ = density.try_set(restored.density);
+            let _ = columns.try_set(restored.columns);
+            let _ = saved_layouts.try_set(restored.saved_layouts);
+            let _ = active_layout_id.try_set(restored.active_layout_id);
+            let _ = layout.try_set(restored.active_layout);
+            let _ = inspector_pane.try_set(restored.inspector_pane);
+            let _ = inspector_state.try_set(restored.inspector_state);
+            let _ = inspector_history.try_set(history);
+            let _ = user_permissions.try_set(permissions);
+            let _ = preference_save_error.try_set(None);
+            let _ = preference_api_ready.try_set(remote_preferences.is_some());
         });
     });
 
@@ -2551,7 +2551,7 @@ pub fn DashboardPage() -> impl IntoView {
         preference_save_generation.update(|generation| *generation += 1);
         let save_generation = preference_save_generation.get_untracked();
         Timeout::new(DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS, move || {
-            if preference_save_generation.get_untracked() != save_generation {
+            if preference_save_generation.try_get_untracked() != Some(save_generation) {
                 return;
             }
 
@@ -2561,15 +2561,16 @@ pub fn DashboardPage() -> impl IntoView {
                     .header(csrf_header, csrf_token)
                     .json(&payload)
                 else {
-                    preference_save_error.set(Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string()));
+                    let _ = preference_save_error
+                        .try_set(Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string()));
                     return;
                 };
 
-                match request.send().await {
-                    Ok(response) if response.ok() => preference_save_error.set(None),
-                    _ => preference_save_error
-                        .set(Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string())),
-                }
+                let next_error = match request.send().await {
+                    Ok(response) if response.ok() => None,
+                    _ => Some(DASHBOARD_PREFERENCES_SAVE_FAILURE.to_string()),
+                };
+                let _ = preference_save_error.try_set(next_error);
             });
         })
         .forget();
@@ -2581,70 +2582,103 @@ pub fn DashboardPage() -> impl IntoView {
             dashboard_data_route_for_query(&query_map.get().to_query_string());
         dashboard_mark_all_sections_loading(loading_sections);
         spawn_local(async move {
+            let Some(summary_metrics_value) = summary_metrics.try_get_untracked() else {
+                return;
+            };
+            let Some(summary_updated_at_value) = summary_updated_at.try_get_untracked() else {
+                return;
+            };
+            let Some(load_rows_value) = load_rows.try_get_untracked() else {
+                return;
+            };
+            let Some(load_next_cursor_value) = load_next_cursor.try_get_untracked() else {
+                return;
+            };
+            let Some(exception_rows_value) = exception_rows.try_get_untracked() else {
+                return;
+            };
+            let Some(task_rows_value) = task_rows.try_get_untracked() else {
+                return;
+            };
+            let Some(health_rows_value) = health_rows.try_get_untracked() else {
+                return;
+            };
+            let Some(activity_rows_value) = activity_rows.try_get_untracked() else {
+                return;
+            };
+            let Some(dashboard_records_value) = dashboard_records.try_get_untracked() else {
+                return;
+            };
+            let Some(section_counts_value) = section_counts.try_get_untracked() else {
+                return;
+            };
+            let Some(section_errors_value) = section_errors.try_get_untracked() else {
+                return;
+            };
             let current = DashboardDataState {
                 summary: None,
-                summary_metrics: summary_metrics.get_untracked(),
-                summary_updated_at: summary_updated_at.get_untracked(),
-                load_rows: load_rows.get_untracked(),
-                load_next_cursor: load_next_cursor.get_untracked(),
-                exception_rows: exception_rows.get_untracked(),
-                task_rows: task_rows.get_untracked(),
-                health_rows: health_rows.get_untracked(),
-                activity_rows: activity_rows.get_untracked(),
-                records: dashboard_records.get_untracked(),
-                counts: section_counts.get_untracked(),
-                errors: section_errors.get_untracked(),
+                summary_metrics: summary_metrics_value,
+                summary_updated_at: summary_updated_at_value,
+                load_rows: load_rows_value,
+                load_next_cursor: load_next_cursor_value,
+                exception_rows: exception_rows_value,
+                task_rows: task_rows_value,
+                health_rows: health_rows_value,
+                activity_rows: activity_rows_value,
+                records: dashboard_records_value,
+                counts: section_counts_value,
+                errors: section_errors_value,
             };
             let response = match Request::get(&dashboard_data_route).send().await {
                 Ok(response) if response.ok() => response,
                 Ok(response) => {
                     let route_error = response.json::<DashboardRouteErrorContract>().await.ok();
-                    dashboard_refresh_failed.set(true);
-                    section_errors.set(dashboard_errors_from_route_error(
+                    let _ = dashboard_refresh_failed.try_set(true);
+                    let _ = section_errors.try_set(dashboard_errors_from_route_error(
                         &current,
                         route_error.as_ref(),
                     ));
-                    loading_sections.set(Vec::new());
+                    let _ = loading_sections.try_set(Vec::new());
                     return;
                 }
                 Err(_) => {
-                    dashboard_refresh_failed.set(true);
-                    section_errors.set(dashboard_errors_from_route_error(&current, None));
-                    loading_sections.set(Vec::new());
+                    let _ = dashboard_refresh_failed.try_set(true);
+                    let _ =
+                        section_errors.try_set(dashboard_errors_from_route_error(&current, None));
+                    let _ = loading_sections.try_set(Vec::new());
                     return;
                 }
             };
             let Ok(payload) = response.json::<DashboardDataResponse>().await else {
-                dashboard_refresh_failed.set(true);
-                section_errors.set(dashboard_unavailable_errors(&current));
-                loading_sections.set(Vec::new());
+                let _ = dashboard_refresh_failed.try_set(true);
+                let _ = section_errors.try_set(dashboard_unavailable_errors(&current));
+                let _ = loading_sections.try_set(Vec::new());
                 return;
             };
-            dashboard_refresh_failed.set(false);
+            let _ = dashboard_refresh_failed.try_set(false);
             let next = dashboard_apply_data_response(&current, &payload);
             let next_records = next.records;
-            let next_selection = reconcile_dashboard_selection(
-                selected_record.get_untracked().as_ref(),
-                &next_records,
-            );
-            selected_index.set(next_selection.as_ref().and_then(|selected| {
+            let current_selection = selected_record.try_get_untracked().flatten();
+            let next_selection =
+                reconcile_dashboard_selection(current_selection.as_ref(), &next_records);
+            let _ = selected_index.try_set(next_selection.as_ref().and_then(|selected| {
                 next_records.iter().position(|record| {
                     record.kind == selected.kind && record.record_id == selected.record_id
                 })
             }));
-            selected_record.set(next_selection);
-            summary_metrics.set(next.summary_metrics);
-            summary_updated_at.set(next.summary_updated_at);
-            load_rows.set(next.load_rows);
-            load_next_cursor.set(next.load_next_cursor);
-            exception_rows.set(next.exception_rows);
-            task_rows.set(next.task_rows);
-            health_rows.set(next.health_rows);
-            activity_rows.set(next.activity_rows);
-            dashboard_records.set(next_records);
-            section_counts.set(next.counts);
-            section_errors.set(next.errors);
-            loading_sections.set(Vec::new());
+            let _ = selected_record.try_set(next_selection);
+            let _ = summary_metrics.try_set(next.summary_metrics);
+            let _ = summary_updated_at.try_set(next.summary_updated_at);
+            let _ = load_rows.try_set(next.load_rows);
+            let _ = load_next_cursor.try_set(next.load_next_cursor);
+            let _ = exception_rows.try_set(next.exception_rows);
+            let _ = task_rows.try_set(next.task_rows);
+            let _ = health_rows.try_set(next.health_rows);
+            let _ = activity_rows.try_set(next.activity_rows);
+            let _ = dashboard_records.try_set(next_records);
+            let _ = section_counts.try_set(next.counts);
+            let _ = section_errors.try_set(next.errors);
+            let _ = loading_sections.try_set(Vec::new());
         });
     });
 
@@ -2682,49 +2716,55 @@ pub fn DashboardPage() -> impl IntoView {
                 };
                 let Some(hydrated) = dashboard_hydrated_inspector_record(&record, &payload) else {
                     if selected_record
-                        .get_untracked()
+                        .try_get_untracked()
+                        .flatten()
                         .as_ref()
                         .map(dashboard_inspector_record_key)
                         .as_deref()
                         == Some(key.as_str())
                     {
-                        selected_record.set(None);
-                        inspector_hydration_key.set(None);
+                        let _ = selected_record.try_set(None);
+                        let _ = inspector_hydration_key.try_set(None);
                         let next = dashboard_prune_inspector_history(
-                            inspector_history.get_untracked(),
+                            inspector_history.try_get_untracked().unwrap_or_default(),
                             &key,
                         );
-                        write_dashboard_inspector_history(
-                            &inspector_history_key.get_untracked(),
-                            &next,
-                        );
-                        inspector_history.set(next);
+                        if let Some(history_key) = inspector_history_key.try_get_untracked() {
+                            write_dashboard_inspector_history(&history_key, &next);
+                        }
+                        let _ = inspector_history.try_set(next);
                     }
                     return;
                 };
                 if selected_record
-                    .get_untracked()
+                    .try_get_untracked()
+                    .flatten()
                     .as_ref()
                     .map(dashboard_inspector_record_key)
                     .as_deref()
                     == Some(key.as_str())
                 {
-                    selected_record.set(Some(hydrated));
+                    let _ = selected_record.try_set(Some(hydrated));
                 }
             } else if dashboard_should_clear_inspector_for_status(status)
                 && selected_record
-                    .get_untracked()
+                    .try_get_untracked()
+                    .flatten()
                     .as_ref()
                     .map(dashboard_inspector_record_key)
                     .as_deref()
                     == Some(key.as_str())
             {
-                selected_record.set(None);
-                inspector_hydration_key.set(None);
-                let next =
-                    dashboard_prune_inspector_history(inspector_history.get_untracked(), &key);
-                write_dashboard_inspector_history(&inspector_history_key.get_untracked(), &next);
-                inspector_history.set(next);
+                let _ = selected_record.try_set(None);
+                let _ = inspector_hydration_key.try_set(None);
+                let next = dashboard_prune_inspector_history(
+                    inspector_history.try_get_untracked().unwrap_or_default(),
+                    &key,
+                );
+                if let Some(history_key) = inspector_history_key.try_get_untracked() {
+                    write_dashboard_inspector_history(&history_key, &next);
+                }
+                let _ = inspector_history.try_set(next);
             }
         });
     });
@@ -3686,9 +3726,12 @@ fn DashboardInspector(
                                                 Err(_) => {
                                                     if dashboard_mutation_response_is_current(
                                                         request_token,
-                                                        action_mutation_token.get_untracked(),
+                                                        action_mutation_token
+                                                            .try_get_untracked()
+                                                            .unwrap_or_default(),
                                                     ) {
-                                                        action_feedback.set(Some("Assignment failed".to_string()));
+                                                        let _ = action_feedback
+                                                            .try_set(Some("Assignment failed".to_string()));
                                                     }
                                                     return;
                                                 }
@@ -3696,7 +3739,9 @@ fn DashboardInspector(
 
                                             if !dashboard_mutation_response_is_current(
                                                 request_token,
-                                                action_mutation_token.get_untracked(),
+                                                action_mutation_token
+                                                    .try_get_untracked()
+                                                    .unwrap_or_default(),
                                             ) {
                                                 return;
                                             }
@@ -3708,59 +3753,75 @@ fn DashboardInspector(
                                                             if let Some(load) = payload.loads.first() {
                                                                 let row = DashboardLoadRow::from_contract(load);
                                                                 let record = row.inspector_record.clone();
-                                                                load_rows.set(dashboard_replace_load_row(
-                                                                    load_rows.get_untracked(),
-                                                                    row,
-                                                                ));
-                                                                dashboard_records.set(dashboard_replace_inspector_record(
-                                                                    dashboard_records.get_untracked(),
-                                                                    record.clone(),
-                                                                ));
-                                                                selected.set(Some(record));
+                                                                if let Some(rows) = load_rows.try_get_untracked() {
+                                                                    let _ = load_rows.try_set(dashboard_replace_load_row(
+                                                                        rows,
+                                                                        row,
+                                                                    ));
+                                                                }
+                                                                if let Some(records) = dashboard_records.try_get_untracked() {
+                                                                    let _ = dashboard_records.try_set(dashboard_replace_inspector_record(
+                                                                        records,
+                                                                        record.clone(),
+                                                                    ));
+                                                                }
+                                                                let _ = selected.try_set(Some(record));
                                                             }
                                                             if let Some(task) = payload.tasks.first() {
                                                                 let row = DashboardTaskRow::from_contract(task);
                                                                 let record = row.inspector_record.clone();
-                                                                task_rows.set(dashboard_replace_task_row(
-                                                                    task_rows.get_untracked(),
-                                                                    row,
-                                                                ));
-                                                                dashboard_records.set(dashboard_replace_inspector_record(
-                                                                    dashboard_records.get_untracked(),
-                                                                    record.clone(),
-                                                                ));
-                                                                selected.set(Some(record));
+                                                                if let Some(rows) = task_rows.try_get_untracked() {
+                                                                    let _ = task_rows.try_set(dashboard_replace_task_row(
+                                                                        rows,
+                                                                        row,
+                                                                    ));
+                                                                }
+                                                                if let Some(records) = dashboard_records.try_get_untracked() {
+                                                                    let _ = dashboard_records.try_set(dashboard_replace_inspector_record(
+                                                                        records,
+                                                                        record.clone(),
+                                                                    ));
+                                                                }
+                                                                let _ = selected.try_set(Some(record));
                                                             }
                                                             if let Some(exception) = payload.exceptions.first() {
                                                                 let row = DashboardExceptionRow::from_contract(exception);
                                                                 let record = row.inspector_record.clone();
-                                                                exception_rows.set(dashboard_replace_exception_row(
-                                                                    exception_rows.get_untracked(),
-                                                                    row,
-                                                                ));
-                                                                dashboard_records.set(dashboard_replace_inspector_record(
-                                                                    dashboard_records.get_untracked(),
-                                                                    record.clone(),
-                                                                ));
-                                                                selected.set(Some(record));
+                                                                if let Some(rows) = exception_rows.try_get_untracked() {
+                                                                    let _ = exception_rows.try_set(dashboard_replace_exception_row(
+                                                                        rows,
+                                                                        row,
+                                                                    ));
+                                                                }
+                                                                if let Some(records) = dashboard_records.try_get_untracked() {
+                                                                    let _ = dashboard_records.try_set(dashboard_replace_inspector_record(
+                                                                        records,
+                                                                        record.clone(),
+                                                                    ));
+                                                                }
+                                                                let _ = selected.try_set(Some(record));
                                                             }
-                                                            assignment_record.set(None);
-                                                            assignment_error.set(None);
-                                                            action_feedback.set(Some(dashboard_optimistic_action_feedback(
+                                                            let _ = assignment_record.try_set(None);
+                                                            let _ = assignment_error.try_set(None);
+                                                            let _ = action_feedback.try_set(Some(dashboard_optimistic_action_feedback(
                                                                 payload.bulk.as_ref(),
                                                                 true,
                                                             )));
                                                         }
-                                                        Err(_) => action_feedback.set(Some("Assignment failed".to_string())),
+                                                        Err(_) => {
+                                                            let _ = action_feedback.try_set(Some("Assignment failed".to_string()));
+                                                        }
                                                     }
                                                 }
                                                 Ok(response) if response.status() == 401 || response.status() == 403 => {
-                                                    action_feedback.set(Some("Action unavailable".to_string()));
+                                                    let _ = action_feedback.try_set(Some("Action unavailable".to_string()));
                                                 }
                                                 Ok(response) if response.status() == 404 => {
-                                                    assignment_error.set(Some("User or record unavailable".to_string()));
+                                                    let _ = assignment_error.try_set(Some("User or record unavailable".to_string()));
                                                 }
-                                                _ => action_feedback.set(Some("Assignment failed".to_string())),
+                                                _ => {
+                                                    let _ = action_feedback.try_set(Some("Assignment failed".to_string()));
+                                                }
                                             }
                                         });
                                     }
@@ -3828,25 +3889,31 @@ fn DashboardInspector(
                                                 Err(_) => {
                                                     if !dashboard_mutation_response_is_current(
                                                         request_token,
-                                                        action_mutation_token.get_untracked(),
+                                                        action_mutation_token
+                                                            .try_get_untracked()
+                                                            .unwrap_or_default(),
                                                     ) {
                                                         return;
                                                     }
                                                     if let Some(id) = optimistic_id.as_deref() {
-                                                        task_rows.set(dashboard_reconcile_optimistic_task(
-                                                            task_rows.get_untracked(),
-                                                            id,
-                                                            None,
-                                                        ));
+                                                        if let Some(rows) = task_rows.try_get_untracked() {
+                                                            let _ = task_rows.try_set(dashboard_reconcile_optimistic_task(
+                                                                rows,
+                                                                id,
+                                                                None,
+                                                            ));
+                                                        }
                                                     }
-                                                    action_feedback.set(Some(dashboard_optimistic_action_feedback(None, false)));
+                                                    let _ = action_feedback.try_set(Some(dashboard_optimistic_action_feedback(None, false)));
                                                     return;
                                                 }
                                             };
 
                                             if !dashboard_mutation_response_is_current(
                                                 request_token,
-                                                action_mutation_token.get_untracked(),
+                                                action_mutation_token
+                                                    .try_get_untracked()
+                                                    .unwrap_or_default(),
                                             ) {
                                                 return;
                                             }
@@ -3860,48 +3927,56 @@ fn DashboardInspector(
                                                                     .tasks
                                                                     .first()
                                                                     .map(DashboardTaskRow::from_contract);
-                                                                task_rows.set(dashboard_reconcile_optimistic_task(
-                                                                    task_rows.get_untracked(),
-                                                                    id,
-                                                                    backend_task,
-                                                                ));
+                                                                if let Some(rows) = task_rows.try_get_untracked() {
+                                                                    let _ = task_rows.try_set(dashboard_reconcile_optimistic_task(
+                                                                        rows,
+                                                                        id,
+                                                                        backend_task,
+                                                                    ));
+                                                                }
                                                             }
-                                                            action_feedback.set(Some(dashboard_optimistic_action_feedback(
+                                                            let _ = action_feedback.try_set(Some(dashboard_optimistic_action_feedback(
                                                                 payload.bulk.as_ref(),
                                                                 true,
                                                             )));
                                                         }
                                                         Err(_) => {
                                                             if let Some(id) = optimistic_id.as_deref() {
-                                                                task_rows.set(dashboard_reconcile_optimistic_task(
-                                                                    task_rows.get_untracked(),
-                                                                    id,
-                                                                    None,
-                                                                ));
+                                                                if let Some(rows) = task_rows.try_get_untracked() {
+                                                                    let _ = task_rows.try_set(dashboard_reconcile_optimistic_task(
+                                                                        rows,
+                                                                        id,
+                                                                        None,
+                                                                    ));
+                                                                }
                                                             }
-                                                            action_feedback.set(Some(dashboard_optimistic_action_feedback(None, false)));
+                                                            let _ = action_feedback.try_set(Some(dashboard_optimistic_action_feedback(None, false)));
                                                         }
                                                     }
                                                 }
                                                 Ok(response) if response.status() == 401 || response.status() == 403 => {
                                                     if let Some(id) = optimistic_id.as_deref() {
-                                                        task_rows.set(dashboard_reconcile_optimistic_task(
-                                                            task_rows.get_untracked(),
-                                                            id,
-                                                            None,
-                                                        ));
+                                                        if let Some(rows) = task_rows.try_get_untracked() {
+                                                            let _ = task_rows.try_set(dashboard_reconcile_optimistic_task(
+                                                                rows,
+                                                                id,
+                                                                None,
+                                                            ));
+                                                        }
                                                     }
-                                                    action_feedback.set(Some("Action unavailable".to_string()));
+                                                    let _ = action_feedback.try_set(Some("Action unavailable".to_string()));
                                                 }
                                                 _ => {
                                                     if let Some(id) = optimistic_id.as_deref() {
-                                                        task_rows.set(dashboard_reconcile_optimistic_task(
-                                                            task_rows.get_untracked(),
-                                                            id,
-                                                            None,
-                                                        ));
+                                                        if let Some(rows) = task_rows.try_get_untracked() {
+                                                            let _ = task_rows.try_set(dashboard_reconcile_optimistic_task(
+                                                                rows,
+                                                                id,
+                                                                None,
+                                                            ));
+                                                        }
                                                     }
-                                                    action_feedback.set(Some(dashboard_optimistic_action_feedback(None, false)));
+                                                    let _ = action_feedback.try_set(Some(dashboard_optimistic_action_feedback(None, false)));
                                                 }
                                             }
                                         });
@@ -3958,9 +4033,11 @@ fn DashboardInspector(
                                                 Err(_) => {
                                                     if dashboard_mutation_response_is_current(
                                                         request_token,
-                                                        action_mutation_token.get_untracked(),
+                                                        action_mutation_token
+                                                            .try_get_untracked()
+                                                            .unwrap_or_default(),
                                                     ) {
-                                                        action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, false)));
+                                                        let _ = action_feedback.try_set(Some(dashboard_loadboard_push_feedback(None, false, false)));
                                                     }
                                                     return;
                                                 }
@@ -3968,7 +4045,9 @@ fn DashboardInspector(
 
                                             if !dashboard_mutation_response_is_current(
                                                 request_token,
-                                                action_mutation_token.get_untracked(),
+                                                action_mutation_token
+                                                    .try_get_untracked()
+                                                    .unwrap_or_default(),
                                             ) {
                                                 return;
                                             }
@@ -3980,32 +4059,36 @@ fn DashboardInspector(
                                                             if let Some(load) = payload.loads.first() {
                                                                 let row = DashboardLoadRow::from_contract(load);
                                                                 let record = row.inspector_record.clone();
-                                                                load_rows.set(dashboard_replace_load_row(
-                                                                    load_rows.get_untracked(),
-                                                                    row,
-                                                                ));
-                                                                dashboard_records.set(dashboard_replace_inspector_record(
-                                                                    dashboard_records.get_untracked(),
-                                                                    record.clone(),
-                                                                ));
-                                                                selected.set(Some(record));
+                                                                if let Some(rows) = load_rows.try_get_untracked() {
+                                                                    let _ = load_rows.try_set(dashboard_replace_load_row(
+                                                                        rows,
+                                                                        row,
+                                                                    ));
+                                                                }
+                                                                if let Some(records) = dashboard_records.try_get_untracked() {
+                                                                    let _ = dashboard_records.try_set(dashboard_replace_inspector_record(
+                                                                        records,
+                                                                        record.clone(),
+                                                                    ));
+                                                                }
+                                                                let _ = selected.try_set(Some(record));
                                                             }
-                                                            action_feedback.set(Some(dashboard_loadboard_push_feedback(
+                                                            let _ = action_feedback.try_set(Some(dashboard_loadboard_push_feedback(
                                                                 payload.bulk.as_ref(),
                                                                 true,
                                                                 false,
                                                             )));
                                                         }
                                                         Err(_) => {
-                                                            action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, false)));
+                                                            let _ = action_feedback.try_set(Some(dashboard_loadboard_push_feedback(None, false, false)));
                                                         }
                                                     }
                                                 }
                                                 Ok(response) if response.status() == 401 || response.status() == 403 || response.status() == 409 => {
-                                                    action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, true)));
+                                                    let _ = action_feedback.try_set(Some(dashboard_loadboard_push_feedback(None, false, true)));
                                                 }
                                                 _ => {
-                                                    action_feedback.set(Some(dashboard_loadboard_push_feedback(None, false, false)));
+                                                    let _ = action_feedback.try_set(Some(dashboard_loadboard_push_feedback(None, false, false)));
                                                 }
                                             }
                                         });
@@ -11462,6 +11545,29 @@ mod tests {
         assert!(source.contains("add_event_listener_with_callback"));
         assert!(source.contains("\"offline\""));
         assert!(source.contains("\"online\""));
+    }
+
+    #[test]
+    fn dashboard_async_callbacks_use_disposal_safe_signal_access() {
+        let source = include_str!("dashboard.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("dashboard production source");
+
+        for required in [
+            "offline.try_set(true)",
+            "offline.try_set(false)",
+            "preference_save_generation.try_get_untracked()",
+            "dashboard_refresh_failed.try_set(true)",
+            "selected_record.try_get_untracked()",
+            "inspector_hydration_key.try_set(None)",
+        ] {
+            assert!(
+                production_source.contains(required),
+                "missing disposal-safe dashboard callback access {required}"
+            );
+        }
     }
 
     #[test]

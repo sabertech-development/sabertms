@@ -205,6 +205,10 @@ pub fn loadboard_routes() -> Router<AppState> {
             post(accept_load_rate_confirmation),
         )
         .route(
+            "/loads/:id/print-outputs",
+            get(get_load_print_outputs).post(generate_load_print_output),
+        )
+        .route(
             "/loads/:id/tracking/events",
             post(create_load_tracking_event),
         )
@@ -900,6 +904,47 @@ pub struct LoadRateConfirmationMutationResponse {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct LoadPrintOutputsQuery {
+    pub output_type: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LoadPrintOutputOption {
+    pub output_type: String,
+    pub label: String,
+    pub state: String,
+    pub source_document_id: Option<Uuid>,
+    pub source_route: Option<String>,
+    pub generate_route: String,
+    pub required_permission: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadPrintOutputsResponse {
+    pub contract_version: String,
+    pub load_id: Uuid,
+    pub outputs: Vec<LoadPrintOutputOption>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LoadPrintOutputGenerateRequest {
+    pub output_type: String,
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadPrintOutputMutationResponse {
+    pub load_id: Uuid,
+    pub output_type: String,
+    pub state: String,
+    pub event_id: Uuid,
+    pub source_document_id: Option<Uuid>,
+    pub route_target: String,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LoadAlertAcknowledgementRequest {
     pub note: Option<String>,
     pub expected_updated_at: Option<String>,
@@ -1152,7 +1197,7 @@ pub struct StloadsPushResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct StloadsStatusWebhookRequest {
     pub event_id: String,
     pub load_id: Option<Uuid>,
@@ -1170,6 +1215,42 @@ pub struct StloadsStatusWebhookResponse {
     pub event_id: String,
     pub status: String,
     pub decision: &'static str,
+}
+
+#[cfg(test)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct StloadsPushContractPayload {
+    pub source: &'static str,
+    pub contract_version: String,
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub company_name: String,
+    pub customer: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_at: Option<String>,
+    pub delivery_at: Option<String>,
+    pub equipment: Option<String>,
+    pub references: Vec<String>,
+    pub callback_route: &'static str,
+}
+
+#[cfg(test)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StloadsRemotePushResponse {
+    pub accepted: bool,
+    pub remote_load_id: Option<String>,
+    pub status: Option<String>,
+    pub message: Option<String>,
+    pub retryable: Option<bool>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct StloadsFailureContract {
+    pub code: String,
+    pub retryable: bool,
+    pub route: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7085,6 +7166,215 @@ async fn accept_load_rate_confirmation(
     .await
 }
 
+async fn get_load_print_outputs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LoadPrintOutputsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) =
+        load_require_permission(&user, "GET /api/loadboard/loads/:id/print-outputs")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let documents = match load_documents_for_company(db, id, company_name).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_print_outputs_query_failed",
+            );
+        }
+    };
+    let mut response = load_print_outputs_response(id, &documents);
+    if let Some(output_type) = query.output_type.as_deref() {
+        let output_type = normalize_print_output_type(output_type);
+        response
+            .outputs
+            .retain(|output| output.output_type == output_type);
+    }
+    Json(response).into_response()
+}
+
+async fn generate_load_print_output(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadPrintOutputGenerateRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/loads/:id/print-outputs")
+    {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let output_type = normalize_print_output_type(&request.output_type);
+    if !load_print_output_type_is_supported(&output_type) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_print_output_type");
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let current_updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        "select updated_at from loads where id = $1 and company_name = $2",
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(updated_at)) => updated_at,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+    if !load_mutation_is_current(request.expected_updated_at.as_deref(), current_updated_at) {
+        return load_concurrency_conflict();
+    }
+
+    let documents = match load_documents_for_company(db, id, company_name).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_print_outputs_query_failed",
+            );
+        }
+    };
+    let outputs = load_print_outputs_response(id, &documents);
+    let Some(output) = outputs
+        .outputs
+        .iter()
+        .find(|output| output.output_type == output_type)
+        .cloned()
+    else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_print_output_type");
+    };
+    if output.state != "ready" {
+        return api_error(StatusCode::CONFLICT, "load_print_output_not_ready");
+    }
+
+    let event_id = Uuid::new_v4();
+    let route_target = format!(
+        "/loads/{}/print-outputs?output_type={}",
+        id, output.output_type
+    );
+    let event_data = load_mutation_audit_data(
+        company_name,
+        "POST /api/loadboard/loads/:id/print-outputs",
+        "load_print_output_generated",
+        correlation_id_from_headers(&headers).as_deref(),
+        serde_json::Value::Null,
+        serde_json::json!({
+            "output_type": output.output_type,
+            "label": output.label,
+            "source_document_id": output.source_document_id,
+            "route_target": route_target
+        }),
+    );
+
+    if sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, 'load_print_output_generated', $3, $4)
+        "#,
+    )
+    .bind(event_id)
+    .bind(id)
+    .bind(user.id)
+    .bind(&event_data)
+    .execute(db)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_print_output_write_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/:id/print-outputs",
+            "load_print_output_generated",
+            Some(id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "event_id": event_id,
+                "output_type": output.output_type,
+                "source_document_id": output.source_document_id
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_print_output_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(LoadPrintOutputMutationResponse {
+            load_id: id,
+            output_type: output.output_type,
+            state: "generated".to_string(),
+            event_id,
+            source_document_id: output.source_document_id,
+            route_target,
+            route: "POST /api/loadboard/loads/:id/print-outputs",
+        }),
+    )
+        .into_response()
+}
+
 async fn mutate_load_rate_confirmation(
     state: AppState,
     headers: HeaderMap,
@@ -9690,6 +9980,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS, SEARCH_DOCUMENTS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/print-outputs",
+            action: "read",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/:id/accessorials",
             action: "view_accounting",
             permission: LOADS_ACCOUNTING,
@@ -9943,6 +10239,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/:id/rate-confirmation/acceptance",
+            action: "upload_documents",
+            permission: LOADS_DOCUMENTS,
+            legacy_permissions: &[SEARCH_DOCUMENTS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/print-outputs",
             action: "upload_documents",
             permission: LOADS_DOCUMENTS,
             legacy_permissions: &[SEARCH_DOCUMENTS],
@@ -10277,6 +10579,73 @@ fn stloads_webhook_audit_data(
         "decision": decision.as_str(),
         "correlation_id": correlation_id,
     }))
+}
+
+#[cfg(test)]
+fn stloads_push_contract_payload(
+    load_id: Uuid,
+    load_number: &str,
+    company_name: &str,
+    customer: Option<&str>,
+    origin: Option<&str>,
+    destination: Option<&str>,
+    pickup_at: Option<DateTime<Utc>>,
+    delivery_at: Option<DateTime<Utc>>,
+    equipment: Option<&str>,
+    references: &[String],
+) -> StloadsPushContractPayload {
+    StloadsPushContractPayload {
+        source: "saber_tms",
+        contract_version: loads_contract_version_string(),
+        load_id,
+        load_number: load_number.trim().to_string(),
+        company_name: company_name.trim().to_string(),
+        customer: customer.and_then(|value| normalized_filter(Some(value))),
+        origin: origin.and_then(|value| normalized_filter(Some(value))),
+        destination: destination.and_then(|value| normalized_filter(Some(value))),
+        pickup_at: pickup_at.map(|value| value.to_rfc3339()),
+        delivery_at: delivery_at.map(|value| value.to_rfc3339()),
+        equipment: equipment.and_then(|value| normalized_filter(Some(value))),
+        references: references
+            .iter()
+            .filter_map(|value| normalized_filter(Some(value)))
+            .take(12)
+            .collect(),
+        callback_route: "POST /api/loadboard/stloads/webhooks/status",
+    }
+}
+
+#[cfg(test)]
+fn stloads_remote_response_contract(
+    response: StloadsRemotePushResponse,
+) -> StloadsRemotePushResponse {
+    StloadsRemotePushResponse {
+        accepted: response.accepted,
+        remote_load_id: response
+            .remote_load_id
+            .as_deref()
+            .and_then(|value| normalized_filter(Some(value))),
+        status: response
+            .status
+            .as_deref()
+            .map(normalize_stloads_webhook_status)
+            .filter(|status| *status != "unknown")
+            .map(str::to_string),
+        message: response
+            .message
+            .as_deref()
+            .and_then(|value| normalized_filter(Some(value))),
+        retryable: response.retryable,
+    }
+}
+
+#[cfg(test)]
+fn stloads_failure_response_contract(code: &str, retryable: bool) -> StloadsFailureContract {
+    StloadsFailureContract {
+        code: normalize_load_token(code),
+        retryable,
+        route: "POST /api/loadboard/stloads/push?load_id={load_id}",
+    }
 }
 
 fn validate_customer_tender_intake(
@@ -11664,6 +12033,28 @@ async fn load_document_for_company(
     .await
 }
 
+async fn load_documents_for_company(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<Vec<RawLoadDocumentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, RawLoadDocumentRecord>(
+        r#"
+        select documents.id, documents.file_name, documents.document_type, documents.status
+        from documents
+        where documents.entity_type = 'load'
+          and documents.entity_id = $1
+          and documents.company_name = $2
+          and lower(coalesce(documents.status, '')) <> 'removed'
+        order by documents.updated_at desc, documents.id desc
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
 async fn load_rate_confirmation_response(
     db: &sqlx::PgPool,
     load_id: Uuid,
@@ -11866,6 +12257,62 @@ fn load_documents_response(
         close_blocked,
         billing_blocked,
     }
+}
+
+fn load_print_outputs_response(
+    load_id: Uuid,
+    documents: &[RawLoadDocumentRecord],
+) -> LoadPrintOutputsResponse {
+    let mut outputs = Vec::new();
+    for (output_type, label, source_kind) in [
+        ("load_sheet", "Load sheet", None),
+        (
+            "rate_confirmation",
+            "Rate confirmation",
+            Some("rate_confirmation"),
+        ),
+        ("bol_packet", "BOL packet", Some("bol")),
+        ("pod_packet", "POD packet", Some("pod")),
+    ] {
+        let source_document = source_kind.and_then(|kind| {
+            documents.iter().find(|document| {
+                normalize_document_kind(&document.document_type) == kind
+                    && document_status_is_received(&document.status)
+            })
+        });
+        let state = if source_kind.is_none() || source_document.is_some() {
+            "ready"
+        } else {
+            "missing_source"
+        };
+        outputs.push(LoadPrintOutputOption {
+            output_type: output_type.to_string(),
+            label: label.to_string(),
+            state: state.to_string(),
+            source_document_id: source_document.map(|document| document.id),
+            source_route: source_document.map(|document| format!("/documents/{}", document.id)),
+            generate_route: format!("/loads/{}/print-outputs", load_id),
+            required_permission: LOADS_DOCUMENTS,
+        });
+    }
+
+    LoadPrintOutputsResponse {
+        contract_version: loads_contract_version_string(),
+        load_id,
+        outputs,
+        route: "GET /api/loadboard/loads/:id/print-outputs",
+    }
+}
+
+fn normalize_print_output_type(output_type: &str) -> String {
+    normalize_load_token(output_type)
+}
+
+fn load_print_output_type_is_supported(output_type: &str) -> bool {
+    matches!(
+        output_type,
+        "load_sheet" | "rate_confirmation" | "bol_packet" | "pod_packet"
+    )
 }
 
 async fn load_requirement_config_from_db(
@@ -16305,6 +16752,84 @@ mod tests {
     }
 
     #[test]
+    fn loads_disaster_recovery_validation_covers_restore_rollback_gaps_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads disaster recovery validation"),
+            "missing Loads disaster recovery validation route docs"
+        );
+        assert!(route_docs.contains("docs/loads-disaster-recovery-validation.md"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/:id/events"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/:id/documents"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/:id/accounting"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/:id/tracking"));
+        assert!(route_docs.contains("POST /api/loadboard/stloads/push?load_id={load_id}"));
+
+        let dr_docs = include_str!("../../../docs/loads-disaster-recovery-validation.md");
+        for required_text in [
+            "Database backup identifier",
+            "validation environment",
+            "load list",
+            "load detail",
+            "events",
+            "documents",
+            "accounting",
+            "tracking",
+            "STLoads state",
+            "Code Engine rollback",
+            "recovery gaps",
+            "production signoff",
+        ] {
+            assert!(
+                dr_docs.contains(required_text),
+                "missing loads DR validation text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_migration_risk_classification_covers_risk_rollback_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads migration risk classification"),
+            "missing Loads migration risk classification route docs"
+        );
+        assert!(route_docs.contains("docs/loads-migration-risk-classification.md"));
+        assert!(route_docs.contains("0024_loads_query_indexes.sql"));
+        assert!(route_docs.contains("0032_load_appointments.sql"));
+
+        let risk_docs = include_str!("../../../docs/loads-migration-risk-classification.md");
+        for required_text in [
+            "low risk",
+            "medium risk",
+            "high risk",
+            "Blocking migration",
+            "Destructive migration",
+            "Backfill migration",
+            "Tenant isolation risk",
+            "Data-loss risk",
+            "Rollback or forward-fix path",
+            "Extra verification",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "0024_loads_query_indexes.sql",
+            "0025_load_requirement_configs.sql",
+            "0026_load_feature_flags.sql",
+            "0028_load_duplicate_detection.sql",
+            "0029_customer_tenders.sql",
+            "0030_load_templates.sql",
+            "0031_load_exceptions.sql",
+            "0032_load_appointments.sql",
+        ] {
+            assert!(
+                risk_docs.contains(required_text),
+                "missing loads migration risk text {required_text}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_backend_contract_tests_cover_required_route_surfaces() {
         assert_eq!(
             LOADS_BACKEND_CONTRACT_AREAS,
@@ -18196,6 +18721,157 @@ mod tests {
     }
 
     #[test]
+    fn loads_multi_tab_multi_user_conflict_contract_is_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let behavior_docs = include_str!("../../../docs/loads-multi-user-conflict-behavior.md");
+
+        for contract in [
+            "expected_updated_at",
+            "load_concurrency_conflict",
+            "load_updated_by_another_user",
+            "StatusCode::CONFLICT",
+            "expected_updated_at_by_id",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load multi-user conflict contract {contract}"
+            );
+        }
+
+        for required in [
+            "Loads multi-tab and multi-user behavior",
+            "docs/loads-multi-user-conflict-behavior.md",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/loads/bulk",
+            "same user editing a load in two tabs",
+            "two users editing the same load",
+            "load_updated_by_another_user",
+            "Updated by another user. Refresh.",
+        ] {
+            assert!(
+                route_docs.contains(required) || behavior_docs.contains(required),
+                "missing multi-user conflict documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_print_pdf_outputs_are_routed_permissioned_and_audited() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/loads.rs");
+
+        for contract in [
+            "struct LoadPrintOutputsResponse",
+            "struct LoadPrintOutputOption",
+            "struct LoadPrintOutputGenerateRequest",
+            "struct LoadPrintOutputMutationResponse",
+            "async fn get_load_print_outputs",
+            "async fn generate_load_print_output",
+            "load_print_outputs_response",
+            "load_print_output_generated",
+            "GET /api/loadboard/loads/:id/print-outputs",
+            "POST /api/loadboard/loads/:id/print-outputs",
+            "x-sabertms-csrf: loads.v1",
+            "loads.documents",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing Loads print/PDF backend contract {contract}"
+            );
+        }
+
+        for expected in [
+            "Loads print and PDF outputs",
+            "GET /api/loadboard/loads/:id/print-outputs",
+            "POST /api/loadboard/loads/:id/print-outputs",
+            "load_sheet",
+            "rate_confirmation",
+            "bol_packet",
+            "pod_packet",
+            "load_print_output_generated",
+            "Permission-gated",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Loads print/PDF route docs {expected}"
+            );
+        }
+
+        for expected in [
+            "load_print_output_actions",
+            "/loads/:load_id/print-outputs",
+            "Load sheet",
+            "Rate confirmation",
+            "BOL packet",
+            "POD packet",
+        ] {
+            assert!(
+                frontend_source.contains(expected),
+                "missing Loads print/PDF frontend contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_print_outputs_response_marks_source_backed_packets_ready() {
+        let load_id = Uuid::from_u128(410);
+        let bol_id = Uuid::from_u128(411);
+        let pod_id = Uuid::from_u128(412);
+        let outputs = load_print_outputs_response(
+            load_id,
+            &[
+                RawLoadDocumentRecord {
+                    id: bol_id,
+                    file_name: "bol.pdf".to_string(),
+                    document_type: "BOL".to_string(),
+                    status: "received".to_string(),
+                },
+                RawLoadDocumentRecord {
+                    id: pod_id,
+                    file_name: "pod.pdf".to_string(),
+                    document_type: "POD".to_string(),
+                    status: "approved".to_string(),
+                },
+            ],
+        );
+
+        let load_sheet = outputs
+            .outputs
+            .iter()
+            .find(|output| output.output_type == "load_sheet")
+            .unwrap();
+        assert_eq!(load_sheet.state, "ready");
+        assert_eq!(load_sheet.source_document_id, None);
+
+        let bol = outputs
+            .outputs
+            .iter()
+            .find(|output| output.output_type == "bol_packet")
+            .unwrap();
+        assert_eq!(bol.state, "ready");
+        assert_eq!(bol.source_document_id, Some(bol_id));
+        assert_eq!(
+            bol.source_route.as_deref(),
+            Some("/documents/00000000-0000-0000-0000-00000000019b")
+        );
+
+        let rate = outputs
+            .outputs
+            .iter()
+            .find(|output| output.output_type == "rate_confirmation")
+            .unwrap();
+        assert_eq!(rate.state, "missing_source");
+        assert_eq!(
+            normalize_print_output_type("BOL Packet"),
+            "bol_packet".to_string()
+        );
+        assert!(load_print_output_type_is_supported("pod_packet"));
+        assert!(!load_print_output_type_is_supported("carrier_packet"));
+    }
+
+    #[test]
     fn loads_bulk_route_contract_supports_core_operations() {
         let source = include_str!("loadboard.rs");
 
@@ -18725,6 +19401,102 @@ mod tests {
         assert!(route_docs.contains("STLoads webhook reconciliation"));
         assert!(route_docs.contains("duplicate"));
         assert!(route_docs.contains("out-of-order"));
+    }
+
+    #[test]
+    fn stloads_contract_tests_validate_push_response_webhook_and_failure_shapes() {
+        let load_id = Uuid::from_u128(101);
+        let payload = stloads_push_contract_payload(
+            load_id,
+            " SBR-101 ",
+            " Saber ",
+            Some(" Acme "),
+            Some(" Dallas, TX "),
+            Some(" Atlanta, GA "),
+            DateTime::from_timestamp(1_769_100_000, 0),
+            DateTime::from_timestamp(1_769_200_000, 0),
+            Some(" Van "),
+            &[" PO-1 ".to_string(), "".to_string(), " BOL-2 ".to_string()],
+        );
+        let payload_json = serde_json::to_value(&payload).unwrap();
+
+        assert_eq!(payload_json["source"], "saber_tms");
+        assert_eq!(payload_json["contract_version"], LOADS_CONTRACT_VERSION);
+        assert_eq!(payload_json["load_id"], load_id.to_string());
+        assert_eq!(payload_json["load_number"], "SBR-101");
+        assert_eq!(payload_json["company_name"], "Saber");
+        assert_eq!(payload_json["customer"], "Acme");
+        assert_eq!(payload_json["origin"], "Dallas, TX");
+        assert_eq!(payload_json["destination"], "Atlanta, GA");
+        assert_eq!(payload_json["equipment"], "Van");
+        assert_eq!(
+            payload_json["references"],
+            serde_json::json!(["PO-1", "BOL-2"])
+        );
+        assert_eq!(
+            payload_json["callback_route"],
+            "POST /api/loadboard/stloads/webhooks/status"
+        );
+
+        let remote = stloads_remote_response_contract(StloadsRemotePushResponse {
+            accepted: true,
+            remote_load_id: Some(" STL-101 ".to_string()),
+            status: Some("carrier_booked".to_string()),
+            message: Some(" accepted ".to_string()),
+            retryable: Some(false),
+        });
+        assert_eq!(remote.remote_load_id.as_deref(), Some("STL-101"));
+        assert_eq!(remote.status.as_deref(), Some("covered"));
+        assert_eq!(remote.message.as_deref(), Some("accepted"));
+        assert_eq!(remote.retryable, Some(false));
+
+        let webhook = StloadsStatusWebhookRequest {
+            event_id: "evt-101".to_string(),
+            load_id: Some(load_id),
+            remote_load_id: Some("STL-101".to_string()),
+            status: "delivered".to_string(),
+            occurred_at: DateTime::from_timestamp(1_769_300_000, 0),
+            sequence: Some(7),
+            reason: Some("delivery complete".to_string()),
+        };
+        let webhook_json = serde_json::to_value(&webhook).unwrap();
+        assert_eq!(webhook_json["event_id"], "evt-101");
+        assert_eq!(webhook_json["remote_load_id"], "STL-101");
+        assert_eq!(
+            normalize_stloads_webhook_status(&webhook.status),
+            "delivered"
+        );
+
+        let failure = stloads_failure_response_contract("STLoads Unavailable", true);
+        assert_eq!(failure.code, "stloads_unavailable");
+        assert!(failure.retryable);
+        assert_eq!(
+            failure.route,
+            "POST /api/loadboard/stloads/push?load_id={load_id}"
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads STLoads contract tests"));
+        assert!(route_docs.contains("docs/loads-stloads-contract-tests.md"));
+        assert!(route_docs.contains("POST /api/loadboard/stloads/push?load_id={load_id}"));
+        assert!(route_docs.contains("POST /api/loadboard/stloads/webhooks/status"));
+
+        let contract_docs = include_str!("../../../docs/loads-stloads-contract-tests.md");
+        for required_text in [
+            "Saber push payload",
+            "STLoads response payload",
+            "webhook payload",
+            "failure response handling",
+            "source",
+            "contract_version",
+            "remote_load_id",
+            "retryable",
+        ] {
+            assert!(
+                contract_docs.contains(required_text),
+                "missing STLoads contract doc text {required_text}"
+            );
+        }
     }
 
     #[test]

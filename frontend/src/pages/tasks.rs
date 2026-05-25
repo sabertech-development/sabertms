@@ -220,6 +220,18 @@ struct TaskInspectorSection {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskActionButton {
+    id: &'static str,
+    label: &'static str,
+    route: String,
+    enabled: bool,
+    disabled_reason: Option<String>,
+    mutation: bool,
+    requires_idempotency_key: bool,
+    audit: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TaskCommentRecord {
     id: String,
     author: String,
@@ -258,6 +270,14 @@ struct TaskAssignmentRecord {
     actor: String,
     timestamp: String,
     reason: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskEscalationRecord {
+    owner: String,
+    escalated_at: String,
+    reason: String,
+    sensitive: bool,
 }
 
 #[allow(dead_code)]
@@ -1541,16 +1561,302 @@ fn task_inspector_sections(
         },
         TaskInspectorSection {
             title: "SLA".to_string(),
-            items: vec![
-                ("State".to_string(), row.sla_label.clone()),
-                ("Escalation".to_string(), "None".to_string()),
-            ],
+            items: task_sla_items(row, permissions, None),
         },
         TaskInspectorSection {
             title: "Actions".to_string(),
-            items: vec![("Open".to_string(), row.route_target.clone())],
+            items: task_action_items(row, permissions),
         },
     ]
+}
+
+fn task_action_items(row: &TaskTableRow, permissions: &[String]) -> Vec<(String, String)> {
+    let mut items = vec![("Open".to_string(), row.route_target.clone())];
+    items.extend(
+        task_action_buttons(Some(row), permissions)
+            .into_iter()
+            .map(|action| {
+                (
+                    action.label.to_string(),
+                    if action.enabled {
+                        action.route
+                    } else {
+                        action
+                            .disabled_reason
+                            .unwrap_or_else(|| "Unavailable".to_string())
+                    },
+                )
+            }),
+    );
+    items
+}
+
+fn task_action_buttons(
+    selected: Option<&TaskTableRow>,
+    permissions: &[String],
+) -> Vec<TaskActionButton> {
+    let task_id = selected.map(|row| row.id.as_str()).unwrap_or("{task_id}");
+    [
+        task_action_button(
+            "create",
+            "New",
+            "POST /api/dashboard/actions/create-task".to_string(),
+            task_action_allowed(
+                true,
+                permissions,
+                "search.read",
+                "Requires task create permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "assign",
+            "Assign",
+            "POST /api/dashboard/actions/assign".to_string(),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task assignment permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "reassign",
+            "Reassign",
+            format!("PATCH /api/tasks/{task_id}/assignment"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task assignment permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "update_status",
+            "Status",
+            "POST /api/dashboard/actions/status".to_string(),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task status permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "change_priority",
+            "Priority",
+            format!("PATCH /api/tasks/{task_id}/priority"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task priority permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "change_due_date",
+            "Due",
+            format!("PATCH /api/tasks/{task_id}/due-date"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task due date permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "add_comment",
+            "Comment",
+            format!("POST /api/tasks/{task_id}/comments"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.read",
+                "Requires task comment permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "link_entity",
+            "Link",
+            format!("POST /api/tasks/{task_id}/links"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.documents",
+                "Requires task link permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "complete",
+            "Complete",
+            format!("PATCH /api/tasks/{task_id}/status"),
+            task_status_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task status permission",
+                &[("completed", "Task is already complete")],
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "cancel",
+            "Cancel",
+            format!("PATCH /api/tasks/{task_id}/status"),
+            task_status_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task status permission",
+                &[("cancelled", "Task is already cancelled")],
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "reopen",
+            "Reopen",
+            format!("PATCH /api/tasks/{task_id}/status"),
+            task_reopen_action_allowed(selected, permissions),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "escalate",
+            "Escalate",
+            format!("POST /api/tasks/{task_id}/escalations"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "search.admin",
+                "Requires task escalation permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "export",
+            "Export",
+            "GET /api/dashboard/export?section=tasks".to_string(),
+            task_action_allowed(
+                true,
+                permissions,
+                "search.export",
+                "Requires task export permission",
+            ),
+            false,
+            "dashboard_export_audit",
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn task_action_button(
+    id: &'static str,
+    label: &'static str,
+    route: String,
+    allowed: Result<(), String>,
+    mutation: bool,
+    audit: &'static str,
+) -> TaskActionButton {
+    let disabled_reason = allowed.err();
+    TaskActionButton {
+        id,
+        label,
+        route,
+        enabled: disabled_reason.is_none(),
+        disabled_reason,
+        mutation,
+        requires_idempotency_key: mutation,
+        audit,
+    }
+}
+
+fn task_selected_action_allowed(
+    selected: Option<&TaskTableRow>,
+    permissions: &[String],
+    permission: &str,
+    denied_reason: &str,
+) -> Result<(), String> {
+    if selected.is_none() {
+        return Err("Select a task first".to_string());
+    }
+    task_action_allowed(true, permissions, permission, denied_reason)
+}
+
+fn task_status_action_allowed(
+    selected: Option<&TaskTableRow>,
+    permissions: &[String],
+    permission: &str,
+    denied_reason: &str,
+    blocked_statuses: &[(&str, &str)],
+) -> Result<(), String> {
+    task_selected_action_allowed(selected, permissions, permission, denied_reason)?;
+    let Some(row) = selected else {
+        return Err("Select a task first".to_string());
+    };
+    let status = row.status.trim().to_ascii_lowercase();
+    if let Some((_, reason)) = blocked_statuses
+        .iter()
+        .find(|(blocked, _)| status == *blocked)
+    {
+        return Err((*reason).to_string());
+    }
+    Ok(())
+}
+
+fn task_reopen_action_allowed(
+    selected: Option<&TaskTableRow>,
+    permissions: &[String],
+) -> Result<(), String> {
+    task_selected_action_allowed(
+        selected,
+        permissions,
+        "search.admin",
+        "Requires task status permission",
+    )?;
+    let Some(row) = selected else {
+        return Err("Select a task first".to_string());
+    };
+    match row.status.trim().to_ascii_lowercase().as_str() {
+        "completed" | "complete" | "cancelled" | "canceled" | "closed" => Ok(()),
+        _ => Err("Task is not closed".to_string()),
+    }
+}
+
+fn task_action_allowed(
+    available: bool,
+    permissions: &[String],
+    permission: &str,
+    denied_reason: &str,
+) -> Result<(), String> {
+    if !available {
+        return Err("Unavailable".to_string());
+    }
+    if has_task_permission(permissions, permission)
+        || has_task_permission(permissions, "search.admin")
+    {
+        Ok(())
+    } else {
+        Err(denied_reason.to_string())
+    }
 }
 
 fn task_summary_items(row: &TaskTableRow, permissions: &[String]) -> Vec<(String, String)> {
@@ -1968,6 +2274,88 @@ fn task_assignment_reason_label(reason: &str) -> String {
     }
 
     if task_comment_text_is_sensitive(reason) {
+        "[redacted]".to_string()
+    } else {
+        reason.to_string()
+    }
+}
+
+fn task_sla_items(
+    row: &TaskTableRow,
+    permissions: &[String],
+    escalation: Option<&TaskEscalationRecord>,
+) -> Vec<(String, String)> {
+    let mut items = vec![
+        ("State".to_string(), task_sla_state_label(&row.sla_label)),
+        (
+            "Owner".to_string(),
+            escalation
+                .map(|record| task_summary_value(&record.owner))
+                .unwrap_or_else(|| "Missing".to_string()),
+        ),
+        (
+            "Time".to_string(),
+            escalation
+                .map(|record| task_summary_value(&compact_date(&record.escalated_at)))
+                .unwrap_or_else(|| "Missing".to_string()),
+        ),
+    ];
+
+    if let Some(escalation) = escalation {
+        items.push((
+            "Reason".to_string(),
+            task_escalation_reason_label(escalation),
+        ));
+    }
+
+    items.push((
+        "Route".to_string(),
+        format!("GET {}", task_sla_api_route(row)),
+    ));
+    items.push((
+        "Esc".to_string(),
+        task_escalation_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+    ));
+    items
+}
+
+fn task_sla_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/sla", row.id.trim())
+}
+
+fn task_escalation_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    if task_escalation_can_create(permissions) {
+        Some(format!("POST /api/tasks/{}/escalations", row.id.trim()))
+    } else {
+        None
+    }
+}
+
+fn task_escalation_can_create(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "search.admin")
+}
+
+fn task_sla_state_label(value: &str) -> String {
+    match normalize_task_related_kind(value).as_str() {
+        "due_soon" => "Due soon",
+        "overdue" => "Overdue",
+        "stale" => "Stale",
+        "escalated" => "Escalated",
+        "blocked" => "Blocked",
+        "open" => "Open",
+        "" => "Missing",
+        _ => return task_related_kind_label(value),
+    }
+    .to_string()
+}
+
+fn task_escalation_reason_label(record: &TaskEscalationRecord) -> String {
+    let reason = record.reason.trim();
+    if reason.is_empty() {
+        return "Missing".to_string();
+    }
+
+    if record.sensitive || task_comment_text_is_sensitive(reason) {
         "[redacted]".to_string()
     } else {
         reason.to_string()
@@ -3497,6 +3885,228 @@ mod tests {
     }
 
     #[test]
+    fn tasks_sla_section_uses_route_owned_state_without_placeholder_escalation() {
+        let mut row = test_task_table_row("task-1001");
+        row.sla_label = "due soon".to_string();
+        let items = task_sla_items(&row, &["search.read".to_string()], None);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("State", "Due soon"),
+                ("Owner", "Missing"),
+                ("Time", "Missing"),
+                ("Route", "GET /api/tasks/task-1001/sla"),
+                ("Esc", "Not permitted"),
+            ]
+        );
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_sla_state_mapping_covers_due_overdue_stale_escalated_and_blocked() {
+        for (raw, expected) in [
+            ("due_soon", "Due soon"),
+            ("overdue", "Overdue"),
+            ("stale", "Stale"),
+            ("escalated", "Escalated"),
+            ("blocked", "Blocked"),
+            ("open", "Open"),
+        ] {
+            assert_eq!(task_sla_state_label(raw), expected);
+        }
+    }
+
+    #[test]
+    fn tasks_sla_section_shows_escalation_owner_time_and_action_when_permitted() {
+        let mut row = test_task_table_row("task-1001");
+        row.sla_label = "escalated".to_string();
+        let escalation = TaskEscalationRecord {
+            owner: "lead@saber.example".to_string(),
+            escalated_at: "2026-05-24T13:15:00Z".to_string(),
+            reason: "Overdue STLoads exception".to_string(),
+            sensitive: false,
+        };
+
+        let items = task_sla_items(&row, &["search.admin".to_string()], Some(&escalation));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Escalated"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Owner" && value == "lead@saber.example"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Time" && value == "2026-05-24 13:15"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Reason" && value == "Overdue STLoads exception"));
+        assert!(items.iter().any(
+            |(label, value)| label == "Esc" && value == "POST /api/tasks/task-1001/escalations"
+        ));
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_sla_section_redacts_sensitive_escalation_reason() {
+        let row = test_task_table_row("task-1001");
+        let escalation = TaskEscalationRecord {
+            owner: "lead@saber.example".to_string(),
+            escalated_at: "2026-05-24T13:15:00Z".to_string(),
+            reason: "secret token abc123".to_string(),
+            sensitive: false,
+        };
+
+        let items = task_sla_items(&row, &["search.admin".to_string()], Some(&escalation));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Reason" && value == "[redacted]"));
+    }
+
+    #[test]
+    fn tasks_action_buttons_cover_required_task_mutations_routes_idempotency_and_audit() {
+        let row = test_task_table_row("task-127");
+        let actions = task_action_buttons(Some(&row), &task_all_action_permissions());
+        let ids: Vec<&str> = actions.iter().map(|action| action.id).collect();
+
+        assert_eq!(
+            ids,
+            vec![
+                "create",
+                "assign",
+                "reassign",
+                "update_status",
+                "change_priority",
+                "change_due_date",
+                "add_comment",
+                "link_entity",
+                "complete",
+                "cancel",
+                "reopen",
+                "escalate",
+                "export",
+            ]
+        );
+
+        for expected in [
+            ("create", "POST /api/dashboard/actions/create-task"),
+            ("assign", "POST /api/dashboard/actions/assign"),
+            ("reassign", "PATCH /api/tasks/task-127/assignment"),
+            ("update_status", "POST /api/dashboard/actions/status"),
+            ("change_priority", "PATCH /api/tasks/task-127/priority"),
+            ("change_due_date", "PATCH /api/tasks/task-127/due-date"),
+            ("add_comment", "POST /api/tasks/task-127/comments"),
+            ("link_entity", "POST /api/tasks/task-127/links"),
+            ("complete", "PATCH /api/tasks/task-127/status"),
+            ("cancel", "PATCH /api/tasks/task-127/status"),
+            ("reopen", "PATCH /api/tasks/task-127/status"),
+            ("escalate", "POST /api/tasks/task-127/escalations"),
+            ("export", "GET /api/dashboard/export?section=tasks"),
+        ] {
+            let action = actions
+                .iter()
+                .find(|action| action.id == expected.0)
+                .expect("missing action");
+            assert_eq!(action.route, expected.1);
+            if action.id != "reopen" {
+                assert!(action.enabled, "{} should be enabled", action.id);
+            }
+        }
+
+        for action in actions.iter().filter(|action| action.mutation) {
+            assert!(
+                action.requires_idempotency_key,
+                "{} mutation must use idempotency",
+                action.id
+            );
+            assert_eq!(action.audit, "task_action_audit");
+        }
+
+        assert!(
+            !actions
+                .iter()
+                .find(|action| action.id == "export")
+                .unwrap()
+                .requires_idempotency_key
+        );
+    }
+
+    #[test]
+    fn tasks_action_buttons_disable_unsafe_actions_with_reason_text() {
+        let row = test_task_table_row("task-128");
+        let read_only = task_action_buttons(Some(&row), &["search.read".to_string()]);
+
+        assert_eq!(
+            read_only
+                .iter()
+                .find(|action| action.id == "assign")
+                .unwrap()
+                .disabled_reason
+                .as_deref(),
+            Some("Requires task assignment permission")
+        );
+        assert_eq!(
+            read_only
+                .iter()
+                .find(|action| action.id == "export")
+                .unwrap()
+                .disabled_reason
+                .as_deref(),
+            Some("Requires task export permission")
+        );
+
+        let no_selection = task_action_buttons(None, &task_all_action_permissions());
+        for id in [
+            "assign",
+            "reassign",
+            "update_status",
+            "change_priority",
+            "change_due_date",
+            "add_comment",
+            "link_entity",
+            "complete",
+            "cancel",
+            "reopen",
+            "escalate",
+        ] {
+            assert_eq!(
+                no_selection
+                    .iter()
+                    .find(|action| action.id == id)
+                    .unwrap()
+                    .disabled_reason
+                    .as_deref(),
+                Some("Select a task first"),
+                "{id} should require a selected task"
+            );
+        }
+
+        let mut completed = row.clone();
+        completed.status = "completed".to_string();
+        let completed_actions =
+            task_action_buttons(Some(&completed), &task_all_action_permissions());
+        assert_eq!(
+            completed_actions
+                .iter()
+                .find(|action| action.id == "complete")
+                .unwrap()
+                .disabled_reason
+                .as_deref(),
+            Some("Task is already complete")
+        );
+        assert!(
+            completed_actions
+                .iter()
+                .find(|action| action.id == "reopen")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
     fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
         let source = include_str!("tasks.rs");
         let styles = include_str!("../../styles.css");
@@ -3670,6 +4280,15 @@ mod tests {
             sla_label: "due soon".to_string(),
             route_target: format!("/tasks/{id}"),
         }
+    }
+
+    fn task_all_action_permissions() -> Vec<String> {
+        vec![
+            "search.read".to_string(),
+            "search.admin".to_string(),
+            "search.documents".to_string(),
+            "search.export".to_string(),
+        ]
     }
 
     fn test_task_activity(id: &str, event_kind: &str, timestamp: &str) -> TaskActivityRecord {

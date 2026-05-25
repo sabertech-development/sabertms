@@ -3002,10 +3002,7 @@ fn load_apply_concurrency_conflict(
         restored.audit_records.insert(
             0,
             LoadAuditRecord {
-                id: Some(load_action_idempotency_key(
-                    backend_load,
-                    "loads.concurrency_conflict",
-                )),
+                id: Some(format!("{}:loads.concurrency_conflict", backend_load.id)),
                 event_type: Some("conflict".to_string()),
                 label: Some("Conflict".to_string()),
                 occurred_at: Some(backend_load.updated_at.clone()),
@@ -4807,6 +4804,10 @@ fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String
     let records = load_document_records_route(load);
     let action = load_document_action(load, permissions, blocked);
     let blockers = load_document_blockers(load, &missing);
+    let print_outputs = load_print_output_actions(load, permissions)
+        .into_iter()
+        .map(|(label, route)| format!("{label} {route}"))
+        .collect::<Vec<_>>();
 
     vec![
         ("Required".to_string(), join_or_dash(&required)),
@@ -4818,8 +4819,39 @@ fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String
         ),
         ("Action".to_string(), action),
         ("Records".to_string(), records),
+        (
+            "Print".to_string(),
+            join_or_value(&print_outputs, "Not permitted"),
+        ),
         ("Blockers".to_string(), join_or_value(&blockers, "None")),
     ]
+}
+
+fn load_print_output_actions(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    const LOAD_PRINT_OUTPUT_ACTION_ROUTE_TEMPLATE: &str = "/loads/:load_id/print-outputs";
+    let _route_template = LOAD_PRINT_OUTPUT_ACTION_ROUTE_TEMPLATE;
+    if !has_load_permission(permissions, "search.documents") {
+        return Vec::new();
+    }
+
+    [
+        ("Load sheet", "load_sheet"),
+        ("Rate confirmation", "rate_confirmation"),
+        ("BOL packet", "bol_packet"),
+        ("POD packet", "pod_packet"),
+    ]
+    .into_iter()
+    .map(|(label, output_type)| {
+        (
+            label.to_string(),
+            format!(
+                "/loads/{}/print-outputs?output_type={}",
+                urlencoding::encode(&load.id),
+                output_type
+            ),
+        )
+    })
+    .collect()
 }
 
 fn load_required_documents(load: &LoadRecord) -> Vec<String> {
@@ -11155,6 +11187,7 @@ mod tests {
                 "Readiness",
                 "Action",
                 "Records",
+                "Print",
                 "Blockers"
             ]
         );
@@ -11177,8 +11210,37 @@ mod tests {
             .iter()
             .any(|(label, value)| { label == "Records" && value.contains("/documents/doc-bol") }));
         assert!(items.iter().any(|(label, value)| {
+            label == "Print"
+                && value.contains("Load sheet")
+                && value.contains("Rate confirmation")
+                && value.contains("BOL packet")
+                && value.contains("POD packet")
+        }));
+        assert!(items.iter().any(|(label, value)| {
             label == "Blockers" && value.contains("Dispatch") && value.contains("Billing")
         }));
+    }
+
+    #[test]
+    fn load_print_output_actions_are_permissioned_and_route_to_output_types() {
+        let load = test_load_record();
+        assert!(load_print_output_actions(&load, &[]).is_empty());
+
+        let actions = load_print_output_actions(&load, &["search.documents".to_string()]);
+        assert_eq!(actions.len(), 4);
+        assert_eq!(actions[0].0, "Load sheet");
+        assert!(actions[0]
+            .1
+            .contains("/loads/load-1/print-outputs?output_type=load_sheet"));
+        assert!(actions.iter().any(|(label, route)| {
+            label == "Rate confirmation" && route.contains("output_type=rate_confirmation")
+        }));
+        assert!(actions.iter().any(
+            |(label, route)| label == "BOL packet" && route.contains("output_type=bol_packet")
+        ));
+        assert!(actions.iter().any(
+            |(label, route)| label == "POD packet" && route.contains("output_type=pod_packet")
+        ));
     }
 
     #[test]
@@ -12588,6 +12650,45 @@ mod tests {
         assert_eq!(
             conflicted[0].audit_records[0].summary.as_deref(),
             Some("Updated by another user. Refresh.")
+        );
+    }
+
+    #[test]
+    fn load_multi_tab_and_multi_user_conflict_restores_backend_row() {
+        let original = test_load_record();
+        let mut backend_authoritative = test_load_record();
+        backend_authoritative.status = "Dispatched".to_string();
+        backend_authoritative.updated_at = "2026-05-24T10:31:00Z".to_string();
+        backend_authoritative.owner = Some("second-user@saber.test".to_string());
+
+        let stale_tab_pending = load_apply_optimistic_status(
+            vec![original.clone()],
+            &original.id,
+            "hold",
+            "ops@saber.test",
+        );
+
+        let conflicted = load_apply_concurrency_conflict(stale_tab_pending, &backend_authoritative);
+
+        assert_eq!(conflicted.len(), 1);
+        assert_eq!(conflicted[0].id, original.id);
+        assert_eq!(conflicted[0].status, "Dispatched");
+        assert_eq!(conflicted[0].updated_at, "2026-05-24T10:31:00Z");
+        assert_eq!(
+            conflicted[0].owner.as_deref(),
+            Some("second-user@saber.test")
+        );
+        assert_eq!(
+            conflicted[0].audit_records[0].summary.as_deref(),
+            Some("Updated by another user. Refresh.")
+        );
+        assert_eq!(
+            conflicted[0].audit_records[0].event_type.as_deref(),
+            Some("conflict")
+        );
+        assert_eq!(
+            conflicted[0].audit_records[0].label.as_deref(),
+            Some("Conflict")
         );
     }
 
