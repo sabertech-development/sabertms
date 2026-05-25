@@ -1112,6 +1112,16 @@ struct LoadErrorState {
     preserve_existing_data: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadFeatureDegradationPolicy {
+    message: &'static str,
+    sections: Vec<&'static str>,
+    retry_label: &'static str,
+    unaffected_workflows: Vec<&'static str>,
+    preserve_table: bool,
+    preserve_inspector: bool,
+}
+
 #[component]
 pub fn LoadsPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -3217,6 +3227,78 @@ fn load_error_state(kind: LoadErrorKind, preserve_existing_data: bool) -> LoadEr
         retry_label,
         preserve_existing_data,
     }
+}
+
+fn load_feature_degradation_policy(code: &str) -> LoadFeatureDegradationPolicy {
+    match normalize_load_policy_token(code).as_str() {
+        "accounting_unavailable" => LoadFeatureDegradationPolicy {
+            message: "Accounting unavailable",
+            sections: vec!["accounting"],
+            retry_label: "Retry accounting",
+            unaffected_workflows: vec![
+                "loads",
+                "status",
+                "tracking",
+                "documents",
+                "stloads",
+                "notes",
+                "alerts",
+            ],
+            preserve_table: true,
+            preserve_inspector: true,
+        },
+        "documents_unavailable" => LoadFeatureDegradationPolicy {
+            message: "Documents unavailable",
+            sections: vec!["documents", "attachments", "print"],
+            retry_label: "Retry documents",
+            unaffected_workflows: vec![
+                "loads",
+                "status",
+                "tracking",
+                "accounting",
+                "stloads",
+                "notes",
+                "alerts",
+            ],
+            preserve_table: true,
+            preserve_inspector: true,
+        },
+        "stloads_unavailable" => LoadFeatureDegradationPolicy {
+            message: "STLoads unavailable",
+            sections: vec!["stloads"],
+            retry_label: "Retry STLoads",
+            unaffected_workflows: vec![
+                "loads",
+                "status",
+                "tracking",
+                "documents",
+                "accounting",
+                "notes",
+                "alerts",
+            ],
+            preserve_table: true,
+            preserve_inspector: true,
+        },
+        _ => LoadFeatureDegradationPolicy {
+            message: "Partial failure",
+            sections: vec!["inspector"],
+            retry_label: "Retry section",
+            unaffected_workflows: vec!["loads"],
+            preserve_table: true,
+            preserve_inspector: true,
+        },
+    }
+}
+
+fn normalize_load_policy_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 fn load_refresh_section_is_stale(sections: &[String], section: &str) -> bool {
@@ -12919,6 +13001,37 @@ mod tests {
             assert_eq!(state.retry_label, retry_label);
             assert!(!state.message.to_ascii_lowercase().contains("token"));
             assert!(!state.detail.to_ascii_lowercase().contains("password"));
+        }
+    }
+
+    #[test]
+    fn load_feature_degradation_policy_scopes_dependency_failures() {
+        let accounting = load_feature_degradation_policy("accounting_unavailable");
+        assert_eq!(accounting.sections, vec!["accounting"]);
+        assert_eq!(accounting.retry_label, "Retry accounting");
+        assert!(accounting.unaffected_workflows.contains(&"documents"));
+        assert!(accounting.unaffected_workflows.contains(&"stloads"));
+
+        let stloads = load_feature_degradation_policy("stloads_unavailable");
+        assert_eq!(stloads.sections, vec!["stloads"]);
+        assert_eq!(stloads.retry_label, "Retry STLoads");
+        assert!(stloads.unaffected_workflows.contains(&"accounting"));
+        assert!(stloads.unaffected_workflows.contains(&"documents"));
+
+        let documents = load_feature_degradation_policy("documents_unavailable");
+        assert_eq!(
+            documents.sections,
+            vec!["documents", "attachments", "print"]
+        );
+        assert_eq!(documents.retry_label, "Retry documents");
+        assert!(documents.unaffected_workflows.contains(&"accounting"));
+        assert!(documents.unaffected_workflows.contains(&"stloads"));
+
+        for policy in [accounting, stloads, documents] {
+            assert!(policy.preserve_table);
+            assert!(policy.preserve_inspector);
+            assert!(!policy.message.to_ascii_lowercase().contains("token"));
+            assert!(!policy.message.to_ascii_lowercase().contains("password"));
         }
     }
 

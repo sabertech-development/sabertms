@@ -16122,6 +16122,139 @@ mod tests {
     }
 
     #[test]
+    fn loads_feature_degradation_policy_is_documented_for_core_dependencies() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy_docs = include_str!("../../../docs/loads-feature-degradation-policy.md");
+
+        for expected in [
+            "Loads feature degradation policy",
+            "accounting_unavailable",
+            "stloads_unavailable",
+            "documents_unavailable",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/:id/documents",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "GET /api/loadboard/loads/:id/accounting",
+            "unaffected workflows remain usable",
+        ] {
+            assert!(
+                route_docs.contains(expected) || policy_docs.contains(expected),
+                "missing Loads degradation policy text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_release_phasing_defines_v1_blockers_hardening_and_cut_scope() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let phasing_docs = include_str!("../../../docs/loads-release-phasing.md");
+
+        for expected in [
+            "Loads release phasing",
+            "scope: v1 required",
+            "scope: v1 blocker",
+            "scope: later hardening",
+            "first production release cut scope",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "GET /api/loadboard/loads/:id/documents",
+        ] {
+            assert!(
+                route_docs.contains(expected) || phasing_docs.contains(expected),
+                "missing Loads release phasing text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_owner_labels_define_accountable_release_ownership() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let owner_docs = include_str!("../../../docs/loads-owner-labels.md");
+
+        for expected in [
+            "Loads owner labels",
+            "frontend owner",
+            "backend owner",
+            "middleware owner",
+            "database owner",
+            "docs owner",
+            "qa owner",
+            "devops owner",
+            "business owner",
+            "one accountable owner",
+            "production signoff",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(expected) || owner_docs.contains(expected),
+                "missing Loads owner label text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_risk_labels_define_high_risk_verification_and_blockers() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let risk_docs = include_str!("../../../docs/loads-risk-labels.md");
+
+        for expected in [
+            "Loads risk labels",
+            "risk: security",
+            "risk: migration",
+            "risk: performance",
+            "risk: external dependency",
+            "risk: production deploy",
+            "risk: compliance",
+            "risk: data quality",
+            "extra verification",
+            "release blockers",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "GET /api/loadboard/loads/:id/documents",
+        ] {
+            assert!(
+                route_docs.contains(expected) || risk_docs.contains(expected),
+                "missing Loads risk label text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_dependency_labels_order_api_migrations_ui_stloads_and_signoff() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let dependency_docs = include_str!("../../../docs/loads-task-dependencies.md");
+
+        for expected in [
+            "Loads task dependency labels",
+            "API prerequisites",
+            "migration prerequisites",
+            "UI tasks",
+            "STLoads contract prerequisites",
+            "route documentation prerequisites",
+            "production signoff",
+            "depends on: loadboard route contracts",
+            "depends on: loads migrations",
+            "depends on: STLoads contract tests",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(expected) || dependency_docs.contains(expected),
+                "missing Loads dependency label text {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_api_contract_envelopes_are_versioned_and_backward_compatible() {
         let list = load_list_response_with_section_errors(Vec::new(), 25, 0, None, Vec::new());
         let list_value = serde_json::to_value(list).unwrap();

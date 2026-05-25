@@ -232,6 +232,34 @@ struct TaskActionButton {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskBulkAction {
+    id: &'static str,
+    label: &'static str,
+    route: String,
+    enabled: bool,
+    disabled_reason: Option<String>,
+    mutation: bool,
+    requires_idempotency_key: bool,
+    audit: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskBulkOutcome {
+    selected: usize,
+    succeeded: usize,
+    failed: usize,
+    skipped: usize,
+    failures: Vec<TaskBulkFailure>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskBulkFailure {
+    task_id: String,
+    reason: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TaskCommentRecord {
     id: String,
     author: String,
@@ -735,6 +763,105 @@ pub fn TasksPage() -> impl IntoView {
                             }
                         >
                             "Export"
+                        </a>
+                        <button
+                            type="button"
+                            data-route="POST /api/dashboard/bulk"
+                            disabled=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "assign")
+                                    .and_then(|action| action.disabled_reason)
+                                    .is_some()
+                            }
+                            title=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "assign")
+                                    .and_then(|action| action.disabled_reason)
+                                    .unwrap_or_else(|| "POST /api/dashboard/bulk".to_string())
+                            }
+                        >
+                            "Bulk assign"
+                        </button>
+                        <button
+                            type="button"
+                            data-route="POST /api/dashboard/bulk"
+                            disabled=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "status")
+                                    .and_then(|action| action.disabled_reason)
+                                    .is_some()
+                            }
+                            title=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "status")
+                                    .and_then(|action| action.disabled_reason)
+                                    .unwrap_or_else(|| "POST /api/dashboard/bulk".to_string())
+                            }
+                        >
+                            "Bulk status"
+                        </button>
+                        <button
+                            type="button"
+                            data-route="PATCH /api/tasks/bulk/priority"
+                            disabled=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "priority")
+                                    .and_then(|action| action.disabled_reason)
+                                    .is_some()
+                            }
+                            title=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "priority")
+                                    .and_then(|action| action.disabled_reason)
+                                    .unwrap_or_else(|| "PATCH /api/tasks/bulk/priority".to_string())
+                            }
+                        >
+                            "Bulk priority"
+                        </button>
+                        <a
+                            href=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_export_route(&selected).trim_start_matches("GET ").to_string()
+                            }
+                            class:disabled-action=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "export")
+                                    .and_then(|action| action.disabled_reason)
+                                    .is_some()
+                            }
+                            aria-disabled=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "export")
+                                    .and_then(|action| action.disabled_reason)
+                                    .is_some()
+                                    .to_string()
+                            }
+                            title=move || {
+                                let selected = task_bulk_selected_ids(selected_task_id.get());
+                                task_bulk_actions(&selected, &permissions.get())
+                                    .into_iter()
+                                    .find(|action| action.id == "export")
+                                    .and_then(|action| action.disabled_reason)
+                                    .unwrap_or_else(|| task_bulk_export_route(&selected))
+                            }
+                        >
+                            "Bulk export"
                         </a>
                         <button
                             type="button"
@@ -1766,6 +1893,163 @@ fn task_action_buttons(
     ]
     .into_iter()
     .collect()
+}
+
+fn task_bulk_actions(selected_ids: &[String], permissions: &[String]) -> Vec<TaskBulkAction> {
+    [
+        task_bulk_action(
+            "assign",
+            "Bulk assign",
+            "POST /api/dashboard/bulk".to_string(),
+            task_bulk_allowed(
+                selected_ids,
+                permissions,
+                "search.admin",
+                "Requires bulk assignment permission",
+            ),
+            true,
+            "task_bulk_action_audit",
+        ),
+        task_bulk_action(
+            "status",
+            "Bulk status",
+            "POST /api/dashboard/bulk".to_string(),
+            task_bulk_allowed(
+                selected_ids,
+                permissions,
+                "search.admin",
+                "Requires bulk status permission",
+            ),
+            true,
+            "task_bulk_action_audit",
+        ),
+        task_bulk_action(
+            "priority",
+            "Bulk priority",
+            "PATCH /api/tasks/bulk/priority".to_string(),
+            task_bulk_allowed(
+                selected_ids,
+                permissions,
+                "search.admin",
+                "Requires bulk priority permission",
+            ),
+            true,
+            "task_bulk_action_audit",
+        ),
+        task_bulk_action(
+            "export",
+            "Bulk export",
+            task_bulk_export_route(selected_ids),
+            task_bulk_allowed(
+                selected_ids,
+                permissions,
+                "search.export",
+                "Requires task export permission",
+            ),
+            false,
+            "dashboard_export_audit",
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn task_bulk_action(
+    id: &'static str,
+    label: &'static str,
+    route: String,
+    allowed: Result<(), String>,
+    mutation: bool,
+    audit: &'static str,
+) -> TaskBulkAction {
+    let disabled_reason = allowed.err();
+    TaskBulkAction {
+        id,
+        label,
+        route,
+        enabled: disabled_reason.is_none(),
+        disabled_reason,
+        mutation,
+        requires_idempotency_key: mutation,
+        audit,
+    }
+}
+
+fn task_bulk_allowed(
+    selected_ids: &[String],
+    permissions: &[String],
+    permission: &str,
+    denied_reason: &str,
+) -> Result<(), String> {
+    if task_bulk_selected_count(selected_ids) == 0 {
+        return Err("Select one or more tasks".to_string());
+    }
+    task_action_allowed(true, permissions, permission, denied_reason)
+}
+
+fn task_bulk_selected_count(selected_ids: &[String]) -> usize {
+    selected_ids
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+fn task_bulk_selected_ids(selected_id: Option<String>) -> Vec<String> {
+    selected_id
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn task_bulk_export_route(selected_ids: &[String]) -> String {
+    let selected = selected_ids
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    if selected.is_empty() {
+        "GET /api/dashboard/export?section=tasks".to_string()
+    } else {
+        format!(
+            "GET /api/dashboard/export?section=tasks&selected_ids={}",
+            urlencoding::encode(&selected)
+        )
+    }
+}
+
+fn task_bulk_result_message(outcome: &TaskBulkOutcome) -> String {
+    if outcome.selected == 0 {
+        return "No tasks selected".to_string();
+    }
+    let mut parts = vec![format!("{} changed", outcome.succeeded)];
+    if outcome.failed > 0 {
+        parts.push(format!("{} failed", outcome.failed));
+    }
+    if outcome.skipped > 0 {
+        parts.push(format!("{} skipped", outcome.skipped));
+    }
+    parts.join(", ")
+}
+
+fn task_bulk_failure_items(outcome: &TaskBulkOutcome) -> Vec<(String, String)> {
+    outcome
+        .failures
+        .iter()
+        .map(|failure| {
+            (
+                task_summary_value(&failure.task_id),
+                format!(
+                    "{} - {}",
+                    task_summary_value(&failure.reason),
+                    task_summary_value(&failure.route)
+                ),
+            )
+        })
+        .collect()
 }
 
 fn task_action_button(
@@ -4107,6 +4391,112 @@ mod tests {
     }
 
     #[test]
+    fn tasks_bulk_actions_cover_assign_status_priority_export_routes_idempotency_and_audit() {
+        let selected = vec!["task-1001".to_string(), "task-2002".to_string()];
+        let actions = task_bulk_actions(&selected, &task_all_action_permissions());
+        let ids: Vec<&str> = actions.iter().map(|action| action.id).collect();
+
+        assert_eq!(ids, vec!["assign", "status", "priority", "export"]);
+        for expected in [
+            ("assign", "POST /api/dashboard/bulk"),
+            ("status", "POST /api/dashboard/bulk"),
+            ("priority", "PATCH /api/tasks/bulk/priority"),
+            (
+                "export",
+                "GET /api/dashboard/export?section=tasks&selected_ids=task-1001%2Ctask-2002",
+            ),
+        ] {
+            let action = actions
+                .iter()
+                .find(|action| action.id == expected.0)
+                .expect("missing bulk action");
+            assert_eq!(action.route, expected.1);
+            assert!(action.enabled, "{} should be enabled", action.id);
+        }
+
+        for action in actions.iter().filter(|action| action.mutation) {
+            assert!(action.requires_idempotency_key);
+            assert_eq!(action.audit, "task_bulk_action_audit");
+        }
+        assert!(
+            !actions
+                .iter()
+                .find(|action| action.id == "export")
+                .unwrap()
+                .requires_idempotency_key
+        );
+    }
+
+    #[test]
+    fn tasks_bulk_actions_disable_without_selection_or_permission() {
+        let empty = task_bulk_actions(&[], &task_all_action_permissions());
+        assert!(empty.iter().all(|action| !action.enabled));
+        assert!(empty
+            .iter()
+            .all(|action| action.disabled_reason.as_deref() == Some("Select one or more tasks")));
+
+        let read_only = task_bulk_actions(&["task-1001".to_string()], &["search.read".to_string()]);
+        assert_eq!(
+            read_only
+                .iter()
+                .find(|action| action.id == "assign")
+                .unwrap()
+                .disabled_reason
+                .as_deref(),
+            Some("Requires bulk assignment permission")
+        );
+        assert_eq!(
+            read_only
+                .iter()
+                .find(|action| action.id == "export")
+                .unwrap()
+                .disabled_reason
+                .as_deref(),
+            Some("Requires task export permission")
+        );
+    }
+
+    #[test]
+    fn tasks_bulk_result_message_reports_partial_success_and_per_task_failures() {
+        let outcome = TaskBulkOutcome {
+            selected: 5,
+            succeeded: 3,
+            failed: 2,
+            skipped: 1,
+            failures: vec![
+                TaskBulkFailure {
+                    task_id: "task-1001".to_string(),
+                    reason: "Task closed".to_string(),
+                    route: "PATCH /api/tasks/task-1001/status".to_string(),
+                },
+                TaskBulkFailure {
+                    task_id: "task-2002".to_string(),
+                    reason: "Permission denied".to_string(),
+                    route: "POST /api/dashboard/bulk".to_string(),
+                },
+            ],
+        };
+
+        assert_eq!(
+            task_bulk_result_message(&outcome),
+            "3 changed, 2 failed, 1 skipped"
+        );
+        assert_eq!(
+            task_bulk_failure_items(&outcome),
+            vec![
+                (
+                    "task-1001".to_string(),
+                    "Task closed - PATCH /api/tasks/task-1001/status".to_string()
+                ),
+                (
+                    "task-2002".to_string(),
+                    "Permission denied - POST /api/dashboard/bulk".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
         let source = include_str!("tasks.rs");
         let styles = include_str!("../../styles.css");
@@ -4148,6 +4538,12 @@ mod tests {
             "tasks_command_permissions",
             "tasks_export_url",
             "POST /api/dashboard/actions/create-task",
+            "task_bulk_actions",
+            "Bulk assign",
+            "Bulk status",
+            "Bulk priority",
+            "Bulk export",
+            "PATCH /api/tasks/bulk/priority",
         ] {
             assert!(
                 source.contains(expected),
