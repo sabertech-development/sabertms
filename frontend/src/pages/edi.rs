@@ -6,12 +6,14 @@ use leptos_router::{use_navigate, use_query_map};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 const EDI_TENDER_TABLE_ROUTE: &str = "/api/loadboard/loads/tenders";
 const EDI_SESSION_ROUTE: &str = "/api/auth/session";
 const EDI_SEARCH_DEBOUNCE_MS: u32 = 350;
 const EDI_BROAD_EMPTY_SEARCH_ROW_LIMIT: usize = 250;
+const EDI_DEFAULT_PAGE_LIMIT: usize = 50;
 
 const EDI_TENDER_TABS: &[&str] = &[
     "Incoming",
@@ -121,6 +123,9 @@ struct EdiCommandFilters {
     validation_state: String,
     edi_api_state: String,
     exception: String,
+    sort: String,
+    limit: String,
+    cursor: String,
 }
 
 impl EdiCommandFilters {
@@ -174,6 +179,9 @@ impl EdiCommandFilters {
             "validation_state" => self.validation_state = value,
             "edi_api_state" => self.edi_api_state = value,
             "exception" => self.exception = value,
+            "sort" => self.sort = normalize_edi_sort_token(&value),
+            "limit" => self.limit = normalize_edi_page_limit(&value).to_string(),
+            "cursor" => self.cursor = normalize_edi_page_cursor(&value).to_string(),
             _ => {}
         }
     }
@@ -220,6 +228,12 @@ impl EdiTenderTableColumn {
 struct EdiTenderListResponse {
     #[serde(default)]
     tenders: Vec<EdiTenderRecord>,
+    #[serde(default)]
+    next_cursor: Option<usize>,
+    #[serde(default)]
+    limit: usize,
+    #[serde(default)]
+    cursor: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -229,10 +243,24 @@ struct EdiTenderRecord {
     customer: String,
     #[serde(default)]
     trading_partner: Option<String>,
+    #[serde(default)]
+    partner_account: Option<String>,
+    #[serde(default)]
+    partner_contact: Option<String>,
+    #[serde(default)]
+    communication_channel: Option<String>,
+    #[serde(default)]
+    integration_state: Option<String>,
+    #[serde(default)]
+    partner_config_route: Option<String>,
     origin: String,
     destination: String,
     pickup_at: String,
     delivery_at: String,
+    #[serde(default)]
+    route_timezone: Option<String>,
+    #[serde(default)]
+    stops: Vec<EdiTenderStopRecord>,
     #[serde(default)]
     response_deadline_at: Option<String>,
     #[serde(default)]
@@ -243,6 +271,18 @@ struct EdiTenderRecord {
     weight: Option<String>,
     #[serde(default)]
     commodity: Option<String>,
+    #[serde(default)]
+    dimensions: Option<String>,
+    #[serde(default)]
+    temperature: Option<String>,
+    #[serde(default)]
+    hazmat: Option<String>,
+    #[serde(default)]
+    accessorials: Vec<String>,
+    #[serde(default)]
+    special_instructions: Option<String>,
+    #[serde(default)]
+    auto_accept_blockers: Vec<String>,
     #[serde(default)]
     rate: Option<String>,
     #[serde(default)]
@@ -270,11 +310,104 @@ struct EdiTenderRecord {
     route_target: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderStopRecord {
+    #[serde(default)]
+    sequence: usize,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    window_start: Option<String>,
+    #[serde(default)]
+    window_end: Option<String>,
+    #[serde(default)]
+    facility: Option<String>,
+    #[serde(default)]
+    appointment: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderStop {
+    sequence: usize,
+    kind: String,
+    location: String,
+    window_start: String,
+    window_end: String,
+    facility: String,
+    appointment: String,
+}
+
+impl EdiTenderStop {
+    #[cfg(test)]
+    fn new(
+        sequence: usize,
+        kind: &str,
+        location: &str,
+        window_start: &str,
+        window_end: &str,
+        facility: &str,
+        appointment: &str,
+    ) -> Self {
+        Self {
+            sequence,
+            kind: display_text(kind),
+            location: display_text(location),
+            window_start: display_text(window_start),
+            window_end: display_text(window_end),
+            facility: display_text(facility),
+            appointment: display_text(appointment),
+        }
+    }
+
+    fn from_record(record: EdiTenderStopRecord) -> Self {
+        Self {
+            sequence: record.sequence,
+            kind: record
+                .kind
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            location: record
+                .location
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            window_start: record
+                .window_start
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            window_end: record
+                .window_end
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            facility: record
+                .facility
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            appointment: record
+                .appointment
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct EdiTenderRow {
     tender_id: String,
     customer: String,
     partner: String,
+    partner_account: String,
+    partner_contact: String,
+    communication_channel: String,
+    integration_state: String,
+    partner_config_route: String,
     status: String,
     response_deadline: String,
     time_remaining: String,
@@ -282,10 +415,18 @@ struct EdiTenderRow {
     destination: String,
     pickup: String,
     delivery: String,
+    route_timezone: String,
+    stops: Vec<EdiTenderStop>,
     mode: String,
     equipment: String,
     weight: String,
     commodity: String,
+    dimensions: String,
+    temperature: String,
+    hazmat: String,
+    accessorials: Vec<String>,
+    special_instructions: String,
+    auto_accept_blockers: Vec<String>,
     rate: String,
     margin: String,
     capacity: String,
@@ -295,6 +436,7 @@ struct EdiTenderRow {
     edi_api: String,
     owner: String,
     source: String,
+    created: String,
     updated: String,
     reference_text: String,
     related_load: String,
@@ -323,6 +465,31 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(display_text)
                 .unwrap_or_else(|| source.clone()),
+            partner_account: record
+                .partner_account
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_contact: record
+                .partner_contact
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            communication_channel: record
+                .communication_channel
+                .as_deref()
+                .map(uppercase_token)
+                .unwrap_or_else(empty_value),
+            integration_state: record
+                .integration_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(|| title_case_token(&source)),
+            partner_config_route: record
+                .partner_config_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
             status: title_case_token(&record.state),
             response_deadline,
             time_remaining,
@@ -330,6 +497,16 @@ impl EdiTenderRow {
             destination: display_text(&record.destination),
             pickup: compact_timestamp(&record.pickup_at),
             delivery: compact_timestamp(&record.delivery_at),
+            route_timezone: record
+                .route_timezone
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            stops: record
+                .stops
+                .into_iter()
+                .map(EdiTenderStop::from_record)
+                .collect(),
             mode: record
                 .mode
                 .as_deref()
@@ -350,6 +527,38 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(display_text)
                 .unwrap_or_else(empty_value),
+            dimensions: record
+                .dimensions
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            temperature: record
+                .temperature
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            hazmat: record
+                .hazmat
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            accessorials: record
+                .accessorials
+                .into_iter()
+                .map(|value| display_text(&value))
+                .filter(|value| value != "-")
+                .collect(),
+            special_instructions: record
+                .special_instructions
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            auto_accept_blockers: record
+                .auto_accept_blockers
+                .into_iter()
+                .map(|value| display_text(&value))
+                .filter(|value| value != "-")
+                .collect(),
             rate: record
                 .rate
                 .as_deref()
@@ -391,6 +600,7 @@ impl EdiTenderRow {
                 .map(display_text)
                 .unwrap_or_else(empty_value),
             source,
+            created: compact_timestamp(&record.created_at),
             updated: compact_timestamp(&record.updated_at),
             reference_text: edi_reference_text(&record.references),
             related_load: record
@@ -432,6 +642,12 @@ pub fn EdiPage() -> impl IntoView {
     let query_map = use_query_map();
     let tenders = create_rw_signal(Vec::<EdiTenderRow>::new());
     let loading = create_rw_signal(true);
+    let page_loading = create_rw_signal(false);
+    let next_cursor = create_rw_signal(None::<usize>);
+    let page_limit = create_rw_signal(EDI_DEFAULT_PAGE_LIMIT);
+    let page_cursor = create_rw_signal(0_usize);
+    let selected_tender_id = create_rw_signal(String::new());
+    let edi_inspector_open = create_rw_signal(false);
     let refresh_token = create_rw_signal(0_u64);
     let error = create_rw_signal(None::<String>);
     let permissions = create_rw_signal(Vec::<String>::new());
@@ -444,6 +660,23 @@ pub fn EdiPage() -> impl IntoView {
     let custom_view_name = create_rw_signal(String::new());
     let auth_navigate = navigate.clone();
     let search_navigation_handle = Rc::new(RefCell::new(None::<Timeout>));
+    let visible_tenders = create_memo(move |_| {
+        let filters = command_filters.get();
+        edi_apply_sort(
+            &edi_apply_command_filters(
+                &edi_apply_saved_view_with_custom(
+                    &tenders.get(),
+                    &selected_view.get(),
+                    &custom_saved_views.get(),
+                ),
+                &filters,
+            ),
+            &filters.sort,
+        )
+    });
+    let selected_tender = create_memo(move |_| {
+        edi_selected_tender(&selected_tender_id.get(), &visible_tenders.get()).cloned()
+    });
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -456,6 +689,16 @@ pub fn EdiPage() -> impl IntoView {
                         user_scope.set(scope.clone());
                         custom_saved_views.set(edi_load_custom_saved_views(&scope));
                         selected_view.set(edi_load_selected_view(&scope));
+                        let mut filters = command_filters.get_untracked();
+                        if filters.sort.trim().is_empty() {
+                            filters.sort = edi_load_sort_preference(&scope);
+                            command_filters.set(filters.clone());
+                            if filters.sort != "updated_desc" {
+                                edi_replace_command_route(&filters);
+                            }
+                        } else {
+                            edi_save_sort_preference(&scope, &filters.sort);
+                        }
                     }
                 }
             }
@@ -471,22 +714,42 @@ pub fn EdiPage() -> impl IntoView {
 
     create_effect(move |_| {
         refresh_token.get();
-        loading.set(true);
+        let filters = command_filters.get();
+        let had_rows = !tenders.get_untracked().is_empty();
+        loading.set(!had_rows);
+        page_loading.set(had_rows);
         error.set(None);
         let auth_navigate = auth_navigate.clone();
 
         spawn_local(async move {
-            match Request::get(EDI_TENDER_TABLE_ROUTE).send().await {
+            match Request::get(&edi_tender_data_route(&filters)).send().await {
                 Ok(response) if response.ok() => {
                     match response.json::<EdiTenderListResponse>().await {
                         Ok(payload) => {
-                            tenders.set(
-                                payload
-                                    .tenders
-                                    .into_iter()
-                                    .map(EdiTenderRow::from_record)
-                                    .collect(),
-                            );
+                            next_cursor.set(payload.next_cursor);
+                            page_limit.set(if payload.limit == 0 {
+                                normalize_edi_page_limit(&filters.limit)
+                            } else {
+                                payload.limit
+                            });
+                            page_cursor.set(payload.cursor);
+                            let rows = payload
+                                .tenders
+                                .into_iter()
+                                .map(EdiTenderRow::from_record)
+                                .collect::<Vec<_>>();
+                            if !selected_tender_id.get_untracked().is_empty() {
+                                let selected = edi_preserved_selected_tender(
+                                    &selected_tender_id.get_untracked(),
+                                    &rows,
+                                )
+                                .unwrap_or_default();
+                                if selected.is_empty() {
+                                    edi_inspector_open.set(false);
+                                }
+                                selected_tender_id.set(selected);
+                            }
+                            tenders.set(rows);
                         }
                         Err(_) => error.set(Some("EDI tenders unavailable".to_string())),
                     }
@@ -503,6 +766,7 @@ pub fn EdiPage() -> impl IntoView {
             }
 
             loading.set(false);
+            page_loading.set(false);
         });
     });
 
@@ -516,7 +780,11 @@ pub fn EdiPage() -> impl IntoView {
                 <button class="primary-action" type="button">"Import"</button>
             </header>
 
-            <section class="feature-layout edi-layout inspector-closed">
+            <section
+                class="feature-layout edi-layout"
+                class:inspector-open=move || edi_inspector_open.get()
+                class:inspector-closed=move || !edi_inspector_open.get()
+            >
                 <section class="work-area edi-work-area">
                     <nav class="queue-tabs" aria-label="EDI tender queues">
                         {EDI_TENDER_TABS.iter().enumerate().map(|(index, tab)| view! {
@@ -659,6 +927,21 @@ pub fn EdiPage() -> impl IntoView {
                                 <option value="needs_capacity">"Capacity"</option>
                                 <option value="duplicate_conflict">"Conflict"</option>
                                 <option value="failed_responses">"Failed"</option>
+                            </select>
+                            <select
+                                aria-label="Sort EDI tenders"
+                                prop:value=move || command_filters.get().sort
+                                on:change=move |event| {
+                                    let mut filters = command_filters.get();
+                                    filters.sort = normalize_edi_sort_token(&event_target_value(&event));
+                                    command_filters.set(filters.clone());
+                                    edi_save_sort_preference(&user_scope.get_untracked(), &filters.sort);
+                                    edi_replace_command_route(&filters);
+                                }
+                            >
+                                {move || edi_sort_options(&permissions.get()).into_iter().map(|(value, label)| view! {
+                                    <option value=value>{label}</option>
+                                }).collect_view()}
                             </select>
                         </div>
                         <div class="edi-command-actions">
@@ -840,6 +1123,47 @@ pub fn EdiPage() -> impl IntoView {
                             <strong>"Clear"</strong>
                         </button>
                     </div>
+                    <div class="edi-pagination-footer" aria-label="EDI tender pagination">
+                        <button
+                            type="button"
+                            disabled=move || page_cursor.get() == 0 || page_loading.get()
+                            on:click=move |_| {
+                                let filters = edi_previous_page_filters(&command_filters.get());
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            "Prev"
+                        </button>
+                        <select
+                            aria-label="EDI tender page size"
+                            prop:value=move || page_limit.get().to_string()
+                            on:change=move |event| {
+                                let filters = set_edi_page_limit(
+                                    command_filters.get(),
+                                    &event_target_value(&event),
+                                );
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            <option value="25">"25"</option>
+                            <option value="50">"50"</option>
+                            <option value="100">"100"</option>
+                        </select>
+                        <span>{move || if page_loading.get() { "Loading page".to_string() } else { format!("Cursor {}", page_cursor.get()) }}</span>
+                        <button
+                            type="button"
+                            disabled=move || next_cursor.get().is_none() || page_loading.get()
+                            on:click=move |_| {
+                                let filters = edi_next_page_filters(&command_filters.get(), next_cursor.get());
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            "Next"
+                        </button>
+                    </div>
                     <div class="edi-saved-view-bar" aria-label="EDI tender saved views">
                         <div class="edi-saved-view-list">
                             {move || edi_all_saved_views(&custom_saved_views.get()).into_iter().map(|view| {
@@ -886,7 +1210,50 @@ pub fn EdiPage() -> impl IntoView {
                         </div>
                     </div>
 
-                    <div class="table-wrap edi-table-scroll" role="region" aria-label="EDI tender table" tabindex="0">
+                    <div class="edi-selected-tender-summary" aria-live="polite">
+                        {move || {
+                            selected_tender.get().map(|row| view! {
+                                <span>"Selected"</span>
+                                <strong>{row.tender_id}</strong>
+                                <em>{row.customer}</em>
+                                <em>{row.status}</em>
+                            }).unwrap_or_else(|| view! {
+                                <span>"Selected"</span>
+                                <strong>"None"</strong>
+                                <em>"Choose a tender row"</em>
+                            })
+                        }}
+                    </div>
+
+                    <div
+                        class="table-wrap edi-table-scroll"
+                        role="region"
+                        aria-label="EDI tender table"
+                        tabindex="0"
+                        on:keydown=move |event| {
+                            let action = edi_keyboard_navigation_action(
+                                &event.key(),
+                                edi_should_ignore_keyboard_event(&event),
+                                !selected_tender_id.get_untracked().is_empty(),
+                            );
+                            if let Some(action) = action {
+                                event.prevent_default();
+                                match action {
+                                    EdiKeyboardAction::Move(direction) => {
+                                        if let Some(tender_id) = edi_next_selected_tender(
+                                            &selected_tender_id.get_untracked(),
+                                            &visible_tenders.get_untracked(),
+                                            direction,
+                                        ) {
+                                            selected_tender_id.set(tender_id);
+                                        }
+                                    }
+                                    EdiKeyboardAction::OpenInspector => edi_inspector_open.set(true),
+                                    EdiKeyboardAction::CloseInspector => edi_inspector_open.set(false),
+                                }
+                            }
+                        }
+                    >
                         <table class="edi-tender-table">
                             <colgroup>
                                 {move || edi_visible_table_columns(&permissions.get()).iter().map(|column| view! {
@@ -901,23 +1268,65 @@ pub fn EdiPage() -> impl IntoView {
                                 </tr>
                             </thead>
                             <tbody>
-                                {move || edi_table_body(
-                                    loading.get(),
-                                    error.get(),
-                                    edi_apply_command_filters(
-                                        &edi_apply_saved_view_with_custom(
-                                            &tenders.get(),
-                                            &selected_view.get(),
-                                            &custom_saved_views.get(),
-                                        ),
-                                        &command_filters.get(),
-                                    ),
-                                    edi_visible_table_columns(&permissions.get()),
-                                )}
+                                {move || {
+                                    edi_table_body(
+                                        loading.get(),
+                                        error.get(),
+                                        visible_tenders.get(),
+                                        edi_visible_table_columns(&permissions.get()),
+                                        selected_tender_id,
+                                    )
+                                }}
                             </tbody>
                         </table>
                     </div>
                 </section>
+                <aside
+                    class="edi-tender-inspector edi-keyboard-inspector"
+                    aria-label="EDI tender inspector"
+                    hidden=move || !edi_inspector_open.get()
+                >
+                    {move || {
+                        selected_tender.get().map(|row| {
+                            let sections = edi_tender_inspector_sections(&row, &permissions.get());
+                            view! {
+                            <div class="edi-tender-inspector-header edi-keyboard-inspector-header">
+                                <span>"Tender Inspector"</span>
+                                <button type="button" on:click=move |_| edi_inspector_open.set(false)>"Close"</button>
+                            </div>
+                            <div class="edi-tender-inspector-body">
+                                {sections.into_iter().map(|section| view! {
+                                    <section class="edi-tender-inspector-section">
+                                        <h3>{section.title}</h3>
+                                        <dl>
+                                            {section.rows.into_iter().map(|row| view! {
+                                                <div>
+                                                    <dt>{row.label}</dt>
+                                                    <dd>
+                                                        {row.href.map(|href| view! {
+                                                            <a class="edi-inspector-link" href=href>{row.value.clone()}</a>
+                                                        }.into_view()).unwrap_or_else(|| view! {
+                                                            {row.value.clone()}
+                                                        }.into_view())}
+                                                    </dd>
+                                                </div>
+                                            }).collect_view()}
+                                        </dl>
+                                    </section>
+                                }).collect_view()}
+                            </div>
+                            }
+                        }).unwrap_or_else(|| view! {
+                            <div class="edi-tender-inspector-header edi-keyboard-inspector-header">
+                                <span>"Tender Inspector"</span>
+                                <button type="button" on:click=move |_| edi_inspector_open.set(false)>"Close"</button>
+                            </div>
+                            <div class="edi-tender-inspector-empty">
+                                <p>"No tender selected"</p>
+                            </div>
+                        })
+                    }}
+                </aside>
             </section>
         </section>
     }
@@ -989,7 +1398,7 @@ fn edi_user_scope(email: &str) -> String {
     if trimmed.is_empty() {
         EDI_WORKSPACE_SCOPE.to_string()
     } else {
-        trimmed.to_string()
+        trimmed.to_ascii_lowercase()
     }
 }
 
@@ -1133,6 +1542,9 @@ fn edi_command_route(filters: &EdiCommandFilters) -> String {
         ("validation_state", filters.validation_state.as_str()),
         ("edi_api_state", filters.edi_api_state.as_str()),
         ("exception", filters.exception.as_str()),
+        ("sort", filters.sort.as_str()),
+        ("limit", filters.limit.as_str()),
+        ("cursor", filters.cursor.as_str()),
     ];
     let query = pairs
         .into_iter()
@@ -1152,6 +1564,497 @@ fn edi_command_route(filters: &EdiCommandFilters) -> String {
     } else {
         format!("/edi?{query}")
     }
+}
+
+fn edi_tender_data_route(filters: &EdiCommandFilters) -> String {
+    let limit = normalize_edi_page_limit(&filters.limit).to_string();
+    let cursor = normalize_edi_page_cursor(&filters.cursor).to_string();
+    let sort = normalize_edi_sort_token(&filters.sort);
+    format!("{EDI_TENDER_TABLE_ROUTE}?sort={sort}&limit={limit}&cursor={cursor}")
+}
+
+fn normalize_edi_page_limit(value: &str) -> usize {
+    value
+        .parse::<usize>()
+        .unwrap_or(EDI_DEFAULT_PAGE_LIMIT)
+        .clamp(1, 100)
+}
+
+fn normalize_edi_page_cursor(value: &str) -> usize {
+    value.parse::<usize>().unwrap_or(0).min(5000)
+}
+
+fn edi_next_page_filters(
+    filters: &EdiCommandFilters,
+    next_cursor: Option<usize>,
+) -> EdiCommandFilters {
+    let mut next = filters.clone();
+    if let Some(cursor) = next_cursor {
+        next.cursor = normalize_edi_page_cursor(&cursor.to_string()).to_string();
+    }
+    next
+}
+
+fn edi_previous_page_filters(filters: &EdiCommandFilters) -> EdiCommandFilters {
+    let mut previous = filters.clone();
+    let limit = normalize_edi_page_limit(&filters.limit);
+    let cursor = normalize_edi_page_cursor(&filters.cursor);
+    previous.cursor = cursor.saturating_sub(limit).to_string();
+    previous
+}
+
+fn set_edi_page_limit(mut filters: EdiCommandFilters, limit: &str) -> EdiCommandFilters {
+    filters.limit = normalize_edi_page_limit(limit).to_string();
+    filters.cursor.clear();
+    filters
+}
+
+fn edi_preserved_selected_tender(selected_id: &str, rows: &[EdiTenderRow]) -> Option<String> {
+    let selected_id = selected_id.trim();
+    if selected_id.is_empty() {
+        return None;
+    }
+    rows.iter()
+        .any(|row| row.tender_id == selected_id)
+        .then(|| selected_id.to_string())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EdiSelectionDirection {
+    Previous,
+    Next,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EdiKeyboardAction {
+    Move(EdiSelectionDirection),
+    OpenInspector,
+    CloseInspector,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiInspectorRow {
+    label: String,
+    value: String,
+    href: Option<String>,
+}
+
+impl EdiInspectorRow {
+    fn text(label: &'static str, value: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            value: value.to_string(),
+            href: None,
+        }
+    }
+
+    fn link(label: &'static str, value: &str, href: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            value: value.to_string(),
+            href: Some(href.to_string()),
+        }
+    }
+
+    fn from_tuple((label, value): (&'static str, String)) -> Self {
+        Self {
+            label: label.to_string(),
+            value,
+            href: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiInspectorSection {
+    title: &'static str,
+    rows: Vec<EdiInspectorRow>,
+}
+
+fn edi_keyboard_navigation_action(
+    key: &str,
+    editing_target: bool,
+    has_selection: bool,
+) -> Option<EdiKeyboardAction> {
+    if editing_target {
+        return None;
+    }
+
+    match key {
+        "ArrowDown" => Some(EdiKeyboardAction::Move(EdiSelectionDirection::Next)),
+        "ArrowUp" => Some(EdiKeyboardAction::Move(EdiSelectionDirection::Previous)),
+        "Enter" if has_selection => Some(EdiKeyboardAction::OpenInspector),
+        "Escape" => Some(EdiKeyboardAction::CloseInspector),
+        _ => None,
+    }
+}
+
+fn edi_should_ignore_keyboard_event(event: &web_sys::KeyboardEvent) -> bool {
+    let Some(target) = event.target() else {
+        return false;
+    };
+
+    if target.dyn_ref::<web_sys::HtmlInputElement>().is_some()
+        || target.dyn_ref::<web_sys::HtmlTextAreaElement>().is_some()
+        || target.dyn_ref::<web_sys::HtmlSelectElement>().is_some()
+    {
+        return true;
+    }
+
+    target
+        .dyn_ref::<web_sys::Element>()
+        .and_then(|element| {
+            element
+                .closest("[contenteditable=\"true\"], [contenteditable=\"\"]")
+                .ok()
+                .flatten()
+        })
+        .is_some()
+}
+
+fn edi_tender_inspector_sections(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<EdiInspectorSection> {
+    let financials_allowed = edi_can_view_financials(permissions);
+    vec![
+        EdiInspectorSection {
+            title: "Tender Summary",
+            rows: edi_inspector_text_rows(edi_tender_summary_rows(row, permissions)),
+        },
+        EdiInspectorSection {
+            title: "Customer / Partner",
+            rows: edi_customer_partner_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Route / Stops",
+            rows: edi_route_stop_rows(row),
+        },
+        EdiInspectorSection {
+            title: "Shipment Requirements",
+            rows: edi_shipment_requirement_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Pricing / Revenue",
+            rows: edi_inspector_text_rows(if financials_allowed {
+                vec![
+                    ("Rate", row.rate.clone()),
+                    ("Margin", row.margin.clone()),
+                    ("Pricing", row.pricing.clone()),
+                ]
+            } else {
+                vec![
+                    ("Rate", "Restricted".to_string()),
+                    ("Margin", "Restricted".to_string()),
+                    ("Pricing", row.pricing.clone()),
+                ]
+            }),
+        },
+        EdiInspectorSection {
+            title: "Capacity Check",
+            rows: edi_inspector_text_rows(vec![("Capacity", row.capacity.clone())]),
+        },
+        EdiInspectorSection {
+            title: "Duplicate / Conflict",
+            rows: edi_inspector_text_rows(vec![("Conflict", row.conflict.clone())]),
+        },
+        EdiInspectorSection {
+            title: "Payload",
+            rows: edi_inspector_text_rows(vec![
+                ("Parsed", row.edi_api.clone()),
+                ("Reference", row.reference_text.clone()),
+            ]),
+        },
+        EdiInspectorSection {
+            title: "Validation",
+            rows: edi_inspector_text_rows(vec![("State", row.validation.clone())]),
+        },
+        EdiInspectorSection {
+            title: "Related Load",
+            rows: edi_inspector_text_rows(vec![
+                ("Load", row.related_load.clone()),
+                ("Route", row.route_target.clone()),
+            ]),
+        },
+        EdiInspectorSection {
+            title: "Response History",
+            rows: edi_inspector_text_rows(vec![
+                ("Latest", row.edi_api.clone()),
+                ("Updated", row.updated.clone()),
+            ]),
+        },
+        EdiInspectorSection {
+            title: "Audit Trail",
+            rows: edi_inspector_text_rows(vec![
+                ("Source", row.source.clone()),
+                ("Last Update", row.updated.clone()),
+            ]),
+        },
+        EdiInspectorSection {
+            title: "Actions",
+            rows: edi_inspector_text_rows(vec![
+                ("Accept", "Use existing tender decision route".to_string()),
+                ("Reject", "Use existing tender decision route".to_string()),
+                ("Task", "Use existing task workflow".to_string()),
+            ]),
+        },
+    ]
+}
+
+fn edi_inspector_text_rows(rows: Vec<(&'static str, String)>) -> Vec<EdiInspectorRow> {
+    rows.into_iter().map(EdiInspectorRow::from_tuple).collect()
+}
+
+fn edi_customer_partner_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    let can_view_details = edi_can_view_partner_details(permissions);
+    let can_open_config = edi_can_open_partner_config(permissions);
+
+    let mut rows = vec![EdiInspectorRow::text(
+        "Customer",
+        &required_summary_value(&row.customer),
+    )];
+
+    if can_view_details {
+        rows.extend([
+            EdiInspectorRow::text("Partner", &required_summary_value(&row.partner)),
+            EdiInspectorRow::text("Acct", &required_summary_value(&row.partner_account)),
+            EdiInspectorRow::text("Contact", &required_summary_value(&row.partner_contact)),
+            EdiInspectorRow::text(
+                "Channel",
+                &required_summary_value(&row.communication_channel),
+            ),
+            EdiInspectorRow::text("State", &required_summary_value(&row.integration_state)),
+        ]);
+    } else {
+        rows.extend([
+            EdiInspectorRow::text("Partner", "Restricted"),
+            EdiInspectorRow::text("Acct", "Restricted"),
+            EdiInspectorRow::text("Contact", "Restricted"),
+            EdiInspectorRow::text("Channel", "Restricted"),
+            EdiInspectorRow::text("State", "Restricted"),
+        ]);
+    }
+
+    if can_open_config {
+        if row.partner_config_route.trim().is_empty() || row.partner_config_route.trim() == "-" {
+            rows.push(EdiInspectorRow::text("Config", "Missing"));
+        } else {
+            rows.push(EdiInspectorRow::link(
+                "Config",
+                "Open",
+                &row.partner_config_route,
+            ));
+        }
+    } else {
+        rows.push(EdiInspectorRow::text("Config", "Restricted"));
+    }
+
+    rows
+}
+
+fn edi_route_stop_rows(row: &EdiTenderRow) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text("Origin", &required_summary_value(&row.origin)),
+        EdiInspectorRow::text("Dest", &required_summary_value(&row.destination)),
+        EdiInspectorRow::text("Pickup", &required_summary_value(&row.pickup)),
+        EdiInspectorRow::text("Delivery", &required_summary_value(&row.delivery)),
+        EdiInspectorRow::text("TZ", &display_summary_value(&row.route_timezone)),
+    ];
+
+    if row.stops.is_empty() {
+        rows.push(EdiInspectorRow::text("Stops", "Missing"));
+    } else {
+        for stop in &row.stops {
+            rows.push(EdiInspectorRow {
+                label: format!("Stop {}", stop.sequence),
+                value: edi_stop_summary(stop),
+                href: None,
+            });
+        }
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Order",
+        if edi_route_stop_order_valid(row) {
+            "Valid"
+        } else {
+            "Review"
+        },
+    ));
+
+    rows
+}
+
+fn edi_stop_summary(stop: &EdiTenderStop) -> String {
+    let window = if stop.window_end.trim().is_empty() || stop.window_end.trim() == "-" {
+        display_summary_value(&stop.window_start)
+    } else {
+        format!(
+            "{}-{}",
+            display_summary_value(&stop.window_start),
+            display_summary_value(&stop.window_end)
+        )
+    };
+
+    [
+        required_summary_value(&stop.kind),
+        required_summary_value(&stop.location),
+        required_summary_value(&window),
+        display_summary_value(&stop.facility),
+        display_summary_value(&stop.appointment),
+    ]
+    .join(" | ")
+}
+
+fn edi_route_stop_order_valid(row: &EdiTenderRow) -> bool {
+    if row.stops.is_empty() {
+        return false;
+    }
+
+    let mut previous = 0;
+    for stop in &row.stops {
+        if stop.sequence == 0 || stop.sequence <= previous {
+            return false;
+        }
+        previous = stop.sequence;
+    }
+
+    true
+}
+
+fn edi_shipment_requirement_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<EdiInspectorRow> {
+    vec![
+        EdiInspectorRow::text("Mode", &required_summary_value(&row.mode)),
+        EdiInspectorRow::text("Equip", &required_summary_value(&row.equipment)),
+        EdiInspectorRow::text("Weight", &required_summary_value(&row.weight)),
+        EdiInspectorRow::text("Commodity", &required_summary_value(&row.commodity)),
+        EdiInspectorRow::text("Dims", &display_summary_value(&row.dimensions)),
+        EdiInspectorRow::text("Temp", &display_summary_value(&row.temperature)),
+        EdiInspectorRow::text("Hazmat", &display_summary_value(&row.hazmat)),
+        EdiInspectorRow::text("Access", &edi_requirement_list_value(&row.accessorials)),
+        EdiInspectorRow::text("Refs", &display_summary_value(&row.reference_text)),
+        EdiInspectorRow::text(
+            "Instr",
+            &edi_restricted_instruction_value(&row.special_instructions, permissions),
+        ),
+        EdiInspectorRow::text(
+            "Block",
+            &edi_requirement_list_value(&row.auto_accept_blockers),
+        ),
+    ]
+}
+
+fn edi_requirement_list_value(values: &[String]) -> String {
+    let visible = values
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && *value != "-")
+        .collect::<Vec<_>>();
+    if visible.is_empty() {
+        empty_value()
+    } else {
+        visible.join(", ")
+    }
+}
+
+fn edi_restricted_instruction_value(value: &str, permissions: &[String]) -> String {
+    if edi_can_view_restricted_instructions(permissions) {
+        display_summary_value(value)
+    } else if value.trim().is_empty() || value.trim() == "-" {
+        empty_value()
+    } else {
+        "Restricted".to_string()
+    }
+}
+
+fn edi_can_view_restricted_instructions(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.read") || edi_has_permission(permissions, "search.read")
+}
+
+fn edi_can_view_partner_details(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.read") || edi_has_permission(permissions, "search.read")
+}
+
+fn edi_can_open_partner_config(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.admin")
+}
+
+fn edi_tender_summary_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("Tender", required_summary_value(&row.tender_id)),
+        ("Status", required_summary_value(&row.status)),
+        ("Customer", required_summary_value(&row.customer)),
+        ("Partner", required_summary_value(&row.partner)),
+        ("Deadline", required_summary_value(&row.response_deadline)),
+        ("Left", required_summary_value(&row.time_remaining)),
+        ("Owner", display_summary_value(&row.owner)),
+        ("Source", required_summary_value(&row.source)),
+        ("Created", required_summary_value(&row.created)),
+        ("Updated", required_summary_value(&row.updated)),
+        (
+            "Load",
+            if edi_has_permission(permissions, "loads.read") {
+                display_summary_value(&row.related_load)
+            } else {
+                "Restricted".to_string()
+            },
+        ),
+    ]
+}
+
+fn required_summary_value(value: &str) -> String {
+    if value.trim().is_empty() || value.trim() == "-" {
+        "Missing".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn display_summary_value(value: &str) -> String {
+    if value.trim().is_empty() || value.trim() == "-" {
+        empty_value()
+    } else {
+        value.to_string()
+    }
+}
+
+fn edi_selected_tender<'a>(
+    selected_id: &str,
+    rows: &'a [EdiTenderRow],
+) -> Option<&'a EdiTenderRow> {
+    let selected_id = selected_id.trim();
+    if selected_id.is_empty() {
+        return None;
+    }
+    rows.iter().find(|row| row.tender_id == selected_id)
+}
+
+fn edi_next_selected_tender(
+    selected_id: &str,
+    rows: &[EdiTenderRow],
+    direction: EdiSelectionDirection,
+) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
+
+    let Some(current_index) = rows
+        .iter()
+        .position(|row| row.tender_id == selected_id.trim())
+    else {
+        return Some(rows[0].tender_id.clone());
+    };
+    let next_index = match direction {
+        EdiSelectionDirection::Previous => current_index.saturating_sub(1),
+        EdiSelectionDirection::Next => (current_index + 1).min(rows.len() - 1),
+    };
+    Some(rows[next_index].tender_id.clone())
 }
 
 fn schedule_edi_search_navigation(
@@ -1488,11 +2391,159 @@ fn normalize_edi_filter_token(value: &str) -> String {
         .join("_")
 }
 
+fn edi_sort_options(permissions: &[String]) -> Vec<(&'static str, &'static str)> {
+    let mut options = vec![
+        ("updated_desc", "Updated"),
+        ("updated_asc", "Updated Old"),
+        ("deadline_asc", "Deadline"),
+        ("time_remaining_asc", "Time Left"),
+        ("pickup_asc", "Pickup"),
+        ("delivery_asc", "Delivery"),
+        ("tender_id_asc", "Tender"),
+        ("customer_asc", "Customer"),
+        ("partner_asc", "Partner"),
+        ("status_asc", "Status"),
+        ("pricing_state_asc", "Pricing"),
+        ("capacity_state_asc", "Capacity"),
+        ("edi_api_state_asc", "EDI/API"),
+        ("owner_asc", "Owner"),
+    ];
+    if edi_can_view_financials(permissions) {
+        options.extend([("rate_desc", "Rate"), ("margin_desc", "Margin")]);
+    }
+    options
+}
+
+fn normalize_edi_sort_token(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "tender_id_asc" => "tender_id_asc",
+        "tender_id_desc" => "tender_id_desc",
+        "status_asc" => "status_asc",
+        "status_desc" => "status_desc",
+        "deadline_asc" => "deadline_asc",
+        "deadline_desc" => "deadline_desc",
+        "time_remaining_asc" => "time_remaining_asc",
+        "time_remaining_desc" => "time_remaining_desc",
+        "pickup_asc" => "pickup_asc",
+        "pickup_desc" => "pickup_desc",
+        "delivery_asc" => "delivery_asc",
+        "delivery_desc" => "delivery_desc",
+        "customer_asc" => "customer_asc",
+        "customer_desc" => "customer_desc",
+        "partner_asc" => "partner_asc",
+        "partner_desc" => "partner_desc",
+        "rate_desc" => "rate_desc",
+        "rate_asc" => "rate_asc",
+        "margin_desc" => "margin_desc",
+        "margin_asc" => "margin_asc",
+        "pricing_state_asc" => "pricing_state_asc",
+        "pricing_state_desc" => "pricing_state_desc",
+        "capacity_state_asc" => "capacity_state_asc",
+        "capacity_state_desc" => "capacity_state_desc",
+        "edi_api_state_asc" => "edi_api_state_asc",
+        "edi_api_state_desc" => "edi_api_state_desc",
+        "owner_asc" => "owner_asc",
+        "owner_desc" => "owner_desc",
+        "updated_asc" => "updated_asc",
+        "updated_desc" => "updated_desc",
+        _ => "updated_desc",
+    }
+    .to_string()
+}
+
+fn edi_sort_storage_key(scope: &str) -> String {
+    format!(
+        "sabertms.edi.sort.{}",
+        edi_user_scope(scope).to_ascii_lowercase()
+    )
+}
+
+fn edi_save_sort_preference(scope: &str, sort: &str) {
+    if let Some(storage) = browser_local_storage() {
+        let _ = storage.set_item(
+            &edi_sort_storage_key(scope),
+            &normalize_edi_sort_token(sort),
+        );
+    }
+}
+
+fn edi_load_sort_preference(scope: &str) -> String {
+    browser_local_storage()
+        .and_then(|storage| {
+            storage
+                .get_item(&edi_sort_storage_key(scope))
+                .ok()
+                .flatten()
+        })
+        .map(|value| normalize_edi_sort_token(&value))
+        .unwrap_or_else(|| "updated_desc".to_string())
+}
+
+fn edi_apply_sort(rows: &[EdiTenderRow], sort: &str) -> Vec<EdiTenderRow> {
+    let sort = normalize_edi_sort_token(sort);
+    let mut sorted = rows.to_vec();
+    sorted.sort_by(|left, right| {
+        let ordering = match sort.as_str() {
+            "tender_id_asc" => left.tender_id.cmp(&right.tender_id),
+            "tender_id_desc" => right.tender_id.cmp(&left.tender_id),
+            "status_asc" => left.status.cmp(&right.status),
+            "status_desc" => right.status.cmp(&left.status),
+            "deadline_asc" => left.response_deadline.cmp(&right.response_deadline),
+            "deadline_desc" => right.response_deadline.cmp(&left.response_deadline),
+            "time_remaining_asc" => left.time_remaining.cmp(&right.time_remaining),
+            "time_remaining_desc" => right.time_remaining.cmp(&left.time_remaining),
+            "pickup_asc" => left.pickup.cmp(&right.pickup),
+            "pickup_desc" => right.pickup.cmp(&left.pickup),
+            "delivery_asc" => left.delivery.cmp(&right.delivery),
+            "delivery_desc" => right.delivery.cmp(&left.delivery),
+            "customer_asc" => left.customer.cmp(&right.customer),
+            "customer_desc" => right.customer.cmp(&left.customer),
+            "partner_asc" => left.partner.cmp(&right.partner),
+            "partner_desc" => right.partner.cmp(&left.partner),
+            "rate_desc" => edi_money_cents(&right.rate).cmp(&edi_money_cents(&left.rate)),
+            "rate_asc" => edi_money_cents(&left.rate).cmp(&edi_money_cents(&right.rate)),
+            "margin_desc" => edi_money_cents(&right.margin).cmp(&edi_money_cents(&left.margin)),
+            "margin_asc" => edi_money_cents(&left.margin).cmp(&edi_money_cents(&right.margin)),
+            "pricing_state_asc" => left.pricing.cmp(&right.pricing),
+            "pricing_state_desc" => right.pricing.cmp(&left.pricing),
+            "capacity_state_asc" => left.capacity.cmp(&right.capacity),
+            "capacity_state_desc" => right.capacity.cmp(&left.capacity),
+            "edi_api_state_asc" => left.edi_api.cmp(&right.edi_api),
+            "edi_api_state_desc" => right.edi_api.cmp(&left.edi_api),
+            "owner_asc" => left.owner.cmp(&right.owner),
+            "owner_desc" => right.owner.cmp(&left.owner),
+            "updated_asc" => left.updated.cmp(&right.updated),
+            _ => right.updated.cmp(&left.updated),
+        };
+        ordering
+            .then_with(|| left.customer.cmp(&right.customer))
+            .then_with(|| left.tender_id.cmp(&right.tender_id))
+    });
+    sorted
+}
+
+fn edi_money_cents(value: &str) -> i64 {
+    let cleaned = value
+        .chars()
+        .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-')
+        .collect::<String>();
+    let (whole, cents) = cleaned.split_once('.').unwrap_or((cleaned.as_str(), ""));
+    let whole = whole.parse::<i64>().unwrap_or(0);
+    let cents = cents
+        .chars()
+        .take(2)
+        .collect::<String>()
+        .parse::<i64>()
+        .unwrap_or(0);
+    whole * 100 + cents
+}
+
 fn edi_table_body(
     loading: bool,
     error: Option<String>,
     tenders: Vec<EdiTenderRow>,
     columns: Vec<EdiTenderTableColumn>,
+    selected_tender_id: RwSignal<String>,
 ) -> impl IntoView {
     if loading {
         return view! {
@@ -1525,8 +2576,18 @@ fn edi_table_body(
         .into_iter()
         .map(|row| {
             let columns = columns.clone();
+            let tender_id = row.tender_id.clone();
+            let selected_id = row.tender_id.clone();
+            let aria_id = row.tender_id.clone();
+            let severity_class = edi_tender_severity_class(&row);
             view! {
-                <tr class="edi-tender-row">
+                <tr
+                    class=format!("edi-tender-row {severity_class}")
+                    class:selected=move || selected_tender_id.get() == tender_id
+                    aria-selected=move || (selected_tender_id.get() == aria_id).to_string()
+                    tabindex="0"
+                    on:click=move |_| selected_tender_id.set(selected_id.clone())
+                >
                     {columns.into_iter().map(|column| edi_row_cell(&row, column)).collect_view()}
                 </tr>
             }
@@ -1546,6 +2607,30 @@ fn edi_visible_table_columns(permissions: &[String]) -> Vec<EdiTenderTableColumn
                 .unwrap_or(true)
         })
         .collect()
+}
+
+fn edi_tender_severity_class(row: &EdiTenderRow) -> &'static str {
+    if edi_text_has_any(&row.status, &["cancelled", "canceled"]) {
+        "edi-severity-canceled"
+    } else if edi_text_has_any(&row.time_remaining, &["expired"]) {
+        "edi-severity-expired"
+    } else if edi_text_has_any(&row.validation, &["failed", "invalid", "error"]) {
+        "edi-severity-validation-failed"
+    } else if !edi_text_has_any(&row.conflict, &["clear", "none", "-"]) {
+        "edi-severity-duplicate-conflict"
+    } else if edi_text_has_any(&row.edi_api, &["partner rejected", "rejected response"]) {
+        "edi-severity-partner-rejected"
+    } else if edi_text_has_any(&row.edi_api, &["failed", "error", "response failed"]) {
+        "edi-severity-response-failed"
+    } else if edi_text_has_any(&row.pricing, &["needs", "required", "review"]) {
+        "edi-severity-pricing-required"
+    } else if edi_text_has_any(&row.capacity, &["needs", "required", "review"]) {
+        "edi-severity-capacity-required"
+    } else if edi_text_has_any(&row.time_remaining, &["m", "h"]) {
+        "edi-severity-expiring-soon"
+    } else {
+        "edi-severity-normal"
+    }
 }
 
 fn edi_has_permission(permissions: &[String], permission: &str) -> bool {
@@ -1747,15 +2832,36 @@ mod tests {
             source: "edi".to_string(),
             customer: "Acme Foods".to_string(),
             trading_partner: Some("Acme 204".to_string()),
+            partner_account: Some("ACME-204".to_string()),
+            partner_contact: Some("edi@acme.example".to_string()),
+            communication_channel: Some("as2".to_string()),
+            integration_state: Some("connected".to_string()),
+            partner_config_route: Some("/edi/partners/acme-204".to_string()),
             origin: "Dallas, TX".to_string(),
             destination: "Atlanta, GA".to_string(),
             pickup_at: "2026-05-25T14:00:00Z".to_string(),
             delivery_at: "2026-05-26T09:30:00Z".to_string(),
+            route_timezone: Some("America/Chicago".to_string()),
+            stops: vec![EdiTenderStopRecord {
+                sequence: 1,
+                kind: Some("pickup".to_string()),
+                location: Some("Dallas, TX".to_string()),
+                window_start: Some("2026-05-25T14:00:00Z".to_string()),
+                window_end: Some("2026-05-25T15:00:00Z".to_string()),
+                facility: Some("Dallas DC".to_string()),
+                appointment: Some("Required".to_string()),
+            }],
             response_deadline_at: Some("2026-05-25T13:00:00Z".to_string()),
             mode: Some("truckload".to_string()),
             equipment: Some("dry_van".to_string()),
             weight: Some("43000".to_string()),
             commodity: Some("Frozen meals".to_string()),
+            dimensions: Some("48x40 pallets".to_string()),
+            temperature: Some("-10F to 0F".to_string()),
+            hazmat: Some("No".to_string()),
+            accessorials: vec!["Liftgate".to_string()],
+            special_instructions: Some("Maintain seal".to_string()),
+            auto_accept_blockers: vec!["Temperature requirement".to_string()],
             rate: Some("2450.00".to_string()),
             margin_estimate: Some("14%".to_string()),
             capacity_state: Some("needs_capacity".to_string()),
@@ -1775,14 +2881,41 @@ mod tests {
         assert_eq!(row.tender_id, "tender-123");
         assert_eq!(row.customer, "Acme Foods");
         assert_eq!(row.partner, "Acme 204");
+        assert_eq!(row.partner_account, "ACME-204");
+        assert_eq!(row.partner_contact, "edi@acme.example");
+        assert_eq!(row.communication_channel, "AS2");
+        assert_eq!(row.integration_state, "Connected");
+        assert_eq!(row.partner_config_route, "/edi/partners/acme-204");
         assert_eq!(row.status, "Received");
         assert_eq!(row.response_deadline, "2026-05-25 13:00");
         assert_eq!(row.pickup, "2026-05-25 14:00");
         assert_eq!(row.delivery, "2026-05-26 09:30");
+        assert_eq!(row.route_timezone, "America/Chicago");
+        assert_eq!(
+            row.stops,
+            vec![EdiTenderStop::new(
+                1,
+                "Pickup",
+                "Dallas, TX",
+                "2026-05-25 14:00",
+                "2026-05-25 15:00",
+                "Dallas DC",
+                "Required",
+            )]
+        );
         assert_eq!(row.mode, "Truckload");
         assert_eq!(row.equipment, "Dry Van");
         assert_eq!(row.weight, "43000");
         assert_eq!(row.commodity, "Frozen meals");
+        assert_eq!(row.dimensions, "48x40 pallets");
+        assert_eq!(row.temperature, "-10F to 0F");
+        assert_eq!(row.hazmat, "No");
+        assert_eq!(row.accessorials, vec!["Liftgate".to_string()]);
+        assert_eq!(row.special_instructions, "Maintain seal");
+        assert_eq!(
+            row.auto_accept_blockers,
+            vec!["Temperature requirement".to_string()]
+        );
         assert_eq!(row.rate, "2450.00");
         assert_eq!(row.margin, "14%");
         assert_eq!(row.capacity, "Needs Capacity");
@@ -1790,6 +2923,7 @@ mod tests {
         assert_eq!(row.conflict, "Clear");
         assert_eq!(row.edi_api, "Parsed");
         assert_eq!(row.owner, "ops@sabertms.com");
+        assert_eq!(row.created, "2026-05-25 12:15");
         assert_eq!(row.updated, "2026-05-25 12:45");
         assert_eq!(row.route_target, "/loads/tenders/tender-123");
     }
@@ -2282,11 +3416,785 @@ mod tests {
         assert!(styles.contains(".edi-advanced-filter-panel"));
     }
 
+    #[test]
+    fn edi_tender_sort_round_trips_url_and_user_preference_key() {
+        let filters = EdiCommandFilters {
+            sort: "deadline_asc".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(edi_command_route(&filters), "/edi?sort=deadline_asc");
+        assert_eq!(
+            EdiCommandFilters::from_query_string("sort=deadline_asc").sort,
+            "deadline_asc"
+        );
+        assert_eq!(
+            edi_sort_storage_key("Ops@SaberTMS.com"),
+            "sabertms.edi.sort.ops@sabertms.com"
+        );
+        assert_eq!(edi_sort_storage_key(""), "sabertms.edi.sort.workspace");
+        assert_eq!(normalize_edi_sort_token("bad desc"), "updated_desc");
+    }
+
+    #[test]
+    fn edi_tender_sort_orders_rows_with_deterministic_tie_breakers() {
+        let rows = vec![
+            EdiTenderRow {
+                tender_id: "T-200".to_string(),
+                customer: "Beta".to_string(),
+                response_deadline: "2026-05-25 10:00".to_string(),
+                pickup: "2026-05-25 08:00".to_string(),
+                updated: "2026-05-25 12:00".to_string(),
+                rate: "2000.00".to_string(),
+                margin: "8".to_string(),
+                ..test_edi_row()
+            },
+            EdiTenderRow {
+                tender_id: "T-100".to_string(),
+                customer: "Acme".to_string(),
+                response_deadline: "2026-05-25 10:00".to_string(),
+                pickup: "2026-05-25 09:00".to_string(),
+                updated: "2026-05-25 12:00".to_string(),
+                rate: "3000.00".to_string(),
+                margin: "12".to_string(),
+                ..test_edi_row()
+            },
+            EdiTenderRow {
+                tender_id: "T-300".to_string(),
+                customer: "Acme".to_string(),
+                response_deadline: "2026-05-26 10:00".to_string(),
+                pickup: "2026-05-24 09:00".to_string(),
+                updated: "2026-05-24 12:00".to_string(),
+                rate: "1000.00".to_string(),
+                margin: "4".to_string(),
+                ..test_edi_row()
+            },
+        ];
+
+        let by_customer = edi_apply_sort(&rows, "customer_asc");
+        assert_eq!(
+            by_customer
+                .iter()
+                .map(|row| row.tender_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["T-100", "T-300", "T-200"]
+        );
+
+        let by_deadline = edi_apply_sort(&rows, "deadline_asc");
+        assert_eq!(
+            by_deadline
+                .iter()
+                .map(|row| row.tender_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["T-100", "T-200", "T-300"]
+        );
+
+        let by_rate = edi_apply_sort(&rows, "rate_desc");
+        assert_eq!(
+            by_rate
+                .iter()
+                .map(|row| row.tender_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["T-100", "T-200", "T-300"]
+        );
+    }
+
+    #[test]
+    fn edi_tender_sort_controls_are_compact_and_permission_aware() {
+        let source = include_str!("edi.rs");
+
+        assert!(source.contains("aria-label=\"Sort EDI tenders\""));
+        assert!(source.contains("edi_sort_options"));
+        assert!(source.contains("edi_save_sort_preference"));
+        assert!(source.contains("edi_load_sort_preference"));
+        assert!(source.contains("edi_apply_sort"));
+        assert!(source.contains("edi_can_view_financials"));
+    }
+
+    #[test]
+    fn edi_tender_pagination_route_preserves_cursor_limit_and_sort() {
+        let filters = EdiCommandFilters {
+            sort: "updated_desc".to_string(),
+            limit: "50".to_string(),
+            cursor: "100".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            edi_tender_data_route(&filters),
+            "/api/loadboard/loads/tenders?sort=updated_desc&limit=50&cursor=100"
+        );
+        assert_eq!(
+            EdiCommandFilters::from_query_string("limit=25&cursor=50&sort=pickup_asc").limit,
+            "25"
+        );
+        assert_eq!(
+            EdiCommandFilters::from_query_string("limit=25&cursor=50&sort=pickup_asc").cursor,
+            "50"
+        );
+        assert_eq!(edi_next_page_filters(&filters, Some(150)).cursor, "150");
+        assert_eq!(edi_previous_page_filters(&filters).cursor, "50");
+    }
+
+    #[test]
+    fn edi_tender_pagination_controls_are_stable_and_preserve_current_rows() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("next_cursor"));
+        assert!(source.contains("edi-pagination-footer"));
+        assert!(source.contains("aria-label=\"EDI tender pagination\""));
+        assert!(source.contains("Loading page"));
+        assert!(source.contains("set_edi_page_limit"));
+        assert!(styles.contains(".edi-pagination-footer"));
+        assert!(styles.contains("min-height"));
+    }
+
+    #[test]
+    fn edi_tender_pagination_preserves_selected_tender_when_visible() {
+        let rows = vec![
+            EdiTenderRow {
+                tender_id: "selected".to_string(),
+                ..test_edi_row()
+            },
+            EdiTenderRow {
+                tender_id: "other".to_string(),
+                ..test_edi_row()
+            },
+        ];
+
+        assert_eq!(
+            edi_preserved_selected_tender("selected", &rows),
+            Some("selected".to_string())
+        );
+        assert_eq!(edi_preserved_selected_tender("missing", &rows), None);
+        assert_eq!(edi_preserved_selected_tender("", &rows), None);
+    }
+
+    #[test]
+    fn edi_tender_selection_model_moves_and_clears_safely() {
+        let rows = vec![
+            EdiTenderRow {
+                tender_id: "T-100".to_string(),
+                ..test_edi_row()
+            },
+            EdiTenderRow {
+                tender_id: "T-200".to_string(),
+                customer: "Acme".to_string(),
+                ..test_edi_row()
+            },
+            EdiTenderRow {
+                tender_id: "T-300".to_string(),
+                ..test_edi_row()
+            },
+        ];
+
+        assert_eq!(
+            edi_next_selected_tender("", &rows, EdiSelectionDirection::Next),
+            Some("T-100".to_string())
+        );
+        assert_eq!(
+            edi_next_selected_tender("T-100", &rows, EdiSelectionDirection::Next),
+            Some("T-200".to_string())
+        );
+        assert_eq!(
+            edi_next_selected_tender("T-300", &rows, EdiSelectionDirection::Next),
+            Some("T-300".to_string())
+        );
+        assert_eq!(
+            edi_next_selected_tender("T-300", &rows, EdiSelectionDirection::Previous),
+            Some("T-200".to_string())
+        );
+        assert_eq!(
+            edi_next_selected_tender("missing", &rows, EdiSelectionDirection::Previous),
+            Some("T-100".to_string())
+        );
+        assert_eq!(
+            edi_next_selected_tender("T-100", &[], EdiSelectionDirection::Next),
+            None
+        );
+        assert_eq!(
+            edi_selected_tender("T-200", &rows).unwrap().customer,
+            "Acme"
+        );
+        assert!(edi_selected_tender("missing", &rows).is_none());
+    }
+
+    #[test]
+    fn edi_tender_selection_visual_contract_is_dense_and_accessible() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("aria-selected"));
+        assert!(source.contains("tabindex=\"0\""));
+        assert!(source.contains("on:click"));
+        assert!(source.contains("on:keydown"));
+        assert!(source.contains("ArrowDown"));
+        assert!(source.contains("ArrowUp"));
+        assert!(source.contains("edi-selected-tender-summary"));
+        assert!(styles.contains(".edi-tender-row.selected"));
+        assert!(styles.contains(".edi-selected-tender-summary"));
+    }
+
+    #[test]
+    fn edi_tender_keyboard_navigation_maps_keys_without_mutating_routes() {
+        assert_eq!(
+            edi_keyboard_navigation_action("ArrowDown", false, true),
+            Some(EdiKeyboardAction::Move(EdiSelectionDirection::Next))
+        );
+        assert_eq!(
+            edi_keyboard_navigation_action("ArrowUp", false, true),
+            Some(EdiKeyboardAction::Move(EdiSelectionDirection::Previous))
+        );
+        assert_eq!(
+            edi_keyboard_navigation_action("Enter", false, true),
+            Some(EdiKeyboardAction::OpenInspector)
+        );
+        assert_eq!(
+            edi_keyboard_navigation_action("Escape", false, true),
+            Some(EdiKeyboardAction::CloseInspector)
+        );
+        assert_eq!(edi_keyboard_navigation_action("Enter", false, false), None);
+        assert_eq!(
+            edi_keyboard_navigation_action("ArrowDown", true, true),
+            None
+        );
+        assert_eq!(edi_keyboard_navigation_action("Tab", false, true), None);
+    }
+
+    #[test]
+    fn edi_tender_keyboard_navigation_visual_contract_is_inspector_aware() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("edi_keyboard_navigation_action"));
+        assert!(source.contains("edi_should_ignore_keyboard_event"));
+        assert!(source.contains("EdiKeyboardAction::OpenInspector"));
+        assert!(source.contains("EdiKeyboardAction::CloseInspector"));
+        assert!(source.contains("class:inspector-open"));
+        assert!(source.contains("edi-keyboard-inspector"));
+        assert!(styles.contains(".edi-keyboard-inspector"));
+        assert!(styles.contains(".edi-layout.inspector-open"));
+    }
+
+    #[test]
+    fn edi_tender_inspector_sections_cover_required_operational_context() {
+        let row = EdiTenderRow {
+            tender_id: "T-900".to_string(),
+            customer: "Saber Foods".to_string(),
+            partner: "STLoads EDI".to_string(),
+            origin: "Chicago, IL".to_string(),
+            destination: "Dallas, TX".to_string(),
+            pickup: "2026-05-25 08:00".to_string(),
+            delivery: "2026-05-26 16:00".to_string(),
+            mode: "Truckload".to_string(),
+            equipment: "Dry Van".to_string(),
+            commodity: "Food Grade Packaging".to_string(),
+            rate: "$2,450.00".to_string(),
+            margin: "12%".to_string(),
+            capacity: "Review".to_string(),
+            pricing: "Ready".to_string(),
+            conflict: "Clear".to_string(),
+            validation: "Valid".to_string(),
+            edi_api: "Parsed".to_string(),
+            related_load: "LD-900".to_string(),
+            reference_text: "PO-11 BOL-22".to_string(),
+            ..test_edi_row()
+        };
+
+        let sections = edi_tender_inspector_sections(&row, &["loads.accounting".to_string()]);
+        let titles = sections
+            .iter()
+            .map(|section| section.title)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            titles,
+            vec![
+                "Tender Summary",
+                "Customer / Partner",
+                "Route / Stops",
+                "Shipment Requirements",
+                "Pricing / Revenue",
+                "Capacity Check",
+                "Duplicate / Conflict",
+                "Payload",
+                "Validation",
+                "Related Load",
+                "Response History",
+                "Audit Trail",
+                "Actions",
+            ]
+        );
+        assert!(sections
+            .iter()
+            .any(|section| section.rows.iter().any(|row| row.value == "$2,450.00")));
+        assert!(sections
+            .iter()
+            .any(|section| section.rows.iter().any(|row| row.value == "PO-11 BOL-22")));
+    }
+
+    #[test]
+    fn edi_tender_inspector_hides_financials_without_permission_and_has_no_demo_rows() {
+        let row = EdiTenderRow {
+            rate: "$2,450.00".to_string(),
+            margin: "12%".to_string(),
+            ..test_edi_row()
+        };
+
+        let sections = edi_tender_inspector_sections(&row, &[]);
+        let pricing = sections
+            .iter()
+            .find(|section| section.title == "Pricing / Revenue")
+            .unwrap();
+
+        assert!(pricing.rows.iter().all(|row| row.value != "$2,450.00"));
+        assert!(pricing.rows.iter().all(|row| row.value != "12%"));
+        assert!(pricing.rows.iter().any(|row| row.value == "Restricted"));
+        assert!(sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .all(|row| !row.value.contains("Sample") && !row.value.contains("Demo")));
+    }
+
+    #[test]
+    fn edi_tender_inspector_visual_contract_is_scrollable_responsive_and_right_sided() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("edi-tender-inspector"));
+        assert!(source.contains("edi_tender_inspector_sections"));
+        assert!(source.contains("edi-inspector-link"));
+        assert!(source.contains("No tender selected"));
+        assert!(source.contains("aria-label=\"EDI tender inspector\""));
+        assert!(styles.contains(".edi-tender-inspector"));
+        assert!(styles.contains(".edi-inspector-link"));
+        assert!(styles.contains("overflow-y: auto"));
+        assert!(styles.contains("@media (max-width: 900px)"));
+        assert!(styles.contains(".edi-tender-inspector-section"));
+    }
+
+    #[test]
+    fn edi_tender_summary_inspector_rows_include_required_timestamps_and_state() {
+        let row = EdiTenderRow {
+            tender_id: "T-500".to_string(),
+            status: "Pending Review".to_string(),
+            customer: "Saber Foods".to_string(),
+            partner: "STLoads EDI".to_string(),
+            response_deadline: "2026-05-25 13:00".to_string(),
+            time_remaining: "2h".to_string(),
+            owner: "ops@sabertms.com".to_string(),
+            source: "EDI".to_string(),
+            created: "2026-05-25 12:15".to_string(),
+            updated: "2026-05-25 12:45".to_string(),
+            related_load: "LD-500".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_tender_summary_rows(&row, &["loads.read".to_string()]);
+
+        assert_eq!(
+            rows,
+            vec![
+                ("Tender", "T-500".to_string()),
+                ("Status", "Pending Review".to_string()),
+                ("Customer", "Saber Foods".to_string()),
+                ("Partner", "STLoads EDI".to_string()),
+                ("Deadline", "2026-05-25 13:00".to_string()),
+                ("Left", "2h".to_string()),
+                ("Owner", "ops@sabertms.com".to_string()),
+                ("Source", "EDI".to_string()),
+                ("Created", "2026-05-25 12:15".to_string()),
+                ("Updated", "2026-05-25 12:45".to_string()),
+                ("Load", "LD-500".to_string()),
+            ]
+        );
+        assert!(rows.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn edi_tender_summary_inspector_marks_missing_and_restricted_fields() {
+        let row = EdiTenderRow {
+            customer: "-".to_string(),
+            partner: "-".to_string(),
+            response_deadline: "-".to_string(),
+            related_load: "LD-500".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_tender_summary_rows(&row, &[]);
+
+        assert!(rows
+            .iter()
+            .any(|row| row == &("Customer", "Missing".to_string())));
+        assert!(rows
+            .iter()
+            .any(|row| row == &("Partner", "Missing".to_string())));
+        assert!(rows
+            .iter()
+            .any(|row| row == &("Deadline", "Missing".to_string())));
+        assert!(rows
+            .iter()
+            .any(|row| row == &("Load", "Restricted".to_string())));
+    }
+
+    #[test]
+    fn edi_customer_partner_inspector_rows_show_partner_context_when_permitted() {
+        let row = EdiTenderRow {
+            customer: "Saber Foods".to_string(),
+            partner: "STLoads EDI".to_string(),
+            partner_account: "STL-204".to_string(),
+            partner_contact: "edi-ops@stloads.example".to_string(),
+            communication_channel: "AS2".to_string(),
+            integration_state: "Connected".to_string(),
+            partner_config_route: "/edi/partners/stloads-edi".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows =
+            edi_customer_partner_rows(&row, &["loads.read".to_string(), "loads.admin".to_string()]);
+
+        assert_eq!(
+            rows,
+            vec![
+                EdiInspectorRow::text("Customer", "Saber Foods"),
+                EdiInspectorRow::text("Partner", "STLoads EDI"),
+                EdiInspectorRow::text("Acct", "STL-204"),
+                EdiInspectorRow::text("Contact", "edi-ops@stloads.example"),
+                EdiInspectorRow::text("Channel", "AS2"),
+                EdiInspectorRow::text("State", "Connected"),
+                EdiInspectorRow::link("Config", "Open", "/edi/partners/stloads-edi"),
+            ]
+        );
+    }
+
+    #[test]
+    fn edi_customer_partner_inspector_restricts_details_and_handles_missing_partner_records() {
+        let row = EdiTenderRow {
+            customer: "Saber Foods".to_string(),
+            partner: "-".to_string(),
+            partner_account: "-".to_string(),
+            partner_contact: "-".to_string(),
+            communication_channel: "-".to_string(),
+            integration_state: "-".to_string(),
+            partner_config_route: "-".to_string(),
+            ..test_edi_row()
+        };
+
+        let restricted = edi_customer_partner_rows(&row, &[]);
+        assert!(restricted
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Partner", "Restricted")));
+        assert!(restricted
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Contact", "Restricted")));
+        assert!(restricted
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Config", "Restricted")));
+
+        let permitted = edi_customer_partner_rows(&row, &["loads.read".to_string()]);
+        assert!(permitted
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Partner", "Missing")));
+        assert!(permitted
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Acct", "Missing")));
+        assert!(permitted
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Config", "Restricted")));
+    }
+
+    #[test]
+    fn edi_route_stop_rows_render_multistop_details_in_sequence() {
+        let row = EdiTenderRow {
+            origin: "Chicago, IL".to_string(),
+            destination: "Dallas, TX".to_string(),
+            pickup: "2026-05-25 08:00".to_string(),
+            delivery: "2026-05-26 16:00".to_string(),
+            route_timezone: "America/Chicago".to_string(),
+            stops: vec![
+                EdiTenderStop::new(
+                    1,
+                    "Pickup",
+                    "Chicago, IL",
+                    "2026-05-25 08:00",
+                    "2026-05-25 09:00",
+                    "Saber Chicago DC",
+                    "Appointment required",
+                ),
+                EdiTenderStop::new(
+                    2,
+                    "Stop",
+                    "Memphis, TN",
+                    "2026-05-25 20:00",
+                    "2026-05-25 21:00",
+                    "Memphis Crossdock",
+                    "Drop trailer",
+                ),
+                EdiTenderStop::new(
+                    3,
+                    "Delivery",
+                    "Dallas, TX",
+                    "2026-05-26 15:00",
+                    "2026-05-26 16:00",
+                    "Dallas Grocery DC",
+                    "Live unload",
+                ),
+            ],
+            ..test_edi_row()
+        };
+
+        assert_eq!(
+            edi_route_stop_rows(&row),
+            vec![
+                EdiInspectorRow::text("Origin", "Chicago, IL"),
+                EdiInspectorRow::text("Dest", "Dallas, TX"),
+                EdiInspectorRow::text("Pickup", "2026-05-25 08:00"),
+                EdiInspectorRow::text("Delivery", "2026-05-26 16:00"),
+                EdiInspectorRow::text("TZ", "America/Chicago"),
+                EdiInspectorRow::text(
+                    "Stop 1",
+                    "Pickup | Chicago, IL | 2026-05-25 08:00-2026-05-25 09:00 | Saber Chicago DC | Appointment required"
+                ),
+                EdiInspectorRow::text(
+                    "Stop 2",
+                    "Stop | Memphis, TN | 2026-05-25 20:00-2026-05-25 21:00 | Memphis Crossdock | Drop trailer"
+                ),
+                EdiInspectorRow::text(
+                    "Stop 3",
+                    "Delivery | Dallas, TX | 2026-05-26 15:00-2026-05-26 16:00 | Dallas Grocery DC | Live unload"
+                ),
+                EdiInspectorRow::text("Order", "Valid"),
+            ]
+        );
+    }
+
+    #[test]
+    fn edi_route_stop_rows_fallback_and_order_validation_are_safe() {
+        let missing = EdiTenderRow {
+            origin: "-".to_string(),
+            destination: "-".to_string(),
+            pickup: "-".to_string(),
+            delivery: "-".to_string(),
+            ..test_edi_row()
+        };
+
+        let missing_rows = edi_route_stop_rows(&missing);
+        assert!(missing_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Origin", "Missing")));
+        assert!(missing_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Stops", "Missing")));
+        assert!(missing_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Order", "Review")));
+
+        let out_of_order = EdiTenderRow {
+            stops: vec![
+                EdiTenderStop::new(
+                    2,
+                    "Delivery",
+                    "Dallas, TX",
+                    "2026-05-26 16:00",
+                    "-",
+                    "-",
+                    "-",
+                ),
+                EdiTenderStop::new(
+                    1,
+                    "Pickup",
+                    "Chicago, IL",
+                    "2026-05-25 08:00",
+                    "-",
+                    "-",
+                    "-",
+                ),
+            ],
+            ..test_edi_row()
+        };
+
+        assert!(edi_route_stop_rows(&out_of_order)
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Order", "Review")));
+    }
+
+    #[test]
+    fn edi_shipment_requirement_rows_parse_backend_requirements_and_blockers() {
+        let row = EdiTenderRow {
+            mode: "Truckload".to_string(),
+            equipment: "Reefer".to_string(),
+            weight: "42,000 lb".to_string(),
+            commodity: "Frozen meals".to_string(),
+            dimensions: "48x40 pallets".to_string(),
+            temperature: "-10F to 0F".to_string(),
+            hazmat: "No".to_string(),
+            accessorials: vec!["Liftgate".to_string(), "Inside delivery".to_string()],
+            reference_text: "PO-11 BOL-22".to_string(),
+            special_instructions: "Maintain seal and temp recorder".to_string(),
+            auto_accept_blockers: vec![
+                "Temperature requirement".to_string(),
+                "Liftgate accessorial".to_string(),
+            ],
+            ..test_edi_row()
+        };
+
+        assert_eq!(
+            edi_shipment_requirement_rows(&row, &["loads.read".to_string()]),
+            vec![
+                EdiInspectorRow::text("Mode", "Truckload"),
+                EdiInspectorRow::text("Equip", "Reefer"),
+                EdiInspectorRow::text("Weight", "42,000 lb"),
+                EdiInspectorRow::text("Commodity", "Frozen meals"),
+                EdiInspectorRow::text("Dims", "48x40 pallets"),
+                EdiInspectorRow::text("Temp", "-10F to 0F"),
+                EdiInspectorRow::text("Hazmat", "No"),
+                EdiInspectorRow::text("Access", "Liftgate, Inside delivery"),
+                EdiInspectorRow::text("Refs", "PO-11 BOL-22"),
+                EdiInspectorRow::text("Instr", "Maintain seal and temp recorder"),
+                EdiInspectorRow::text("Block", "Temperature requirement, Liftgate accessorial"),
+            ]
+        );
+    }
+
+    #[test]
+    fn edi_shipment_requirement_rows_gate_restricted_instructions_and_mark_missing() {
+        let row = EdiTenderRow {
+            mode: "-".to_string(),
+            equipment: "-".to_string(),
+            weight: "-".to_string(),
+            commodity: "-".to_string(),
+            special_instructions: "Call consignee before arrival".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_shipment_requirement_rows(&row, &[]);
+
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Mode", "Missing")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Equip", "Missing")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Instr", "Restricted")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Block", "-")));
+    }
+
+    #[test]
+    fn edi_tender_severity_class_mapping_covers_operator_states() {
+        let cases = vec![
+            (
+                EdiTenderRow {
+                    time_remaining: "Expired".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-expired",
+            ),
+            (
+                EdiTenderRow {
+                    time_remaining: "45m".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-expiring-soon",
+            ),
+            (
+                EdiTenderRow {
+                    validation: "Validation Failed".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-validation-failed",
+            ),
+            (
+                EdiTenderRow {
+                    conflict: "Duplicate Conflict".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-duplicate-conflict",
+            ),
+            (
+                EdiTenderRow {
+                    pricing: "Pricing Required".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-pricing-required",
+            ),
+            (
+                EdiTenderRow {
+                    capacity: "Capacity Required".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-capacity-required",
+            ),
+            (
+                EdiTenderRow {
+                    edi_api: "Response Failed".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-response-failed",
+            ),
+            (
+                EdiTenderRow {
+                    edi_api: "Partner Rejected Response".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-partner-rejected",
+            ),
+            (
+                EdiTenderRow {
+                    status: "Canceled".to_string(),
+                    ..test_edi_row()
+                },
+                "edi-severity-canceled",
+            ),
+        ];
+
+        for (row, expected) in cases {
+            assert_eq!(edi_tender_severity_class(&row), expected);
+        }
+        assert_eq!(
+            edi_tender_severity_class(&test_edi_row()),
+            "edi-severity-normal"
+        );
+    }
+
+    #[test]
+    fn edi_tender_severity_styles_are_restrained_and_readable() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("edi_tender_severity_class"));
+        assert!(source.contains("edi-tender-row"));
+        for class_name in [
+            "edi-severity-expired",
+            "edi-severity-expiring-soon",
+            "edi-severity-validation-failed",
+            "edi-severity-duplicate-conflict",
+            "edi-severity-pricing-required",
+            "edi-severity-capacity-required",
+            "edi-severity-response-failed",
+            "edi-severity-partner-rejected",
+            "edi-severity-canceled",
+        ] {
+            assert!(styles.contains(class_name), "missing style {class_name}");
+        }
+        assert!(styles.contains("box-shadow: inset 3px 0 0"));
+        assert!(styles.contains(".edi-tender-row td"));
+    }
+
     fn test_edi_row() -> EdiTenderRow {
         EdiTenderRow {
             tender_id: "tender".to_string(),
             customer: "Customer".to_string(),
             partner: "Partner".to_string(),
+            partner_account: "-".to_string(),
+            partner_contact: "-".to_string(),
+            communication_channel: "-".to_string(),
+            integration_state: "-".to_string(),
+            partner_config_route: "-".to_string(),
             status: "Received".to_string(),
             response_deadline: "-".to_string(),
             time_remaining: "-".to_string(),
@@ -2294,10 +4202,18 @@ mod tests {
             destination: "Austin, TX".to_string(),
             pickup: "-".to_string(),
             delivery: "-".to_string(),
+            route_timezone: "-".to_string(),
+            stops: Vec::new(),
             mode: "Truckload".to_string(),
             equipment: "Dry Van".to_string(),
             weight: "-".to_string(),
             commodity: "-".to_string(),
+            dimensions: "-".to_string(),
+            temperature: "-".to_string(),
+            hazmat: "-".to_string(),
+            accessorials: Vec::new(),
+            special_instructions: "-".to_string(),
+            auto_accept_blockers: Vec::new(),
             rate: "-".to_string(),
             margin: "-".to_string(),
             capacity: "Ready".to_string(),
@@ -2307,6 +4223,7 @@ mod tests {
             edi_api: "Parsed".to_string(),
             owner: "-".to_string(),
             source: "EDI".to_string(),
+            created: "-".to_string(),
             updated: "-".to_string(),
             reference_text: "-".to_string(),
             related_load: "-".to_string(),

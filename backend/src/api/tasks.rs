@@ -1,26 +1,33 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
     api::permissions::{
-        has_permission, require_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS,
-        SEARCH_READ,
+        has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
+    middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
     },
     state::AppState,
 };
+
+const TASK_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const TASK_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const TASK_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+const TASK_CSRF_HEADER: &str = "x-sabertms-csrf";
+const TASK_CSRF_TOKEN: &str = "tasks.v1";
 
 pub fn task_routes() -> Router<AppState> {
     Router::new()
@@ -93,7 +100,7 @@ struct TaskListResponse {
     next_cursor: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct CreateTaskRequest {
     title: String,
     #[serde(default)]
@@ -116,7 +123,7 @@ struct CreateTaskRequest {
     due_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct UpdateTaskRequest {
     #[serde(default)]
     title: Option<String>,
@@ -132,11 +139,31 @@ struct UpdateTaskRequest {
     assigned_user_id: Option<Uuid>,
     #[serde(default)]
     due_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct CreateTaskCommentRequest {
     body: String,
+    #[serde(default)]
+    expected_task_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct TaskIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<serde_json::Value>,
+    http_status: Option<i32>,
+}
+
+struct TaskIdempotencyReservation {
+    id: Uuid,
+}
+
+enum TaskIdempotencyClaim {
+    Reserved(TaskIdempotencyReservation),
+    Replay(Response),
 }
 
 #[derive(Debug, Serialize)]
@@ -178,10 +205,16 @@ async fn list_tasks(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
     let company_name = match required_task_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -320,7 +353,7 @@ async fn get_task(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_READ) {
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
         return response;
     }
 
@@ -328,6 +361,9 @@ async fn get_task(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -354,6 +390,9 @@ async fn create_task(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Create) {
+        return response;
+    }
     let company_name = match required_task_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
@@ -361,6 +400,18 @@ async fn create_task(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let idempotency =
+        match task_idempotency_claim(db, &user, &headers, "POST /api/tasks", &request).await {
+            Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+            Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+            Err(response) => return response,
+        };
 
     let title = request.title.trim();
     if title.is_empty() {
@@ -441,7 +492,33 @@ async fn create_task(
     .fetch_one(db)
     .await
     {
-        Ok(record) => Json(record).into_response(),
+        Ok(record) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if write_task_mutation_audit(
+                db,
+                &user,
+                "POST /api/tasks",
+                "task_create",
+                None,
+                &record,
+                correlation_id.as_deref(),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_create_audit_failed");
+            }
+            if task_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &record)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_idempotency_store_failed",
+                );
+            }
+            (StatusCode::CREATED, Json(record)).into_response()
+        }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_create_failed"),
     }
 }
@@ -456,6 +533,14 @@ async fn update_task(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Update) {
+        return response;
+    }
+    if request.assigned_user_id.is_some() {
+        if let Err(response) = require_task_permission(&user, TaskPermission::Assign) {
+            return response;
+        }
+    }
     let company_name = match required_task_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
@@ -463,7 +548,12 @@ async fn update_task(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
-
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
     let title = request.title.as_deref().map(str::trim);
     if title == Some("") {
         return api_error(StatusCode::BAD_REQUEST, "invalid_task_title");
@@ -491,6 +581,36 @@ async fn update_task(
         None => None,
     };
 
+    let before_record = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    if let Err(error) =
+        task_concurrency_guard_matches(request.expected_updated_at, before_record.updated_at)
+    {
+        let status = if error == "task_concurrency_conflict" {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return api_error(status, error);
+    }
+    let idempotency_payload = serde_json::json!({ "task_id": id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "PATCH /api/tasks/:id",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+
     match sqlx::query_as::<_, TaskRecord>(
         r#"
         update tasks
@@ -504,6 +624,7 @@ async fn update_task(
             updated_at = now()
         where id = $2
           and company_name = $1
+          and updated_at = $10
         returning id, company_name, entity_type, entity_id, title, status, task_type, assigned_user_id, due_at, created_at, updated_at
         "#,
     )
@@ -516,11 +637,38 @@ async fn update_task(
     .bind(request.queue.as_deref().map(str::trim).filter(|value| !value.is_empty()))
     .bind(request.assigned_user_id)
     .bind(request.due_at)
+    .bind(before_record.updated_at)
     .fetch_optional(db)
     .await
     {
-        Ok(Some(record)) => Json(record).into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(Some(record)) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if write_task_mutation_audit(
+                db,
+                &user,
+                "PATCH /api/tasks/:id",
+                "task_update",
+                Some(&before_record),
+                &record,
+                correlation_id.as_deref(),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_update_audit_failed");
+            }
+            if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &record)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_idempotency_store_failed",
+                );
+            }
+            Json(record).into_response()
+        }
+        Ok(None) => api_error(StatusCode::CONFLICT, "task_concurrency_conflict"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_update_failed"),
     }
 }
@@ -534,10 +682,16 @@ async fn list_task_comments(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
     let company_name = match required_task_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -566,6 +720,9 @@ async fn create_task_comment(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Comment) {
+        return response;
+    }
     let company_name = match required_task_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
@@ -573,15 +730,56 @@ async fn create_task_comment(
     if request.body.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "invalid_task_comment");
     }
-    if let Err(response) = require_task_comment_permission(&user) {
-        return response;
-    }
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Comment).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let task_record = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    if let Err(error) =
+        task_concurrency_guard_matches(request.expected_task_updated_at, task_record.updated_at)
+    {
+        let status = if error == "task_concurrency_conflict" {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return api_error(status, error);
+    }
+    let idempotency_payload = serde_json::json!({ "task_id": id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/tasks/:id/comments",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
 
     let body = request.body.trim();
-    match create_task_comment_record(db, company_name, id, Some(user.id), body).await {
+    match create_task_comment_record(
+        db,
+        company_name,
+        id,
+        task_record.updated_at,
+        Some(user.id),
+        body,
+    )
+    .await
+    {
         Ok(Some(record)) => {
             let correlation_id = correlation_id_from_headers(&headers);
             if write_task_comment_audit(
@@ -602,9 +800,18 @@ async fn create_task_comment(
                     "task_comment_audit_failed",
                 );
             }
+            if task_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &record)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_idempotency_store_failed",
+                );
+            }
             (StatusCode::CREATED, Json(record)).into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => api_error(StatusCode::CONFLICT, "task_concurrency_conflict"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "task_comment_create_failed",
@@ -621,10 +828,16 @@ async fn list_task_activity(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
     let company_name = match required_task_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -646,9 +859,7 @@ async fn list_task_activity(
 }
 
 async fn require_task_user(state: &AppState, headers: &HeaderMap) -> Result<AuthUser, Response> {
-    let user = require_user(state, headers).await?;
-    require_permission(&user, SEARCH_READ)?;
-    Ok(user)
+    require_user(state, headers).await
 }
 
 async fn fetch_task_record(
@@ -724,6 +935,7 @@ async fn create_task_comment_record(
     db: &PgPool,
     company_name: &str,
     task_id: Uuid,
+    expected_task_updated_at: DateTime<Utc>,
     author_user_id: Option<Uuid>,
     body: &str,
 ) -> Result<Option<TaskCommentRecord>, sqlx::Error> {
@@ -734,6 +946,7 @@ async fn create_task_comment_record(
             from tasks
             where id = $1
               and company_name = $2
+              and updated_at = $6
         ),
         inserted as (
             insert into task_comments (id, task_id, company_name, author_user_id, body)
@@ -757,6 +970,7 @@ async fn create_task_comment_record(
     .bind(Uuid::new_v4())
     .bind(author_user_id)
     .bind(body)
+    .bind(expected_task_updated_at)
     .fetch_optional(db)
     .await
 }
@@ -888,16 +1102,348 @@ fn required_task_company_scope(user: &AuthUser) -> Result<&str, Response> {
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "missing_company_scope"))
 }
 
-fn require_task_comment_permission(user: &AuthUser) -> Result<(), Response> {
-    if has_permission(user, "tasks.comment")
-        || has_permission(user, "tasks.admin")
-        || has_permission(user, "search.admin")
-        || has_permission(user, SEARCH_READ)
-    {
+#[derive(Clone, Copy, Debug)]
+enum TaskPermission {
+    Read,
+    Create,
+    Update,
+    Assign,
+    Comment,
+    Escalate,
+    Admin,
+    Export,
+    Bulk,
+}
+
+fn task_has_permission(user: &AuthUser, permission: TaskPermission) -> bool {
+    if has_permission(user, "tasks.admin") || has_permission(user, "search.admin") {
+        return true;
+    }
+
+    match permission {
+        TaskPermission::Read => {
+            has_permission(user, "tasks.read") || has_permission(user, SEARCH_READ)
+        }
+        TaskPermission::Create => has_permission(user, "tasks.create"),
+        TaskPermission::Update => {
+            has_permission(user, "tasks.update")
+                || has_permission(user, "tasks.status")
+                || has_permission(user, "tasks.priority")
+                || has_permission(user, "tasks.due_date")
+        }
+        TaskPermission::Assign => has_permission(user, "tasks.assign"),
+        TaskPermission::Comment => has_permission(user, "tasks.comment"),
+        TaskPermission::Escalate => has_permission(user, "tasks.escalate"),
+        TaskPermission::Admin => false,
+        TaskPermission::Export => {
+            has_permission(user, "tasks.export") || has_permission(user, "search.export")
+        }
+        TaskPermission::Bulk => has_permission(user, "tasks.bulk"),
+    }
+}
+
+fn require_task_permission(user: &AuthUser, permission: TaskPermission) -> Result<(), Response> {
+    if task_has_permission(user, permission) {
         Ok(())
     } else {
         Err(api_error(StatusCode::FORBIDDEN, "forbidden"))
     }
+}
+
+fn task_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(TASK_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == TASK_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "task_csrf_required"))
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+enum TaskRateLimitBucket {
+    Read,
+    Write,
+    Comment,
+    Export,
+    Bulk,
+    Escalation,
+}
+
+#[allow(dead_code)]
+fn task_rate_limit_tier(bucket: TaskRateLimitBucket) -> RateLimitTier {
+    match bucket {
+        TaskRateLimitBucket::Read => RateLimitTier::TasksRead,
+        TaskRateLimitBucket::Write => RateLimitTier::TasksWrite,
+        TaskRateLimitBucket::Comment => RateLimitTier::TasksComment,
+        TaskRateLimitBucket::Export => RateLimitTier::TasksExport,
+        TaskRateLimitBucket::Bulk => RateLimitTier::TasksBulk,
+        TaskRateLimitBucket::Escalation => RateLimitTier::TasksEscalation,
+    }
+}
+
+#[allow(dead_code)]
+fn task_rate_limit_label(bucket: TaskRateLimitBucket) -> &'static str {
+    match bucket {
+        TaskRateLimitBucket::Read => "read",
+        TaskRateLimitBucket::Write => "write",
+        TaskRateLimitBucket::Comment => "comment",
+        TaskRateLimitBucket::Export => "export",
+        TaskRateLimitBucket::Bulk => "bulk",
+        TaskRateLimitBucket::Escalation => "escalation",
+    }
+}
+
+#[allow(dead_code)]
+async fn task_check_rate_limit(
+    state: &AppState,
+    user: &AuthUser,
+    bucket: TaskRateLimitBucket,
+) -> bool {
+    let tier = task_rate_limit_tier(bucket);
+    let allowed = state
+        .search_rate_limiter
+        .check_user_tier(tier, &user.id.to_string())
+        && state
+            .search_rate_limiter
+            .check_company_tier(tier, user.company_name.as_deref());
+
+    if !allowed {
+        task_record_rate_limit_event(state, user, bucket).await;
+    }
+
+    allowed
+}
+
+#[allow(dead_code)]
+async fn task_record_rate_limit_event(
+    state: &AppState,
+    user: &AuthUser,
+    bucket: TaskRateLimitBucket,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+    let bucket_label = task_rate_limit_label(bucket);
+    let event = SearchAuditEvent::rejected(
+        Some(user.id),
+        Some("rate_limited"),
+        "tasks",
+        audit_filters(&[
+            ("event_type", Some("rate_limited")),
+            ("tier", Some(bucket_label)),
+            ("scope", Some("tasks")),
+        ]),
+        0,
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("task_rate_limit")
+    .with_operation("rate_limited")
+    .with_source("saber_tms");
+    let _ = write_search_audit(db, event).await;
+}
+
+fn task_rate_limited(correlation_id: Option<&str>) -> Response {
+    let mut body = serde_json::json!({
+        "error": "rate_limited",
+        "message": "Try again shortly",
+        "retryable": true
+    });
+    if let Some(correlation_id) = correlation_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        body["correlation_id"] = serde_json::json!(correlation_id);
+    }
+
+    let mut response = (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response();
+    if let Some(correlation_id) = correlation_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if let Ok(value) = HeaderValue::from_str(correlation_id) {
+            response.headers_mut().insert("x-correlation-id", value);
+        }
+    }
+    response
+}
+
+fn task_concurrency_guard_matches(
+    expected_updated_at: Option<DateTime<Utc>>,
+    current_updated_at: DateTime<Utc>,
+) -> Result<(), &'static str> {
+    let Some(expected_updated_at) = expected_updated_at else {
+        return Err("task_concurrency_required");
+    };
+    if expected_updated_at != current_updated_at {
+        return Err("task_concurrency_conflict");
+    }
+    Ok(())
+}
+
+fn task_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
+    let key = headers
+        .get(TASK_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "task_idempotency_required"))?;
+
+    let valid = (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !valid {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "task_idempotency_required",
+        ));
+    }
+
+    Ok(key.to_string())
+}
+
+fn task_request_hash<T: Serialize>(route: &str, payload: &T) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    let payload = serde_json::to_vec(payload).unwrap_or_default();
+    hasher.update(payload);
+    hex::encode(hasher.finalize())
+}
+
+async fn task_idempotency_claim<T: Serialize>(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &'static str,
+    payload: &T,
+) -> Result<TaskIdempotencyClaim, Response> {
+    let key = task_idempotency_key(headers)?;
+    let request_hash = task_request_hash(route, payload);
+
+    if let Some(existing) = sqlx::query_as::<_, TaskIdempotencyStoredResponse>(
+        r#"
+        select request_hash, response_body, http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_idempotency_failed"))?
+    {
+        if existing.request_hash != request_hash {
+            return Err(api_error(StatusCode::CONFLICT, "task_idempotency_conflict"));
+        }
+        if let Some(response) = task_idempotency_replay_response(existing) {
+            return Ok(TaskIdempotencyClaim::Replay(response));
+        }
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "task_idempotency_in_progress",
+        ));
+    }
+
+    let company_name = required_task_company_scope(user).unwrap_or_default();
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_filename = null,
+            response_content_type = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(TASK_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_idempotency_failed"))?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "task_idempotency_in_progress",
+        ));
+    }
+
+    Ok(TaskIdempotencyClaim::Reserved(TaskIdempotencyReservation {
+        id,
+    }))
+}
+
+fn task_idempotency_replay_response(existing: TaskIdempotencyStoredResponse) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+    let body = existing.response_body?;
+    let mut response = (status, Json(body)).into_response();
+    response.headers_mut().insert(
+        TASK_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn task_store_idempotency_json<T: Serialize>(
+    db: &PgPool,
+    reservation: &TaskIdempotencyReservation,
+    status: StatusCode,
+    body: &T,
+) -> Result<(), sqlx::Error> {
+    let body = serde_json::to_value(body).unwrap_or(serde_json::Value::Null);
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = null,
+            response_filename = null,
+            response_content_type = 'application/json',
+            http_status = $3,
+            completed_at = now()
+        where dashboard_idempotency_keys.id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 async fn write_task_comment_audit(
@@ -925,6 +1471,186 @@ async fn write_task_comment_audit(
     .await
 }
 
+async fn write_task_mutation_audit(
+    db: &PgPool,
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    before: Option<&TaskRecord>,
+    after: &TaskRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        task_mutation_audit_event(actor, route, operation, before, after, correlation_id),
+    )
+    .await
+}
+
+fn task_mutation_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    before: Option<&TaskRecord>,
+    after: &TaskRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id_text = after.id.to_string();
+    let related_entity = serde_json::json!({
+        "type": after.entity_type,
+        "id": after.entity_id.map(|id| id.to_string()),
+    });
+    let filters = redact_task_audit_value(serde_json::json!({
+        "task_id": task_id_text,
+        "related_entity": related_entity,
+        "before": before.map(task_audit_record_snapshot),
+        "after": task_audit_record_snapshot(after),
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task"), Some(task_id_text.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn task_audit_record_snapshot(record: &TaskRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": record.id,
+        "company_name": record.company_name,
+        "entity_type": record.entity_type,
+        "entity_id": record.entity_id.map(|id| id.to_string()),
+        "title": record.title,
+        "status": record.status,
+        "task_type": record.task_type,
+        "assigned_user_id": record.assigned_user_id.map(|id| id.to_string()),
+        "due_at": record.due_at.map(|value| value.to_rfc3339()),
+        "created_at": record.created_at.to_rfc3339(),
+        "updated_at": record.updated_at.to_rfc3339(),
+    })
+}
+
+fn redact_task_audit_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(value) => {
+            if task_audit_value_is_sensitive(&value) {
+                serde_json::Value::String("[redacted]".to_string())
+            } else {
+                serde_json::Value::String(value)
+            }
+        }
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(redact_task_audit_value).collect())
+        }
+        serde_json::Value::Object(values) => serde_json::Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    if task_audit_key_is_sensitive(&key) {
+                        (key, serde_json::Value::String("[redacted]".to_string()))
+                    } else {
+                        (key, redact_task_audit_value(value))
+                    }
+                })
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
+fn task_audit_key_is_sensitive(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "credential",
+        "secret",
+        "token",
+        "session",
+        "cookie",
+        "authorization",
+        "bearer ",
+        "api_key",
+        "apikey",
+        "internal_note",
+        "restricted_note",
+        "contact",
+        "email",
+        "phone",
+        "driver",
+        "rate",
+        "revenue",
+        "cost",
+        "margin",
+        "invoice",
+        "billing",
+        "amount",
+        "price",
+        "financial",
+        "ssn",
+        "tax_id",
+        "bank",
+        "account_number",
+    ]
+    .into_iter()
+    .any(|needle| value.contains(needle))
+}
+
+fn task_audit_value_is_sensitive(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if [
+        "password",
+        "passwd",
+        "credential",
+        "secret",
+        "token",
+        "session",
+        "cookie",
+        "authorization",
+        "bearer ",
+        "api_key",
+        "apikey",
+    ]
+    .into_iter()
+    .any(|needle| lower.contains(needle))
+        || lower.contains("internal note")
+        || lower.contains("restricted")
+        || lower.contains("customer rate")
+        || lower.contains("carrier cost")
+        || lower.contains("gross margin")
+        || lower.contains("invoice total")
+        || lower.contains("billing amount")
+        || lower.contains("wire transfer")
+        || lower.contains("bank account")
+    {
+        return true;
+    }
+
+    let has_email_shape = lower.contains('@')
+        && lower
+            .split('@')
+            .nth(1)
+            .is_some_and(|domain| domain.contains('.'));
+    let has_currency_shape = lower.contains('$')
+        || lower.contains(" usd")
+        || lower.starts_with("usd ")
+        || lower.contains(" eur")
+        || lower.starts_with("eur ");
+    let digit_count = lower.chars().filter(|ch| ch.is_ascii_digit()).count();
+    let has_phone_shape = digit_count >= 10
+        && lower
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || " +-().extx".contains(ch));
+
+    has_email_shape || has_currency_shape || has_phone_shape
+}
+
 fn task_comment_audit_event(
     actor: &AuthUser,
     task_id: Uuid,
@@ -936,24 +1662,19 @@ fn task_comment_audit_event(
 ) -> SearchAuditEvent {
     let task_id_text = task_id.to_string();
     let comment_id_text = comment_id.map(|id| id.to_string());
-    SearchAuditEvent::new(
-        Some(actor.id),
-        None,
-        "tasks",
-        audit_filters(&[
-            ("task_id", Some(task_id_text.as_str())),
-            ("comment_id", comment_id_text.as_deref()),
-            ("body", Some(body)),
-        ]),
-        1,
-        0,
-    )
-    .for_company(actor.company_name.as_deref())
-    .with_route(route)
-    .with_operation(operation)
-    .with_record(Some("task_comment"), comment_id_text.as_deref())
-    .with_source("saber_tms")
-    .with_correlation_id(correlation_id)
+    let filters = redact_task_audit_value(audit_filters(&[
+        ("task_id", Some(task_id_text.as_str())),
+        ("comment_id", comment_id_text.as_deref()),
+        ("body", Some(body)),
+    ]));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task_comment"), comment_id_text.as_deref())
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
 }
 
 fn task_priority_token(value: &str) -> Option<&'static str> {
@@ -1253,7 +1974,7 @@ mod tests {
             "order by task_comments.created_at asc, task_comments.id asc",
             "insert into task_comments",
             "returning id, task_id, author_user_id, body, created_at, updated_at",
-            "require_task_comment_permission(&user)",
+            "require_task_permission(&user, TaskPermission::Comment)",
             "invalid_task_comment",
             "task_comments_query_failed",
             "task_comment_create_failed",
@@ -1307,6 +2028,611 @@ mod tests {
         assert_eq!(event.filters["task_id"], task_id.to_string());
         assert_eq!(event.filters["comment_id"], comment_id.to_string());
         assert_eq!(event.filters["body"], "[redacted]");
+    }
+
+    #[test]
+    fn task_mutation_audit_event_records_actor_route_state_and_redacts_sensitive_values() {
+        let actor = user(vec!["search.read"]);
+        let task_id = Uuid::from_u128(55);
+        let related_id = Uuid::from_u128(56);
+        let before = TaskRecord {
+            id: task_id,
+            company_name: "Saber".to_string(),
+            entity_type: "load".to_string(),
+            entity_id: Some(related_id),
+            title: "Call carrier token secret".to_string(),
+            status: "open".to_string(),
+            task_type: "carrier_call".to_string(),
+            assigned_user_id: None,
+            due_at: None,
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+        let after = TaskRecord {
+            id: task_id,
+            company_name: "Saber".to_string(),
+            entity_type: "load".to_string(),
+            entity_id: Some(related_id),
+            title: "Call carrier after update".to_string(),
+            status: "in_progress".to_string(),
+            task_type: "carrier_call".to_string(),
+            assigned_user_id: None,
+            due_at: None,
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 5, 0).unwrap(),
+        };
+
+        let event = task_mutation_audit_event(
+            &actor,
+            "PATCH /api/tasks/:id",
+            "task_update",
+            Some(&before),
+            &after,
+            Some("task-corr-2"),
+        );
+
+        assert_eq!(event.company_name.as_deref(), Some("Saber"));
+        assert_eq!(event.route, "PATCH /api/tasks/:id");
+        assert_eq!(event.operation, "task_update");
+        assert_eq!(event.result_type.as_deref(), Some("task"));
+        assert_eq!(
+            event.record_id.as_deref(),
+            Some(task_id.to_string().as_str())
+        );
+        assert_eq!(event.correlation_id.as_deref(), Some("task-corr-2"));
+        assert_eq!(event.filters["task_id"], task_id.to_string());
+        assert_eq!(event.filters["related_entity"]["type"], "load");
+        assert_eq!(
+            event.filters["related_entity"]["id"],
+            related_id.to_string()
+        );
+        assert_eq!(event.filters["before"]["title"], "[redacted]");
+        assert_eq!(event.filters["after"]["title"], "Call carrier after update");
+        assert_eq!(event.filters["before"]["status"], "open");
+        assert_eq!(event.filters["after"]["status"], "in_progress");
+    }
+
+    #[test]
+    fn task_redaction_policy_covers_contact_financial_notes_and_related_fields() {
+        let payload = serde_json::json!({
+            "title": "Call customer jane.customer@example.com about internal note",
+            "contact_email": "jane.customer@example.com",
+            "driver_phone": "+1 (555) 123-4567",
+            "customer_rate": "$1,250.00",
+            "carrier_cost": "USD 900",
+            "margin": "350",
+            "restricted_note": "billing dispute details",
+            "related_entity": {
+                "type": "invoice",
+                "invoice_total": "EUR 1250",
+                "safe_reference": "INV-1001"
+            },
+            "task_type": "rate_confirmation",
+            "status": "open"
+        });
+
+        let redacted = redact_task_audit_value(payload);
+
+        assert_eq!(redacted["title"], "[redacted]");
+        assert_eq!(redacted["contact_email"], "[redacted]");
+        assert_eq!(redacted["driver_phone"], "[redacted]");
+        assert_eq!(redacted["customer_rate"], "[redacted]");
+        assert_eq!(redacted["carrier_cost"], "[redacted]");
+        assert_eq!(redacted["margin"], "[redacted]");
+        assert_eq!(redacted["restricted_note"], "[redacted]");
+        assert_eq!(redacted["related_entity"]["invoice_total"], "[redacted]");
+        assert_eq!(redacted["related_entity"]["safe_reference"], "INV-1001");
+        assert_eq!(redacted["task_type"], "rate_confirmation");
+        assert_eq!(redacted["status"], "open");
+
+        let actor = user(vec!["tasks.comment"]);
+        let comment_event = task_comment_audit_event(
+            &actor,
+            Uuid::from_u128(70),
+            Some(Uuid::from_u128(71)),
+            "POST /api/tasks/:id/comments",
+            "task_comment_create",
+            "Call contact at ops@example.com with customer rate $500",
+            Some("task-redaction-1"),
+        );
+        assert_eq!(comment_event.filters["body"], "[redacted]");
+    }
+
+    #[test]
+    fn task_mutation_routes_write_audit_for_create_update_and_comment_contracts() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+
+        for snippet in [
+            "write_task_mutation_audit(",
+            "\"POST /api/tasks\"",
+            "\"task_create\"",
+            "\"PATCH /api/tasks/:id\"",
+            "\"task_update\"",
+            "task_create_audit_failed",
+            "task_update_audit_failed",
+            "let before_record = match fetch_task_record(db, company_name, id).await",
+            "task_mutation_audit_event(",
+            "\"before\"",
+            "\"after\"",
+            "\"related_entity\"",
+            "redact_task_audit_value",
+            "write_task_comment_audit(",
+            "\"task_comment_create\"",
+            "task_comment_audit_failed",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task mutation audit contract snippet {snippet}"
+            );
+        }
+
+        assert!(!production_source.contains("stloads_push_queued"));
+        assert!(!production_source.contains("/api/loadboard/stloads/push"));
+    }
+
+    #[test]
+    fn task_idempotency_contract_requires_keys_replays_and_rejects_conflicts() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for snippet in [
+            "const TASK_IDEMPOTENCY_HEADER: &str = \"idempotency-key\"",
+            "const TASK_IDEMPOTENCY_REPLAY_HEADER: &str = \"x-sabertms-idempotency-replay\"",
+            "task_idempotency_claim(db, &user, &headers, \"POST /api/tasks\", &request)",
+            "\"PATCH /api/tasks/:id\"",
+            "\"POST /api/tasks/:id/comments\"",
+            "\"task_id\": id",
+            "\"request\": &request",
+            "task_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &record)",
+            "task_store_idempotency_json(db, &idempotency, StatusCode::OK, &record)",
+            "dashboard_idempotency_keys",
+            "task_idempotency_required",
+            "task_idempotency_conflict",
+            "task_idempotency_in_progress",
+            "task_idempotency_store_failed",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task idempotency contract snippet {snippet}"
+            );
+        }
+
+        for function in [
+            "async fn create_task",
+            "async fn update_task",
+            "async fn create_task_comment",
+        ] {
+            let section = production_source
+                .split(function)
+                .nth(1)
+                .and_then(|rest| rest.split("\nasync fn ").next())
+                .expect("missing task mutation function");
+            let claim_index = section
+                .find("task_idempotency_claim(")
+                .expect("mutation must reserve an idempotency key before side effects");
+            let side_effect_index = section
+                .find("sqlx::query")
+                .or_else(|| section.find("create_task_comment_record("))
+                .expect("mutation side effect missing");
+            assert!(
+                claim_index < side_effect_index,
+                "{function} must reserve idempotency before task side effects"
+            );
+        }
+
+        assert!(route_docs.contains("Task idempotency"));
+        assert!(route_docs.contains("POST /api/tasks"));
+        assert!(route_docs.contains("PATCH /api/tasks/:id"));
+        assert!(route_docs.contains("POST /api/tasks/:id/comments"));
+        assert!(route_docs.contains("idempotency-key"));
+        assert!(route_docs.contains("x-sabertms-idempotency-replay"));
+    }
+
+    #[test]
+    fn task_idempotency_helpers_validate_hash_and_replay_json() {
+        let mut headers = HeaderMap::new();
+        assert!(task_idempotency_key(&headers).is_err());
+
+        headers.insert(TASK_IDEMPOTENCY_HEADER, HeaderValue::from_static("bad key"));
+        assert!(task_idempotency_key(&headers).is_err());
+
+        headers.insert(
+            TASK_IDEMPOTENCY_HEADER,
+            HeaderValue::from_static("task-key-001"),
+        );
+        assert_eq!(
+            task_idempotency_key(&headers).unwrap(),
+            "task-key-001".to_string()
+        );
+
+        let payload = serde_json::json!({ "task_id": Uuid::from_u128(7), "status": "completed" });
+        let same_hash = task_request_hash("PATCH /api/tasks/:id", &payload);
+        assert_eq!(
+            same_hash,
+            task_request_hash("PATCH /api/tasks/:id", &payload)
+        );
+        assert_ne!(same_hash, task_request_hash("POST /api/tasks", &payload));
+
+        let replay = task_idempotency_replay_response(TaskIdempotencyStoredResponse {
+            request_hash: same_hash,
+            response_body: Some(
+                serde_json::json!({ "id": Uuid::from_u128(7), "status": "completed" }),
+            ),
+            http_status: Some(i32::from(StatusCode::OK.as_u16())),
+        })
+        .expect("stored JSON should replay");
+        assert_eq!(replay.status(), StatusCode::OK);
+        assert_eq!(
+            replay
+                .headers()
+                .get(TASK_IDEMPOTENCY_REPLAY_HEADER)
+                .unwrap(),
+            "true"
+        );
+    }
+
+    #[test]
+    fn task_concurrency_contract_requires_updated_at_guards_and_conflict_errors() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for snippet in [
+            "expected_updated_at: Option<DateTime<Utc>>",
+            "expected_task_updated_at: Option<DateTime<Utc>>",
+            "task_concurrency_required",
+            "task_concurrency_conflict",
+            "task_concurrency_guard_matches(",
+            "before_record.updated_at",
+            "StatusCode::CONFLICT",
+            "PATCH /api/tasks/:id",
+            "POST /api/tasks/:id/comments",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task concurrency contract snippet {snippet}"
+            );
+        }
+
+        let update_section = production_source
+            .split("async fn update_task")
+            .nth(1)
+            .and_then(|rest| rest.split("\nasync fn ").next())
+            .expect("missing update task function");
+        assert!(
+            update_section.find("fetch_task_record(db, company_name, id).await")
+                < update_section.find("task_concurrency_guard_matches("),
+            "update must compare against the fetched current task row"
+        );
+        assert!(
+            update_section.find("task_concurrency_guard_matches(")
+                < update_section.find("update tasks"),
+            "update must reject stale writes before task mutation"
+        );
+
+        assert!(route_docs.contains("Task concurrency control"));
+        assert!(route_docs.contains("expected_updated_at"));
+        assert!(route_docs.contains("expected_task_updated_at"));
+        assert!(route_docs.contains("task_concurrency_conflict"));
+        assert!(route_docs.contains("updated-by-another-user"));
+    }
+
+    #[test]
+    fn task_concurrency_guard_matches_exact_timestamp_and_rejects_stale_values() {
+        let current = Utc.with_ymd_and_hms(2026, 5, 25, 12, 0, 0).unwrap();
+
+        assert!(task_concurrency_guard_matches(Some(current), current).is_ok());
+        assert_eq!(
+            task_concurrency_guard_matches(None, current).unwrap_err(),
+            "task_concurrency_required"
+        );
+        assert_eq!(
+            task_concurrency_guard_matches(
+                Some(Utc.with_ymd_and_hms(2026, 5, 25, 11, 59, 59).unwrap()),
+                current,
+            )
+            .unwrap_err(),
+            "task_concurrency_conflict"
+        );
+    }
+
+    #[test]
+    fn task_csrf_header_accepts_only_task_token() {
+        let mut headers = HeaderMap::new();
+        assert!(task_require_csrf(&headers).is_err());
+
+        headers.insert(TASK_CSRF_HEADER, HeaderValue::from_static("dashboard.v1"));
+        assert!(task_require_csrf(&headers).is_err());
+
+        headers.insert(TASK_CSRF_HEADER, HeaderValue::from_static(TASK_CSRF_TOKEN));
+        assert!(task_require_csrf(&headers).is_ok());
+    }
+
+    #[test]
+    fn task_csrf_is_wired_to_mutations_exempts_reads_and_is_documented() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for snippet in [
+            "const TASK_CSRF_HEADER: &str = \"x-sabertms-csrf\"",
+            "const TASK_CSRF_TOKEN: &str = \"tasks.v1\"",
+            "task_csrf_required",
+            "fn task_require_csrf(",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task CSRF snippet {snippet}"
+            );
+        }
+
+        for function in [
+            "async fn create_task",
+            "async fn update_task",
+            "async fn create_task_comment",
+        ] {
+            let section = production_source
+                .split(function)
+                .nth(1)
+                .and_then(|rest| rest.split("\nasync fn ").next())
+                .expect("missing task mutation function");
+            assert!(
+                section.contains("task_require_csrf(&headers)"),
+                "{function} must require task CSRF"
+            );
+            assert!(
+                section.find("task_require_csrf(&headers)")
+                    < section.find("task_idempotency_claim("),
+                "{function} must reject CSRF before idempotency reservation"
+            );
+        }
+
+        for function in [
+            "async fn list_tasks",
+            "async fn get_task",
+            "async fn list_task_comments",
+            "async fn list_task_activity",
+        ] {
+            let section = production_source
+                .split(function)
+                .nth(1)
+                .and_then(|rest| rest.split("\nasync fn ").next())
+                .expect("missing task read function");
+            assert!(
+                !section.contains("task_require_csrf(&headers)"),
+                "{function} must remain safe-read CSRF exempt"
+            );
+        }
+
+        assert!(route_docs.contains("Task CSRF protection"));
+        assert!(route_docs.contains("x-sabertms-csrf: tasks.v1"));
+        assert!(route_docs.contains("task_csrf_required"));
+        assert!(route_docs.contains("Safe reads"));
+    }
+
+    #[test]
+    fn task_rate_limit_buckets_map_to_distinct_tiers_and_retryable_errors() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for snippet in [
+            "enum TaskRateLimitBucket",
+            "TaskRateLimitBucket::Read => RateLimitTier::TasksRead",
+            "TaskRateLimitBucket::Write => RateLimitTier::TasksWrite",
+            "TaskRateLimitBucket::Comment => RateLimitTier::TasksComment",
+            "TaskRateLimitBucket::Export => RateLimitTier::TasksExport",
+            "TaskRateLimitBucket::Bulk => RateLimitTier::TasksBulk",
+            "TaskRateLimitBucket::Escalation => RateLimitTier::TasksEscalation",
+            "async fn task_check_rate_limit(",
+            "async fn task_record_rate_limit_event(",
+            "\"task_rate_limit\"",
+            "\"rate_limited\"",
+            "\"scope\", Some(\"tasks\")",
+            "fn task_rate_limited(",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task rate limit snippet {snippet}"
+            );
+        }
+
+        let response = task_rate_limited(Some("task-rate-1"));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        for snippet in [
+            "Task rate limiting",
+            "GET /api/tasks",
+            "GET /api/tasks/:id",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/activity",
+            "GET /api/tasks/export",
+            "PATCH /api/tasks/bulk/priority",
+            "POST /api/tasks/:task_id/escalations",
+            "HTTP 429",
+            "retryable",
+            "task_rate_limit",
+        ] {
+            assert!(
+                route_docs.contains(snippet),
+                "missing task rate limit documentation {snippet}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_rate_limits_are_wired_before_task_database_side_effects() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+
+        for (function, bucket) in [
+            ("async fn list_tasks", "TaskRateLimitBucket::Read"),
+            ("async fn get_task", "TaskRateLimitBucket::Read"),
+            ("async fn list_task_comments", "TaskRateLimitBucket::Read"),
+            ("async fn list_task_activity", "TaskRateLimitBucket::Read"),
+            ("async fn create_task", "TaskRateLimitBucket::Write"),
+            ("async fn update_task", "TaskRateLimitBucket::Write"),
+            (
+                "async fn create_task_comment",
+                "TaskRateLimitBucket::Comment",
+            ),
+        ] {
+            let section = production_source
+                .split(function)
+                .nth(1)
+                .and_then(|rest| rest.split("\nasync fn ").next())
+                .expect("missing task route function");
+            let check = format!("task_check_rate_limit(&state, &user, {bucket})");
+            assert!(section.contains(&check), "{function} missing {bucket}");
+            let check_index = section.find(&check).expect("rate limit check missing");
+            let side_effect_index = section
+                .find("task_idempotency_claim(")
+                .or_else(|| section.find("sqlx::query"))
+                .or_else(|| section.find("fetch_task_record("))
+                .or_else(|| section.find("list_task_comment_records("))
+                .expect("task database work missing");
+            assert!(
+                check_index < side_effect_index,
+                "{function} must rate-limit before task database work"
+            );
+        }
+    }
+
+    #[test]
+    fn task_permission_policy_defines_every_action_and_admin_fallback() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let operator = user(vec!["tasks.read"]);
+        let creator = user(vec!["tasks.create"]);
+        let updater = user(vec!["tasks.update"]);
+        let assigner = user(vec!["tasks.assign"]);
+        let commenter = user(vec!["tasks.comment"]);
+        let escalator = user(vec!["tasks.escalate"]);
+        let exporter = user(vec!["tasks.export"]);
+        let bulk_operator = user(vec!["tasks.bulk"]);
+        let admin = user(vec!["tasks.admin"]);
+        let legacy_reader = user(vec!["search.read"]);
+        let legacy_exporter = user(vec!["search.export"]);
+        let search_admin = user(vec!["search.admin"]);
+
+        for (permission, allowed, denied) in [
+            (TaskPermission::Read, &operator, &creator),
+            (TaskPermission::Create, &creator, &operator),
+            (TaskPermission::Update, &updater, &operator),
+            (TaskPermission::Assign, &assigner, &updater),
+            (TaskPermission::Comment, &commenter, &operator),
+            (TaskPermission::Escalate, &escalator, &operator),
+            (TaskPermission::Export, &exporter, &operator),
+            (TaskPermission::Bulk, &bulk_operator, &operator),
+        ] {
+            assert!(
+                task_has_permission(allowed, permission),
+                "{permission:?} should allow its explicit permission"
+            );
+            assert!(
+                !task_has_permission(denied, permission),
+                "{permission:?} should reject unrelated task permissions"
+            );
+            assert!(
+                task_has_permission(&admin, permission),
+                "{permission:?} should allow tasks.admin"
+            );
+            assert!(
+                task_has_permission(&search_admin, permission),
+                "{permission:?} should allow search.admin compatibility"
+            );
+        }
+
+        assert!(task_has_permission(&legacy_reader, TaskPermission::Read));
+        assert!(task_has_permission(
+            &legacy_exporter,
+            TaskPermission::Export
+        ));
+        assert!(!task_has_permission(
+            &legacy_reader,
+            TaskPermission::Comment
+        ));
+        assert!(task_has_permission(&admin, TaskPermission::Admin));
+        assert!(task_has_permission(&search_admin, TaskPermission::Admin));
+        assert!(!task_has_permission(&operator, TaskPermission::Admin));
+
+        for snippet in [
+            "Task permissions policy",
+            "tasks.read",
+            "tasks.create",
+            "tasks.update",
+            "tasks.assign",
+            "tasks.comment",
+            "tasks.escalate",
+            "tasks.admin",
+            "tasks.export",
+            "tasks.bulk",
+            "search.read",
+            "search.export",
+            "search.admin",
+        ] {
+            assert!(
+                route_docs.contains(snippet),
+                "missing task permission documentation {snippet}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_permission_policy_is_wired_to_current_backend_routes() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+
+        for (function, permission) in [
+            ("async fn list_tasks", "TaskPermission::Read"),
+            ("async fn get_task", "TaskPermission::Read"),
+            ("async fn list_task_comments", "TaskPermission::Read"),
+            ("async fn list_task_activity", "TaskPermission::Read"),
+            ("async fn create_task", "TaskPermission::Create"),
+            ("async fn update_task", "TaskPermission::Update"),
+            ("async fn create_task_comment", "TaskPermission::Comment"),
+        ] {
+            let section = production_source
+                .split(function)
+                .nth(1)
+                .and_then(|rest| rest.split("\nasync fn ").next())
+                .expect("missing task route function");
+            let check = format!("require_task_permission(&user, {permission})");
+            assert!(section.contains(&check), "{function} missing {permission}");
+        }
+
+        let update_section = production_source
+            .split("async fn update_task")
+            .nth(1)
+            .and_then(|rest| rest.split("\nasync fn ").next())
+            .expect("missing update task function");
+        assert!(
+            update_section.contains("require_task_permission(&user, TaskPermission::Assign)"),
+            "assignment changes must require task assignment permission"
+        );
+        assert!(
+            update_section.find("require_task_permission(&user, TaskPermission::Update)")
+                < update_section.find("task_require_csrf(&headers)"),
+            "authorization must run before CSRF/rate-limit/idempotency side effects"
+        );
     }
 
     #[test]

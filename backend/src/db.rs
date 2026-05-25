@@ -1655,6 +1655,114 @@ mod tests {
     }
 
     #[test]
+    fn tasks_retention_policy_doc_covers_data_classes_holds_cleanup_and_routes() {
+        let document = include_str!("../../docs/tasks-retention-policy.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "task records",
+            "task comments",
+            "activity events",
+            "exports",
+            "audit rows",
+            "tasks",
+            "task_comments",
+            "search_audit_log",
+            "scheduled cleanup",
+            "cleanup task",
+            "legal hold",
+            "regulatory retention hold",
+            "company and regulatory requirements",
+            "get /api/tasks",
+            "get /api/tasks/:id",
+            "post /api/tasks",
+            "patch /api/tasks/:id",
+            "get /api/tasks/:id/comments",
+            "post /api/tasks/:id/comments",
+            "get /api/tasks/:id/activity",
+            "get /api/dashboard/export?section=tasks",
+            "stloads remains the loadboard of record",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing tasks retention policy note {required}"
+            );
+        }
+
+        for required in [
+            "tasks retention policy",
+            "docs/tasks-retention-policy.md",
+            "get /api/tasks",
+            "get /api/tasks/:id",
+            "post /api/tasks",
+            "patch /api/tasks/:id",
+            "get /api/tasks/:id/comments",
+            "post /api/tasks/:id/comments",
+            "get /api/tasks/:id/activity",
+            "get /api/dashboard/export?section=tasks",
+            "task_comments",
+            "search_audit_log",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing tasks retention route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_redaction_policy_doc_covers_sensitive_fields_and_routes() {
+        let document = include_str!("../../docs/tasks-redaction-policy.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "credentials",
+            "restricted notes",
+            "contact data",
+            "financial data",
+            "sensitive related entity fields",
+            "audit filters",
+            "unauthorized responses",
+            "search_audit_log",
+            "task_comments",
+            "get /api/tasks",
+            "get /api/tasks/:id",
+            "post /api/tasks",
+            "patch /api/tasks/:id",
+            "get /api/tasks/:id/comments",
+            "post /api/tasks/:id/comments",
+            "get /api/tasks/:id/activity",
+            "get /api/dashboard/export?section=tasks",
+            "stloads remains the loadboard of record",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing tasks redaction policy note {required}"
+            );
+        }
+
+        for required in [
+            "tasks sensitive data redaction",
+            "docs/tasks-redaction-policy.md",
+            "credentials",
+            "restricted notes",
+            "contact data",
+            "financial data",
+            "sensitive related entity fields",
+            "get /api/tasks",
+            "post /api/tasks",
+            "patch /api/tasks/:id",
+            "post /api/tasks/:id/comments",
+            "get /api/dashboard/export?section=tasks",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing tasks redaction route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_disaster_recovery_validation_doc_covers_restore_rollback_and_gaps() {
         let document = include_str!("../../docs/dashboard-disaster-recovery-validation.md")
             .to_ascii_lowercase();
@@ -2225,6 +2333,99 @@ mod tests {
             assert!(
                 docs.contains(required),
                 "missing query plan note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_indexes_migration_covers_task_api_predicates_and_partials() {
+        let migration =
+            include_str!("../migrations/0035_task_query_indexes.sql").to_ascii_lowercase();
+
+        for required in [
+            "tasks_query_company_status_updated_idx",
+            "tasks_query_company_priority_updated_idx",
+            "tasks_query_company_owner_updated_idx",
+            "tasks_query_company_queue_updated_idx",
+            "tasks_query_company_due_updated_idx",
+            "tasks_query_company_type_updated_idx",
+            "tasks_query_company_related_updated_idx",
+            "tasks_query_company_source_ref_updated_idx",
+            "tasks_query_company_updated_idx",
+            "tasks_query_open_idx",
+            "tasks_query_overdue_idx",
+            "tasks_query_unassigned_idx",
+            "tasks_query_escalated_idx",
+            "where status not in ('completed', 'cancelled', 'closed', 'done')",
+            "where due_at is not null",
+            "where assigned_user_id is null",
+            "priority in ('critical', 'high')",
+            "queue ilike '%escalat%'",
+            "create index if not exists",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing task query index contract {required}"
+            );
+        }
+
+        for line in migration.lines().map(str::trim) {
+            if line.starts_with("create index") || line.starts_with("create unique index") {
+                assert!(
+                    line.starts_with("create index if not exists")
+                        || line.starts_with("create unique index if not exists"),
+                    "task index statement is not idempotent: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn task_query_plan_docs_cover_task_routes_and_expected_indexes() {
+        let docs = include_str!("../../docs/tasks-query-plans.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "get /api/tasks",
+            "get /api/tasks/:id",
+            "get /api/tasks/:id/comments",
+            "get /api/tasks/:id/activity",
+            "post /api/tasks",
+            "patch /api/tasks/:id",
+            "post /api/tasks/:id/comments",
+            "0035_task_query_indexes.sql",
+            "tasks_query_company_status_updated_idx",
+            "tasks_query_company_priority_updated_idx",
+            "tasks_query_company_owner_updated_idx",
+            "tasks_query_company_queue_updated_idx",
+            "tasks_query_company_due_updated_idx",
+            "tasks_query_company_type_updated_idx",
+            "tasks_query_company_related_updated_idx",
+            "tasks_query_open_idx",
+            "tasks_query_overdue_idx",
+            "tasks_query_unassigned_idx",
+            "tasks_query_escalated_idx",
+            "explain (analyze, buffers)",
+            "stloads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing task query plan note {required}"
+            );
+        }
+
+        for required in [
+            "task database indexes",
+            "docs/tasks-query-plans.md",
+            "0035_task_query_indexes.sql",
+            "get /api/tasks",
+            "post /api/tasks",
+            "patch /api/tasks/:id",
+            "post /api/tasks/:id/comments",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing task index route ledger note {required}"
             );
         }
     }

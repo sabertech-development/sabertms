@@ -2730,6 +2730,10 @@ tr:focus-visible td {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.edi-layout.inspector-open {
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
+}
+
 .edi-work-area {
   min-height: 520px;
 }
@@ -2875,6 +2879,43 @@ tr:focus-visible td {
   font-size: 0.62rem;
 }
 
+.edi-pagination-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #26313a;
+  background: #0b1218;
+}
+
+.edi-pagination-footer button,
+.edi-pagination-footer select {
+  min-height: 28px;
+  border: 1px solid #31576a;
+  background: #101820;
+  color: #c9efff;
+  padding: 0 9px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.edi-pagination-footer button:disabled {
+  border-color: #22303a;
+  color: #657785;
+  cursor: not-allowed;
+}
+
+.edi-pagination-footer span {
+  color: #8ea4b5;
+  font-size: 0.7rem;
+  font-weight: 820;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .edi-saved-view-bar {
   display: flex;
   align-items: center;
@@ -2954,6 +2995,233 @@ tr:focus-visible td {
 
 .edi-tender-row a:hover {
   color: #d7f3fb;
+}
+
+.edi-tender-row td {
+  color: #d8e4ec;
+}
+
+.edi-tender-row.selected td {
+  background: #112129;
+  box-shadow:
+    inset 3px 0 0 #5ec7dd,
+    inset 0 1px 0 #31576a,
+    inset 0 -1px 0 #31576a;
+}
+
+.edi-tender-row.edi-severity-expired td {
+  background: #211317;
+  box-shadow: inset 3px 0 0 #c04a52;
+}
+
+.edi-tender-row.edi-severity-expiring-soon td {
+  background: #1f1b11;
+  box-shadow: inset 3px 0 0 #bf8a2f;
+}
+
+.edi-tender-row.edi-severity-validation-failed td {
+  background: #24151d;
+  box-shadow: inset 3px 0 0 #c65f88;
+}
+
+.edi-tender-row.edi-severity-duplicate-conflict td {
+  background: #1d1826;
+  box-shadow: inset 3px 0 0 #8c70d1;
+}
+
+.edi-tender-row.edi-severity-pricing-required td {
+  background: #1d1b12;
+  box-shadow: inset 3px 0 0 #c7a24a;
+}
+
+.edi-tender-row.edi-severity-capacity-required td {
+  background: #122021;
+  box-shadow: inset 3px 0 0 #48a6ad;
+}
+
+.edi-tender-row.edi-severity-response-failed td {
+  background: #211515;
+  box-shadow: inset 3px 0 0 #b95a50;
+}
+
+.edi-tender-row.edi-severity-partner-rejected td {
+  background: #211719;
+  box-shadow: inset 3px 0 0 #d06b75;
+}
+
+.edi-tender-row.edi-severity-canceled td {
+  background: #171c20;
+  box-shadow: inset 3px 0 0 #71808a;
+  color: #aebbc4;
+}
+
+.edi-selected-tender-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-top: 1px solid #26313a;
+  border-bottom: 1px solid #26313a;
+  background: #0b1218;
+  color: #8ea4b5;
+  font-size: 0.68rem;
+  font-weight: 820;
+  text-transform: uppercase;
+}
+
+.edi-selected-tender-summary strong {
+  color: #d7f3fb;
+  font-weight: 900;
+}
+
+.edi-selected-tender-summary em {
+  color: #b2c6d5;
+  font-style: normal;
+  font-weight: 760;
+}
+
+.edi-tender-inspector,
+.edi-keyboard-inspector {
+  min-height: 0;
+  border-left: 1px solid #26313a;
+  background: #0c141a;
+  color: #d8e4ec;
+  overflow-y: auto;
+}
+
+.edi-tender-inspector[hidden],
+.edi-keyboard-inspector[hidden] {
+  display: none;
+}
+
+.edi-tender-inspector-header,
+.edi-keyboard-inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #26313a;
+}
+
+.edi-tender-inspector-header span,
+.edi-keyboard-inspector-header span {
+  color: #8ea4b5;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.edi-tender-inspector-header button,
+.edi-keyboard-inspector-header button {
+  min-height: 28px;
+  border: 1px solid #31576a;
+  background: #101820;
+  color: #c9efff;
+  padding: 0 9px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.edi-tender-inspector-body {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+
+.edi-tender-inspector-section {
+  border: 1px solid #1e303a;
+  background: #0f1920;
+}
+
+.edi-tender-inspector-section h3 {
+  margin: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid #1e303a;
+  color: #d7f3fb;
+  font-size: 0.72rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.edi-tender-inspector-section dl,
+.edi-keyboard-inspector dl {
+  margin: 0;
+}
+
+.edi-tender-inspector-section dl div,
+.edi-keyboard-inspector dl div {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 10px;
+  min-height: 30px;
+  align-items: center;
+  padding: 0 10px;
+  border-bottom: 1px solid #182630;
+}
+
+.edi-tender-inspector-section dl div:last-child {
+  border-bottom: 0;
+}
+
+.edi-tender-inspector dt,
+.edi-tender-inspector dd,
+.edi-keyboard-inspector dt,
+.edi-keyboard-inspector dd {
+  margin: 0;
+  font-size: 0.72rem;
+  min-width: 0;
+}
+
+.edi-tender-inspector dt,
+.edi-keyboard-inspector dt {
+  color: #8ea4b5;
+  font-weight: 820;
+  text-transform: uppercase;
+}
+
+.edi-tender-inspector dd,
+.edi-keyboard-inspector dd {
+  color: #d8e4ec;
+  font-weight: 760;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.edi-inspector-link {
+  color: #9bd7f5;
+  font-weight: 850;
+  text-decoration: none;
+}
+
+.edi-inspector-link:hover,
+.edi-inspector-link:focus-visible {
+  color: #c9efff;
+  text-decoration: underline;
+}
+
+.edi-tender-inspector-empty,
+.edi-keyboard-inspector p {
+  margin: 0;
+  padding: 10px;
+  color: #8ea4b5;
+  font-size: 0.76rem;
+  font-weight: 760;
+}
+
+@media (max-width: 900px) {
+  .edi-layout.inspector-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .edi-tender-inspector {
+    border-top: 1px solid #26313a;
+    border-left: 0;
+    max-height: 48vh;
+  }
 }
 
 .edi-status-pill {
@@ -4767,6 +5035,30 @@ dd {
   box-shadow: inset 0 0 0 1px rgba(185, 90, 80, 0.45);
 }
 
+.new-load-lookup-results {
+  min-height: 38px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: #9fb3c2;
+  font-size: 0.72rem;
+}
+
+.new-load-lookup-results button {
+  min-height: 30px;
+  border: 1px solid #3f6174;
+  border-radius: 6px;
+  background: #132330;
+  color: #e6edf3;
+  font-weight: 750;
+}
+
+.new-load-lookup-results button:hover {
+  border-color: #74b9d8;
+  background: #183145;
+}
+
 .new-load-panel-summary:focus-visible {
   outline: 2px solid rgba(135, 198, 231, 0.75);
   outline-offset: 2px;
@@ -4840,6 +5132,14 @@ dd {
   font-size: 0.68rem;
   font-weight: 850;
   text-transform: uppercase;
+}
+
+.new-load-stop-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .new-load-stop-list {

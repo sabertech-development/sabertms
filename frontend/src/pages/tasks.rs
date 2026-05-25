@@ -2568,7 +2568,13 @@ fn task_bulk_allowed(
     if task_bulk_selected_count(selected_ids) == 0 {
         return Err("Select one or more tasks".to_string());
     }
-    task_action_allowed(true, permissions, permission, denied_reason)
+    task_action_allowed(true, permissions, permission, denied_reason)?;
+    task_action_allowed(
+        true,
+        permissions,
+        "tasks.bulk",
+        "Requires task bulk permission",
+    )
 }
 
 fn task_bulk_selected_count(selected_ids: &[String]) -> usize {
@@ -3046,18 +3052,56 @@ fn task_comment_body_label(comment: &TaskCommentRecord, permissions: &[String]) 
 
 fn task_comment_text_is_sensitive(value: &str) -> bool {
     let value = value.to_ascii_lowercase();
-    [
+    if [
         "password",
+        "passwd",
+        "credential",
         "secret",
         "token",
         "bearer",
         "authorization",
         "api_key",
+        "apikey",
         "cookie",
         "session",
+        "internal note",
+        "restricted",
+        "contact",
+        "email",
+        "phone",
+        "driver",
+        "customer rate",
+        "carrier cost",
+        "gross margin",
+        "invoice total",
+        "billing amount",
+        "financial",
+        "bank account",
+        "tax id",
     ]
     .iter()
     .any(|needle| value.contains(needle))
+    {
+        return true;
+    }
+
+    let has_email_shape = value.contains('@')
+        && value
+            .split('@')
+            .nth(1)
+            .is_some_and(|domain| domain.contains('.'));
+    let has_currency_shape = value.contains('$')
+        || value.contains(" usd")
+        || value.starts_with("usd ")
+        || value.contains(" eur")
+        || value.starts_with("eur ");
+    let digit_count = value.chars().filter(|ch| ch.is_ascii_digit()).count();
+    let has_phone_shape = digit_count >= 10
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || " +-().extx".contains(ch));
+
+    has_email_shape || has_currency_shape || has_phone_shape
 }
 
 fn task_comment_can_create(permissions: &[String]) -> bool {
@@ -3783,14 +3827,21 @@ fn task_permission_aliases(permission: &str) -> &'static [&'static str] {
         "tasks.read" => &["search.read"],
         "search.read" => &["tasks.read"],
         "tasks.create" => &["search.admin"],
+        "tasks.update" => &[
+            "tasks.status",
+            "tasks.priority",
+            "tasks.due_date",
+            "search.admin",
+        ],
         "tasks.assign" => &["search.admin"],
-        "tasks.status" => &["search.admin"],
-        "tasks.priority" => &["search.admin"],
-        "tasks.due_date" => &["search.admin"],
+        "tasks.status" => &["tasks.update", "search.admin"],
+        "tasks.priority" => &["tasks.update", "search.admin"],
+        "tasks.due_date" => &["tasks.update", "search.admin"],
         "tasks.comment" => &["search.admin"],
         "tasks.link" => &["search.documents", "search.admin"],
         "tasks.escalate" => &["search.admin"],
         "tasks.export" => &["search.export", "search.admin"],
+        "tasks.bulk" => &["search.admin"],
         "tasks.admin" => &["search.admin"],
         "search.admin" => &["tasks.admin"],
         "search.export" => &["tasks.export"],
@@ -5402,15 +5453,23 @@ mod tests {
                 body: "Customer rate is restricted.".to_string(),
                 sensitive: true,
             },
+            TaskCommentRecord {
+                id: "comment-contact".to_string(),
+                author: "dispatch@saber.example".to_string(),
+                created_at: "2026-05-24T14:00:00Z".to_string(),
+                body: "Call driver at +1 (555) 123-4567 about USD 900.".to_string(),
+                sensitive: false,
+            },
         ];
 
         let admin_items = task_comment_items(&row, &["search.admin".to_string()], &comments);
-        assert!(admin_items
-            .iter()
-            .any(|(label, value)| label == "Body" && value == "[redacted]"));
-        assert!(admin_items
-            .iter()
-            .any(|(label, value)| label == "Body" && value == "Customer rate is restricted."));
+        assert_eq!(
+            admin_items
+                .iter()
+                .filter(|(label, value)| label == "Body" && value == "[redacted]")
+                .count(),
+            3
+        );
 
         let read_items = task_comment_items(&row, &["search.read".to_string()], &comments);
         assert_eq!(
@@ -5418,7 +5477,7 @@ mod tests {
                 .iter()
                 .filter(|(label, value)| label == "Body" && value == "[redacted]")
                 .count(),
-            2
+            3
         );
     }
 
@@ -6422,6 +6481,7 @@ mod tests {
         let row = test_task_table_row("task-1001");
         let action_permissions = vec![
             ("tasks.create", "create"),
+            ("tasks.update", "update_status"),
             ("tasks.assign", "assign"),
             ("tasks.status", "update_status"),
             ("tasks.priority", "change_priority"),
@@ -6458,6 +6518,15 @@ mod tests {
             && action.disabled_reason.as_deref() == Some("Requires task assignment permission")));
         assert!(read_only_actions.iter().any(|action| action.id == "export"
             && action.disabled_reason.as_deref() == Some("Requires task export permission")));
+
+        let bulk_without_bulk_permission = task_bulk_actions(
+            &["task-1001".to_string()],
+            &["tasks.assign".to_string(), "tasks.status".to_string()],
+        );
+        assert!(bulk_without_bulk_permission
+            .iter()
+            .any(|action| action.id == "assign"
+                && action.disabled_reason.as_deref() == Some("Requires task bulk permission")));
 
         let command = tasks_command_permissions(&["tasks.read".to_string()]);
         assert!(command.can_filter);

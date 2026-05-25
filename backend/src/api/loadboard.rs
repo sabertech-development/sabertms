@@ -369,6 +369,10 @@ impl LoadContractMeta {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct LoadRequirementConfig {
     pub required_documents: Vec<String>,
+    #[serde(default)]
+    pub required_reference_types: Vec<String>,
+    #[serde(default)]
+    pub customer_reference_rules: Vec<LoadCustomerReferenceRule>,
     pub reason_codes: Vec<String>,
     pub status_labels: Vec<LoadStatusLabel>,
     pub action_rules: Vec<LoadActionRule>,
@@ -392,6 +396,13 @@ pub struct LoadStatusLabel {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LoadCustomerReferenceRule {
+    pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
+    pub required_reference_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct LoadActionRule {
     pub action: String,
     pub required_documents: Vec<String>,
@@ -402,6 +413,8 @@ pub struct LoadActionRule {
 #[derive(Debug, FromRow)]
 struct LoadRequirementConfigRow {
     required_documents: serde_json::Value,
+    required_reference_types: serde_json::Value,
+    customer_reference_rules: serde_json::Value,
     reason_codes: serde_json::Value,
     status_labels: serde_json::Value,
     action_rules: serde_json::Value,
@@ -1061,7 +1074,7 @@ struct RawLoadDocumentRecord {
     status: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateLoadRequest {
     pub load_number: String,
     pub status: Option<String>,
@@ -1084,10 +1097,14 @@ pub struct CreateLoadRequest {
     pub hazmat_un_number: Option<String>,
     pub hazmat_class: Option<String>,
     pub hazmat_packing_group: Option<String>,
+    pub hazmat_quantity: Option<String>,
     pub hazmat_emergency_contact: Option<String>,
     pub team_required: Option<bool>,
+    pub reefer_required: Option<bool>,
+    pub temperature_set_point: Option<i32>,
     pub temperature_min: Option<i32>,
     pub temperature_max: Option<i32>,
+    pub temperature_unit: Option<String>,
     pub length_ft: Option<i32>,
     pub weight_lbs: Option<i32>,
     pub special_requirements: Option<String>,
@@ -1156,6 +1173,13 @@ pub struct LoadLegalHoldResponse {
 pub struct LoadboardSearchQuery {
     pub q: Option<String>,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CustomerTenderListQuery {
+    pub sort: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1414,6 +1438,9 @@ pub struct CustomerTenderRecord {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct CustomerTenderListResponse {
     pub tenders: Vec<CustomerTenderRecord>,
+    pub next_cursor: Option<usize>,
+    pub limit: usize,
+    pub cursor: usize,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -3530,7 +3557,11 @@ async fn validate_load_import(
     Json(response).into_response()
 }
 
-async fn list_customer_tenders(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn list_customer_tenders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CustomerTenderListQuery>,
+) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -3551,24 +3582,42 @@ async fn list_customer_tenders(State(state): State<AppState>, headers: HeaderMap
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if query.sort.as_deref().map(customer_tender_sort_is_valid) == Some(false) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_customer_tender_sort");
+    }
+    let order_by = customer_tender_sort_order_sql(query.sort.as_deref());
+    let page_window = customer_tender_page_window(query.limit, query.cursor);
 
-    match sqlx::query_as::<_, CustomerTenderRecord>(
+    match sqlx::query_as::<_, CustomerTenderRecord>(&format!(
         r#"
         select id, source, customer, origin, destination, pickup_at, delivery_at,
                rate, reference_numbers as references, notes, state, load_id,
                '/loads/tenders/' || id::text as route_target,
-               created_at, updated_at
+               created_at, updated_at,
+               case when nullif(regexp_replace(rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end as tender_rate_sort
         from customer_tenders
         where company_name = $1
-        order by updated_at desc, id desc
-        limit 100
-        "#,
-    )
+        order by {order_by}
+        limit $2 offset $3
+        "#
+    ))
     .bind(company_name)
+    .bind(page_window.fetch_limit as i64)
+    .bind(page_window.cursor as i64)
     .fetch_all(db)
     .await
     {
-        Ok(tenders) => Json(CustomerTenderListResponse { tenders }).into_response(),
+        Ok(mut tenders) => {
+            let next_cursor = page_window.next_cursor(tenders.len());
+            tenders.truncate(page_window.limit);
+            Json(CustomerTenderListResponse {
+                tenders,
+                next_cursor,
+                limit: page_window.limit,
+                cursor: page_window.cursor,
+            })
+            .into_response()
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "customer_tenders_query_failed",
@@ -8719,7 +8768,7 @@ async fn update_load_contacts(
 async fn create_load(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<CreateLoadRequest>,
+    Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let started = Instant::now();
     let user = match require_user(&state, &headers).await {
@@ -8746,6 +8795,14 @@ async fn create_load(
     let company_name = match required_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
+    };
+
+    if create_load_payload_has_company_override(&payload) {
+        return api_error(StatusCode::BAD_REQUEST, "company_scope_override_forbidden");
+    }
+    let request = match serde_json::from_value::<CreateLoadRequest>(payload) {
+        Ok(request) => request,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_load_create_payload"),
     };
 
     let load_number = request.load_number.trim();
@@ -8780,6 +8837,11 @@ async fn create_load(
     }
     if let Some(error) = validate_create_load_source_metadata(&request).first() {
         return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Err(response) =
+        validate_create_load_references_for_company(db, company_name, &request).await
+    {
+        return response;
     }
 
     let idempotency =
@@ -8922,11 +8984,15 @@ async fn create_load(
                 "hazmat_un_number": request.hazmat_un_number.as_deref().map(str::trim).filter(|value| !value.is_empty()),
                 "hazmat_class": request.hazmat_class.as_deref().map(str::trim).filter(|value| !value.is_empty()),
                 "hazmat_packing_group": request.hazmat_packing_group.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "hazmat_quantity": request.hazmat_quantity.as_deref().map(str::trim).filter(|value| !value.is_empty()),
                 "hazmat_emergency_contact": request.hazmat_emergency_contact.as_deref().map(str::trim).filter(|value| !value.is_empty()),
                 "hazmat_compliance_state": load_hazmat_compliance_state_from_create(&request),
                 "team_required": request.team_required.unwrap_or(false),
+                "reefer_required": request.reefer_required.unwrap_or(false),
+                "temperature_set_point": request.temperature_set_point,
                 "temperature_min": request.temperature_min,
                 "temperature_max": request.temperature_max,
+                "temperature_unit": request.temperature_unit.as_deref().map(str::trim).filter(|value| !value.is_empty()),
                 "length_ft": request.length_ft,
                 "weight_lbs": request.weight_lbs,
                 "special_requirements": request.special_requirements.as_deref().map(str::trim).filter(|value| !value.is_empty()),
@@ -9234,9 +9300,13 @@ fn load_equipment_requirements_from_create(request: &CreateLoadRequest) -> Optio
     load_equipment_requirement_label(
         request.equipment_type.as_deref(),
         request.hazmat_required.unwrap_or(false),
+        request.hazmat_quantity.as_deref(),
         request.team_required.unwrap_or(false),
+        request.reefer_required.unwrap_or(false),
+        request.temperature_set_point,
         request.temperature_min,
         request.temperature_max,
+        request.temperature_unit.as_deref(),
         request.length_ft,
         request.weight_lbs,
         request.special_requirements.as_deref(),
@@ -9268,8 +9338,13 @@ fn load_hazmat_compliance_state_from_create(request: &CreateLoadRequest) -> &'st
         .as_deref()
         .map(str::trim)
         .is_some_and(|value| !value.is_empty());
+    let has_quantity = request
+        .hazmat_quantity
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
 
-    if has_un_number && has_class && has_packing_group && has_contact {
+    if has_un_number && has_class && has_packing_group && has_quantity && has_contact {
         "ready"
     } else {
         "incomplete"
@@ -9405,6 +9480,36 @@ fn validate_create_load_equipment_requirements(request: &CreateLoadRequest) -> V
             errors.push("temperature_range_invalid");
         }
     }
+    let has_temperature_values = request.reefer_required.unwrap_or(false)
+        || request.temperature_set_point.is_some()
+        || request.temperature_min.is_some()
+        || request.temperature_max.is_some();
+    if has_temperature_values {
+        match request
+            .temperature_unit
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "" => errors.push("temperature_unit_required"),
+            "F" | "C" => {}
+            _ => errors.push("temperature_unit_invalid"),
+        }
+    }
+    if request.reefer_required.unwrap_or(false) && request.temperature_set_point.is_none() {
+        errors.push("temperature_set_point_required");
+    }
+    if let (Some(set_point), Some(min), Some(max)) = (
+        request.temperature_set_point,
+        request.temperature_min,
+        request.temperature_max,
+    ) {
+        if set_point < min || set_point > max {
+            errors.push("temperature_set_point_out_of_range");
+        }
+    }
     if request.length_ft.is_some_and(|value| value <= 0) {
         errors.push("length_ft_invalid");
     }
@@ -9442,6 +9547,15 @@ fn validate_create_load_equipment_requirements(request: &CreateLoadRequest) -> V
             Some(value) if load_hazmat_packing_group_valid(value) => {}
             Some(_) => errors.push("hazmat_packing_group_invalid"),
             None => errors.push("hazmat_packing_group_required"),
+        }
+        if request
+            .hazmat_quantity
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            errors.push("hazmat_quantity_required");
         }
         if request
             .hazmat_emergency_contact
@@ -9869,6 +9983,185 @@ fn validate_create_load_source_metadata(request: &CreateLoadRequest) -> Vec<&'st
     errors
 }
 
+fn create_load_payload_has_company_override(payload: &serde_json::Value) -> bool {
+    payload.as_object().is_some_and(|object| {
+        [
+            "company_name",
+            "company_id",
+            "company",
+            "tenant_id",
+            "tenant",
+        ]
+        .iter()
+        .any(|key| object.contains_key(*key))
+    })
+}
+
+async fn validate_create_load_references_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    request: &CreateLoadRequest,
+) -> Result<(), Response> {
+    if let Some(customer_id) = request.customer_id {
+        match customer_exists_for_company(db, customer_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found")),
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "customer_lookup_failed",
+                ))
+            }
+        }
+    }
+    if let Some(origin_location_id) = request.origin_location_id {
+        match location_exists_for_company(db, origin_location_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "origin_location_not_found",
+                ))
+            }
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_lookup_failed",
+                ))
+            }
+        }
+    }
+    if let Some(destination_location_id) = request.destination_location_id {
+        match location_exists_for_company(db, destination_location_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "destination_location_not_found",
+                ))
+            }
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_lookup_failed",
+                ))
+            }
+        }
+    }
+    let config = load_requirement_config_from_db(db, company_name)
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_requirements_query_failed",
+            )
+        })?;
+    let required_reference_types = create_load_required_reference_types(request, &config);
+    if let Some(error) =
+        validate_create_load_reference_rules(request, &required_reference_types).first()
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, error));
+    }
+    Ok(())
+}
+
+fn create_load_required_reference_types(
+    request: &CreateLoadRequest,
+    config: &LoadRequirementConfig,
+) -> Vec<String> {
+    let mut required = config.required_reference_types.clone();
+    for rule in &config.customer_reference_rules {
+        let id_matches = rule.customer_id.is_some() && rule.customer_id == request.customer_id;
+        let name_matches = rule
+            .customer
+            .as_deref()
+            .zip(request.customer.as_deref())
+            .is_some_and(|(rule_customer, request_customer)| {
+                rule_customer
+                    .trim()
+                    .eq_ignore_ascii_case(request_customer.trim())
+            });
+        if id_matches || name_matches {
+            for reference_type in &rule.required_reference_types {
+                if !required.contains(reference_type) {
+                    required.push(reference_type.clone());
+                }
+            }
+        }
+    }
+    required
+}
+
+fn validate_create_load_reference_rules(
+    request: &CreateLoadRequest,
+    required_reference_types: &[String],
+) -> Vec<&'static str> {
+    if required_reference_types.is_empty() {
+        return Vec::new();
+    }
+    let references = request.references.as_deref().unwrap_or_default();
+    let all_present = required_reference_types.iter().all(|reference_type| {
+        references
+            .iter()
+            .any(|reference| load_reference_matches_type(reference, reference_type))
+    });
+    if all_present {
+        Vec::new()
+    } else {
+        vec!["missing_required_reference"]
+    }
+}
+
+fn load_reference_matches_type(reference: &str, reference_type: &str) -> bool {
+    let value = reference.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let normalized = normalize_load_token(value);
+    match reference_type {
+        "po" => normalized.starts_with("po_"),
+        "bol" => normalized.starts_with("bol_"),
+        "pro" => normalized.starts_with("pro_"),
+        "pickup_number" => normalized.starts_with("pickup_") || normalized.starts_with("pu_"),
+        "delivery_number" => normalized.starts_with("delivery_") || normalized.starts_with("del_"),
+        "customer_reference" => {
+            normalized.starts_with("customer_")
+                || normalized.starts_with("customer_reference_")
+                || normalized.starts_with("cust_")
+        }
+        "custom_reference" => true,
+        _ => false,
+    }
+}
+
+async fn customer_exists_for_company(
+    db: &sqlx::PgPool,
+    customer_id: Uuid,
+    company_name: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "select exists(select 1 from customers where id = $1 and company_name = $2)",
+    )
+    .bind(customer_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+}
+
+async fn location_exists_for_company(
+    db: &sqlx::PgPool,
+    location_id: Uuid,
+    company_name: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "select exists(select 1 from locations where id = $1 and company_name = $2)",
+    )
+    .bind(location_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+}
+
 fn create_load_source_event_data(request: &CreateLoadRequest) -> serde_json::Value {
     let mode = normalize_create_load_source_mode(request.source_mode.as_deref());
     let mut data = serde_json::Map::new();
@@ -10002,9 +10295,13 @@ fn load_hazmat_packing_group_valid(value: &str) -> bool {
 fn load_equipment_requirement_label(
     equipment_type: Option<&str>,
     hazmat_required: bool,
+    hazmat_quantity: Option<&str>,
     team_required: bool,
+    reefer_required: bool,
+    temperature_set_point: Option<i32>,
     temperature_min: Option<i32>,
     temperature_max: Option<i32>,
+    temperature_unit: Option<&str>,
     length_ft: Option<i32>,
     weight_lbs: Option<i32>,
     special_requirements: Option<&str>,
@@ -10017,14 +10314,34 @@ fn load_equipment_requirement_label(
         parts.push(value.to_string());
     }
     if hazmat_required {
-        parts.push("Hazmat".to_string());
+        if let Some(quantity) = hazmat_quantity
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            parts.push(format!("Hazmat {quantity}"));
+        } else {
+            parts.push("Hazmat".to_string());
+        }
     }
     if team_required {
         parts.push("Team".to_string());
     }
+    let temperature_unit = temperature_unit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("F");
+    if reefer_required {
+        if let Some(set_point) = temperature_set_point {
+            parts.push(format!("Reefer set {set_point} {temperature_unit}"));
+        } else {
+            parts.push("Reefer".to_string());
+        }
+    } else if let Some(set_point) = temperature_set_point {
+        parts.push(format!("Temp set {set_point} {temperature_unit}"));
+    }
     if temperature_min.is_some() || temperature_max.is_some() {
         parts.push(format!(
-            "Temp {} to {} F",
+            "Temp {} to {} {temperature_unit}",
             temperature_min
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "-".to_string()),
@@ -13204,7 +13521,10 @@ async fn load_requirement_config_from_db(
 ) -> Result<LoadRequirementConfig, sqlx::Error> {
     let Some(row) = sqlx::query_as::<_, LoadRequirementConfigRow>(
         r#"
-        select required_documents, reason_codes, status_labels, action_rules
+        select required_documents,
+               coalesce(required_reference_types, '[]'::jsonb) as required_reference_types,
+               coalesce(customer_reference_rules, '[]'::jsonb) as customer_reference_rules,
+               reason_codes, status_labels, action_rules
         from load_requirement_configs
         where company_name = $1
         "#,
@@ -13228,23 +13548,27 @@ async fn upsert_load_requirement_config(
     let row = sqlx::query_as::<_, LoadRequirementConfigRow>(
         r#"
         insert into load_requirement_configs (
-            id, company_name, required_documents, reason_codes, status_labels,
+            id, company_name, required_documents, required_reference_types, customer_reference_rules, reason_codes, status_labels,
             action_rules, created_by, updated_by, created_at, updated_at
         )
-        values ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7, $7, now(), now())
+        values ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9, $9, now(), now())
         on conflict (company_name) do update set
             required_documents = excluded.required_documents,
+            required_reference_types = excluded.required_reference_types,
+            customer_reference_rules = excluded.customer_reference_rules,
             reason_codes = excluded.reason_codes,
             status_labels = excluded.status_labels,
             action_rules = excluded.action_rules,
             updated_by = excluded.updated_by,
             updated_at = now()
-        returning required_documents, reason_codes, status_labels, action_rules
+        returning required_documents, required_reference_types, customer_reference_rules, reason_codes, status_labels, action_rules
         "#,
     )
     .bind(Uuid::new_v4())
     .bind(company_name)
     .bind(json_value(&config.required_documents))
+    .bind(json_value(&config.required_reference_types))
+    .bind(json_value(&config.customer_reference_rules))
     .bind(json_value(&config.reason_codes))
     .bind(json_value(&config.status_labels))
     .bind(json_value(&config.action_rules))
@@ -13258,6 +13582,10 @@ async fn upsert_load_requirement_config(
 fn load_requirement_config_from_row(row: LoadRequirementConfigRow) -> LoadRequirementConfig {
     normalize_load_requirement_config(LoadRequirementConfig {
         required_documents: serde_json::from_value(row.required_documents).unwrap_or_default(),
+        required_reference_types: serde_json::from_value(row.required_reference_types)
+            .unwrap_or_default(),
+        customer_reference_rules: serde_json::from_value(row.customer_reference_rules)
+            .unwrap_or_default(),
         reason_codes: serde_json::from_value(row.reason_codes).unwrap_or_default(),
         status_labels: serde_json::from_value(row.status_labels).unwrap_or_default(),
         action_rules: serde_json::from_value(row.action_rules).unwrap_or_default(),
@@ -13647,6 +13975,8 @@ where
 fn default_load_requirement_config() -> LoadRequirementConfig {
     LoadRequirementConfig {
         required_documents: normalize_required_document_types(["bol", "pod", "rate_confirmation"]),
+        required_reference_types: Vec::new(),
+        customer_reference_rules: Vec::new(),
         reason_codes: vec![
             "carrier_delay".to_string(),
             "customer_request".to_string(),
@@ -13691,16 +14021,93 @@ fn normalize_load_requirement_config(
     config: LoadRequirementConfig,
 ) -> Result<LoadRequirementConfig, Response> {
     let required_documents = normalize_required_document_types(config.required_documents);
+    let required_reference_types =
+        normalize_required_reference_types(config.required_reference_types)?;
+    let customer_reference_rules =
+        normalize_customer_reference_rules(config.customer_reference_rules)?;
     let reason_codes = normalize_load_reason_codes(config.reason_codes)?;
     let status_labels = normalize_load_status_labels(config.status_labels)?;
     let action_rules = normalize_load_action_rules(config.action_rules)?;
 
     Ok(LoadRequirementConfig {
         required_documents,
+        required_reference_types,
+        customer_reference_rules,
         reason_codes,
         status_labels,
         action_rules,
     })
+}
+
+fn normalize_customer_reference_rules(
+    rules: Vec<LoadCustomerReferenceRule>,
+) -> Result<Vec<LoadCustomerReferenceRule>, Response> {
+    let mut normalized = Vec::new();
+    for rule in rules {
+        let customer = rule
+            .customer
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let required_reference_types =
+            normalize_required_reference_types(rule.required_reference_types)?;
+        if rule.customer_id.is_none() && customer.is_none() {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_customer_reference_rule",
+            ));
+        }
+        if required_reference_types.is_empty() {
+            continue;
+        }
+        if !normalized
+            .iter()
+            .any(|existing: &LoadCustomerReferenceRule| {
+                existing.customer_id == rule.customer_id && existing.customer == customer
+            })
+        {
+            normalized.push(LoadCustomerReferenceRule {
+                customer_id: rule.customer_id,
+                customer,
+                required_reference_types,
+            });
+        }
+    }
+    Ok(normalized)
+}
+
+fn normalize_required_reference_types<T>(types: T) -> Result<Vec<String>, Response>
+where
+    T: IntoIterator,
+    T::Item: AsRef<str>,
+{
+    let mut normalized = Vec::new();
+    for reference_type in types {
+        let reference_type = normalize_load_token(reference_type.as_ref());
+        if !load_reference_type_is_allowed(&reference_type) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_required_reference_type",
+            ));
+        }
+        if !normalized.contains(&reference_type) {
+            normalized.push(reference_type);
+        }
+    }
+    Ok(normalized)
+}
+
+fn load_reference_type_is_allowed(reference_type: &str) -> bool {
+    matches!(
+        reference_type,
+        "po" | "bol"
+            | "pro"
+            | "pickup_number"
+            | "delivery_number"
+            | "customer_reference"
+            | "custom_reference"
+    )
 }
 
 fn normalize_load_reason_codes<T>(codes: T) -> Result<Vec<String>, Response>
@@ -14802,6 +15209,31 @@ fn load_page_window(limit: Option<usize>, cursor: Option<usize>) -> LoadPageWind
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerTenderPageWindow {
+    limit: usize,
+    cursor: usize,
+    fetch_limit: usize,
+}
+
+impl CustomerTenderPageWindow {
+    fn next_cursor(self, fetched_count: usize) -> Option<usize> {
+        load_next_cursor(self.cursor, self.limit, fetched_count)
+    }
+}
+
+fn customer_tender_page_window(
+    limit: Option<usize>,
+    cursor: Option<usize>,
+) -> CustomerTenderPageWindow {
+    let limit = load_page_limit(limit);
+    CustomerTenderPageWindow {
+        limit,
+        cursor: load_page_cursor(cursor),
+        fetch_limit: limit + 1,
+    }
+}
+
 fn load_next_cursor(cursor: usize, limit: usize, fetched_count: usize) -> Option<usize> {
     if fetched_count > limit {
         Some((cursor + limit).min(5000))
@@ -14851,6 +15283,75 @@ fn load_sort_token(value: Option<&str>) -> &'static str {
         Some("stloads_asc") => "stloads_asc",
         Some("stloads_desc") => "stloads_desc",
         Some("updated_desc") | Some(_) | None => "updated_desc",
+    }
+}
+
+fn customer_tender_sort_token(value: Option<&str>) -> &'static str {
+    match value
+        .unwrap_or("updated_desc")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "tender_id_asc" => "tender_id_asc",
+        "tender_id_desc" => "tender_id_desc",
+        "customer_asc" => "customer_asc",
+        "customer_desc" => "customer_desc",
+        "partner_asc" => "partner_asc",
+        "partner_desc" => "partner_desc",
+        "status_asc" => "status_asc",
+        "status_desc" => "status_desc",
+        "deadline_asc" => "deadline_asc",
+        "deadline_desc" => "deadline_desc",
+        "time_remaining_asc" => "time_remaining_asc",
+        "time_remaining_desc" => "time_remaining_desc",
+        "pickup_asc" => "pickup_asc",
+        "pickup_desc" => "pickup_desc",
+        "delivery_asc" => "delivery_asc",
+        "delivery_desc" => "delivery_desc",
+        "rate_asc" => "rate_asc",
+        "rate_desc" => "rate_desc",
+        "margin_asc" => "margin_asc",
+        "margin_desc" => "margin_desc",
+        "pricing_state_asc" => "pricing_state_asc",
+        "pricing_state_desc" => "pricing_state_desc",
+        "capacity_state_asc" => "capacity_state_asc",
+        "capacity_state_desc" => "capacity_state_desc",
+        "edi_api_state_asc" => "edi_api_state_asc",
+        "edi_api_state_desc" => "edi_api_state_desc",
+        "owner_asc" => "owner_asc",
+        "owner_desc" => "owner_desc",
+        "updated_asc" => "updated_asc",
+        "updated_desc" => "updated_desc",
+        _ => "updated_desc",
+    }
+}
+
+fn customer_tender_sort_is_valid(value: &str) -> bool {
+    customer_tender_sort_token(Some(value)) == value.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn customer_tender_sort_order_sql(value: Option<&str>) -> &'static str {
+    match customer_tender_sort_token(value) {
+        "tender_id_asc" => "id asc",
+        "tender_id_desc" => "id desc",
+        "customer_asc" => "lower(customer) asc, updated_at desc, id asc",
+        "customer_desc" => "lower(customer) desc, updated_at desc, id asc",
+        "status_asc" => "state asc, updated_at desc, id asc",
+        "status_desc" => "state desc, updated_at desc, id asc",
+        "pickup_asc" | "deadline_asc" | "time_remaining_asc" => {
+            "pickup_at asc, updated_at desc, id asc"
+        }
+        "pickup_desc" | "deadline_desc" | "time_remaining_desc" => {
+            "pickup_at desc, updated_at desc, id asc"
+        }
+        "delivery_asc" => "delivery_at asc, updated_at desc, id asc",
+        "delivery_desc" => "delivery_at desc, updated_at desc, id asc",
+        "rate_asc" | "margin_asc" => "tender_rate_sort asc nulls last, updated_at desc, id asc",
+        "rate_desc" | "margin_desc" => "tender_rate_sort desc nulls last, updated_at desc, id asc",
+        "updated_asc" => "updated_at asc, id asc",
+        _ => "updated_at desc, id asc",
     }
 }
 
@@ -16641,6 +17142,8 @@ fn load_list_audit_filters(query: &LoadListQuery) -> serde_json::Value {
 fn load_requirements_audit_filters(config: &LoadRequirementConfig) -> serde_json::Value {
     serde_json::json!({
         "required_document_count": config.required_documents.len(),
+        "required_reference_type_count": config.required_reference_types.len(),
+        "customer_reference_rule_count": config.customer_reference_rules.len(),
         "reason_code_count": config.reason_codes.len(),
         "status_label_count": config.status_labels.len(),
         "action_rule_count": config.action_rules.len(),
@@ -16980,8 +17483,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: None,
@@ -17036,10 +17543,14 @@ mod tests {
             hazmat_un_number: Some("UN1203".to_string()),
             hazmat_class: Some("3".to_string()),
             hazmat_packing_group: Some("II".to_string()),
+            hazmat_quantity: Some("2 pallets".to_string()),
             hazmat_emergency_contact: Some("CHEMTREC 800-424-9300".to_string()),
             team_required: Some(true),
+            reefer_required: Some(true),
+            temperature_set_point: Some(28),
             temperature_min: Some(-10),
             temperature_max: Some(34),
+            temperature_unit: Some("F".to_string()),
             length_ft: Some(53),
             weight_lbs: Some(42000),
             special_requirements: Some("Food-grade trailer".to_string()),
@@ -17068,13 +17579,14 @@ mod tests {
         );
         assert_eq!(
             load_equipment_requirements_from_create(&request).as_deref(),
-            Some("Reefer | Hazmat | Team | Temp -10 to 34 F | 53 ft | 42000 lbs | Food-grade trailer")
+            Some("Reefer | Hazmat 2 pallets | Team | Reefer set 28 F | Temp -10 to 34 F | 53 ft | 42000 lbs | Food-grade trailer")
         );
         assert_eq!(load_hazmat_compliance_state_from_create(&request), "ready");
 
         request.hazmat_un_number = None;
         request.hazmat_class = Some(" ".to_string());
         request.hazmat_packing_group = None;
+        request.hazmat_quantity = None;
         request.hazmat_emergency_contact = None;
         assert_eq!(
             validate_create_load_equipment_requirements(&request),
@@ -17082,6 +17594,7 @@ mod tests {
                 "hazmat_un_number_required",
                 "hazmat_class_required",
                 "hazmat_packing_group_required",
+                "hazmat_quantity_required",
                 "hazmat_emergency_contact_required",
             ]
         );
@@ -17091,6 +17604,8 @@ mod tests {
         );
 
         request.hazmat_required = Some(false);
+        request.reefer_required = Some(true);
+        request.temperature_set_point = Some(40);
         request.temperature_min = Some(40);
         request.temperature_max = Some(30);
         request.length_ft = Some(0);
@@ -17099,10 +17614,20 @@ mod tests {
             validate_create_load_equipment_requirements(&request),
             vec![
                 "temperature_range_invalid",
+                "temperature_set_point_out_of_range",
                 "length_ft_invalid",
                 "weight_lbs_invalid",
             ]
         );
+
+        request.temperature_max = Some(50);
+        request.temperature_set_point = None;
+        assert!(validate_create_load_equipment_requirements(&request)
+            .contains(&"temperature_set_point_required"));
+        request.temperature_set_point = Some(42);
+        request.temperature_unit = Some("K".to_string());
+        assert!(validate_create_load_equipment_requirements(&request)
+            .contains(&"temperature_unit_invalid"));
     }
 
     #[test]
@@ -17129,8 +17654,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: None,
@@ -17213,8 +17742,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: None,
@@ -17303,8 +17836,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: Some(false),
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: None,
@@ -17401,8 +17938,12 @@ mod tests {
             hazmat_un_number: Some("UN1203".to_string()),
             hazmat_class: Some("3".to_string()),
             hazmat_packing_group: Some("II".to_string()),
+            hazmat_quantity: Some("2 pallets".to_string()),
             hazmat_emergency_contact: Some("CHEMTREC 800-424-9300".to_string()),
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: None,
@@ -17487,6 +18028,8 @@ mod tests {
             "load_require_permission(&user, \"POST /api/loadboard/loads\")",
             "loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write)",
             "required_company_scope(&user)",
+            "create_load_payload_has_company_override(&payload)",
+            "validate_create_load_references_for_company(db, company_name, &request).await",
             "validate_create_load_data_quality(&request)",
             "validate_create_load_equipment_requirements(&request)",
             "validate_create_load_financial_fields(&request)",
@@ -17549,6 +18092,29 @@ mod tests {
         let mut missing_scope = user(vec!["loads.create"]);
         missing_scope.company_name = None;
         assert!(required_company_scope(&missing_scope).is_err());
+        assert!(create_load_payload_has_company_override(
+            &serde_json::json!({
+                "load_number": "SBR-901",
+                "company_name": "Other Company"
+            })
+        ));
+        assert!(create_load_payload_has_company_override(
+            &serde_json::json!({
+                "load_number": "SBR-901",
+                "company_id": "other-company"
+            })
+        ));
+        assert!(create_load_payload_has_company_override(
+            &serde_json::json!({
+                "load_number": "SBR-901",
+                "company": "Other Company"
+            })
+        ));
+        assert!(!create_load_payload_has_company_override(
+            &serde_json::json!({
+                "load_number": "SBR-901"
+            })
+        ));
 
         let valid_create = CreateLoadRequest {
             load_number: "SBR-900".to_string(),
@@ -17572,8 +18138,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: Some(53),
@@ -17717,6 +18287,40 @@ mod tests {
     }
 
     #[test]
+    fn new_load_company_scope_enforcement_rejects_payload_overrides_and_scopes_lookups() {
+        let source = include_str!("loadboard.rs");
+
+        for required in [
+            "company_scope_override_forbidden",
+            "create_load_payload_has_company_override(&payload)",
+            "validate_create_load_references_for_company(db, company_name, &request).await",
+            "from customers where id = $1 and company_name = $2",
+            "from locations where id = $1 and company_name = $2",
+            "customer_tender_for_company(db, tender_id, company_name)",
+            "load_template_for_company(db, template_id, company_name)",
+            "where id = $1 and company_name = $2",
+            "where load_templates.id = $1 and load_templates.company_name = $2",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing New Load company-scope contract {required}"
+            );
+        }
+
+        assert!(create_load_payload_has_company_override(
+            &serde_json::json!({
+                "company": "Other Company"
+            })
+        ));
+        assert!(!create_load_payload_has_company_override(
+            &serde_json::json!({
+                "load_number": "SBR-902",
+                "customer_id": Uuid::from_u128(1)
+            })
+        ));
+    }
+
+    #[test]
     fn create_load_source_metadata_preserves_tender_template_and_recurring_modes() {
         let source_id = Uuid::from_u128(42);
         let mut request = CreateLoadRequest {
@@ -17741,8 +18345,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: None,
@@ -17849,8 +18457,12 @@ mod tests {
             hazmat_un_number: None,
             hazmat_class: None,
             hazmat_packing_group: None,
+            hazmat_quantity: None,
             hazmat_emergency_contact: None,
             team_required: None,
+            reefer_required: None,
+            temperature_set_point: None,
+            temperature_unit: None,
             temperature_min: None,
             temperature_max: None,
             length_ft: Some(53),
@@ -19621,6 +20233,47 @@ mod tests {
     }
 
     #[test]
+    fn customer_tender_sort_tokens_are_whitelisted_and_stable() {
+        assert_eq!(
+            customer_tender_sort_token(Some("deadline_asc")),
+            "deadline_asc"
+        );
+        assert_eq!(
+            customer_tender_sort_order_sql(Some("deadline_asc")),
+            "pickup_at asc, updated_at desc, id asc"
+        );
+        assert_eq!(
+            customer_tender_sort_order_sql(Some("rate_desc")),
+            "tender_rate_sort desc nulls last, updated_at desc, id asc"
+        );
+        assert_eq!(
+            customer_tender_sort_token(Some("bad desc; drop table customer_tenders")),
+            "updated_desc"
+        );
+
+        let source = include_str!("loadboard.rs");
+        assert!(source.contains("pub sort: Option<String>"));
+        assert!(source.contains("invalid_customer_tender_sort"));
+        assert!(source.contains("customer_tender_sort_order_sql(query.sort.as_deref())"));
+    }
+
+    #[test]
+    fn customer_tender_pagination_bounds_and_route_contract_are_stable() {
+        let window = customer_tender_page_window(Some(500), Some(9999));
+        assert_eq!(window.limit, 100);
+        assert_eq!(window.cursor, 5000);
+        assert_eq!(window.fetch_limit, 101);
+        assert_eq!(window.next_cursor(101), Some(5000));
+        assert_eq!(window.next_cursor(100), None);
+
+        let source = include_str!("loadboard.rs");
+        assert!(source.contains("pub limit: Option<usize>"));
+        assert!(source.contains("pub cursor: Option<usize>"));
+        assert!(source.contains("next_cursor"));
+        assert!(source.contains("limit $2 offset $3"));
+    }
+
+    #[test]
     fn customer_tender_validation_preserves_required_manual_intake_fields() {
         let valid = validate_customer_tender_intake(CustomerTenderIntakeRequest {
             source: Some("manual".to_string()),
@@ -20286,6 +20939,16 @@ mod tests {
                 "rate-confirmation".to_string(),
                 "pod".to_string(),
             ],
+            required_reference_types: vec![
+                "PO".to_string(),
+                "customer reference".to_string(),
+                "po".to_string(),
+            ],
+            customer_reference_rules: vec![LoadCustomerReferenceRule {
+                customer_id: None,
+                customer: Some("Saber Customer".to_string()),
+                required_reference_types: vec!["bol".to_string()],
+            }],
             reason_codes: vec![
                 " Carrier Delay ".to_string(),
                 "carrier-delay".to_string(),
@@ -20321,6 +20984,18 @@ mod tests {
         assert_eq!(
             config.required_documents,
             vec!["bol", "pod", "rate_confirmation"]
+        );
+        assert_eq!(
+            config.required_reference_types,
+            vec!["po", "customer_reference"]
+        );
+        assert_eq!(
+            config.customer_reference_rules[0].customer.as_deref(),
+            Some("Saber Customer")
+        );
+        assert_eq!(
+            config.customer_reference_rules[0].required_reference_types,
+            vec!["bol"]
         );
         assert_eq!(
             config.reason_codes,
@@ -20386,6 +21061,8 @@ mod tests {
             "create table if not exists load_requirement_configs",
             "company_name text not null unique",
             "required_documents jsonb not null",
+            "required_reference_types jsonb not null",
+            "customer_reference_rules jsonb not null",
             "reason_codes jsonb not null",
             "status_labels jsonb not null",
             "action_rules jsonb not null",
@@ -20403,6 +21080,40 @@ mod tests {
         assert!(route_docs.contains("PUT /api/loadboard/loads/requirements"));
         assert!(route_docs.contains("loads.admin"));
         assert!(route_docs.contains("x-sabertms-csrf: loads.v1"));
+        assert!(route_docs.contains("required_reference_types"));
+        assert!(route_docs.contains("customer_reference_rules"));
+        assert!(route_docs.contains("missing_required_reference"));
+    }
+
+    #[test]
+    fn create_load_reference_rules_require_configured_reference_types() {
+        let mut request = CreateLoadRequest {
+            customer: Some("Saber Customer".to_string()),
+            references: Some(vec!["PO PO-123".to_string(), "REF-A".to_string()]),
+            ..Default::default()
+        };
+        let config = LoadRequirementConfig {
+            required_reference_types: vec!["po".to_string()],
+            customer_reference_rules: vec![LoadCustomerReferenceRule {
+                customer_id: None,
+                customer: Some("Saber Customer".to_string()),
+                required_reference_types: vec!["customer_reference".to_string()],
+            }],
+            ..default_load_requirement_config()
+        };
+        let rules = create_load_required_reference_types(&request, &config);
+
+        assert_eq!(
+            validate_create_load_reference_rules(&request, &rules),
+            vec!["missing_required_reference"]
+        );
+
+        request
+            .references
+            .as_mut()
+            .unwrap()
+            .push("Customer CUST-1".to_string());
+        assert!(validate_create_load_reference_rules(&request, &rules).is_empty());
     }
 
     #[test]
@@ -21731,6 +22442,7 @@ mod tests {
             "mutate_load_claim",
             "remove_load_document",
             "create_load",
+            "validate_load_import",
             "update_load_status",
             "mutate_load_document",
         ] {
@@ -21792,6 +22504,7 @@ mod tests {
             "x-sabertms-csrf: loads.v1",
             "loads_csrf_required",
             "POST /api/loadboard/loads",
+            "POST /api/loadboard/loads/import/validate",
             "PATCH /api/loadboard/loads/:id/status",
             "POST /api/loadboard/loads/bulk",
             "PUT /api/loadboard/loads/preferences",

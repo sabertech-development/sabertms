@@ -21,6 +21,12 @@ const DEFAULT_LOADS_WRITE_BURST: u32 = 60;
 const DEFAULT_LOADS_BULK_BURST: u32 = 20;
 const DEFAULT_LOADS_EXPORT_BURST: u32 = 12;
 const DEFAULT_LOADS_STLOADS_BURST: u32 = 40;
+const DEFAULT_TASKS_READ_BURST: u32 = 180;
+const DEFAULT_TASKS_WRITE_BURST: u32 = 60;
+const DEFAULT_TASKS_COMMENT_BURST: u32 = 80;
+const DEFAULT_TASKS_EXPORT_BURST: u32 = 12;
+const DEFAULT_TASKS_BULK_BURST: u32 = 20;
+const DEFAULT_TASKS_ESCALATION_BURST: u32 = 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateLimitTier {
@@ -40,6 +46,12 @@ pub enum RateLimitTier {
     LoadsBulk,
     LoadsExport,
     LoadsStloads,
+    TasksRead,
+    TasksWrite,
+    TasksComment,
+    TasksExport,
+    TasksBulk,
+    TasksEscalation,
 }
 
 impl RateLimitTier {
@@ -61,6 +73,12 @@ impl RateLimitTier {
             Self::LoadsBulk => "loads_bulk",
             Self::LoadsExport => "loads_export",
             Self::LoadsStloads => "loads_stloads",
+            Self::TasksRead => "tasks_read",
+            Self::TasksWrite => "tasks_write",
+            Self::TasksComment => "tasks_comment",
+            Self::TasksExport => "tasks_export",
+            Self::TasksBulk => "tasks_bulk",
+            Self::TasksEscalation => "tasks_escalation",
         }
     }
 }
@@ -148,6 +166,12 @@ impl RateLimiter {
             RateLimitTier::LoadsBulk => DEFAULT_LOADS_BULK_BURST,
             RateLimitTier::LoadsExport => DEFAULT_LOADS_EXPORT_BURST,
             RateLimitTier::LoadsStloads => DEFAULT_LOADS_STLOADS_BURST,
+            RateLimitTier::TasksRead => DEFAULT_TASKS_READ_BURST,
+            RateLimitTier::TasksWrite => DEFAULT_TASKS_WRITE_BURST,
+            RateLimitTier::TasksComment => DEFAULT_TASKS_COMMENT_BURST,
+            RateLimitTier::TasksExport => DEFAULT_TASKS_EXPORT_BURST,
+            RateLimitTier::TasksBulk => DEFAULT_TASKS_BULK_BURST,
+            RateLimitTier::TasksEscalation => DEFAULT_TASKS_ESCALATION_BURST,
         }
     }
 
@@ -226,6 +250,26 @@ mod tests {
             RateLimitTier::LoadsBulk,
             RateLimitTier::LoadsExport,
             RateLimitTier::LoadsStloads,
+        ];
+
+        for tier in tiers {
+            assert!(limiter.check_user_tier(tier, "user-1"));
+            assert!(!limiter.check_user_tier(tier, "user-1"));
+            assert!(limiter.check_company_tier(tier, Some("Saber Logistics")));
+            assert!(!limiter.check_company_tier(tier, Some("Saber Logistics")));
+        }
+    }
+
+    #[test]
+    fn task_tiers_have_independent_user_and_company_buckets() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let tiers = [
+            RateLimitTier::TasksRead,
+            RateLimitTier::TasksWrite,
+            RateLimitTier::TasksComment,
+            RateLimitTier::TasksExport,
+            RateLimitTier::TasksBulk,
+            RateLimitTier::TasksEscalation,
         ];
 
         for tier in tiers {

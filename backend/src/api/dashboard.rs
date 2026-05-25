@@ -56,10 +56,41 @@ pub(crate) const DASHBOARD_BULK_ROUTE: &str = "/bulk";
 pub(crate) const DASHBOARD_EXPORT_ROUTE: &str = "/export";
 pub(crate) const DASHBOARD_STREAM_ROUTE: &str = "/stream";
 const CORRELATION_ID_HEADER: &str = "x-correlation-id";
+const DASHBOARD_TASK_EXPORT_ROUTE_CONTEXT: &str = "GET /api/dashboard/export?section=tasks";
 const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
 const DASHBOARD_EXPORT_MAX_ROWS: i64 = 100;
 const DASHBOARD_MAX_CURSOR: i64 = 5_000;
+const DASHBOARD_EXPORT_AUDIT_SINK: &str = "search_audit_log";
+const DASHBOARD_TASK_EXPORT_COLUMNS: &[&str] = &[
+    "id",
+    "title",
+    "status",
+    "priority",
+    "owner",
+    "queue",
+    "due",
+    "source_kind",
+    "source_id",
+    "source",
+    "updated",
+    "sla",
+    "route",
+];
+const DASHBOARD_TASK_EXPORT_RESTRICTED_FIELDS: &[&str] = &[
+    "company_name",
+    "created_by",
+    "created_by_user_id",
+    "assigned_user_id",
+    "internal_notes",
+    "comment_body",
+    "credential",
+    "token",
+    "session",
+    "cookie",
+    "authorization",
+    "api_key",
+];
 const DASHBOARD_ADMIN_PERMISSION: &str = "search.admin";
 const DASHBOARD_EXPORT_PERMISSION: &str = "search.export";
 const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
@@ -3292,38 +3323,12 @@ async fn dashboard_export_audit(
     started: Instant,
     correlation_id: &str,
 ) {
-    let filters = audit_filters(&[
-        ("section", query.section.as_deref()),
-        ("status", query.status.as_deref()),
-        ("customer", query.customer.as_deref()),
-        ("carrier", query.carrier.as_deref()),
-        ("owner", query.owner.as_deref()),
-        ("exception", query.exception.as_deref()),
-        ("sort", query.sort.as_deref()),
-        ("view", query.view.as_deref()),
-        ("priority", query.priority.as_deref()),
-        ("due", query.due.as_deref()),
-        ("type", query.r#type.as_deref()),
-        ("related", query.related.as_deref()),
-    ]);
-    let mut filters = filters;
-    if let Some(object) = filters.as_object_mut() {
-        object.insert(
-            "max_rows".to_string(),
-            serde_json::Value::Number(DASHBOARD_EXPORT_MAX_ROWS.into()),
-        );
-        object.insert(
-            "row_count".to_string(),
-            serde_json::Value::Number((result_count as u64).into()),
-        );
-        object.insert(
-            "frequency_bucket".to_string(),
-            serde_json::Value::String(
-                dashboard_rate_limit_label(DashboardRateLimitBucket::Export).to_string(),
-            ),
-        );
-    }
     let scope = dashboard_export_section(query.section.as_deref()).unwrap_or("invalid");
+    let filters = if scope == "tasks" {
+        dashboard_task_export_audit_filters(query, result_count)
+    } else {
+        dashboard_export_audit_filters(query, result_count)
+    };
     let event = if success {
         SearchAuditEvent::new(
             Some(user.id),
@@ -3349,6 +3354,95 @@ async fn dashboard_export_audit(
     .with_correlation_id(Some(correlation_id));
 
     let _ = write_search_audit(db, event).await;
+}
+
+fn dashboard_export_audit_filters(
+    query: &DashboardExportQuery,
+    result_count: usize,
+) -> serde_json::Value {
+    let mut filters = audit_filters(&[
+        ("section", query.section.as_deref()),
+        ("status", query.status.as_deref()),
+        ("customer", query.customer.as_deref()),
+        ("carrier", query.carrier.as_deref()),
+        ("owner", query.owner.as_deref()),
+        ("exception", query.exception.as_deref()),
+        ("sort", query.sort.as_deref()),
+        ("view", query.view.as_deref()),
+        ("priority", query.priority.as_deref()),
+        ("due", query.due.as_deref()),
+        ("type", query.r#type.as_deref()),
+        ("related", query.related.as_deref()),
+    ]);
+    dashboard_export_attach_control_filters(&mut filters, result_count);
+    filters
+}
+
+fn dashboard_task_export_audit_filters(
+    query: &DashboardExportQuery,
+    result_count: usize,
+) -> serde_json::Value {
+    let mut filters = audit_filters(&[
+        ("section", Some("tasks")),
+        ("query", query.q.as_deref()),
+        ("status", query.status.as_deref()),
+        ("owner", query.owner.as_deref()),
+        ("sort", query.sort.as_deref()),
+        ("view", query.view.as_deref()),
+        ("priority", query.priority.as_deref()),
+        ("queue", query.queue.as_deref()),
+        ("due", query.due.as_deref()),
+        ("type", query.r#type.as_deref()),
+        ("source", query.source.as_deref()),
+        ("related_type", query.related_type.as_deref()),
+        ("related", query.related.as_deref()),
+        ("sla", query.sla.as_deref()),
+        ("escalation", query.escalation.as_deref()),
+    ]);
+    dashboard_export_attach_control_filters(&mut filters, result_count);
+    if let Some(object) = filters.as_object_mut() {
+        object.insert(
+            "audit_sink".to_string(),
+            serde_json::Value::String(DASHBOARD_EXPORT_AUDIT_SINK.to_string()),
+        );
+        object.insert(
+            "route_context".to_string(),
+            serde_json::Value::String(DASHBOARD_TASK_EXPORT_ROUTE_CONTEXT.to_string()),
+        );
+        object.insert(
+            "restricted_fields_excluded".to_string(),
+            serde_json::Value::Bool(true),
+        );
+        object.insert(
+            "columns".to_string(),
+            serde_json::Value::Array(
+                DASHBOARD_TASK_EXPORT_COLUMNS
+                    .iter()
+                    .map(|column| serde_json::Value::String((*column).to_string()))
+                    .collect(),
+            ),
+        );
+    }
+    filters
+}
+
+fn dashboard_export_attach_control_filters(filters: &mut serde_json::Value, result_count: usize) {
+    if let Some(object) = filters.as_object_mut() {
+        object.insert(
+            "max_rows".to_string(),
+            serde_json::Value::Number(DASHBOARD_EXPORT_MAX_ROWS.into()),
+        );
+        object.insert(
+            "row_count".to_string(),
+            serde_json::Value::Number((result_count as u64).into()),
+        );
+        object.insert(
+            "frequency_bucket".to_string(),
+            serde_json::Value::String(
+                dashboard_rate_limit_label(DashboardRateLimitBucket::Export).to_string(),
+            ),
+        );
+    }
 }
 
 async fn dashboard_loads_export_csv(
@@ -3440,9 +3534,7 @@ async fn dashboard_tasks_export_csv(
 ) -> Result<(String, usize, String), sqlx::Error> {
     let (tasks, _) = dashboard_tasks(db, company_name, user, query).await?;
     let count = tasks.len();
-    let mut csv = String::from(
-        "id,title,status,priority,owner,queue,due,source_kind,source_id,source,updated,sla,route\n",
-    );
+    let mut csv = String::from(dashboard_task_export_header());
 
     for task in tasks {
         csv.push_str(
@@ -3477,6 +3569,14 @@ async fn dashboard_tasks_export_csv(
     }
 
     Ok((csv, count, "saber-dashboard-tasks.csv".to_string()))
+}
+
+fn dashboard_task_export_header() -> String {
+    format!("{}\n", DASHBOARD_TASK_EXPORT_COLUMNS.join(","))
+}
+
+fn dashboard_task_export_restricted_fields() -> &'static [&'static str] {
+    DASHBOARD_TASK_EXPORT_RESTRICTED_FIELDS
 }
 
 fn dashboard_csv_response(csv: String, filename: &str) -> Response {
@@ -8464,6 +8564,68 @@ mod tests {
                 "missing dashboard export control {required}"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_task_export_controls_are_permissioned_capped_audited_and_allowlisted() {
+        let source = include_str!("dashboard.rs");
+
+        for snippet in [
+            "DASHBOARD_TASK_EXPORT_COLUMNS",
+            "dashboard_task_export_header()",
+            "dashboard_task_export_audit_filters(",
+            "DashboardRateLimitBucket::Export",
+            "dashboard_require_export_permission(&user)",
+            "DASHBOARD_EXPORT_MAX_ROWS.to_string()",
+            "dashboard_tasks_export_csv",
+            "dashboard_task_export_restricted_fields()",
+            "restricted_fields_excluded",
+            "search_audit_log",
+            "GET /api/dashboard/export?section=tasks",
+        ] {
+            assert!(
+                source.contains(snippet),
+                "missing task export control snippet {snippet}"
+            );
+        }
+
+        assert_eq!(
+            dashboard_task_export_header(),
+            "id,title,status,priority,owner,queue,due,source_kind,source_id,source,updated,sla,route\n"
+        );
+        for restricted in dashboard_task_export_restricted_fields() {
+            assert!(
+                !dashboard_task_export_header().contains(restricted),
+                "restricted task export field leaked into header: {restricted}"
+            );
+        }
+
+        let query = DashboardExportQuery {
+            section: Some("tasks".to_string()),
+            q: Some("STLoads token secret".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            queue: Some("dispatch".to_string()),
+            source: Some("stloads".to_string()),
+            related_type: Some("load".to_string()),
+            related: Some("LD-1001".to_string()),
+            sla: Some("blocked".to_string()),
+            escalation: Some("escalated".to_string()),
+            sort: Some("priority_desc".to_string()),
+            ..DashboardExportQuery::default()
+        };
+        let filters = dashboard_task_export_audit_filters(&query, 42);
+
+        assert_eq!(filters["section"], "tasks");
+        assert_eq!(filters["queue"], "dispatch");
+        assert_eq!(filters["source"], "stloads");
+        assert_eq!(filters["related_type"], "load");
+        assert_eq!(filters["related"], "LD-1001");
+        assert_eq!(filters["sla"], "blocked");
+        assert_eq!(filters["escalation"], "escalated");
+        assert_eq!(filters["row_count"], 42);
+        assert_eq!(filters["max_rows"], DASHBOARD_EXPORT_MAX_ROWS);
+        assert_eq!(filters["restricted_fields_excluded"], true);
+        assert_eq!(filters["query"], "[redacted]");
     }
 
     #[test]

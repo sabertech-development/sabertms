@@ -1,0 +1,13 @@
+drop index if exists tasks_query_escalated_idx;
+drop index if exists tasks_query_unassigned_idx;
+drop index if exists tasks_query_overdue_idx;
+drop index if exists tasks_query_open_idx;
+drop index if exists tasks_query_company_updated_idx;
+drop index if exists tasks_query_company_source_ref_updated_idx;
+drop index if exists tasks_query_company_related_updated_idx;
+drop index if exists tasks_query_company_type_updated_idx;
+drop index if exists tasks_query_company_due_updated_idx;
+drop index if exists tasks_query_company_queue_updated_idx;
+drop index if exists tasks_query_company_owner_updated_idx;
+drop index if exists tasks_query_company_priority_updated_idx;
+drop index if exists tasks_query_company_status_updated_idx;

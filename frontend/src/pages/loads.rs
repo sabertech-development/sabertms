@@ -13,9 +13,13 @@ const LOADS_DATA_ROUTE: &str = "/api/loadboard/loads";
 const LOADS_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const LOADS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
+const NEW_LOAD_CUSTOMERS_ROUTE: &str = "/api/customers";
+const NEW_LOAD_LOCATIONS_ROUTE: &str = "/api/locations";
+const NEW_LOAD_CARRIERS_ROUTE: &str = "/api/carriers";
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 const NEW_LOAD_BROWSER_ROUTE: &str = "/loads/new";
 const NEW_LOAD_CREATE_ROUTE: &str = LOADS_DATA_ROUTE;
+const NEW_LOAD_IMPORT_VALIDATE_ROUTE: &str = "/api/loadboard/loads/import/validate";
 const NEW_LOAD_FINAL_CREATE_CONTRACT: &str = "POST /api/loadboard/loads";
 const NEW_LOAD_IMPORT_VALIDATE_CONTRACT: &str = "POST /api/loadboard/loads/import/validate";
 const NEW_LOAD_TEMPLATE_LIST_CONTRACT: &str = "GET /api/loadboard/loads/templates";
@@ -1175,6 +1179,8 @@ struct NewLoadRouteContract {
 struct NewLoadStopDraft {
     id: String,
     stop_type: String,
+    #[serde(default)]
+    location_id: String,
     location: String,
     window_start: String,
     window_end: String,
@@ -1185,11 +1191,15 @@ struct NewLoadStopDraft {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct NewLoadDraft {
+    #[serde(default)]
+    create_idempotency_key: String,
     intake_mode: String,
     source_record_id: String,
     source_record_label: String,
     source_already_created: bool,
     load_number: String,
+    #[serde(default)]
+    customer_id: String,
     customer: String,
     customer_contact: String,
     billing_contact: String,
@@ -1199,7 +1209,11 @@ struct NewLoadDraft {
     pickup_number: String,
     delivery_number: String,
     custom_references: String,
+    #[serde(default)]
+    origin_location_id: String,
     origin: String,
+    #[serde(default)]
+    destination_location_id: String,
     destination: String,
     pickup_window: String,
     delivery_window: String,
@@ -1212,13 +1226,17 @@ struct NewLoadDraft {
     temperature_range: String,
     equipment_length_ft: String,
     weight_lbs: String,
+    reefer_required: bool,
+    temperature_set_point: String,
     temperature_min: String,
     temperature_max: String,
+    temperature_unit: String,
     team_required: bool,
     hazmat_required: bool,
     hazmat_un_number: String,
     hazmat_class: String,
     hazmat_packing_group: String,
+    hazmat_quantity: String,
     hazmat_emergency_contact: String,
     special_handling: String,
     customer_rate: String,
@@ -1226,6 +1244,8 @@ struct NewLoadDraft {
     fuel_surcharge: String,
     accessorial_expectations: String,
     currency: String,
+    #[serde(default)]
+    carrier_id: String,
     carrier: String,
     driver_contact: String,
     carrier_contact: String,
@@ -1252,6 +1272,151 @@ struct NewLoadSubmissionPlan {
     csrf_header: (&'static str, &'static str),
     idempotency_header: (&'static str, String),
     body: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadValidationPlan {
+    route: String,
+    method: &'static str,
+    csrf_header: (&'static str, &'static str),
+    body: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadCustomerLookupPlan {
+    route: String,
+    state: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadCustomerLookupRecord {
+    id: String,
+    name: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    email: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadCustomerLookupResponse {
+    #[serde(default)]
+    customers: Vec<NewLoadCustomerLookupRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadCustomerLookupState {
+    status: &'static str,
+    query: String,
+    customers: Vec<NewLoadCustomerLookupRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadLocationLookupPlan {
+    route: String,
+    state: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadLocationLookupRecord {
+    id: String,
+    name: String,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    postal_code: Option<String>,
+    #[serde(default)]
+    country: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadLocationLookupResponse {
+    #[serde(default)]
+    locations: Vec<NewLoadLocationLookupRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadLocationLookupState {
+    status: &'static str,
+    target: String,
+    query: String,
+    locations: Vec<NewLoadLocationLookupRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadCarrierLookupPlan {
+    route: String,
+    state: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadCarrierLookupRecord {
+    id: String,
+    name: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    mc_number: Option<String>,
+    #[serde(default)]
+    dot_number: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    insurance_state: Option<String>,
+    #[serde(default)]
+    authority_state: Option<String>,
+    #[serde(default)]
+    safety_state: Option<String>,
+    #[serde(default)]
+    compliance_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadCarrierLookupResponse {
+    #[serde(default)]
+    carriers: Vec<NewLoadCarrierLookupRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadCarrierLookupState {
+    status: &'static str,
+    query: String,
+    carriers: Vec<NewLoadCarrierLookupRecord>,
+}
+
+impl Default for NewLoadLocationLookupState {
+    fn default() -> Self {
+        Self {
+            status: "idle",
+            target: String::new(),
+            query: String::new(),
+            locations: Vec::new(),
+        }
+    }
+}
+
+impl Default for NewLoadCarrierLookupState {
+    fn default() -> Self {
+        Self {
+            status: "idle",
+            query: String::new(),
+            carriers: Vec::new(),
+        }
+    }
+}
+
+impl Default for NewLoadCustomerLookupState {
+    fn default() -> Self {
+        Self {
+            status: "idle",
+            query: String::new(),
+            customers: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1494,6 +1659,49 @@ fn new_load_identity_reference_payload(draft: &NewLoadDraft) -> Vec<(&'static st
     payload
 }
 
+fn new_load_reference_rule_errors(
+    draft: &NewLoadDraft,
+    required_reference_types: &[String],
+) -> Vec<&'static str> {
+    if required_reference_types.is_empty() {
+        return Vec::new();
+    }
+    let references = new_load_reference_values(draft);
+    let all_present = required_reference_types.iter().all(|reference_type| {
+        references
+            .iter()
+            .any(|reference| new_load_reference_matches_type(reference, reference_type))
+    });
+    if all_present {
+        Vec::new()
+    } else {
+        vec!["missing_required_reference"]
+    }
+}
+
+fn new_load_reference_matches_type(reference: &str, reference_type: &str) -> bool {
+    let normalized = reference
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>();
+    match reference_type.trim() {
+        "po" => normalized.starts_with("po_"),
+        "bol" => normalized.starts_with("bol_"),
+        "pro" => normalized.starts_with("pro_"),
+        "pickup_number" => normalized.starts_with("pickup_") || normalized.starts_with("pu_"),
+        "delivery_number" => normalized.starts_with("delivery_") || normalized.starts_with("del_"),
+        "customer_reference" => {
+            normalized.starts_with("customer_")
+                || normalized.starts_with("customer_reference_")
+                || normalized.starts_with("cust_")
+        }
+        "custom_reference" => !normalized.trim_matches('_').is_empty(),
+        _ => false,
+    }
+}
+
 fn new_load_datetime_order_valid(start: &str, end: &str) -> bool {
     let start = start.trim();
     let end = end.trim();
@@ -1502,6 +1710,10 @@ fn new_load_datetime_order_valid(start: &str, end: &str) -> bool {
 
 fn new_load_appointment_state_valid(value: &str) -> bool {
     matches!(value.trim(), "" | "requested" | "confirmed")
+}
+
+fn new_load_stop_type_valid(value: &str) -> bool {
+    matches!(value.trim(), "stopoff" | "pickup" | "delivery")
 }
 
 fn new_load_lane_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
@@ -1532,6 +1744,9 @@ fn new_load_lane_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
     }
 
     for stop in &draft.additional_stops {
+        if !new_load_stop_type_valid(&stop.stop_type) {
+            errors.push("stop_type_invalid");
+        }
         if new_load_trimmed_value(&stop.location).is_none() {
             errors.push("stop_location_required");
         }
@@ -1556,6 +1771,13 @@ fn new_load_lane_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
 fn new_load_lane_stop_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
     let mut payload = Vec::new();
 
+    if let Some(value) = new_load_trimmed_value(&draft.origin_location_id) {
+        payload.push(("origin_location_id".to_string(), value.to_string()));
+    }
+    if let Some(value) = new_load_trimmed_value(&draft.destination_location_id) {
+        payload.push(("destination_location_id".to_string(), value.to_string()));
+    }
+
     for (key, value) in [
         ("origin", draft.origin.as_str()),
         ("destination", draft.destination.as_str()),
@@ -1574,6 +1796,9 @@ fn new_load_lane_stop_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
         let id = stop.id.trim();
         if id.is_empty() {
             continue;
+        }
+        if let Some(value) = new_load_trimmed_value(&stop.location_id) {
+            payload.push((format!("stop:{id}:location_id"), value.to_string()));
         }
         for (suffix, value) in [
             ("type", stop.stop_type.as_str()),
@@ -1651,7 +1876,8 @@ fn new_load_equipment_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
     if !draft.weight.trim().is_empty() && !new_load_valid_positive_i32(&draft.weight) {
         errors.push("weight_lbs_invalid");
     }
-    if !new_load_valid_optional_i32(&draft.temperature_min)
+    if !new_load_valid_optional_i32(&draft.temperature_set_point)
+        || !new_load_valid_optional_i32(&draft.temperature_min)
         || !new_load_valid_optional_i32(&draft.temperature_max)
     {
         errors.push("temperature_invalid");
@@ -1661,6 +1887,29 @@ fn new_load_equipment_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
     ) {
         if min > max {
             errors.push("temperature_range_invalid");
+        }
+    }
+    let has_temperature_values = draft.reefer_required
+        || !draft.temperature_set_point.trim().is_empty()
+        || !draft.temperature_min.trim().is_empty()
+        || !draft.temperature_max.trim().is_empty();
+    if has_temperature_values {
+        match draft.temperature_unit.trim().to_ascii_uppercase().as_str() {
+            "" => errors.push("temperature_unit_required"),
+            "F" | "C" => {}
+            _ => errors.push("temperature_unit_invalid"),
+        }
+    }
+    if draft.reefer_required && draft.temperature_set_point.trim().is_empty() {
+        errors.push("temperature_set_point_required");
+    }
+    if let (Ok(set_point), Ok(min), Ok(max)) = (
+        draft.temperature_set_point.trim().parse::<i32>(),
+        draft.temperature_min.trim().parse::<i32>(),
+        draft.temperature_max.trim().parse::<i32>(),
+    ) {
+        if set_point < min || set_point > max {
+            errors.push("temperature_set_point_out_of_range");
         }
     }
 
@@ -1679,6 +1928,9 @@ fn new_load_equipment_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
             errors.push("hazmat_packing_group_required");
         } else if !new_load_hazmat_packing_group_valid(&draft.hazmat_packing_group) {
             errors.push("hazmat_packing_group_invalid");
+        }
+        if new_load_trimmed_value(&draft.hazmat_quantity).is_none() {
+            errors.push("hazmat_quantity_required");
         }
         if new_load_trimmed_value(&draft.hazmat_emergency_contact).is_none() {
             errors.push("hazmat_emergency_contact_required");
@@ -1704,11 +1956,17 @@ fn new_load_equipment_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
                 draft.weight_lbs.as_str()
             },
         ),
+        (
+            "temperature_set_point",
+            draft.temperature_set_point.as_str(),
+        ),
         ("temperature_min", draft.temperature_min.as_str()),
         ("temperature_max", draft.temperature_max.as_str()),
+        ("temperature_unit", draft.temperature_unit.as_str()),
         ("hazmat_un_number", draft.hazmat_un_number.as_str()),
         ("hazmat_class", draft.hazmat_class.as_str()),
         ("hazmat_packing_group", draft.hazmat_packing_group.as_str()),
+        ("hazmat_quantity", draft.hazmat_quantity.as_str()),
         (
             "hazmat_emergency_contact",
             draft.hazmat_emergency_contact.as_str(),
@@ -1723,6 +1981,9 @@ fn new_load_equipment_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
     if draft.team_required {
         payload.push(("team_required".to_string(), "true".to_string()));
     }
+    if draft.reefer_required {
+        payload.push(("reefer_required".to_string(), "true".to_string()));
+    }
     if draft.hazmat_required {
         payload.push(("hazmat_required".to_string(), "true".to_string()));
     }
@@ -1732,13 +1993,17 @@ fn new_load_equipment_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
             "equipment_type",
             "length_ft",
             "weight_lbs",
+            "reefer_required",
+            "temperature_set_point",
             "temperature_min",
             "temperature_max",
+            "temperature_unit",
             "team_required",
             "hazmat_required",
             "hazmat_un_number",
             "hazmat_class",
             "hazmat_packing_group",
+            "hazmat_quantity",
             "hazmat_emergency_contact",
             "special_requirements",
         ];
@@ -1767,6 +2032,10 @@ fn new_load_equipment_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
                 | "weight_lbs_invalid"
                 | "temperature_invalid"
                 | "temperature_range_invalid"
+                | "temperature_unit_required"
+                | "temperature_unit_invalid"
+                | "temperature_set_point_required"
+                | "temperature_set_point_out_of_range"
         )
     }) {
         blockers.push("Equipment requirement incomplete".to_string());
@@ -2180,16 +2449,23 @@ fn new_load_map_error(
         "invalid_timezone" => "facility_timezone",
         "invalid_appointment_state" => "appointment_state",
         "stop_location_required"
+        | "stop_type_invalid"
         | "stop_window_invalid"
         | "stop_timezone_invalid"
         | "stop_appointment_state_invalid" => "additional_stops",
         "equipment_type_required" => "equipment_type",
         "length_ft_invalid" => "equipment_length_ft",
         "weight_lbs_invalid" => "weight_lbs",
-        "temperature_invalid" | "temperature_range_invalid" => "temperature_range",
+        "temperature_invalid"
+        | "temperature_range_invalid"
+        | "temperature_unit_required"
+        | "temperature_unit_invalid"
+        | "temperature_set_point_required"
+        | "temperature_set_point_out_of_range" => "temperature_range",
         "hazmat_un_number_required" | "hazmat_un_number_invalid" => "hazmat_un_number",
         "hazmat_class_required" | "hazmat_class_invalid" => "hazmat_class",
         "hazmat_packing_group_required" | "hazmat_packing_group_invalid" => "hazmat_packing_group",
+        "hazmat_quantity_required" => "hazmat_quantity",
         "hazmat_emergency_contact_required" => "hazmat_emergency_contact",
         "customer_rate_required" | "customer_rate_invalid" => "customer_rate",
         "carrier_cost_required" | "carrier_cost_invalid" => "carrier_cost",
@@ -2401,6 +2677,10 @@ fn new_load_stop_action_label(action: &str, stop_id: &str) -> String {
     match action {
         "remove" if !stop_id.trim().is_empty() => format!("Remove stop {}", stop_id.trim()),
         "remove" => "Remove stop".to_string(),
+        "up" if !stop_id.trim().is_empty() => format!("Move stop {} up", stop_id.trim()),
+        "up" => "Move stop up".to_string(),
+        "down" if !stop_id.trim().is_empty() => format!("Move stop {} down", stop_id.trim()),
+        "down" => "Move stop down".to_string(),
         _ => "Add stop".to_string(),
     }
 }
@@ -2573,6 +2853,24 @@ fn new_load_create_payload(
         "status".to_string(),
         serde_json::Value::String("entered".to_string()),
     );
+    if let Some(customer_id) = new_load_trimmed_value(&draft.customer_id) {
+        payload.insert(
+            "customer_id".to_string(),
+            serde_json::Value::String(customer_id.to_string()),
+        );
+    }
+    if let Some(origin_location_id) = new_load_trimmed_value(&draft.origin_location_id) {
+        payload.insert(
+            "origin_location_id".to_string(),
+            serde_json::Value::String(origin_location_id.to_string()),
+        );
+    }
+    if let Some(destination_location_id) = new_load_trimmed_value(&draft.destination_location_id) {
+        payload.insert(
+            "destination_location_id".to_string(),
+            serde_json::Value::String(destination_location_id.to_string()),
+        );
+    }
 
     for (key, value) in [
         ("customer", draft.customer.as_str()),
@@ -2588,9 +2886,11 @@ fn new_load_create_payload(
         ("source_mode", new_load_intake_mode(&draft.intake_mode)),
         ("source_label", draft.source_record_label.as_str()),
         ("equipment_type", draft.equipment_type.as_str()),
+        ("temperature_unit", draft.temperature_unit.as_str()),
         ("hazmat_un_number", draft.hazmat_un_number.as_str()),
         ("hazmat_class", draft.hazmat_class.as_str()),
         ("hazmat_packing_group", draft.hazmat_packing_group.as_str()),
+        ("hazmat_quantity", draft.hazmat_quantity.as_str()),
         (
             "hazmat_emergency_contact",
             draft.hazmat_emergency_contact.as_str(),
@@ -2619,9 +2919,17 @@ fn new_load_create_payload(
         draft.weight_lbs.as_str()
     };
     new_load_payload_insert_i32(&mut payload, "weight_lbs", weight);
+    new_load_payload_insert_i32(
+        &mut payload,
+        "temperature_set_point",
+        &draft.temperature_set_point,
+    );
     new_load_payload_insert_i32(&mut payload, "temperature_min", &draft.temperature_min);
     new_load_payload_insert_i32(&mut payload, "temperature_max", &draft.temperature_max);
 
+    if draft.reefer_required {
+        payload.insert("reefer_required".to_string(), serde_json::Value::Bool(true));
+    }
     if draft.team_required {
         payload.insert("team_required".to_string(), serde_json::Value::Bool(true));
     }
@@ -2674,7 +2982,151 @@ fn new_load_create_payload(
     Ok(serde_json::Value::Object(payload))
 }
 
+fn new_load_customer_lookup_plan(query: &str) -> NewLoadCustomerLookupPlan {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return NewLoadCustomerLookupPlan {
+            route: format!("{NEW_LOAD_CUSTOMERS_ROUTE}?q=&limit=8"),
+            state: "empty",
+        };
+    }
+    NewLoadCustomerLookupPlan {
+        route: format!(
+            "{NEW_LOAD_CUSTOMERS_ROUTE}?q={}&limit=8",
+            urlencoding::encode(query)
+        ),
+        state: "ready",
+    }
+}
+
+fn new_load_apply_customer_selection(
+    draft: &mut NewLoadDraft,
+    customer: &NewLoadCustomerLookupRecord,
+) {
+    draft.customer_id = customer.id.trim().to_string();
+    draft.customer = customer.name.trim().to_string();
+    if draft.customer_contact.trim().is_empty() {
+        if let Some(email) = customer.email.as_deref().and_then(new_load_trimmed_value) {
+            draft.customer_contact = email.to_string();
+        }
+    }
+}
+
+fn new_load_location_lookup_plan(query: &str) -> NewLoadLocationLookupPlan {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return NewLoadLocationLookupPlan {
+            route: format!("{NEW_LOAD_LOCATIONS_ROUTE}?q=&limit=8"),
+            state: "empty",
+        };
+    }
+    NewLoadLocationLookupPlan {
+        route: format!(
+            "{NEW_LOAD_LOCATIONS_ROUTE}?q={}&limit=8",
+            urlencoding::encode(query)
+        ),
+        state: "ready",
+    }
+}
+
+fn new_load_location_label(location: &NewLoadLocationLookupRecord) -> String {
+    let mut parts = vec![location.name.trim().to_string()];
+    if let Some(city) = location.city.as_deref().and_then(new_load_trimmed_value) {
+        parts.push(city.to_string());
+    }
+    if let Some(state) = location.state.as_deref().and_then(new_load_trimmed_value) {
+        parts.push(state.to_string());
+    }
+    parts.retain(|part| !part.trim().is_empty());
+    parts.join(", ")
+}
+
+fn new_load_carrier_lookup_plan(query: &str) -> NewLoadCarrierLookupPlan {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return NewLoadCarrierLookupPlan {
+            route: format!("{NEW_LOAD_CARRIERS_ROUTE}?q=&limit=8"),
+            state: "empty",
+        };
+    }
+    NewLoadCarrierLookupPlan {
+        route: format!(
+            "{NEW_LOAD_CARRIERS_ROUTE}?q={}&limit=8",
+            urlencoding::encode(query)
+        ),
+        state: "ready",
+    }
+}
+
+fn new_load_apply_carrier_selection(
+    draft: &mut NewLoadDraft,
+    carrier: &NewLoadCarrierLookupRecord,
+) {
+    draft.carrier_id = carrier.id.trim().to_string();
+    draft.carrier = carrier.name.trim().to_string();
+    if let Some(contact) = carrier
+        .email
+        .as_deref()
+        .or(carrier.phone.as_deref())
+        .and_then(new_load_trimmed_value)
+    {
+        draft.carrier_contact = contact.to_string();
+    }
+    if draft.carrier_equipment.trim().is_empty() {
+        draft.carrier_equipment = draft.equipment_type.trim().to_string();
+    }
+    if let Some(compliance) = carrier
+        .compliance_state
+        .as_deref()
+        .or_else(
+            || match carrier.status.trim().to_ascii_lowercase().as_str() {
+                "active" => Some("eligible"),
+                "inactive" | "blocked" | "failed" => Some("failed"),
+                _ => None,
+            },
+        )
+        .and_then(new_load_carrier_compliance_state)
+    {
+        draft.carrier_compliance_state = compliance.to_string();
+    }
+}
+
+fn new_load_apply_location_selection(
+    draft: &mut NewLoadDraft,
+    target: &str,
+    location: &NewLoadLocationLookupRecord,
+) {
+    let id = location.id.trim().to_string();
+    let label = new_load_location_label(location);
+    match target {
+        "origin" => {
+            draft.origin_location_id = id;
+            draft.origin = label;
+        }
+        "destination" => {
+            draft.destination_location_id = id;
+            draft.destination = label;
+        }
+        value if value.starts_with("stop:") => {
+            let stop_id = value.trim_start_matches("stop:");
+            if let Some(stop) = draft
+                .additional_stops
+                .iter_mut()
+                .find(|stop| stop.id == stop_id)
+            {
+                stop.location_id = id;
+                stop.location = label;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn new_load_idempotency_key(draft: &NewLoadDraft) -> String {
+    if let Some(existing) = new_load_trimmed_value(&draft.create_idempotency_key) {
+        return existing.to_string();
+    }
+
     let load_number = new_load_trimmed_value(&draft.load_number).unwrap_or("new-load");
     format!(
         "new-load:{}:{}",
@@ -2689,6 +3141,26 @@ fn new_load_idempotency_key(draft: &NewLoadDraft) -> String {
             .trim_matches('-'),
         js_timestamp_millis()
     )
+}
+
+fn new_load_ensure_idempotency_key(draft: &mut NewLoadDraft) -> String {
+    let key = new_load_idempotency_key(draft);
+    if draft.create_idempotency_key.trim().is_empty() {
+        draft.create_idempotency_key = key.clone();
+    }
+    key
+}
+
+fn new_load_duplicate_submit_state(
+    submitting: bool,
+    current_in_flight_key: Option<&str>,
+    next_key: &str,
+) -> &'static str {
+    if submitting && current_in_flight_key == Some(next_key) {
+        "in_flight"
+    } else {
+        "ready"
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2717,6 +3189,15 @@ fn new_load_create_submission_plan(
         idempotency_header: ("idempotency-key", idempotency_key),
         body: new_load_create_payload(draft, permissions)?,
     })
+}
+
+fn new_load_import_validation_plan(rows: Vec<serde_json::Value>) -> NewLoadValidationPlan {
+    NewLoadValidationPlan {
+        route: NEW_LOAD_IMPORT_VALIDATE_ROUTE.to_string(),
+        method: "POST",
+        csrf_header: ("x-sabertms-csrf", LOADS_CONTRACT_VERSION),
+        body: serde_json::json!({ "rows": rows }),
+    }
 }
 
 fn new_load_success_route_target(value: &serde_json::Value) -> Option<String> {
@@ -2794,9 +3275,33 @@ fn new_load_blank_stop(id: String) -> NewLoadStopDraft {
     }
 }
 
+fn new_load_add_stop(stops: &mut Vec<NewLoadStopDraft>) -> String {
+    let id = new_load_next_stop_id(stops);
+    stops.push(new_load_blank_stop(id.clone()));
+    id
+}
+
 fn new_load_remove_stop(stops: &mut Vec<NewLoadStopDraft>, stop_id: &str) {
     let stop_id = stop_id.trim();
     stops.retain(|stop| stop.id != stop_id);
+}
+
+fn new_load_move_stop(stops: &mut [NewLoadStopDraft], stop_id: &str, direction: isize) -> bool {
+    let stop_id = stop_id.trim();
+    if stop_id.is_empty() || direction == 0 {
+        return false;
+    }
+
+    let Some(index) = stops.iter().position(|stop| stop.id == stop_id) else {
+        return false;
+    };
+    let target = index as isize + direction;
+    if target < 0 || target >= stops.len() as isize {
+        return false;
+    }
+
+    stops.swap(index, target as usize);
+    true
 }
 
 #[component]
@@ -10494,8 +10999,12 @@ pub fn NewLoadPage() -> impl IntoView {
         route_target: None,
     });
     let submitting = create_rw_signal(false);
+    let in_flight_idempotency_key = create_rw_signal(None::<String>);
     let session_ready = create_rw_signal(false);
     let user_permissions = create_rw_signal(Vec::<String>::new());
+    let customer_lookup_state = create_rw_signal(NewLoadCustomerLookupState::default());
+    let location_lookup_state = create_rw_signal(NewLoadLocationLookupState::default());
+    let carrier_lookup_state = create_rw_signal(NewLoadCarrierLookupState::default());
     let navigate = use_navigate();
 
     spawn_local(async move {
@@ -10531,6 +11040,201 @@ pub fn NewLoadPage() -> impl IntoView {
             .set(new_load_draft_state_label(&draft.get(), Some(&current_submit_state)).to_string());
     });
 
+    let run_customer_lookup = move |query: String| {
+        let plan = new_load_customer_lookup_plan(&query);
+        if plan.state == "empty" {
+            customer_lookup_state.set(NewLoadCustomerLookupState {
+                status: "empty",
+                query,
+                customers: Vec::new(),
+            });
+            return;
+        }
+
+        customer_lookup_state.set(NewLoadCustomerLookupState {
+            status: "loading",
+            query: query.clone(),
+            customers: Vec::new(),
+        });
+        spawn_local(async move {
+            let response = Request::get(&plan.route).send().await;
+            match response {
+                Ok(response) if response.ok() => {
+                    let body = response.json::<NewLoadCustomerLookupResponse>().await;
+                    match body {
+                        Ok(body) if body.customers.is_empty() => {
+                            let _ = customer_lookup_state.try_set(NewLoadCustomerLookupState {
+                                status: "none",
+                                query,
+                                customers: Vec::new(),
+                            });
+                        }
+                        Ok(body) => {
+                            let _ = customer_lookup_state.try_set(NewLoadCustomerLookupState {
+                                status: "ready",
+                                query,
+                                customers: body.customers,
+                            });
+                        }
+                        Err(_) => {
+                            let _ = customer_lookup_state.try_set(NewLoadCustomerLookupState {
+                                status: "offline",
+                                query,
+                                customers: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = customer_lookup_state.try_set(NewLoadCustomerLookupState {
+                        status: "unauthorized",
+                        query,
+                        customers: Vec::new(),
+                    });
+                }
+                _ => {
+                    let _ = customer_lookup_state.try_set(NewLoadCustomerLookupState {
+                        status: "offline",
+                        query,
+                        customers: Vec::new(),
+                    });
+                }
+            }
+        });
+    };
+
+    let run_location_lookup = Rc::new(move |target: String, query: String| {
+        let plan = new_load_location_lookup_plan(&query);
+        if plan.state == "empty" {
+            location_lookup_state.set(NewLoadLocationLookupState {
+                status: "empty",
+                target,
+                query,
+                locations: Vec::new(),
+            });
+            return;
+        }
+        location_lookup_state.set(NewLoadLocationLookupState {
+            status: "loading",
+            target: target.clone(),
+            query: query.clone(),
+            locations: Vec::new(),
+        });
+        spawn_local(async move {
+            let response = Request::get(&plan.route).send().await;
+            match response {
+                Ok(response) if response.ok() => {
+                    let body = response.json::<NewLoadLocationLookupResponse>().await;
+                    match body {
+                        Ok(body) if body.locations.is_empty() => {
+                            let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                status: "none",
+                                target,
+                                query,
+                                locations: Vec::new(),
+                            });
+                        }
+                        Ok(body) => {
+                            let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                status: "ready",
+                                target,
+                                query,
+                                locations: body.locations,
+                            });
+                        }
+                        Err(_) => {
+                            let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                status: "offline",
+                                target,
+                                query,
+                                locations: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                        status: "unauthorized",
+                        target,
+                        query,
+                        locations: Vec::new(),
+                    });
+                }
+                _ => {
+                    let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                        status: "offline",
+                        target,
+                        query,
+                        locations: Vec::new(),
+                    });
+                }
+            }
+        });
+    });
+
+    let run_carrier_lookup = move |query: String| {
+        let plan = new_load_carrier_lookup_plan(&query);
+        if plan.state == "empty" {
+            carrier_lookup_state.set(NewLoadCarrierLookupState {
+                status: "empty",
+                query,
+                carriers: Vec::new(),
+            });
+            return;
+        }
+
+        carrier_lookup_state.set(NewLoadCarrierLookupState {
+            status: "loading",
+            query: query.clone(),
+            carriers: Vec::new(),
+        });
+        spawn_local(async move {
+            let response = Request::get(&plan.route).send().await;
+            match response {
+                Ok(response) if response.ok() => {
+                    let body = response.json::<NewLoadCarrierLookupResponse>().await;
+                    match body {
+                        Ok(body) if body.carriers.is_empty() => {
+                            let _ = carrier_lookup_state.try_set(NewLoadCarrierLookupState {
+                                status: "none",
+                                query,
+                                carriers: Vec::new(),
+                            });
+                        }
+                        Ok(body) => {
+                            let _ = carrier_lookup_state.try_set(NewLoadCarrierLookupState {
+                                status: "ready",
+                                query,
+                                carriers: body.carriers,
+                            });
+                        }
+                        Err(_) => {
+                            let _ = carrier_lookup_state.try_set(NewLoadCarrierLookupState {
+                                status: "offline",
+                                query,
+                                carriers: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = carrier_lookup_state.try_set(NewLoadCarrierLookupState {
+                        status: "unauthorized",
+                        query,
+                        carriers: Vec::new(),
+                    });
+                }
+                _ => {
+                    let _ = carrier_lookup_state.try_set(NewLoadCarrierLookupState {
+                        status: "offline",
+                        query,
+                        carriers: Vec::new(),
+                    });
+                }
+            }
+        });
+    };
+
     let field_count = move || {
         let draft = draft.get();
         let primary_count = [
@@ -10558,12 +11262,15 @@ pub fn NewLoadPage() -> impl IntoView {
             draft.equipment_length_ft.as_str(),
             draft.weight_lbs.as_str(),
             draft.weight.as_str(),
+            draft.temperature_set_point.as_str(),
             draft.temperature_min.as_str(),
             draft.temperature_max.as_str(),
+            draft.temperature_unit.as_str(),
             draft.temperature_range.as_str(),
             draft.hazmat_un_number.as_str(),
             draft.hazmat_class.as_str(),
             draft.hazmat_packing_group.as_str(),
+            draft.hazmat_quantity.as_str(),
             draft.hazmat_emergency_contact.as_str(),
             draft.special_handling.as_str(),
             draft.customer_rate.as_str(),
@@ -10608,13 +11315,23 @@ pub fn NewLoadPage() -> impl IntoView {
     };
 
     let submit_new_load = move |_| {
-        if submitting.get_untracked() {
+        let mut current = draft.get_untracked();
+        let idempotency_key = new_load_ensure_idempotency_key(&mut current);
+        if new_load_duplicate_submit_state(
+            submitting.get_untracked(),
+            in_flight_idempotency_key.get_untracked().as_deref(),
+            &idempotency_key,
+        ) == "in_flight"
+        {
             return;
         }
-        let current = draft.get_untracked();
+        let _ = draft.try_set(current.clone());
         let permissions = user_permissions.get_untracked();
-        let idempotency_key = new_load_idempotency_key(&current);
-        let plan = match new_load_create_submission_plan(&current, &permissions, idempotency_key) {
+        let plan = match new_load_create_submission_plan(
+            &current,
+            &permissions,
+            idempotency_key.clone(),
+        ) {
             Ok(plan) => plan,
             Err(error) => {
                 focus_new_load_first_invalid(&current, &permissions);
@@ -10628,6 +11345,7 @@ pub fn NewLoadPage() -> impl IntoView {
         };
 
         submitting.set(true);
+        in_flight_idempotency_key.set(Some(idempotency_key));
         submit_state.set(NewLoadSubmitState {
             status: "submitting",
             message: "Creating".to_string(),
@@ -10642,6 +11360,7 @@ pub fn NewLoadPage() -> impl IntoView {
             let response = match request {
                 Ok(request) => request.send().await,
                 Err(_) => {
+                    let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
                     let _ = submit_state.try_set(NewLoadSubmitState {
                         status: "error",
@@ -10659,6 +11378,7 @@ pub fn NewLoadPage() -> impl IntoView {
                     let cleared = new_load_clear_draft_after_create(&draft.get_untracked());
                     remove_new_load_draft(&draft_key.get_untracked());
                     let _ = draft.try_set(cleared);
+                    let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
                     let _ = submit_state.try_set(NewLoadSubmitState {
                         status: "created",
@@ -10672,6 +11392,7 @@ pub fn NewLoadPage() -> impl IntoView {
                 Ok(response) => {
                     let status = response.status();
                     let body = response.json::<serde_json::Value>().await.ok();
+                    let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
                     let _ = submit_state.try_set(NewLoadSubmitState {
                         status: "error",
@@ -10680,6 +11401,7 @@ pub fn NewLoadPage() -> impl IntoView {
                     });
                 }
                 Err(_) => {
+                    let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
                     let _ = submit_state.try_set(NewLoadSubmitState {
                         status: "error",
@@ -10694,6 +11416,7 @@ pub fn NewLoadPage() -> impl IntoView {
     let discard_new_load_draft = move |_: ev::MouseEvent| {
         let cleared = new_load_discard_draft(&draft.get_untracked());
         remove_new_load_draft(&draft_key.get_untracked());
+        in_flight_idempotency_key.set(None);
         draft.set(cleared);
         submit_state.set(NewLoadSubmitState {
             status: "discarded",
@@ -10702,6 +11425,9 @@ pub fn NewLoadPage() -> impl IntoView {
         });
         save_state.set("Discarded".to_string());
     };
+
+    let run_origin_location_lookup = run_location_lookup.clone();
+    let run_destination_location_lookup = run_location_lookup.clone();
 
     view! {
         <section class=NEW_LOAD_WORKSPACE_CLASSES.join(" ") aria-label="New Load">
@@ -10799,9 +11525,39 @@ pub fn NewLoadPage() -> impl IntoView {
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "customer")}</span>
                         </summary>
                         <div class="new-load-field-grid">
-                            <label>"Customer"<input id="new-load-field-customer" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer").unwrap_or_default() prop:value=move || draft.get().customer on:input=move |event| draft.update(|next| next.customer = event_target_value(&event))/>
+                            <label>"Customer"<input id="new-load-field-customer" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer").unwrap_or_default() prop:value=move || draft.get().customer on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|next| {
+                                    next.customer = value.clone();
+                                    next.customer_id.clear();
+                                });
+                                run_customer_lookup(value);
+                            }/>
                                 <span id="new-load-error-customer" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "customer").unwrap_or("")}</span>
                             </label>
+                            <input type="hidden" name="customer_id" prop:value=move || draft.get().customer_id/>
+                            <div class="new-load-lookup-results" aria-live="polite">
+                                {move || {
+                                    let state = customer_lookup_state.get();
+                                    match state.status {
+                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                        "none" => view! { <span>"No customers"</span> }.into_view(),
+                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                        "ready" => state.customers.into_iter().map(|customer| {
+                                            let label = customer.name.clone();
+                                            let select_customer = customer.clone();
+                                            view! {
+                                                <button type="button" on:click=move |_| {
+                                                    draft.update(|next| new_load_apply_customer_selection(next, &select_customer));
+                                                    customer_lookup_state.set(NewLoadCustomerLookupState::default());
+                                                }>{label}</button>
+                                            }
+                                        }).collect_view().into_view(),
+                                        _ => view! { <span></span> }.into_view(),
+                                    }
+                                }}
+                            </div>
                             <label>"Customer contact"<input id="new-load-field-customer-contact" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer_contact") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer_contact").unwrap_or_default() prop:value=move || draft.get().customer_contact on:input=move |event| draft.update(|next| next.customer_contact = event_target_value(&event))/>
                                 <span id="new-load-error-customer-contact" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "customer_contact").unwrap_or("")}</span>
                             </label>
@@ -10815,12 +11571,78 @@ pub fn NewLoadPage() -> impl IntoView {
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "lane")}</span>
                         </summary>
                         <div class="new-load-field-grid">
-                            <label>"Origin"<input id="new-load-field-origin" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "origin") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "origin").unwrap_or_default() prop:value=move || draft.get().origin on:input=move |event| draft.update(|next| next.origin = event_target_value(&event))/>
+                            <label>"Origin"<input id="new-load-field-origin" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "origin") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "origin").unwrap_or_default() prop:value=move || draft.get().origin on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|next| {
+                                    next.origin = value.clone();
+                                    next.origin_location_id.clear();
+                                });
+                                run_origin_location_lookup("origin".to_string(), value);
+                            }/>
                                 <span id="new-load-error-origin" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "origin").unwrap_or("")}</span>
                             </label>
-                            <label>"Destination"<input id="new-load-field-destination" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "destination") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "destination").unwrap_or_default() prop:value=move || draft.get().destination on:input=move |event| draft.update(|next| next.destination = event_target_value(&event))/>
+                            <input type="hidden" name="origin_location_id" prop:value=move || draft.get().origin_location_id/>
+                            <div class="new-load-lookup-results" aria-live="polite">
+                                {move || {
+                                    let state = location_lookup_state.get();
+                                    if state.target != "origin" {
+                                        return view! { <span></span> }.into_view();
+                                    }
+                                    match state.status {
+                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                        "none" => view! { <span>"No locations"</span> }.into_view(),
+                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                        "ready" => state.locations.into_iter().map(|location| {
+                                            let label = new_load_location_label(&location);
+                                            let select_location = location.clone();
+                                            view! {
+                                                <button type="button" on:click=move |_| {
+                                                    draft.update(|next| new_load_apply_location_selection(next, "origin", &select_location));
+                                                    location_lookup_state.set(NewLoadLocationLookupState::default());
+                                                }>{label}</button>
+                                            }
+                                        }).collect_view().into_view(),
+                                        _ => view! { <span></span> }.into_view(),
+                                    }
+                                }}
+                            </div>
+                            <label>"Destination"<input id="new-load-field-destination" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "destination") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "destination").unwrap_or_default() prop:value=move || draft.get().destination on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|next| {
+                                    next.destination = value.clone();
+                                    next.destination_location_id.clear();
+                                });
+                                run_destination_location_lookup("destination".to_string(), value);
+                            }/>
                                 <span id="new-load-error-destination" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "destination").unwrap_or("")}</span>
                             </label>
+                            <input type="hidden" name="destination_location_id" prop:value=move || draft.get().destination_location_id/>
+                            <div class="new-load-lookup-results" aria-live="polite">
+                                {move || {
+                                    let state = location_lookup_state.get();
+                                    if state.target != "destination" {
+                                        return view! { <span></span> }.into_view();
+                                    }
+                                    match state.status {
+                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                        "none" => view! { <span>"No locations"</span> }.into_view(),
+                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                        "ready" => state.locations.into_iter().map(|location| {
+                                            let label = new_load_location_label(&location);
+                                            let select_location = location.clone();
+                                            view! {
+                                                <button type="button" on:click=move |_| {
+                                                    draft.update(|next| new_load_apply_location_selection(next, "destination", &select_location));
+                                                    location_lookup_state.set(NewLoadLocationLookupState::default());
+                                                }>{label}</button>
+                                            }
+                                        }).collect_view().into_view(),
+                                        _ => view! { <span></span> }.into_view(),
+                                    }
+                                }}
+                            </div>
                             <label>"Pickup window"<input id="new-load-field-pickup-window" type="datetime-local" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "pickup_window") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "pickup_window").unwrap_or_default() prop:value=move || draft.get().pickup_window on:input=move |event| draft.update(|next| next.pickup_window = event_target_value(&event))/>
                                 <span id="new-load-error-pickup-window" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "pickup_window").unwrap_or("")}</span>
                             </label>
@@ -10850,8 +11672,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         <div class="new-load-stop-actions">
                             <button type="button" aria-label=new_load_stop_action_label("add", "") on:click=move |_| {
                                 draft.update(|next| {
-                                    let id = new_load_next_stop_id(&next.additional_stops);
-                                    next.additional_stops.push(new_load_blank_stop(id));
+                                    new_load_add_stop(&mut next.additional_stops);
                                 });
                             }>"Add stop"</button>
                         </div>
@@ -10859,20 +11680,37 @@ pub fn NewLoadPage() -> impl IntoView {
                             {move || draft.get().additional_stops.into_iter().map(|stop| {
                                 let stop_id_for_type = stop.id.clone();
                                 let stop_id_for_location = stop.id.clone();
+                                let stop_id_for_lookup = stop.id.clone();
+                                let stop_target_for_results = format!("stop:{}", stop.id);
+                                let run_stop_location_lookup = run_location_lookup.clone();
                                 let stop_id_for_start = stop.id.clone();
                                 let stop_id_for_end = stop.id.clone();
                                 let stop_id_for_timezone = stop.id.clone();
                                 let stop_id_for_state = stop.id.clone();
                                 let stop_id_for_notes = stop.id.clone();
                                 let stop_id_for_remove = stop.id.clone();
+                                let stop_id_for_up = stop.id.clone();
+                                let stop_id_for_down = stop.id.clone();
 
                                 view! {
                                     <section class="new-load-stop-row" aria-label=format!("Additional stop {}", stop.id)>
                                         <div class="new-load-stop-row-header">
                                             <span>{stop.id.clone()}</span>
-                                            <button type="button" aria-label=new_load_stop_action_label("remove", &stop_id_for_remove) on:click=move |_| {
-                                                draft.update(|next| new_load_remove_stop(&mut next.additional_stops, &stop_id_for_remove));
-                                            }>"Remove"</button>
+                                            <div class="new-load-stop-row-controls">
+                                                <button type="button" aria-label=new_load_stop_action_label("up", &stop_id_for_up) on:click=move |_| {
+                                                    draft.update(|next| {
+                                                        new_load_move_stop(&mut next.additional_stops, &stop_id_for_up, -1);
+                                                    });
+                                                }>"Up"</button>
+                                                <button type="button" aria-label=new_load_stop_action_label("down", &stop_id_for_down) on:click=move |_| {
+                                                    draft.update(|next| {
+                                                        new_load_move_stop(&mut next.additional_stops, &stop_id_for_down, 1);
+                                                    });
+                                                }>"Down"</button>
+                                                <button type="button" aria-label=new_load_stop_action_label("remove", &stop_id_for_remove) on:click=move |_| {
+                                                    draft.update(|next| new_load_remove_stop(&mut next.additional_stops, &stop_id_for_remove));
+                                                }>"Remove"</button>
+                                            </div>
                                         </div>
                                         <div class="new-load-field-grid">
                                             <label>"Type"<select prop:value=stop.stop_type.clone() on:change=move |event| {
@@ -10891,10 +11729,39 @@ pub fn NewLoadPage() -> impl IntoView {
                                                 let value = event_target_value(&event);
                                                 draft.update(|next| {
                                                     if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_location) {
-                                                        row.location = value;
+                                                        row.location = value.clone();
+                                                        row.location_id.clear();
                                                     }
                                                 });
+                                                run_stop_location_lookup(format!("stop:{stop_id_for_lookup}"), value);
                                             }/></label>
+                                            <input type="hidden" name=format!("{}_location_id", stop.id) prop:value=stop.location_id.clone()/>
+                                            <div class="new-load-lookup-results" aria-live="polite">
+                                                {move || {
+                                                    let state = location_lookup_state.get();
+                                                    if state.target != stop_target_for_results {
+                                                        return view! { <span></span> }.into_view();
+                                                    }
+                                                    match state.status {
+                                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                                        "none" => view! { <span>"No locations"</span> }.into_view(),
+                                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                                        "ready" => state.locations.into_iter().map(|location| {
+                                                            let label = new_load_location_label(&location);
+                                                            let select_location = location.clone();
+                                                            let target = stop_target_for_results.clone();
+                                                            view! {
+                                                                <button type="button" on:click=move |_| {
+                                                                    draft.update(|next| new_load_apply_location_selection(next, &target, &select_location));
+                                                                    location_lookup_state.set(NewLoadLocationLookupState::default());
+                                                                }>{label}</button>
+                                                            }
+                                                        }).collect_view().into_view(),
+                                                        _ => view! { <span></span> }.into_view(),
+                                                    }
+                                                }}
+                                            </div>
                                             <label>"Window start"<input type="datetime-local" prop:value=stop.window_start.clone() on:input=move |event| {
                                                 let value = event_target_value(&event);
                                                 draft.update(|next| {
@@ -10958,13 +11825,21 @@ pub fn NewLoadPage() -> impl IntoView {
                             </label>
                             <label>"Length ft"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().equipment_length_ft on:input=move |event| draft.update(|next| next.equipment_length_ft = event_target_value(&event))/></label>
                             <label>"Weight lbs"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().weight_lbs on:input=move |event| draft.update(|next| next.weight_lbs = event_target_value(&event))/></label>
+                            <label>"Reefer"<input type="checkbox" prop:checked=move || draft.get().reefer_required on:change=move |event| draft.update(|next| next.reefer_required = event_target_checked(&event))/></label>
+                            <label>"Temp set"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_set_point on:input=move |event| draft.update(|next| next.temperature_set_point = event_target_value(&event))/></label>
                             <label>"Temp min"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_min on:input=move |event| draft.update(|next| next.temperature_min = event_target_value(&event))/></label>
                             <label>"Temp max"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_max on:input=move |event| draft.update(|next| next.temperature_max = event_target_value(&event))/></label>
+                            <label>"Temp unit"<select prop:value=move || draft.get().temperature_unit on:change=move |event| draft.update(|next| next.temperature_unit = event_target_value(&event))>
+                                <option value=""></option>
+                                <option value="F">"F"</option>
+                                <option value="C">"C"</option>
+                            </select></label>
                             <label>"Team"<input type="checkbox" prop:checked=move || draft.get().team_required on:change=move |event| draft.update(|next| next.team_required = event_target_checked(&event))/></label>
                             <label>"Hazmat"<input type="checkbox" prop:checked=move || draft.get().hazmat_required on:change=move |event| draft.update(|next| next.hazmat_required = event_target_checked(&event))/></label>
                             <label>"UN number"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_un_number on:input=move |event| draft.update(|next| next.hazmat_un_number = event_target_value(&event))/></label>
                             <label>"Hazmat class"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_class on:input=move |event| draft.update(|next| next.hazmat_class = event_target_value(&event))/></label>
                             <label>"Packing group"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_packing_group on:input=move |event| draft.update(|next| next.hazmat_packing_group = event_target_value(&event))/></label>
+                            <label>"Quantity"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_quantity on:input=move |event| draft.update(|next| next.hazmat_quantity = event_target_value(&event))/></label>
                             <label>"Emergency contact"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_emergency_contact on:input=move |event| draft.update(|next| next.hazmat_emergency_contact = event_target_value(&event))/></label>
                         </div>
                         <label>"Special handling"<textarea prop:value=move || draft.get().special_handling on:input=move |event| draft.update(|next| next.special_handling = event_target_value(&event))></textarea></label>
@@ -11000,7 +11875,49 @@ pub fn NewLoadPage() -> impl IntoView {
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "carrier")}</span>
                         </summary>
                         <div class="new-load-field-grid">
-                            <label>"Carrier"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier on:input=move |event| draft.update(|next| next.carrier = event_target_value(&event))/></label>
+                            <label>"Carrier"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|next| {
+                                    next.carrier_id.clear();
+                                    next.carrier = value.clone();
+                                });
+                                run_carrier_lookup(value);
+                            }/></label>
+                            <input type="hidden" name="carrier_id" prop:value=move || draft.get().carrier_id/>
+                            {move || {
+                                let state = carrier_lookup_state.get();
+                                match state.status {
+                                    "loading" => view! { <div class="new-load-lookup-results">"Loading carriers"</div> }.into_view(),
+                                    "none" => view! { <div class="new-load-lookup-results">"No carriers"</div> }.into_view(),
+                                    "unauthorized" => view! { <div class="new-load-lookup-results">"Not permitted"</div> }.into_view(),
+                                    "offline" => view! { <div class="new-load-lookup-results">"Unavailable"</div> }.into_view(),
+                                    "ready" => view! {
+                                        <div class="new-load-lookup-results" role="listbox" aria-label="Carrier results">
+                                            {state.carriers.into_iter().map(|carrier| {
+                                                let label = carrier.name.clone();
+                                                let compliance = carrier.compliance_state.clone().unwrap_or_else(|| carrier.status.clone());
+                                                let authority = carrier.authority_state.clone().unwrap_or_default();
+                                                let safety = carrier.safety_state.clone().unwrap_or_default();
+                                                let insurance = carrier.insurance_state.clone().unwrap_or_default();
+                                                let selected = carrier.clone();
+                                                view! {
+                                                    <button type="button" on:click=move |_| {
+                                                        draft.update(|next| new_load_apply_carrier_selection(next, &selected));
+                                                        carrier_lookup_state.set(NewLoadCarrierLookupState::default());
+                                                    }>
+                                                        <span>{label}</span>
+                                                        <span>{compliance}</span>
+                                                        <span>{insurance}</span>
+                                                        <span>{authority}</span>
+                                                        <span>{safety}</span>
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_view(),
+                                    _ => view! { <span></span> }.into_view(),
+                                }
+                            }}
                             <label>"Driver contact"<input type="text" autocomplete="off" prop:value=move || draft.get().driver_contact on:input=move |event| draft.update(|next| next.driver_contact = event_target_value(&event))/></label>
                             <label>"Carrier contact"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier_contact on:input=move |event| draft.update(|next| next.carrier_contact = event_target_value(&event))/></label>
                             <label>"Carrier equipment"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier_equipment on:input=move |event| draft.update(|next| next.carrier_equipment = event_target_value(&event))/></label>
@@ -11547,6 +12464,30 @@ mod tests {
     }
 
     #[test]
+    fn new_load_reference_rules_validate_required_types_without_blocking_custom_references() {
+        let mut draft = NewLoadDraft {
+            load_number: "SBR-REF".to_string(),
+            customer: "Saber Customer".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-1".to_string(),
+            custom_references: "REF-A\nCustomer CUST-9".to_string(),
+            ..Default::default()
+        };
+        let rules = vec!["po".to_string(), "customer_reference".to_string()];
+
+        assert!(new_load_reference_rule_errors(&draft, &rules).is_empty());
+
+        draft.custom_references = "REF-A".to_string();
+        assert_eq!(
+            new_load_reference_rule_errors(&draft, &rules),
+            vec!["missing_required_reference"]
+        );
+
+        let payload = new_load_identity_reference_payload(&draft);
+        assert!(payload.contains(&("custom_reference", "REF-A".to_string())));
+    }
+
+    #[test]
     fn new_load_lane_stop_contract_validates_sequence_timezone_and_stable_stops() {
         let mut draft = NewLoadDraft {
             origin: " Dallas, TX ".to_string(),
@@ -11559,6 +12500,7 @@ mod tests {
             additional_stops: vec![NewLoadStopDraft {
                 id: "stop-1".to_string(),
                 stop_type: "stopoff".to_string(),
+                location_id: String::new(),
                 location: "Waco, TX".to_string(),
                 window_start: "2026-05-25T10:00".to_string(),
                 window_end: "2026-05-25T11:00".to_string(),
@@ -11628,18 +12570,100 @@ mod tests {
     }
 
     #[test]
+    fn new_load_stop_row_management_adds_removes_reorders_and_validates_rows() {
+        let mut draft = NewLoadDraft {
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            additional_stops: vec![
+                NewLoadStopDraft {
+                    id: "stop-1".to_string(),
+                    stop_type: "pickup".to_string(),
+                    location: "Waco, TX".to_string(),
+                    window_start: "2026-05-25T09:00".to_string(),
+                    window_end: "2026-05-25T10:00".to_string(),
+                    ..Default::default()
+                },
+                NewLoadStopDraft {
+                    id: "stop-3".to_string(),
+                    stop_type: "delivery".to_string(),
+                    location: "Temple, TX".to_string(),
+                    window_start: "2026-05-25T11:00".to_string(),
+                    window_end: "2026-05-25T12:00".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let new_id = new_load_add_stop(&mut draft.additional_stops);
+        assert_eq!(new_id, "stop-4");
+        assert_eq!(
+            draft
+                .additional_stops
+                .iter()
+                .map(|stop| stop.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["stop-1", "stop-3", "stop-4"]
+        );
+
+        assert!(new_load_move_stop(
+            &mut draft.additional_stops,
+            "stop-4",
+            -1
+        ));
+        assert_eq!(
+            draft
+                .additional_stops
+                .iter()
+                .map(|stop| stop.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["stop-1", "stop-4", "stop-3"]
+        );
+        assert!(!new_load_move_stop(
+            &mut draft.additional_stops,
+            "stop-1",
+            -1
+        ));
+
+        new_load_remove_stop(&mut draft.additional_stops, "stop-4");
+        assert_eq!(
+            draft
+                .additional_stops
+                .iter()
+                .map(|stop| stop.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["stop-1", "stop-3"]
+        );
+
+        draft.additional_stops[0].stop_type = "warehouse".to_string();
+        draft.additional_stops[0].location.clear();
+        draft.additional_stops[0].window_start = "2026-05-25T13:00".to_string();
+        draft.additional_stops[0].window_end = "2026-05-25T12:00".to_string();
+        let errors = new_load_lane_errors(&draft);
+        assert!(errors.contains(&"stop_type_invalid"));
+        assert!(errors.contains(&"stop_location_required"));
+        assert!(errors.contains(&"stop_window_invalid"));
+    }
+
+    #[test]
     fn new_load_equipment_requirements_capture_validate_and_block_dispatch() {
         let mut draft = NewLoadDraft {
             equipment_type: " Reefer ".to_string(),
             equipment_length_ft: "53".to_string(),
             weight_lbs: "42000".to_string(),
+            reefer_required: true,
+            temperature_set_point: "28".to_string(),
             temperature_min: "-10".to_string(),
             temperature_max: "34".to_string(),
+            temperature_unit: "F".to_string(),
             team_required: true,
             hazmat_required: true,
             hazmat_un_number: "UN1203".to_string(),
             hazmat_class: "3".to_string(),
             hazmat_packing_group: "II".to_string(),
+            hazmat_quantity: "2 pallets".to_string(),
             hazmat_emergency_contact: "CHEMTREC 800-424-9300".to_string(),
             special_handling: "Food-grade trailer".to_string(),
             ..Default::default()
@@ -11655,13 +12679,17 @@ mod tests {
                 ("equipment_type".to_string(), "Reefer".to_string()),
                 ("length_ft".to_string(), "53".to_string()),
                 ("weight_lbs".to_string(), "42000".to_string()),
+                ("reefer_required".to_string(), "true".to_string()),
+                ("temperature_set_point".to_string(), "28".to_string()),
                 ("temperature_min".to_string(), "-10".to_string()),
                 ("temperature_max".to_string(), "34".to_string()),
+                ("temperature_unit".to_string(), "F".to_string()),
                 ("team_required".to_string(), "true".to_string()),
                 ("hazmat_required".to_string(), "true".to_string()),
                 ("hazmat_un_number".to_string(), "UN1203".to_string()),
                 ("hazmat_class".to_string(), "3".to_string()),
                 ("hazmat_packing_group".to_string(), "II".to_string()),
+                ("hazmat_quantity".to_string(), "2 pallets".to_string()),
                 (
                     "hazmat_emergency_contact".to_string(),
                     "CHEMTREC 800-424-9300".to_string()
@@ -11685,6 +12713,7 @@ mod tests {
         draft.hazmat_un_number.clear();
         draft.hazmat_class.clear();
         draft.hazmat_packing_group.clear();
+        draft.hazmat_quantity.clear();
         draft.hazmat_emergency_contact.clear();
         assert_eq!(
             new_load_equipment_errors(&draft),
@@ -11692,11 +12721,27 @@ mod tests {
                 "hazmat_class_required",
                 "hazmat_emergency_contact_required",
                 "hazmat_packing_group_required",
+                "hazmat_quantity_required",
                 "hazmat_un_number_required",
             ]
         );
         assert!(new_load_equipment_dispatch_blockers(&draft)
             .contains(&"Hazmat compliance incomplete".to_string()));
+
+        draft.hazmat_required = false;
+        draft.hazmat_un_number = "UN1203".to_string();
+        draft.hazmat_class = "3".to_string();
+        draft.hazmat_packing_group = "II".to_string();
+        draft.hazmat_quantity = "2 pallets".to_string();
+        draft.hazmat_emergency_contact = "CHEMTREC".to_string();
+        draft.temperature_set_point = "40".to_string();
+        assert!(new_load_equipment_errors(&draft).contains(&"temperature_set_point_out_of_range"));
+
+        draft.temperature_set_point.clear();
+        assert!(new_load_equipment_errors(&draft).contains(&"temperature_set_point_required"));
+        draft.temperature_set_point = "28".to_string();
+        draft.temperature_unit = "K".to_string();
+        assert!(new_load_equipment_errors(&draft).contains(&"temperature_unit_invalid"));
     }
 
     #[test]
@@ -11962,7 +13007,9 @@ mod tests {
     #[test]
     fn new_load_create_submission_plan_uses_route_headers_and_sanitized_payload() {
         let draft = NewLoadDraft {
+            create_idempotency_key: " idem-300 ".to_string(),
             load_number: " SBR-300 ".to_string(),
+            customer_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
             customer: " Saber Customer ".to_string(),
             customer_contact: " ops@saber.test ".to_string(),
             po_number: " PO-300 ".to_string(),
@@ -12002,6 +13049,10 @@ mod tests {
         );
         assert_eq!(plan.body["load_number"], "SBR-300");
         assert_eq!(plan.body["status"], "entered");
+        assert_eq!(
+            plan.body["customer_id"],
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
         assert_eq!(plan.body["customer"], "Saber Customer");
         assert_eq!(plan.body["origin"], "Dallas, TX");
         assert_eq!(plan.body["destination"], "Austin, TX");
@@ -12031,6 +13082,236 @@ mod tests {
             ),
             "409 duplicate_load_number"
         );
+    }
+
+    #[test]
+    fn new_load_customer_lookup_uses_real_customer_route_and_preserves_selected_id() {
+        let plan = new_load_customer_lookup_plan(" Saber ");
+        assert_eq!(plan.route, "/api/customers?q=Saber&limit=8");
+        assert_eq!(plan.state, "ready");
+
+        let too_short = new_load_customer_lookup_plan("S");
+        assert_eq!(too_short.route, "/api/customers?q=&limit=8");
+        assert_eq!(too_short.state, "empty");
+
+        let selected = NewLoadCustomerLookupRecord {
+            id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            name: "Saber Customer".to_string(),
+            status: "active".to_string(),
+            email: Some("ops@saber.test".to_string()),
+        };
+        let mut draft = NewLoadDraft::default();
+        new_load_apply_customer_selection(&mut draft, &selected);
+        assert_eq!(draft.customer_id, selected.id);
+        assert_eq!(draft.customer, selected.name);
+        assert_eq!(draft.customer_contact, "ops@saber.test");
+
+        let payload = new_load_create_payload(
+            &NewLoadDraft {
+                load_number: "SBR-401".to_string(),
+                customer_id: draft.customer_id,
+                customer: draft.customer,
+                customer_contact: draft.customer_contact,
+                po_number: "PO-401".to_string(),
+                origin: "Dallas, TX".to_string(),
+                destination: "Austin, TX".to_string(),
+                pickup_window: "2026-05-25T08:00".to_string(),
+                delivery_window: "2026-05-25T14:00".to_string(),
+                equipment_type: "Dry Van".to_string(),
+                ..Default::default()
+            },
+            &["loads.create".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            payload["customer_id"],
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
+        assert_eq!(payload["customer"], "Saber Customer");
+    }
+
+    #[test]
+    fn new_load_location_lookup_preserves_origin_destination_and_stop_ids() {
+        let plan = new_load_location_lookup_plan(" Dallas ");
+        assert_eq!(plan.route, "/api/locations?q=Dallas&limit=8");
+        assert_eq!(plan.state, "ready");
+        assert_eq!(new_load_location_lookup_plan("D").state, "empty");
+
+        let location = NewLoadLocationLookupRecord {
+            id: "660e8400-e29b-41d4-a716-446655440001".to_string(),
+            name: "Dock 9".to_string(),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75001".to_string()),
+            country: "US".to_string(),
+        };
+        let destination = NewLoadLocationLookupRecord {
+            id: "660e8400-e29b-41d4-a716-446655440002".to_string(),
+            name: "Receiver".to_string(),
+            city: Some("Austin".to_string()),
+            state: Some("TX".to_string()),
+            ..location.clone()
+        };
+        let mut draft = NewLoadDraft {
+            load_number: "SBR-402".to_string(),
+            customer: "Saber Customer".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-402".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            additional_stops: vec![NewLoadStopDraft {
+                id: "stop-1".to_string(),
+                stop_type: "stopoff".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        new_load_apply_location_selection(&mut draft, "origin", &location);
+        new_load_apply_location_selection(&mut draft, "destination", &destination);
+        new_load_apply_location_selection(&mut draft, "stop:stop-1", &location);
+
+        assert_eq!(draft.origin_location_id, location.id);
+        assert_eq!(draft.origin, "Dock 9, Dallas, TX");
+        assert_eq!(draft.destination_location_id, destination.id);
+        assert_eq!(draft.additional_stops[0].location_id, location.id);
+
+        let payload = new_load_create_payload(&draft, &["loads.create".to_string()]).unwrap();
+        assert_eq!(
+            payload["origin_location_id"],
+            "660e8400-e29b-41d4-a716-446655440001"
+        );
+        assert_eq!(
+            payload["destination_location_id"],
+            "660e8400-e29b-41d4-a716-446655440002"
+        );
+    }
+
+    #[test]
+    fn new_load_carrier_lookup_surfaces_compliance_and_blocks_failed_dispatch_ready() {
+        let plan = new_load_carrier_lookup_plan(" Blue ");
+        assert_eq!(plan.route, "/api/carriers?q=Blue&limit=8");
+        assert_eq!(plan.state, "ready");
+        assert_eq!(new_load_carrier_lookup_plan("B").state, "empty");
+
+        let selected = NewLoadCarrierLookupRecord {
+            id: "770e8400-e29b-41d4-a716-446655440001".to_string(),
+            name: "Blue Line Transport".to_string(),
+            status: "active".to_string(),
+            mc_number: Some("MC123".to_string()),
+            dot_number: Some("DOT456".to_string()),
+            email: Some("dispatch@blue.test".to_string()),
+            phone: None,
+            insurance_state: Some("clear".to_string()),
+            authority_state: Some("active".to_string()),
+            safety_state: Some("satisfactory".to_string()),
+            compliance_state: Some("eligible".to_string()),
+        };
+
+        let mut draft = NewLoadDraft {
+            equipment_type: "Dry Van".to_string(),
+            carrier_assignment_state: "dispatch_ready".to_string(),
+            ..Default::default()
+        };
+        new_load_apply_carrier_selection(&mut draft, &selected);
+
+        assert_eq!(draft.carrier_id, selected.id);
+        assert_eq!(draft.carrier, selected.name);
+        assert_eq!(draft.carrier_contact, "dispatch@blue.test");
+        assert_eq!(draft.carrier_equipment, "Dry Van");
+        assert_eq!(draft.carrier_compliance_state, "eligible");
+        assert!(new_load_carrier_assignment_errors(&draft).is_empty());
+
+        let mut blocked = selected.clone();
+        blocked.compliance_state = Some("failed".to_string());
+        blocked.insurance_state = Some("expired".to_string());
+        new_load_apply_carrier_selection(&mut draft, &blocked);
+
+        assert_eq!(
+            new_load_carrier_assignment_errors(&draft),
+            vec!["carrier_compliance_failed"]
+        );
+    }
+
+    #[test]
+    fn new_load_import_validation_plan_uses_csrf_header() {
+        let rows = vec![serde_json::json!({
+            "row_number": 1,
+            "load_number": "SBR-400",
+            "customer": "Saber Customer",
+            "origin": "Dallas, TX",
+            "destination": "Austin, TX",
+            "pickup_at": "2026-05-25T08:00:00Z",
+            "delivery_at": "2026-05-25T14:00:00Z",
+            "rate": "2500.00",
+            "references": "PO-400"
+        })];
+
+        let plan = new_load_import_validation_plan(rows.clone());
+
+        assert_eq!(plan.route, "/api/loadboard/loads/import/validate");
+        assert_eq!(plan.method, "POST");
+        assert_eq!(plan.csrf_header, ("x-sabertms-csrf", "loads.v1"));
+        assert_eq!(plan.body["rows"], serde_json::Value::Array(rows));
+    }
+
+    #[test]
+    fn new_load_idempotency_key_is_draft_owned_and_blocks_same_inflight_submit() {
+        let mut draft = NewLoadDraft {
+            load_number: " SBR-301 ".to_string(),
+            customer: " Saber Customer ".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-301".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Van".to_string(),
+            ..Default::default()
+        };
+        let first_key = new_load_ensure_idempotency_key(&mut draft);
+        assert!(first_key.starts_with("new-load:sbr-301:"));
+        assert_eq!(draft.create_idempotency_key, first_key);
+
+        draft.customer = "Updated Customer".to_string();
+        let second_key = new_load_ensure_idempotency_key(&mut draft);
+        assert_eq!(second_key, first_key);
+        assert_eq!(
+            new_load_duplicate_submit_state(true, Some(&first_key), &second_key),
+            "in_flight"
+        );
+        assert_eq!(
+            new_load_duplicate_submit_state(false, Some(&first_key), &second_key),
+            "ready"
+        );
+        assert_eq!(
+            new_load_duplicate_submit_state(true, Some("other-key"), &second_key),
+            "ready"
+        );
+
+        let plan = new_load_create_submission_plan(
+            &draft,
+            &["loads.create".to_string()],
+            second_key.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.idempotency_header,
+            ("idempotency-key", second_key.clone())
+        );
+        assert_eq!(
+            new_load_success_route_target(&serde_json::json!({
+                "id": "load-301",
+                "replayed": true
+            }))
+            .as_deref(),
+            Some("/loads/load-301")
+        );
+        assert_eq!(
+            new_load_clear_draft_after_create(&draft).create_idempotency_key,
+            ""
+        );
+        assert_eq!(new_load_discard_draft(&draft).create_idempotency_key, "");
     }
 
     #[test]
@@ -12184,6 +13465,14 @@ mod tests {
             "new_load_permission_policy_hides_create_and_restricted_controls",
             "new_load_draft_handling_is_local_discardable_and_not_a_backend_row",
             "new_load_create_submission_plan_uses_route_headers_and_sanitized_payload",
+            "new_load_reference_rules_validate_required_types_without_blocking_custom_references",
+            "new_load_import_validation_plan_uses_csrf_header",
+            "new_load_idempotency_key_is_draft_owned_and_blocks_same_inflight_submit",
+            "new_load_stop_row_management_adds_removes_reorders_and_validates_rows",
+            "new_load_equipment_requirements_capture_validate_and_block_dispatch",
+            "new_load_customer_lookup_uses_real_customer_route_and_preserves_selected_id",
+            "new_load_location_lookup_preserves_origin_destination_and_stop_ids",
+            "new_load_carrier_lookup_surfaces_compliance_and_blocks_failed_dispatch_ready",
         ] {
             assert!(
                 source.contains(required_test),
