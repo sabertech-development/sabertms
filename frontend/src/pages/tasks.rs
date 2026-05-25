@@ -671,9 +671,11 @@ pub fn TasksPage() -> impl IntoView {
                         >
                             <option value="">"Due"</option>
                             <option value="overdue">"Overdue"</option>
+                            <option value="due_soon">"Due Soon"</option>
                             <option value="today">"Today"</option>
                             <option value="tomorrow">"Tomorrow"</option>
                             <option value="this_week">"This Week"</option>
+                            <option value="no_due_date">"No Due"</option>
                         </select>
                         <select
                             aria-label="Task sort"
@@ -1278,17 +1280,56 @@ fn optional_value(value: Option<String>) -> String {
 }
 
 fn compact_date(value: &str) -> String {
-    let compact = value
-        .split_once('.')
-        .map(|(prefix, _)| prefix)
-        .unwrap_or(value)
-        .replace('T', " ")
-        .replace('Z', "");
+    let value = value.trim();
+    let Some(time_start) = value
+        .find('T')
+        .or_else(|| value.find(' '))
+        .map(|index| index + 1)
+    else {
+        return value.to_string();
+    };
+    if value.len() < time_start + 5 {
+        return value.to_string();
+    }
 
+    let date = value.get(..time_start.saturating_sub(1)).unwrap_or(value);
+    let time = value.get(time_start..time_start + 5).unwrap_or_default();
+    let mut compact = format!("{date} {time}");
+    if let Some(offset) = task_due_timezone_offset(value) {
+        compact.push(' ');
+        compact.push_str(offset);
+    }
     compact
-        .rsplit_once(':')
-        .map(|(prefix, _)| prefix.to_string())
-        .unwrap_or(compact)
+}
+
+fn task_due_timezone_offset(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.ends_with('Z') {
+        return None;
+    }
+
+    let time_start = value.find('T').or_else(|| value.find(' '))? + 1;
+    let tail = value.get(time_start..)?;
+    let offset_start = tail.rfind(|ch| matches!(ch, '+' | '-'))?;
+    let offset = tail.get(offset_start..offset_start + 6)?;
+    let mut chars = offset.chars();
+    let sign = chars.next()?;
+    if !matches!(sign, '+' | '-') {
+        return None;
+    }
+    let rest = chars.collect::<String>();
+    let bytes = rest.as_bytes();
+    if bytes.len() == 5
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b':'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+    {
+        Some(offset)
+    } else {
+        None
+    }
 }
 
 fn task_table_route(view_id: &str) -> String {
@@ -2684,6 +2725,7 @@ fn task_sla_state_label(value: &str) -> String {
     match normalize_task_related_kind(value).as_str() {
         "due_soon" => "Due soon",
         "overdue" => "Overdue",
+        "no_due_date" => "No due date",
         "stale" => "Stale",
         "escalated" => "Escalated",
         "blocked" => "Blocked",
@@ -3189,6 +3231,18 @@ fn task_priority_rank(value: &str) -> u8 {
     }
 }
 
+#[cfg(test)]
+fn task_due_filter_tokens() -> Vec<&'static str> {
+    vec![
+        "overdue",
+        "due_soon",
+        "today",
+        "tomorrow",
+        "this_week",
+        "no_due_date",
+    ]
+}
+
 fn task_is_high_priority_unassigned(row: &TaskTableRow) -> bool {
     let owner = row.owner_label.trim();
     task_priority_rank(&row.priority_label) >= task_priority_rank("high")
@@ -3250,7 +3304,7 @@ fn inferred_task_type_source(record: &TaskListRecord) -> String {
 }
 
 fn task_sla_label(value: &str) -> String {
-    value.trim().replace('_', " ")
+    normalize_task_related_kind(value).replace('_', " ")
 }
 
 fn task_table_body(
@@ -4969,6 +5023,29 @@ mod tests {
         assert_eq!(rows[0].created_by_label, "dispatcher@saber.example");
         assert_eq!(rows[0].updated_label, "2026-05-24 13:30");
         assert_eq!(rows[0].sla_label, "due soon");
+    }
+
+    #[test]
+    fn tasks_due_date_rules_preserve_timezone_and_states() {
+        assert_eq!(
+            task_due_filter_tokens(),
+            vec![
+                "overdue",
+                "due_soon",
+                "today",
+                "tomorrow",
+                "this_week",
+                "no_due_date"
+            ]
+        );
+        assert_eq!(
+            compact_date("2026-05-25T08:30:00-05:00"),
+            "2026-05-25 08:30 -05:00"
+        );
+        assert_eq!(compact_date("2026-05-25T13:30:00Z"), "2026-05-25 13:30");
+        assert_eq!(task_sla_label("no_due_date"), "no due date");
+        assert_eq!(task_sla_label("due-soon"), "due soon");
+        assert_eq!(task_sla_state_label("no_due_date"), "No due date");
     }
 
     #[test]

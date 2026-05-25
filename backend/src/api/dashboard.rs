@@ -3616,7 +3616,7 @@ async fn dashboard_insert_task(
             updated_at,
             case
                 when status in ('done', 'closed', 'cancelled') then 'closed'
-                when due_at is null then 'open'
+                when due_at is null then 'no_due_date'
                 when due_at < now() then 'overdue'
                 when due_at <= now() + interval '24 hours' then 'due_soon'
                 else 'open'
@@ -5344,7 +5344,7 @@ async fn dashboard_tasks(
             tasks.updated_at,
             case
                 when tasks.status in ('done', 'closed', 'cancelled') then 'closed'
-                when tasks.due_at is null then 'open'
+                when tasks.due_at is null then 'no_due_date'
                 when tasks.due_at < now() then 'overdue'
                 when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
                 else 'open'
@@ -5425,6 +5425,8 @@ async fn dashboard_tasks(
           and (
               $11::text is null
               or ($11::text = 'overdue' and tasks.due_at < now())
+              or ($11::text = 'due_soon' and tasks.due_at >= now() and tasks.due_at <= now() + interval '24 hours')
+              or ($11::text = 'no_due_date' and tasks.due_at is null)
               or (
                   $11::text = 'today'
                   and tasks.due_at >= date_trunc('day', now())
@@ -5464,7 +5466,7 @@ async fn dashboard_tasks(
           and (
               $17::text is null
               or ($17::text = 'overdue' and tasks.due_at < now())
-              or ($17::text = 'due_soon' and tasks.due_at > now() and tasks.due_at <= now() + interval '24 hours')
+              or ($17::text = 'due_soon' and tasks.due_at >= now() and tasks.due_at <= now() + interval '24 hours')
               or ($17::text = 'open' and (tasks.due_at is null or tasks.due_at > now() + interval '24 hours'))
           )
           and (
@@ -5609,7 +5611,7 @@ async fn dashboard_task_record(
             tasks.updated_at,
             case
                 when tasks.status in ('done', 'closed', 'cancelled') then 'closed'
-                when tasks.due_at is null then 'open'
+                when tasks.due_at is null then 'no_due_date'
                 when tasks.due_at < now() then 'overdue'
                 when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
                 else 'open'
@@ -7054,10 +7056,51 @@ fn normalize_task_due_filter(raw: Option<&str>) -> Result<Option<&'static str>, 
 
     match value.as_str() {
         "overdue" => Ok(Some("overdue")),
-        "today" | "due_today" | "due-today" => Ok(Some("today")),
+        "due_soon" | "due-soon" | "due soon" | "soon" => Ok(Some("due_soon")),
+        "today" | "due_today" | "due-today" | "due today" => Ok(Some("today")),
         "tomorrow" => Ok(Some("tomorrow")),
-        "this_week" | "this-week" => Ok(Some("this_week")),
+        "this_week" | "this-week" | "this week" => Ok(Some("this_week")),
+        "no_due_date" | "no-due-date" | "no due date" | "none" | "missing" => {
+            Ok(Some("no_due_date"))
+        }
         _ => Err("invalid_task_due_filter"),
+    }
+}
+
+fn validate_dashboard_task_due_at(
+    raw: Option<&str>,
+) -> Result<Option<DateTime<Utc>>, &'static str> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| Some(value.with_timezone(&Utc)))
+        .map_err(|_| "invalid_task_due_date")
+}
+
+fn dashboard_task_due_state(
+    status: &str,
+    due_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> &'static str {
+    if matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "done" | "closed" | "cancelled" | "canceled" | "completed"
+    ) {
+        return "closed";
+    }
+
+    let Some(due_at) = due_at else {
+        return "no_due_date";
+    };
+
+    if due_at < now {
+        "overdue"
+    } else if due_at <= now + Duration::hours(24) {
+        "due_soon"
+    } else {
+        "open"
     }
 }
 
@@ -9268,6 +9311,67 @@ mod tests {
                 "missing task command backend contract {expected}"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_task_due_date_rules_validate_timezone_and_boundaries() {
+        let now = DateTime::parse_from_rfc3339("2026-05-25T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        assert_eq!(
+            normalize_task_due_filter(Some("due-soon")).unwrap(),
+            Some("due_soon")
+        );
+        assert_eq!(
+            normalize_task_due_filter(Some("no due date")).unwrap(),
+            Some("no_due_date")
+        );
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                due: Some("due_soon".to_string()),
+                ..Default::default()
+            })
+            .unwrap()
+            .due_filter,
+            Some("due_soon".to_string())
+        );
+        assert_eq!(
+            normalize_task_due_filter(Some("soonish")).unwrap_err(),
+            "invalid_task_due_filter"
+        );
+
+        assert_eq!(dashboard_task_due_state("open", None, now), "no_due_date");
+        assert_eq!(
+            dashboard_task_due_state("open", Some(now - Duration::seconds(1)), now),
+            "overdue"
+        );
+        assert_eq!(dashboard_task_due_state("open", Some(now), now), "due_soon");
+        assert_eq!(
+            dashboard_task_due_state("open", Some(now + Duration::hours(24)), now),
+            "due_soon"
+        );
+        assert_eq!(
+            dashboard_task_due_state(
+                "open",
+                Some(now + Duration::hours(24) + Duration::seconds(1)),
+                now
+            ),
+            "open"
+        );
+        assert_eq!(
+            dashboard_task_due_state("closed", Some(now - Duration::days(1)), now),
+            "closed"
+        );
+
+        let due_at = validate_dashboard_task_due_at(Some("2026-05-25T08:00:00-05:00"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(due_at.to_rfc3339(), "2026-05-25T13:00:00+00:00");
+        assert_eq!(
+            validate_dashboard_task_due_at(Some("2026-05-25 08:00")).unwrap_err(),
+            "invalid_task_due_date"
+        );
     }
 
     #[test]
