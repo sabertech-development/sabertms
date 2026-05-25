@@ -97,11 +97,13 @@ Use environment variables or secret manager values for credentials and tokens. D
 ```powershell
 cargo test -p broker-backend loads_
 $env:SABER_TMS_URL='https://sabertms.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud'
-curl.exe -i "$env:SABER_TMS_URL/api/auth/session"
-curl.exe -i "$env:SABER_TMS_URL/api/loadboard/loads"
-curl.exe -i "$env:SABER_TMS_URL/api/loadboard/loads/export"
-curl.exe -i "$env:SABER_TMS_URL/api/loadboard/search?q=load"
-curl.exe -i -X POST "$env:SABER_TMS_URL/api/loadboard/stloads/push?load_id={load_id}" -H "x-sabertms-csrf: loads.v1"
+$env:SABER_TMS_COOKIE='session=...'
+$env:SABER_TMS_SMOKE_LOAD_ID='load-id'
+$env:SABER_TMS_CSRF='loads.v1'
+curl -H "Cookie: $env:SABER_TMS_COOKIE" "$env:SABER_TMS_URL/api/loadboard/loads"
+curl -H "Cookie: $env:SABER_TMS_COOKIE" "$env:SABER_TMS_URL/api/loadboard/loads/export"
+curl -X POST -H "Cookie: $env:SABER_TMS_COOKIE" -H "x-sabertms-csrf: $env:SABER_TMS_CSRF" "$env:SABER_TMS_URL/api/loadboard/stloads/push?load_id=$env:SABER_TMS_SMOKE_LOAD_ID"
+.\scripts\loads-post-deploy-smoke.ps1
 ```
 
-Expected results: authenticated smoke tests return JSON or CSV without stack traces, demo records, broad cross-company data, leaked secrets, or missing route audit evidence.
+Expected results: authenticated smoke tests return JSON or CSV without stack traces, demo records, broad cross-company data, leaked secrets, or missing route audit evidence. Unauthenticated smoke tests return `401` or the configured sign-in redirect without load payloads. Full expected response and rollback trigger details are in `docs/loads-post-deploy-smoke-test.md`.

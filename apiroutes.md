@@ -340,6 +340,32 @@ Delete route:  DELETE /api/tasks/:task_id/comments/:comment_id (planned)
 
 The `/tasks` inspector Comments section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. Until the dedicated comments API is implemented, it renders a true `No comments` state plus the planned list/create routes and does not render demo comments, seeded placeholder comments, or STLoads stand-in records. Comment rows, when supplied by the future route, show author, timestamp, redacted body, and a permissioned delete route. Comment create is permission-gated to readable task operators, comment delete is admin-only until a narrower task-comment permission exists, and create/delete mutations must write audit records with actor, company, route, task id, comment id when available, correlation id, and redacted before/after values. Sensitive bodies, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. STLoads remains the loadboard of record; task comments are Saber TMS operator notes tied to the Saber task record and must not mutate STLoads board state.
 
+Tasks activity timeline:
+
+```text
+Browser route:  /tasks?selected_id={task_id}&inspector=open
+Data route:     GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
+Activity route: GET /api/tasks/:task_id/activity (planned)
+Dashboard feed: GET /api/dashboard/activity
+```
+
+The `/tasks` inspector Activity section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. Until the dedicated task activity API is implemented, it renders a true `No activity` state plus the planned task activity route and does not render demo activity, placeholder timeline rows, or STLoads stand-in events. Future activity rows are displayed from backend timestamps newest first and normalize event kinds for task creation, assignment, status change, priority change, due date change, comment activity, escalation, related entity linking, and completion. Rows show event, timestamp, actor, source, and redacted detail when supplied by the backend. Sensitive details, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. The timeline is a recorded-facts surface, not a command source; task mutations, comment changes, assignment changes, status changes, and completion flows must write audit/activity records server-side with actor, company, route, task id, related entity, correlation id, source, backend timestamp, and redacted before/after values. STLoads remains the loadboard of record; STLoads-origin task activity may be referenced as source metadata but must not be invented locally or used to mutate STLoads board state.
+
+Tasks linked documents and messages:
+
+```text
+Browser route:       /tasks?selected_id={task_id}&inspector=open
+Data route:          GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
+Documents route:     GET /api/tasks/:task_id/documents (planned)
+Messages route:      GET /api/tasks/:task_id/messages (planned)
+Link mutation route: POST /api/tasks/:task_id/links (planned)
+Activity route:      GET /api/tasks/:task_id/activity (planned)
+Document route:      /documents/:document_id
+Message route:       /messages/:message_id
+```
+
+The `/tasks` inspector Links section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. Until dedicated task document/message routes are implemented, it renders a true `No documents or messages` state plus the planned documents, messages, and link mutation routes; it does not render demo documents, placeholder messages, seeded attachments, or STLoads stand-in records. Future linked rows may show document and message kind, title, permissioned route, redacted body/preview, and the task activity route that must record link changes. Document and message visibility is permission-gated through document/message visibility (`search.documents` or admin until narrower task-link permissions exist). Restricted documents, message bodies, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. Link mutations must be company-scoped, permission-gated, idempotent where retryable, and must write task activity/audit records with actor, company, route, task id, linked record kind/id, correlation id, backend timestamp, and redacted before/after values. STLoads remains the loadboard of record; task links can reference Saber documents/messages related to STLoads workflows but must not mutate STLoads board state.
+
 Tasks search behavior:
 
 The `/tasks` browser route debounces text search navigation before writing `q` into the URL. Broad one-character searches are suppressed unless another filter is present, so operators cannot accidentally issue broad task searches from an empty command bar. `GET /api/dashboard/tasks` applies the same company-scoped search contract to task id, title, assigned owner, source, source record reference, related load number, related customer, related carrier, related document file name, and related invoice number. STLoads remains queryable through task source/source-record fields and the `stloads_issues` saved view.
@@ -602,6 +628,43 @@ GET   /api/loadboard/loads/:id/stloads
 
 Backend contract tests in `backend/src/api/loadboard.rs` cover the Loads list, detail, create, status update, export, and STLoads handoff route contracts; document, accounting, tracking, and STLoads read-model fields exposed through list/export SQL; authentication and permission failure checks; safe machine-readable error codes; and current tenant/company scoping predicates for list/export related data. These tests add no backend route. They pin both implemented routes and planned load-owned detail section routes so route documentation must move with future backend work.
 
+Loads API contract versioning:
+
+```text
+Contract doc: docs/loads-api-contract-versioning.md
+Contract version: loads.v1
+Versioned read routes:
+GET   /api/loadboard/loads
+GET   /api/loadboard/loads/:id
+GET   /api/loadboard/loads/:id/events?category={category}
+GET   /api/loadboard/loads/:id/documents
+GET   /api/loadboard/loads/:id/rate-confirmation
+Versioned mutation routes:
+POST  /api/loadboard/loads/:id/tracking/events
+POST  /api/loadboard/stloads/push?load_id={load_id}
+POST  /api/loadboard/stloads/webhooks/status
+```
+
+`loads.v1` is the current Loads API contract version. `GET /api/loadboard/loads` returns `contract_version` and a `contract` metadata block; `GET /api/loadboard/loads/:id` returns `contract_version` on the detail record; events, documents, tracking event, rate-confirmation/accounting, STLoads push, and STLoads webhook responses include `contract_version`. Older supported clients may omit optional contract fields and remain compatible. Breaking changes require a new contract version and route documentation before deployment. This adds no backend route.
+
+Loads idempotency:
+
+```text
+Policy doc: docs/loads-idempotency.md
+Required header: idempotency-key
+Replay header:   x-sabertms-idempotency-replay
+Enforced routes:
+POST  /api/loadboard/loads
+PATCH /api/loadboard/loads/:id/status
+POST  /api/loadboard/loads/bulk
+POST  /api/loadboard/loads/:id/accessorials
+PATCH /api/loadboard/loads/:id/accessorials/:accessorial_id
+POST  /api/loadboard/loads/:id/tracking/events
+POST  /api/loadboard/stloads/push?load_id={load_id}
+```
+
+Loads idempotency uses the `idempotency-key` request header and the existing `dashboard_idempotency_keys` persistence table. The key is scoped by user, route, and request hash, with company name stored for operations review. Missing or malformed keys return `loads_idempotency_required`; same-key different payloads return `loads_idempotency_conflict`; in-flight duplicate attempts return `loads_idempotency_in_progress`; exact completed retries replay the stored JSON response with `x-sabertms-idempotency-replay: true`. The same header and replay behavior is required for all production load-owned mutation routes as they move from scaffold to active mutation behavior, including assign carrier, document upload/update/remove, notes, claims, appointments, exceptions, contacts, rate confirmations, attachments, compliance overrides, and STLoads actions. This adds no HTTP route.
+
 Loads production readiness checklist:
 
 ```text
@@ -618,6 +681,23 @@ STLoads smoke path:  POST /api/loadboard/stloads/push?load_id={load_id}
 ```
 
 The Loads production readiness checklist blocks release on placeholder or demo records, broken authentication, missing permission gates, route documentation drift, missing migration rollback notes, Code Engine smoke failures, failed tests, and unresolved tenant isolation risk. This adds no backend route. It documents the minimum release checks for the existing Loads route family and the STLoads handoff path before production deployment.
+
+Loads post-deploy smoke testing:
+
+```text
+Smoke doc:      docs/loads-post-deploy-smoke-test.md
+Smoke runner:   scripts/loads-post-deploy-smoke.ps1
+Browser paths:  /, /login, /loads, /loads?selected_id={load_id}&inspector=open
+Session route:  GET /api/auth/session
+Loads routes:   GET /api/loadboard/loads
+                GET /api/loadboard/loads/:id
+                POST /api/loadboard/loads
+                PATCH /api/loadboard/loads/:id/status
+                GET /api/loadboard/loads/export
+STLoads route:  POST /api/loadboard/stloads/push?load_id={load_id}
+```
+
+Loads post-deploy smoke testing is documented in `docs/loads-post-deploy-smoke-test.md` and adds no backend route. The smoke test verifies Code Engine page availability, authenticated responses, unauthenticated responses, Loads list, load detail, filters, create route, status update route, inspector hydration, export route, STLoads push route, absence of demo records, route audit expectations, and rollback trigger conditions. Smoke checks run after Code Engine deployment with credentials supplied only through environment variables or secret manager values.
 
 Loads tenant isolation enforcement:
 
@@ -962,6 +1042,30 @@ Detail route:  /loads/:load_id
 ```
 
 The Loads inspector Accounting section renders rate, cost, margin, billing state, invoice readiness, accounting holds, and accounting record routes. It is hidden unless the operator has `search.accounting`. When optional accounting payloads are present on the selected list row, invoice links target `/accounting/invoices/:invoice_id`; otherwise the section falls back to existing list-row rate and margin values and links operators to `/loads/:load_id/accounting`. Missing rate, cost, and margin render `Missing`; missing invoice prerequisites render `Not ready`; billing issues render terse hold/review labels. This section introduces no backend mutation route yet and does not expose financial data to users without accounting permission.
+
+Loads profitability view:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+List route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Detail route:  GET /api/loadboard/loads/:id
+Export route:  GET /api/loadboard/loads/export
+Accounting route: /loads/:load_id/accounting
+```
+
+The Loads Profitability inspector section renders revenue, cost, margin, accessorials, projected profit, actual profit, margin risk, and the accounting route from company-scoped load financial events. Profitability fields are visible only to users with `search.accounting`, `loads.accounting`, or admin permissions. Users without profitability permission receive redacted financial fields from the load read model, and `GET /api/loadboard/loads/export` omits Revenue, Cost, Rate, Margin, Accessorials, Projected Profit, Actual Profit, and Margin Risk columns instead of exporting masked values. Margin risk values include clear, low margin, negative margin, missing rate, missing cost, hold, and review-style states derived from backend financial event data. This adds no mutation route and keeps STLoads separate from the local profitability source of truth.
+
+Loads data quality:
+
+```text
+Browser route: /loads?selected_id={load_id}&inspector=open
+List route:    GET /api/loadboard/loads?limit={1-100}&cursor={offset}
+Detail route:  GET /api/loadboard/loads/:id
+Export route:  GET /api/loadboard/loads/export
+Admin health:  GET /api/dashboard/health
+```
+
+The Loads Data Quality inspector section renders computed issue categories from backend load rows without creating placeholder records. `GET /api/loadboard/loads`, `GET /api/loadboard/loads/:id`, and `GET /api/loadboard/loads/export` expose `data_quality_state` and `data_quality_issues` for missing lane data, missing contact, invalid appointment, missing rate, stale carrier compliance, missing documents, and missing references. The UI translates those machine codes into terse operator labels and links back to the selected load workflow with `section=data-quality`. Admin health includes `data-quality-load-fields` through `GET /api/dashboard/health`; the check counts loads with missing lane, missing customer, missing rate, missing references, or invalid appointment state. This adds no mutation route.
 
 Loads STLoads inspector section:
 

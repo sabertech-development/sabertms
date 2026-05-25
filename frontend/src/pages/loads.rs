@@ -13,6 +13,7 @@ const LOADS_DATA_ROUTE: &str = "/api/loadboard/loads";
 const LOADS_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const LOADS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
+const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 #[allow(dead_code)]
 const LOAD_CUSTOMER_TENDERS_ROUTE: &str = "/api/loadboard/loads/tenders";
 #[allow(dead_code)]
@@ -297,6 +298,10 @@ struct LoadCommandFilters {
 
 #[derive(Clone, Debug, Deserialize)]
 struct LoadsListResponse {
+    #[serde(default = "default_loads_contract_version")]
+    contract_version: String,
+    #[serde(default)]
+    contract: Option<LoadsContractMeta>,
     loads: Vec<LoadRecord>,
     #[serde(default)]
     next_cursor: Option<usize>,
@@ -306,6 +311,22 @@ struct LoadsListResponse {
     cursor: usize,
     #[serde(default)]
     section_errors: Vec<LoadSectionError>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct LoadsContractMeta {
+    #[serde(default)]
+    read_models: Vec<String>,
+    #[serde(default)]
+    mutation_models: Vec<String>,
+    #[serde(default)]
+    backward_compatible_fields: Vec<String>,
+    #[serde(default)]
+    breaking_change_rules: Vec<String>,
+}
+
+fn default_loads_contract_version() -> String {
+    LOADS_CONTRACT_VERSION.to_string()
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -408,6 +429,8 @@ struct LoadPreferencesResponse {
 
 #[derive(Clone, Debug, Deserialize)]
 struct LoadRecord {
+    #[serde(default = "default_loads_contract_version")]
+    contract_version: String,
     id: String,
     load_number: String,
     status: String,
@@ -439,11 +462,25 @@ struct LoadRecord {
     #[serde(default)]
     rate: Option<String>,
     #[serde(default)]
+    revenue: Option<String>,
+    #[serde(default)]
+    cost: Option<String>,
+    #[serde(default)]
     margin: Option<String>,
     #[serde(default)]
     accessorials: Option<String>,
     #[serde(default)]
     accessorial_state: Option<String>,
+    #[serde(default)]
+    projected_profit: Option<String>,
+    #[serde(default)]
+    actual_profit: Option<String>,
+    #[serde(default)]
+    margin_risk: Option<String>,
+    #[serde(default)]
+    data_quality_state: Option<String>,
+    #[serde(default)]
+    data_quality_issues: Option<String>,
     #[serde(default)]
     exception_state: Option<String>,
     #[serde(default)]
@@ -2200,6 +2237,8 @@ fn load_inspector_section_titles() -> Vec<&'static str> {
         "Messages",
         "Notes",
         "Tasks",
+        "Data Quality",
+        "Profitability",
         "Accounting",
         "STLoads",
         "Audit",
@@ -2252,8 +2291,14 @@ fn load_inspector_view(
                 {load_inspector_section("Messages", load_message_items(load, permissions))}
                 {load_inspector_section("Notes", load_note_items(load, permissions))}
                 {load_inspector_section("Tasks", load_task_items(load, permissions))}
+                {load_inspector_section("Data Quality", load_data_quality_items(load))}
                 {if has_load_permission(permissions, "search.accounting") {
-                    load_inspector_section("Accounting", load_accounting_items(load, permissions))
+                    view! {
+                        <>
+                            {load_inspector_section("Profitability", load_profitability_items(load, permissions))}
+                            {load_inspector_section("Accounting", load_accounting_items(load, permissions))}
+                        </>
+                    }.into_view()
                 } else {
                     view! {}.into_view()
                 }}
@@ -2485,6 +2530,7 @@ fn load_bulk_actions(
         "Not permitted".to_string()
     };
     let bulk_load = LoadRecord {
+        contract_version: LOADS_CONTRACT_VERSION.to_string(),
         id: selected_load_ids.join(","),
         load_number: "bulk".to_string(),
         status: "bulk".to_string(),
@@ -2503,9 +2549,16 @@ fn load_bulk_actions(
         after_hours_contact: None,
         contact_history: None,
         rate: None,
+        revenue: None,
+        cost: None,
         margin: None,
         accessorials: None,
         accessorial_state: None,
+        projected_profit: None,
+        actual_profit: None,
+        margin_risk: None,
+        data_quality_state: None,
+        data_quality_issues: None,
         exception_state: None,
         exception_severity: None,
         appointment_state: None,
@@ -5573,6 +5626,171 @@ fn load_task_records_route(load: &LoadRecord) -> String {
         &routes,
         &format!("/loads/{}/tasks", urlencoding::encode(&load.id)),
     )
+}
+
+fn load_data_quality_items(load: &LoadRecord) -> Vec<(String, String)> {
+    let issues = load_data_quality_issues(load);
+    let state = nonempty_owned(load.data_quality_state.as_deref()).unwrap_or_else(|| {
+        if issues.is_empty() {
+            "clear".to_string()
+        } else {
+            "issue".to_string()
+        }
+    });
+    vec![
+        (
+            "State".to_string(),
+            if state.eq_ignore_ascii_case("clear") && issues.is_empty() {
+                "Clear".to_string()
+            } else {
+                format!(
+                    "{} issue{}",
+                    issues.len(),
+                    if issues.len() == 1 { "" } else { "s" }
+                )
+            },
+        ),
+        ("Issues".to_string(), join_or_value(&issues, "None")),
+        (
+            "Route".to_string(),
+            format!(
+                "/loads/{}?section=data-quality",
+                urlencoding::encode(&load.id)
+            ),
+        ),
+    ]
+}
+
+fn load_data_quality_issues(load: &LoadRecord) -> Vec<String> {
+    if let Some(raw) = nonempty_owned(load.data_quality_issues.as_deref()) {
+        let issues = raw
+            .split(',')
+            .map(load_data_quality_issue_label)
+            .filter(|value| !value.trim().is_empty())
+            .collect::<Vec<_>>();
+        if !issues.is_empty() {
+            return issues;
+        }
+    }
+
+    let mut issues = Vec::new();
+    if nonempty_owned(load.origin.as_deref()).is_none()
+        || nonempty_owned(load.destination.as_deref()).is_none()
+    {
+        issues.push("Missing lane data".to_string());
+    }
+    if nonempty_owned(load.customer_contact.as_deref()).is_none()
+        && nonempty_owned(load.carrier_contact.as_deref()).is_none()
+        && nonempty_owned(load.driver_contact.as_deref()).is_none()
+    {
+        issues.push("Missing contact".to_string());
+    }
+    if text_has_any(
+        load.appointment_state.as_deref(),
+        &["missing", "changed", "invalid"],
+    ) {
+        issues.push("Invalid appointment".to_string());
+    }
+    if nonempty_owned(load.rate.as_deref())
+        .or_else(|| nonempty_owned(load.revenue.as_deref()))
+        .is_none()
+    {
+        issues.push("Missing rate".to_string());
+    }
+    if load.carrier_eligible == Some(false)
+        || nonempty_owned(load.carrier_eligibility_reason.as_deref()).is_some()
+    {
+        issues.push("Stale carrier compliance".to_string());
+    }
+    if load_documents_blocked(load) || load_missing_documents(load).len() > 0 {
+        issues.push("Missing documents".to_string());
+    }
+    if nonempty_owned(load.references.as_deref()).is_none() {
+        issues.push("Missing references".to_string());
+    }
+    issues
+}
+
+fn load_data_quality_issue_label(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "missing_lane_data" | "missing lane data" => "Missing lane data".to_string(),
+        "missing_contact" | "missing contact" => "Missing contact".to_string(),
+        "invalid_appointment" | "invalid appointment" => "Invalid appointment".to_string(),
+        "missing_rate" | "missing rate" => "Missing rate".to_string(),
+        "stale_carrier_compliance" | "stale carrier compliance" => {
+            "Stale carrier compliance".to_string()
+        }
+        "missing_documents" | "missing documents" => "Missing documents".to_string(),
+        "missing_references" | "missing references" => "Missing references".to_string(),
+        other => title_case_token(&other.replace(['_', '-'], " ")),
+    }
+}
+
+fn load_profitability_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    if !has_load_permission(permissions, "search.accounting") {
+        return vec![("State".to_string(), "Not permitted".to_string())];
+    }
+
+    vec![
+        ("Revenue".to_string(), load_profitability_revenue(load)),
+        ("Cost".to_string(), load_profitability_cost(load)),
+        ("Margin".to_string(), load_accounting_margin(load)),
+        (
+            "Accessorials".to_string(),
+            load_accounting_accessorials(load),
+        ),
+        (
+            "Projected Profit".to_string(),
+            load_profitability_projected(load),
+        ),
+        ("Actual Profit".to_string(), load_profitability_actual(load)),
+        ("Margin Risk".to_string(), load_profitability_risk(load)),
+        (
+            "Route".to_string(),
+            format!("/loads/{}/accounting", urlencoding::encode(&load.id)),
+        ),
+    ]
+}
+
+fn load_profitability_revenue(load: &LoadRecord) -> String {
+    nonempty_owned(load.revenue.as_deref())
+        .or_else(|| nonempty_owned(load.rate.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_profitability_cost(load: &LoadRecord) -> String {
+    nonempty_owned(load.cost.as_deref()).unwrap_or_else(|| load_accounting_cost(load))
+}
+
+fn load_profitability_projected(load: &LoadRecord) -> String {
+    nonempty_owned(load.projected_profit.as_deref())
+        .or_else(|| nonempty_owned(load.margin.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_profitability_actual(load: &LoadRecord) -> String {
+    nonempty_owned(load.actual_profit.as_deref())
+        .or_else(|| nonempty_owned(load.margin.as_deref()))
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn load_profitability_risk(load: &LoadRecord) -> String {
+    let Some(raw) = nonempty_owned(load.margin_risk.as_deref()) else {
+        if text_has_any(load.margin.as_deref(), &["negative", "hold", "review"]) {
+            return "Review".to_string();
+        }
+        return "Unknown".to_string();
+    };
+
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "clear" | "ok" | "none" => "Clear".to_string(),
+        "low_margin" | "low-margin" | "low margin" => "Low margin".to_string(),
+        "negative_margin" | "negative-margin" | "negative margin" => "Negative margin".to_string(),
+        "missing_cost" | "missing-cost" | "missing cost" => "Missing cost".to_string(),
+        "missing_rate" | "missing-rate" | "missing rate" => "Missing rate".to_string(),
+        "review" | "hold" => title_case_token(&raw),
+        _ => title_case_token(&raw.replace(['_', '-'], " ")),
+    }
 }
 
 fn load_accounting_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
@@ -9537,6 +9755,8 @@ mod tests {
                 "Messages",
                 "Notes",
                 "Tasks",
+                "Data Quality",
+                "Profitability",
                 "Accounting",
                 "STLoads",
                 "Audit",
@@ -10253,6 +10473,8 @@ mod tests {
                 "Messages",
                 "Notes",
                 "Tasks",
+                "Data Quality",
+                "Profitability",
                 "Accounting",
                 "STLoads",
                 "Audit",
@@ -11339,6 +11561,83 @@ mod tests {
     }
 
     #[test]
+    fn load_profitability_inspector_is_permission_gated_and_flags_margin_risk() {
+        let mut load = test_load_record();
+        load.revenue = Some("$2,000".to_string());
+        load.cost = Some("$1,450".to_string());
+        load.margin = Some("$550".to_string());
+        load.accessorials = Some("Detention approved $150".to_string());
+        load.projected_profit = Some("$700".to_string());
+        load.actual_profit = Some("$550".to_string());
+        load.margin_risk = Some("clear".to_string());
+
+        let denied = load_profitability_items(&load, &[]);
+        assert_eq!(
+            denied,
+            vec![("State".to_string(), "Not permitted".to_string())]
+        );
+
+        let allowed = load_profitability_items(&load, &["search.accounting".to_string()]);
+        for expected in [
+            "Revenue",
+            "Cost",
+            "Accessorials",
+            "Projected Profit",
+            "Actual Profit",
+            "Margin Risk",
+        ] {
+            assert!(
+                allowed.iter().any(|(label, _)| label == expected),
+                "missing profitability item {expected}"
+            );
+        }
+        assert!(allowed
+            .iter()
+            .any(|(label, value)| label == "Projected Profit" && value == "$700"));
+
+        load.margin_risk = Some("negative_margin".to_string());
+        let risk = load_profitability_items(&load, &["search.accounting".to_string()]);
+        assert!(risk
+            .iter()
+            .any(|(label, value)| label == "Margin Risk" && value == "Negative margin"));
+        assert!(load_inspector_section_titles().contains(&"Profitability"));
+    }
+
+    #[test]
+    fn load_data_quality_inspector_surfaces_required_issue_categories() {
+        let mut load = test_load_record();
+        load.data_quality_issues = Some(
+            "missing_lane_data,missing_contact,invalid_appointment,missing_rate,stale_carrier_compliance,missing_documents,missing_references"
+                .to_string(),
+        );
+
+        let items = load_data_quality_items(&load);
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "State" && value == "7 issues"));
+        for expected in [
+            "Missing lane data",
+            "Missing contact",
+            "Invalid appointment",
+            "Missing rate",
+            "Stale carrier compliance",
+            "Missing documents",
+            "Missing references",
+        ] {
+            assert!(
+                items
+                    .iter()
+                    .any(|(label, value)| label == "Issues" && value.contains(expected)),
+                "missing data quality label {expected}"
+            );
+        }
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Route" && value.contains("section=data-quality")));
+        assert!(load_inspector_section_titles().contains(&"Data Quality"));
+    }
+
+    #[test]
     fn load_accounting_inspector_hides_denied_data_and_marks_missing_billing_fields() {
         let mut load = test_load_record();
         load.rate = None;
@@ -12359,6 +12658,8 @@ mod tests {
             ..Default::default()
         };
         let page = LoadsListResponse {
+            contract_version: LOADS_CONTRACT_VERSION.to_string(),
+            contract: None,
             loads: vec![test_load_record()],
             next_cursor: Some(25),
             limit: 25,
@@ -12379,6 +12680,8 @@ mod tests {
         let cleared = load_refresh_success(
             filters,
             LoadsListResponse {
+                contract_version: LOADS_CONTRACT_VERSION.to_string(),
+                contract: None,
                 loads: vec![test_load_record()],
                 next_cursor: None,
                 limit: 50,
@@ -12402,6 +12705,8 @@ mod tests {
         let load = test_load_record();
         filters.selected_id = load.id.clone();
         let page = LoadsListResponse {
+            contract_version: LOADS_CONTRACT_VERSION.to_string(),
+            contract: None,
             loads: vec![load],
             next_cursor: None,
             limit: 25,
@@ -12597,8 +12902,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn loads_frontend_accepts_v1_and_older_optional_contract_shapes() {
+        let v1 = serde_json::json!({
+            "contract_version": "loads.v1",
+            "contract": {
+                "read_models": ["list", "detail", "events", "documents", "accounting", "tracking", "stloads"],
+                "mutation_models": ["create", "status_update", "tracking_event", "document_mutation", "stloads_push"],
+                "backward_compatible_fields": ["contract_version", "section_errors", "next_cursor"],
+                "breaking_change_rules": ["additive_fields_only_for_v1", "preserve_existing_field_names"]
+            },
+            "loads": [{
+                "contract_version": "loads.v1",
+                "id": "load-1",
+                "load_number": "SBR-1001",
+                "status": "covered",
+                "customer_id": null,
+                "updated_at": "2026-05-24T09:00:00Z"
+            }],
+            "next_cursor": null,
+            "limit": 25,
+            "cursor": 0,
+            "section_errors": []
+        });
+        let response: LoadsListResponse = serde_json::from_value(v1).unwrap();
+
+        assert_eq!(response.contract_version, LOADS_CONTRACT_VERSION);
+        assert!(response
+            .contract
+            .as_ref()
+            .unwrap()
+            .read_models
+            .contains(&"list".to_string()));
+        assert_eq!(response.loads[0].contract_version, LOADS_CONTRACT_VERSION);
+
+        let older = serde_json::json!({
+            "loads": [{
+                "id": "load-2",
+                "load_number": "SBR-1002",
+                "status": "entered",
+                "customer_id": null,
+                "updated_at": "2026-05-24T10:00:00Z"
+            }],
+            "next_cursor": null,
+            "limit": 25,
+            "cursor": 0,
+            "section_errors": []
+        });
+        let older_response: LoadsListResponse = serde_json::from_value(older).unwrap();
+
+        assert_eq!(older_response.contract_version, LOADS_CONTRACT_VERSION);
+        assert!(older_response.contract.is_none());
+        assert_eq!(
+            older_response.loads[0].contract_version,
+            LOADS_CONTRACT_VERSION
+        );
+    }
+
     fn test_load_record() -> LoadRecord {
         LoadRecord {
+            contract_version: LOADS_CONTRACT_VERSION.to_string(),
             id: "load-1".to_string(),
             load_number: "SBR-1001".to_string(),
             status: "Covered".to_string(),
@@ -12618,9 +12981,16 @@ mod tests {
             contact_history: None,
             references: Some("PO PO-1".to_string()),
             rate: Some("$1,800".to_string()),
+            revenue: Some("$1,800".to_string()),
+            cost: None,
             margin: Some("$350".to_string()),
             accessorials: None,
             accessorial_state: None,
+            projected_profit: None,
+            actual_profit: None,
+            margin_risk: None,
+            data_quality_state: None,
+            data_quality_issues: None,
             exception_state: None,
             exception_severity: None,
             appointment_state: None,

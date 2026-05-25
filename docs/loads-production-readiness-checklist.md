@@ -59,12 +59,18 @@
 - `GET /`
 - `GET /login`
 - `GET /loads`
+- `GET /loads?selected_id={load_id}&inspector=open`
 - `GET /api/health`
 - Authenticated `GET /api/auth/session`
 - Authenticated `GET /api/loadboard/loads`
+- Authenticated `GET /api/loadboard/loads?limit=25&status=covered`
 - Authenticated `GET /api/loadboard/loads/export`
 - Authenticated `GET /api/loadboard/loads/:id`
+- Authenticated test-company `POST /api/loadboard/loads`
+- Authenticated test-company `PATCH /api/loadboard/loads/:id/status`
 - Safe test-only `POST /api/loadboard/stloads/push?load_id={load_id}`
+
+Use `docs/loads-post-deploy-smoke-test.md` and `scripts/loads-post-deploy-smoke.ps1` for the full post-deploy smoke procedure, expected authenticated and unauthenticated responses, and rollback triggers.
 
 ## Evidence
 

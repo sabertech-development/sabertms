@@ -7,7 +7,8 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, PgPool};
 use std::{
     collections::{HashMap, HashSet},
     time::Instant,
@@ -28,8 +29,12 @@ use crate::{
 };
 
 const LOADS_EXPORT_MAX_ROWS: i64 = 1000;
+const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 const LOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LOADS_CSRF_TOKEN: &str = "loads.v1";
+const LOADS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const LOADS_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const LOADS_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const LOADS_READ: &str = "loads.read";
 const LOADS_CREATE: &str = "loads.create";
 const LOADS_UPDATE: &str = "loads.update";
@@ -40,6 +45,38 @@ const LOADS_DOCUMENTS: &str = "loads.documents";
 const LOADS_STLOADS: &str = "loads.stloads";
 const LOADS_ADMIN: &str = "loads.admin";
 const LOADS_OVERRIDE: &str = "loads.override";
+
+fn loads_contract_version_string() -> String {
+    LOADS_CONTRACT_VERSION.to_string()
+}
+
+fn versioned_load_record(mut load: LoadRecord) -> LoadRecord {
+    load.contract_version = loads_contract_version_string();
+    load
+}
+
+fn apply_load_contract_version(loads: &mut [LoadRecord]) {
+    for load in loads {
+        load.contract_version = loads_contract_version_string();
+    }
+}
+
+#[derive(Debug)]
+struct LoadsIdempotencyReservation {
+    id: Uuid,
+}
+
+enum LoadsIdempotencyClaim {
+    Reserved(LoadsIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, FromRow)]
+struct LoadsIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<serde_json::Value>,
+    http_status: Option<i32>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoadsRateLimitBucket {
@@ -201,6 +238,9 @@ pub fn loadboard_routes() -> Router<AppState> {
 
 #[derive(Debug, Serialize, FromRow)]
 pub struct LoadRecord {
+    #[serde(default = "loads_contract_version_string")]
+    #[sqlx(default)]
+    pub contract_version: String,
     pub id: Uuid,
     pub load_number: String,
     pub status: String,
@@ -219,9 +259,16 @@ pub struct LoadRecord {
     pub after_hours_contact: Option<String>,
     pub contact_history: Option<String>,
     pub rate: Option<String>,
+    pub revenue: Option<String>,
+    pub cost: Option<String>,
     pub margin: Option<String>,
     pub accessorials: Option<String>,
     pub accessorial_state: Option<String>,
+    pub projected_profit: Option<String>,
+    pub actual_profit: Option<String>,
+    pub margin_risk: Option<String>,
+    pub data_quality_state: Option<String>,
+    pub data_quality_issues: Option<String>,
     pub exception_state: Option<String>,
     pub exception_severity: Option<String>,
     pub appointment_state: Option<String>,
@@ -246,11 +293,63 @@ pub struct LoadRecord {
 
 #[derive(Debug, Serialize)]
 pub struct LoadListResponse {
+    pub contract_version: String,
+    pub contract: LoadContractMeta,
     pub loads: Vec<LoadRecord>,
     pub next_cursor: Option<usize>,
     pub limit: usize,
     pub cursor: usize,
     pub section_errors: Vec<LoadSectionError>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadContractMeta {
+    pub read_models: Vec<&'static str>,
+    pub mutation_models: Vec<&'static str>,
+    pub backward_compatible_fields: Vec<&'static str>,
+    pub breaking_change_rules: Vec<&'static str>,
+}
+
+impl LoadContractMeta {
+    fn v1() -> Self {
+        Self {
+            read_models: vec![
+                "list",
+                "detail",
+                "events",
+                "documents",
+                "accounting",
+                "tracking",
+                "stloads",
+            ],
+            mutation_models: vec![
+                "create",
+                "status_update",
+                "tracking_event",
+                "document_mutation",
+                "stloads_push",
+                "stloads_status_webhook",
+            ],
+            backward_compatible_fields: vec![
+                "contract_version",
+                "section_errors",
+                "next_cursor",
+                "stops",
+                "carrier_assignments",
+                "tracking_events",
+                "document_records",
+                "accounting_records",
+                "stloads_records",
+            ],
+            breaking_change_rules: vec![
+                "additive_fields_only_for_v1",
+                "preserve_existing_field_names",
+                "preserve_existing_status_codes",
+                "document_before_route_removal",
+                "support_older_optional_field_absence",
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -368,6 +467,7 @@ pub struct LoadEventRecord {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct LoadEventsResponse {
+    pub contract_version: String,
     pub load_id: Uuid,
     pub events: Vec<LoadEventRecord>,
 }
@@ -379,14 +479,14 @@ enum LoadNoteVisibility {
     Carrier,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadNoteRequest {
     pub body: String,
     pub visibility: Option<String>,
     pub expected_updated_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadNoteVisibilityRequest {
     pub visibility: String,
     pub reason: Option<String>,
@@ -419,7 +519,7 @@ pub struct LoadNoteMutationResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadAttachmentRequest {
     pub category: String,
     pub file_name: String,
@@ -460,7 +560,7 @@ pub struct LoadAttachmentMutationResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadClaimRequest {
     pub kind: String,
     pub state: Option<String>,
@@ -568,7 +668,7 @@ pub struct LoadServiceLevelResponse {
     pub route: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadTrackingEventRequest {
     pub source: Option<String>,
     pub status: Option<String>,
@@ -582,6 +682,7 @@ pub struct LoadTrackingEventRequest {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct LoadTrackingEventResponse {
+    pub contract_version: String,
     pub load_id: Uuid,
     pub event_id: Uuid,
     pub event_type: String,
@@ -589,7 +690,7 @@ pub struct LoadTrackingEventResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadAccessorialRequest {
     pub kind: String,
     pub status: Option<String>,
@@ -597,7 +698,7 @@ pub struct LoadAccessorialRequest {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadAccessorialStatusRequest {
     pub status: String,
     pub amount: Option<String>,
@@ -634,7 +735,7 @@ pub struct LoadAccessorialMutationResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadExceptionRequest {
     pub reason_code: Option<String>,
     pub owner: Option<String>,
@@ -643,12 +744,12 @@ pub struct LoadExceptionRequest {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadExceptionResolutionRequest {
     pub resolution_note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadExceptionEscalationRequest {
     pub severity: Option<String>,
     pub owner: Option<String>,
@@ -688,7 +789,7 @@ pub struct LoadExceptionMutationResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadAppointmentRequest {
     pub stop_type: Option<String>,
     pub requested_start_at: Option<String>,
@@ -699,7 +800,7 @@ pub struct LoadAppointmentRequest {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadAppointmentConfirmationRequest {
     pub confirmed_start_at: Option<String>,
     pub confirmed_end_at: Option<String>,
@@ -739,7 +840,7 @@ pub struct LoadAppointmentMutationResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadRateConfirmationGenerateRequest {
     pub carrier_name: Option<String>,
     pub carrier_contact: Option<String>,
@@ -748,7 +849,7 @@ pub struct LoadRateConfirmationGenerateRequest {
     pub require_acceptance_before_dispatch: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadRateConfirmationSendRequest {
     pub sent_to: Option<String>,
     pub send_method: Option<String>,
@@ -756,7 +857,7 @@ pub struct LoadRateConfirmationSendRequest {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadRateConfirmationAcceptanceRequest {
     pub accepted_by: Option<String>,
     pub accepted_at: Option<String>,
@@ -766,6 +867,7 @@ pub struct LoadRateConfirmationAcceptanceRequest {
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct LoadRateConfirmationResponse {
+    pub contract_version: String,
     pub load_id: Uuid,
     pub state: String,
     pub carrier: String,
@@ -817,6 +919,7 @@ pub struct LoadDocumentChecklistItem {
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct LoadDocumentsResponse {
+    pub contract_version: String,
     pub load_id: Uuid,
     pub required: Vec<LoadDocumentChecklistItem>,
     pub received: Vec<LoadDocumentChecklistItem>,
@@ -826,7 +929,7 @@ pub struct LoadDocumentsResponse {
     pub billing_blocked: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadDocumentMutationRequest {
     pub document_type: String,
     pub file_name: String,
@@ -862,7 +965,7 @@ struct RawLoadDocumentRecord {
     status: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CreateLoadRequest {
     pub load_number: String,
     pub status: Option<String>,
@@ -883,13 +986,13 @@ pub struct CreateLoadRequest {
     pub special_requirements: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct UpdateLoadStatusRequest {
     pub status: String,
     pub expected_updated_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct UpdateLoadContactsRequest {
     pub customer_contact_id: Option<Uuid>,
     pub customer_contact: Option<String>,
@@ -901,7 +1004,7 @@ pub struct UpdateLoadContactsRequest {
     pub expected_updated_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct LoadComplianceOverrideRequest {
     pub reason: String,
     pub expected_updated_at: Option<String>,
@@ -965,13 +1068,14 @@ pub struct LoadExportQuery {
     pub reference: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct PushStloadsQuery {
     pub load_id: Uuid,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct StloadsPushResponse {
+    pub contract_version: String,
     pub load_id: Uuid,
     pub status: &'static str,
     pub route: &'static str,
@@ -990,6 +1094,7 @@ pub struct StloadsStatusWebhookRequest {
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct StloadsStatusWebhookResponse {
+    pub contract_version: String,
     pub load_id: Uuid,
     pub event_id: String,
     pub status: String,
@@ -1021,7 +1126,7 @@ impl StloadsWebhookDecision {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct BulkLoadsRequest {
     pub operation: String,
     pub load_ids: Vec<String>,
@@ -1295,6 +1400,20 @@ async fn push_stloads_load(
         Err(response) => return response,
     };
 
+    let idempotency = match loads_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/loadboard/stloads/push?load_id={load_id}",
+        &query,
+    )
+    .await
+    {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
@@ -1347,15 +1466,24 @@ async fn push_stloads_load(
         );
     }
 
-    (
-        StatusCode::ACCEPTED,
-        Json(StloadsPushResponse {
-            load_id: query.load_id,
-            status: "queued",
-            route: "POST /api/loadboard/stloads/push",
-        }),
-    )
-        .into_response()
+    let response = StloadsPushResponse {
+        contract_version: loads_contract_version_string(),
+        load_id: query.load_id,
+        status: "queued",
+        route: "POST /api/loadboard/stloads/push",
+    };
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::ACCEPTED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::ACCEPTED, Json(response)).into_response()
 }
 
 async fn receive_stloads_status_webhook(
@@ -1431,6 +1559,7 @@ async fn receive_stloads_status_webhook(
             StatusCode::OK
         },
         Json(StloadsStatusWebhookResponse {
+            contract_version: loads_contract_version_string(),
             load_id: matched.load_id,
             event_id,
             status: normalize_stloads_webhook_status(&request.status).to_string(),
@@ -1468,6 +1597,7 @@ async fn list_loads(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    let can_view_profitability = can_view_load_profitability(&user);
 
     if !should_query_loads(&query) {
         return Json(load_list_response_with_section_errors(
@@ -1520,9 +1650,16 @@ async fn list_loads(
             contact_event.after_hours_contact,
             contact_event.contact_history,
             financial_event.rate,
+            financial_event.revenue,
+            financial_event.cost,
             financial_event.margin,
             accessorial_event.accessorials,
             accessorial_event.accessorial_state,
+            financial_event.projected_profit,
+            financial_event.actual_profit,
+            financial_event.margin_risk,
+            null::text as data_quality_state,
+            null::text as data_quality_issues,
             exception_event.exception_state,
             exception_event.exception_severity,
             appointment_event.appointment_state,
@@ -1637,17 +1774,53 @@ async fn list_loads(
                     load_events.event_data->>'customer_rate'
                 ), '') as rate,
                 nullif(coalesce(
+                    load_events.event_data->>'revenue',
+                    load_events.event_data->>'customer_rate',
+                    load_events.event_data->>'rate'
+                ), '') as revenue,
+                nullif(coalesce(
+                    load_events.event_data->>'cost',
+                    load_events.event_data->>'carrier_cost'
+                ), '') as cost,
+                nullif(coalesce(
                     load_events.event_data->>'margin',
                     load_events.event_data->>'gross_margin'
-                ), '') as margin
+                ), '') as margin,
+                nullif(coalesce(
+                    load_events.event_data->>'projected_profit',
+                    load_events.event_data->>'projected_margin',
+                    load_events.event_data->>'profit'
+                ), '') as projected_profit,
+                nullif(coalesce(
+                    load_events.event_data->>'actual_profit',
+                    load_events.event_data->>'net_profit',
+                    load_events.event_data->>'margin',
+                    load_events.event_data->>'gross_margin'
+                ), '') as actual_profit,
+                case
+                    when lower(coalesce(load_events.event_data->>'margin_risk', load_events.event_data->>'profitability_risk', '')) <> ''
+                    then lower(coalesce(load_events.event_data->>'margin_risk', load_events.event_data->>'profitability_risk'))
+                    when nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                         and nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '')::numeric < 0
+                    then 'negative_margin'
+                    when nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                         and nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '')::numeric < 150
+                    then 'low_margin'
+                    else 'clear'
+                end as margin_risk
             from load_events
             where load_events.load_id = loads.id
               and (
                   load_events.event_data ? 'rate'
                   or load_events.event_data ? 'revenue'
                   or load_events.event_data ? 'customer_rate'
+                  or load_events.event_data ? 'cost'
+                  or load_events.event_data ? 'carrier_cost'
                   or load_events.event_data ? 'margin'
                   or load_events.event_data ? 'gross_margin'
+                  or load_events.event_data ? 'projected_profit'
+                  or load_events.event_data ? 'actual_profit'
+                  or load_events.event_data ? 'margin_risk'
               )
             order by load_events.created_at desc
             limit 1
@@ -2005,6 +2178,13 @@ async fn list_loads(
         Ok(mut loads) => {
             let next_cursor = page_window.next_cursor(loads.len());
             loads.truncate(page_window.limit);
+            apply_load_data_quality(&mut loads);
+            apply_load_contract_version(&mut loads);
+            if !can_view_profitability {
+                for load in &mut loads {
+                    redact_load_profitability(load);
+                }
+            }
             emit_load_structured_log_event(&load_structured_log_event(
                 &user,
                 &headers,
@@ -2057,6 +2237,8 @@ fn load_list_response_with_section_errors(
     section_errors: Vec<LoadSectionError>,
 ) -> LoadListResponse {
     LoadListResponse {
+        contract_version: loads_contract_version_string(),
+        contract: LoadContractMeta::v1(),
         loads,
         next_cursor,
         limit,
@@ -2101,6 +2283,7 @@ async fn export_loads(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    let can_view_profitability = can_view_load_profitability(&user);
 
     let q = normalized_filter(query.q.as_deref());
     let status = normalized_filter(query.status.as_deref());
@@ -2145,9 +2328,16 @@ async fn export_loads(
             contact_event.after_hours_contact,
             contact_event.contact_history,
             financial_event.rate,
+            financial_event.revenue,
+            financial_event.cost,
             financial_event.margin,
             accessorial_event.accessorials,
             accessorial_event.accessorial_state,
+            financial_event.projected_profit,
+            financial_event.actual_profit,
+            financial_event.margin_risk,
+            null::text as data_quality_state,
+            null::text as data_quality_issues,
             exception_event.exception_state,
             exception_event.exception_severity,
             appointment_event.appointment_state,
@@ -2262,17 +2452,53 @@ async fn export_loads(
                     load_events.event_data->>'customer_rate'
                 ), '') as rate,
                 nullif(coalesce(
+                    load_events.event_data->>'revenue',
+                    load_events.event_data->>'customer_rate',
+                    load_events.event_data->>'rate'
+                ), '') as revenue,
+                nullif(coalesce(
+                    load_events.event_data->>'cost',
+                    load_events.event_data->>'carrier_cost'
+                ), '') as cost,
+                nullif(coalesce(
                     load_events.event_data->>'margin',
                     load_events.event_data->>'gross_margin'
-                ), '') as margin
+                ), '') as margin,
+                nullif(coalesce(
+                    load_events.event_data->>'projected_profit',
+                    load_events.event_data->>'projected_margin',
+                    load_events.event_data->>'profit'
+                ), '') as projected_profit,
+                nullif(coalesce(
+                    load_events.event_data->>'actual_profit',
+                    load_events.event_data->>'net_profit',
+                    load_events.event_data->>'margin',
+                    load_events.event_data->>'gross_margin'
+                ), '') as actual_profit,
+                case
+                    when lower(coalesce(load_events.event_data->>'margin_risk', load_events.event_data->>'profitability_risk', '')) <> ''
+                    then lower(coalesce(load_events.event_data->>'margin_risk', load_events.event_data->>'profitability_risk'))
+                    when nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                         and nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '')::numeric < 0
+                    then 'negative_margin'
+                    when nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                         and nullif(regexp_replace(coalesce(load_events.event_data->>'actual_profit', load_events.event_data->>'net_profit', load_events.event_data->>'margin', load_events.event_data->>'gross_margin'), '[^0-9.-]', '', 'g'), '')::numeric < 150
+                    then 'low_margin'
+                    else 'clear'
+                end as margin_risk
             from load_events
             where load_events.load_id = loads.id
               and (
                   load_events.event_data ? 'rate'
                   or load_events.event_data ? 'revenue'
                   or load_events.event_data ? 'customer_rate'
+                  or load_events.event_data ? 'cost'
+                  or load_events.event_data ? 'carrier_cost'
                   or load_events.event_data ? 'margin'
                   or load_events.event_data ? 'gross_margin'
+                  or load_events.event_data ? 'projected_profit'
+                  or load_events.event_data ? 'actual_profit'
+                  or load_events.event_data ? 'margin_risk'
               )
             order by load_events.created_at desc
             limit 1
@@ -2592,7 +2818,7 @@ async fn export_loads(
         "#
     .replace("__ORDER_BY__", order_by);
 
-    let rows = match sqlx::query_as::<_, LoadRecord>(&sql)
+    let mut rows = match sqlx::query_as::<_, LoadRecord>(&sql)
         .bind(company_name)
         .bind(q.as_deref())
         .bind(status.as_deref())
@@ -2619,6 +2845,13 @@ async fn export_loads(
         Ok(rows) => rows,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_export_failed"),
     };
+    apply_load_data_quality(&mut rows);
+    apply_load_contract_version(&mut rows);
+    if !can_view_profitability {
+        for load in &mut rows {
+            redact_load_profitability(load);
+        }
+    }
 
     let correlation_id = correlation_id_from_headers(&headers);
     if write_search_audit(
@@ -2682,7 +2915,7 @@ async fn export_loads(
         HeaderValue::from_static("attachment; filename=\"saber-loads-export.csv\""),
     );
 
-    (response_headers, loads_csv(&rows)).into_response()
+    (response_headers, loads_csv(&rows, can_view_profitability)).into_response()
 }
 
 async fn bulk_loads(
@@ -2714,6 +2947,20 @@ async fn bulk_loads(
 
     let company_name = match required_company_scope(&user) {
         Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let idempotency = match loads_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/loadboard/loads/bulk",
+        &request,
+    )
+    .await
+    {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
         Err(response) => return response,
     };
 
@@ -2869,6 +3116,16 @@ async fn bulk_loads(
     .is_err()
     {
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_bulk_audit_failed");
+    }
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
     }
 
     Json(response).into_response()
@@ -3952,6 +4209,7 @@ async fn get_load_events(
         .collect();
 
     Json(LoadEventsResponse {
+        contract_version: loads_contract_version_string(),
         load_id: id,
         events,
     })
@@ -5776,6 +6034,14 @@ async fn create_or_update_load_accessorial(
         "note": note
     });
 
+    let idempotency_payload = serde_json::json!({ "load_id": load_id, "accessorial_id": accessorial_id, "event_data": event_data.clone() });
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
     match sqlx::query(
         r#"
         insert into load_events (id, load_id, event_type, actor_user_id, event_data)
@@ -5822,18 +6088,25 @@ async fn create_or_update_load_accessorial(
         );
     }
 
-    (
-        StatusCode::CREATED,
-        Json(LoadAccessorialMutationResponse {
-            load_id,
-            accessorial_id,
-            kind,
-            status,
-            event_id,
-            route,
-        }),
-    )
-        .into_response()
+    let response = LoadAccessorialMutationResponse {
+        load_id,
+        accessorial_id,
+        kind,
+        status,
+        event_id,
+        route,
+    };
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::CREATED, Json(response)).into_response()
 }
 
 async fn create_load_tracking_event(
@@ -5887,6 +6160,22 @@ async fn create_load_tracking_event(
     let tracking_state = tracking.tracking_state.clone();
     let event_data = tracking.event_data;
 
+    let idempotency_payload =
+        serde_json::json!({ "load_id": id, "event_data": event_data.clone() });
+    let idempotency = match loads_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/loadboard/loads/:id/tracking/events",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match sqlx::query(
         r#"
         insert into load_events (id, load_id, event_type, actor_user_id, event_data)
@@ -5938,17 +6227,25 @@ async fn create_load_tracking_event(
         );
     }
 
-    (
-        StatusCode::CREATED,
-        Json(LoadTrackingEventResponse {
-            load_id: id,
-            event_id,
-            event_type,
-            tracking_state,
-            route: "POST /api/loadboard/loads/:id/tracking/events",
-        }),
-    )
-        .into_response()
+    let response = LoadTrackingEventResponse {
+        contract_version: loads_contract_version_string(),
+        load_id: id,
+        event_id,
+        event_type,
+        tracking_state,
+        route: "POST /api/loadboard/loads/:id/tracking/events",
+    };
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::CREATED, Json(response)).into_response()
 }
 
 async fn acknowledge_load_alert(
@@ -7247,8 +7544,10 @@ async fn get_load(
                contact_event.carrier_contact,
                contact_event.after_hours_contact,
                contact_event.contact_history,
-               null::text as rate, null::text as margin,
+               null::text as rate, null::text as revenue, null::text as cost, null::text as margin,
                accessorial_event.accessorials, accessorial_event.accessorial_state,
+               null::text as projected_profit, null::text as actual_profit, null::text as margin_risk,
+               null::text as data_quality_state, null::text as data_quality_issues,
                exception_event.exception_state, exception_event.exception_severity,
                appointment_event.appointment_state, appointment_event.appointment_timezone,
                equipment_event.equipment_requirements,
@@ -7483,7 +7782,14 @@ async fn get_load(
     .fetch_optional(db)
     .await
     {
-        Ok(Some(load)) => Json(load).into_response(),
+        Ok(Some(mut load)) => {
+            apply_load_data_quality(std::slice::from_mut(&mut load));
+            load = versioned_load_record(load);
+            if !can_view_load_profitability(&user) {
+                redact_load_profitability(&mut load);
+            }
+            Json(load).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "load_not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
@@ -7874,6 +8180,20 @@ async fn create_load(
         return api_error(StatusCode::BAD_REQUEST, "missing_load_number");
     }
 
+    let requested_status = request.status.as_deref().unwrap_or("entered");
+    let Some(status) = normalize_load_status(requested_status) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
+    };
+
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, "POST /api/loadboard/loads", &request)
+            .await
+        {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
     match load_number_exists_for_company(db, company_name, load_number).await {
         Ok(true) => return api_error(StatusCode::CONFLICT, "duplicate_load_number"),
         Ok(false) => {}
@@ -7885,10 +8205,6 @@ async fn create_load(
         }
     }
 
-    let requested_status = request.status.as_deref().unwrap_or("entered");
-    let Some(status) = normalize_load_status(requested_status) else {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
-    };
     let equipment_requirements = load_equipment_requirements_from_create(&request);
     let load_id = Uuid::new_v4();
     let mut tx = match db.begin().await {
@@ -7911,8 +8227,10 @@ async fn create_load(
                   null::text as carrier_contact,
                   null::text as after_hours_contact,
                   null::text as contact_history,
-                  null::text as rate, null::text as margin,
+                  null::text as rate, null::text as revenue, null::text as cost, null::text as margin,
                   null::text as accessorials, null::text as accessorial_state,
+                  null::text as projected_profit, null::text as actual_profit, null::text as margin_risk,
+                  null::text as data_quality_state, null::text as data_quality_issues,
                   null::text as exception_state, null::text as exception_severity,
                   null::text as appointment_state, null::text as appointment_timezone,
                   $8::text as equipment_requirements,
@@ -7947,6 +8265,7 @@ async fn create_load(
         Ok(load) => load,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_create_failed"),
     };
+    let load = versioned_load_record(load);
 
     if insert_load_event(
         &mut tx,
@@ -8018,6 +8337,16 @@ async fn create_load(
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "load_create_audit_failed",
+        );
+    }
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &load)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
         );
     }
 
@@ -8179,6 +8508,21 @@ async fn update_load_status(
     }
     let status = status.unwrap();
 
+    let idempotency_payload = serde_json::json!({ "load_id": id, "request": request });
+    let idempotency = match loads_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "PATCH /api/loadboard/loads/:id/status",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
@@ -8336,8 +8680,10 @@ async fn update_load_status(
                   null::text as carrier_contact,
                   null::text as after_hours_contact,
                   null::text as contact_history,
-                  null::text as rate, null::text as margin,
+                  null::text as rate, null::text as revenue, null::text as cost, null::text as margin,
                   null::text as accessorials, null::text as accessorial_state,
+                  null::text as projected_profit, null::text as actual_profit, null::text as margin_risk,
+                  null::text as data_quality_state, null::text as data_quality_issues,
                   null::text as exception_state, null::text as exception_severity,
                   null::text as appointment_state, null::text as appointment_timezone,
                   null::text as equipment_requirements,
@@ -8364,6 +8710,7 @@ async fn update_load_status(
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_update_failed"),
     };
+    let load = versioned_load_record(load);
 
     if insert_load_event(
         &mut tx,
@@ -8422,6 +8769,16 @@ async fn update_load_status(
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "load_status_audit_failed",
+        );
+    }
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &load)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
         );
     }
 
@@ -10552,6 +10909,7 @@ async fn load_rate_confirmation_response(
     let accepted = state == "accepted" || document.is_some();
 
     Ok(LoadRateConfirmationResponse {
+        contract_version: loads_contract_version_string(),
         load_id,
         state,
         carrier: after
@@ -10677,6 +11035,7 @@ fn load_documents_response(
     let billing_blocked = missing.iter().any(|item| item.blocks_billing);
 
     LoadDocumentsResponse {
+        contract_version: loads_contract_version_string(),
         load_id,
         required,
         received,
@@ -11858,6 +12217,183 @@ fn loads_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "loads_csrf_required"))
 }
 
+fn loads_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
+    let key = headers
+        .get(LOADS_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "loads_idempotency_required"))?;
+
+    let valid = (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !valid {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "loads_idempotency_required",
+        ));
+    }
+
+    Ok(key.to_string())
+}
+
+fn loads_request_hash<T: Serialize>(route: &str, payload: &T) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    let payload = serde_json::to_vec(payload).unwrap_or_default();
+    hasher.update(payload);
+    hex::encode(hasher.finalize())
+}
+
+async fn loads_idempotency_claim<T: Serialize>(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &'static str,
+    payload: &T,
+) -> Result<LoadsIdempotencyClaim, Response> {
+    let key = loads_idempotency_key(headers)?;
+    let request_hash = loads_request_hash(route, payload);
+
+    if let Some(existing) = sqlx::query_as::<_, LoadsIdempotencyStoredResponse>(
+        r#"
+        select request_hash, response_body, http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "loads_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = loads_idempotency_replay_response(existing) {
+            return Ok(LoadsIdempotencyClaim::Replay(response));
+        }
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "loads_idempotency_in_progress",
+        ));
+    }
+
+    let company_name = required_company_scope(user).unwrap_or_default();
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_filename = null,
+            response_content_type = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(LOADS_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "loads_idempotency_in_progress",
+        ));
+    }
+
+    Ok(LoadsIdempotencyClaim::Reserved(
+        LoadsIdempotencyReservation { id },
+    ))
+}
+
+fn loads_idempotency_replay_response(existing: LoadsIdempotencyStoredResponse) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+
+    let body = existing.response_body?;
+    let mut response = (status, Json(body)).into_response();
+    response.headers_mut().insert(
+        LOADS_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn loads_store_idempotency_json<T: Serialize>(
+    db: &PgPool,
+    reservation: &LoadsIdempotencyReservation,
+    status: StatusCode,
+    body: &T,
+) -> Result<(), sqlx::Error> {
+    let body = serde_json::to_value(body).unwrap_or(serde_json::Value::Null);
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = null,
+            response_filename = null,
+            response_content_type = 'application/json',
+            http_status = $3,
+            completed_at = now()
+        where dashboard_idempotency_keys.id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 fn normalize_load_status(status: &str) -> Option<String> {
     let normalized = status.trim().to_ascii_lowercase().replace([' ', '-'], "_");
 
@@ -12163,63 +12699,75 @@ fn load_sort_order_sql(value: Option<&str>) -> &'static str {
     }
 }
 
-fn loads_csv(loads: &[LoadRecord]) -> String {
+fn loads_csv(loads: &[LoadRecord], include_profitability: bool) -> String {
     let mut rows = Vec::with_capacity(loads.len() + 1);
-    rows.push(loads_export_headers().join(","));
+    rows.push(loads_export_headers(include_profitability).join(","));
 
     for load in loads {
-        rows.push(
-            [
-                csv_cell(&load.load_number),
-                csv_cell(&load.status),
-                csv_optional(load.customer.as_deref()),
-                csv_optional(load.origin.as_deref()),
-                csv_optional(load.destination.as_deref()),
-                csv_optional_datetime(load.pickup_at),
-                csv_optional_datetime(load.delivery_at),
-                csv_optional(load.carrier.as_deref()),
-                csv_optional(load.equipment_requirements.as_deref()),
-                csv_optional(load.hazmat_required.map(|required| {
-                    if required {
-                        "required"
-                    } else {
-                        "not_required"
-                    }
-                })),
-                csv_optional(load.hazmat_compliance_state.as_deref()),
-                csv_optional(load.hazmat_un_number.as_deref()),
-                csv_optional(load.hazmat_class.as_deref()),
-                csv_optional(load.hazmat_emergency_contact.as_deref()),
-                csv_optional(load.carrier_eligible.map(|eligible| {
-                    if eligible {
-                        "eligible"
-                    } else {
-                        "ineligible"
-                    }
-                })),
-                csv_optional(load.carrier_eligibility_reason.as_deref()),
-                csv_optional(load.driver_contact.as_deref()),
-                csv_optional(load.customer_contact.as_deref()),
-                csv_optional(load.carrier_contact.as_deref()),
-                csv_optional(load.after_hours_contact.as_deref()),
+        let mut row = vec![
+            csv_cell(&load.load_number),
+            csv_cell(&load.status),
+            csv_optional(load.customer.as_deref()),
+            csv_optional(load.origin.as_deref()),
+            csv_optional(load.destination.as_deref()),
+            csv_optional_datetime(load.pickup_at),
+            csv_optional_datetime(load.delivery_at),
+            csv_optional(load.carrier.as_deref()),
+            csv_optional(load.equipment_requirements.as_deref()),
+            csv_optional(load.hazmat_required.map(|required| {
+                if required {
+                    "required"
+                } else {
+                    "not_required"
+                }
+            })),
+            csv_optional(load.hazmat_compliance_state.as_deref()),
+            csv_optional(load.hazmat_un_number.as_deref()),
+            csv_optional(load.hazmat_class.as_deref()),
+            csv_optional(load.hazmat_emergency_contact.as_deref()),
+            csv_optional(load.carrier_eligible.map(|eligible| {
+                if eligible {
+                    "eligible"
+                } else {
+                    "ineligible"
+                }
+            })),
+            csv_optional(load.carrier_eligibility_reason.as_deref()),
+            csv_optional(load.driver_contact.as_deref()),
+            csv_optional(load.customer_contact.as_deref()),
+            csv_optional(load.carrier_contact.as_deref()),
+            csv_optional(load.after_hours_contact.as_deref()),
+        ];
+
+        if include_profitability {
+            row.extend([
+                csv_optional(load.revenue.as_deref()),
+                csv_optional(load.cost.as_deref()),
                 csv_optional(load.rate.as_deref()),
                 csv_optional(load.margin.as_deref()),
-                csv_optional(load.references.as_deref()),
-                csv_optional(load.documents.as_deref()),
-                csv_optional(load.tracking.as_deref()),
-                csv_optional(load.stloads_state.as_deref()),
-                csv_cell(&load.updated_at.to_rfc3339()),
-                csv_optional(load.owner.as_deref()),
-            ]
-            .join(","),
-        );
+                csv_optional(load.accessorials.as_deref()),
+                csv_optional(load.projected_profit.as_deref()),
+                csv_optional(load.actual_profit.as_deref()),
+                csv_optional(load.margin_risk.as_deref()),
+            ]);
+        }
+
+        row.extend([
+            csv_optional(load.references.as_deref()),
+            csv_optional(load.documents.as_deref()),
+            csv_optional(load.tracking.as_deref()),
+            csv_optional(load.stloads_state.as_deref()),
+            csv_cell(&load.updated_at.to_rfc3339()),
+            csv_optional(load.owner.as_deref()),
+        ]);
+        rows.push(row.join(","));
     }
 
     rows.join("\n")
 }
 
-fn loads_export_headers() -> [&'static str; 28] {
-    [
+fn loads_export_headers(include_profitability: bool) -> Vec<&'static str> {
+    let mut headers = vec![
         "Load",
         "Status",
         "Customer",
@@ -12240,15 +12788,161 @@ fn loads_export_headers() -> [&'static str; 28] {
         "Customer Contact",
         "Carrier Contact",
         "After Hours Contact",
-        "Rate",
-        "Margin",
-        "Refs",
-        "Docs",
-        "Track",
-        "Board",
-        "Updated",
-        "Owner",
-    ]
+    ];
+
+    if include_profitability {
+        headers.extend([
+            "Revenue",
+            "Cost",
+            "Rate",
+            "Margin",
+            "Accessorials",
+            "Projected Profit",
+            "Actual Profit",
+            "Margin Risk",
+        ]);
+    }
+
+    headers.extend(["Refs", "Docs", "Track", "Board", "Updated", "Owner"]);
+    headers
+}
+
+fn can_view_load_profitability(user: &AuthUser) -> bool {
+    has_permission(user, LOADS_ACCOUNTING)
+        || has_permission(user, SEARCH_ACCOUNTING)
+        || has_permission(user, "search.admin")
+}
+
+fn redact_load_profitability(load: &mut LoadRecord) {
+    load.rate = None;
+    load.revenue = None;
+    load.cost = None;
+    load.margin = None;
+    load.accessorials = None;
+    load.accessorial_state = None;
+    load.projected_profit = None;
+    load.actual_profit = None;
+    load.margin_risk = None;
+}
+
+fn apply_load_data_quality(loads: &mut [LoadRecord]) {
+    for load in loads {
+        let issues = load_data_quality_issue_codes(load);
+        load.data_quality_state = Some(if issues.is_empty() {
+            "clear".to_string()
+        } else {
+            "issue".to_string()
+        });
+        load.data_quality_issues = if issues.is_empty() {
+            None
+        } else {
+            Some(issues.join(","))
+        };
+    }
+}
+
+fn load_data_quality_issue_codes(load: &LoadRecord) -> Vec<&'static str> {
+    let mut issues = Vec::new();
+
+    if load.origin_location_id.is_none()
+        || load.destination_location_id.is_none()
+        || load
+            .origin
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+        || load
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        issues.push("missing_lane_data");
+    }
+
+    if load
+        .customer_contact
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+        && load
+            .carrier_contact
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+        && load
+            .driver_contact
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        issues.push("missing_contact");
+    }
+
+    if matches!(
+        load.appointment_state
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("missing" | "changed" | "invalid")
+    ) {
+        issues.push("invalid_appointment");
+    }
+
+    if load
+        .rate
+        .as_deref()
+        .or(load.revenue.as_deref())
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        issues.push("missing_rate");
+    }
+
+    if load.carrier_eligible == Some(false)
+        || load
+            .carrier_eligibility_reason
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+    {
+        issues.push("stale_carrier_compliance");
+    }
+
+    if load
+        .documents
+        .as_deref()
+        .map(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("missing")
+                || value.contains("needed")
+                || value.contains("blocked")
+                || value.contains("hold")
+                || value.contains("rejected")
+        })
+        .unwrap_or(true)
+    {
+        issues.push("missing_documents");
+    }
+
+    if load
+        .references
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        issues.push("missing_references");
+    }
+
+    issues
 }
 
 fn load_event_category(event_type: &str) -> String {
@@ -13948,6 +14642,248 @@ mod tests {
     }
 
     #[test]
+    fn loads_api_contract_envelopes_are_versioned_and_backward_compatible() {
+        let list = load_list_response_with_section_errors(Vec::new(), 25, 0, None, Vec::new());
+        let list_value = serde_json::to_value(list).unwrap();
+
+        assert_eq!(list_value["contract_version"], "loads.v1");
+        assert!(list_value["contract"]["read_models"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("list")));
+        assert!(list_value["contract"]["breaking_change_rules"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("additive_fields_only_for_v1")));
+
+        let now = Utc::now();
+        let load = versioned_load_record(LoadRecord {
+            contract_version: String::new(),
+            id: Uuid::from_u128(10),
+            load_number: "L-10".to_string(),
+            status: "covered".to_string(),
+            customer_id: None,
+            customer: None,
+            origin_location_id: None,
+            origin: None,
+            destination_location_id: None,
+            destination: None,
+            pickup_at: None,
+            delivery_at: None,
+            carrier: None,
+            driver_contact: None,
+            customer_contact: None,
+            carrier_contact: None,
+            after_hours_contact: None,
+            contact_history: None,
+            rate: None,
+            revenue: None,
+            cost: None,
+            margin: None,
+            accessorials: None,
+            accessorial_state: None,
+            projected_profit: None,
+            actual_profit: None,
+            margin_risk: None,
+            data_quality_state: None,
+            data_quality_issues: None,
+            exception_state: None,
+            exception_severity: None,
+            appointment_state: None,
+            appointment_timezone: None,
+            equipment_requirements: None,
+            carrier_eligible: None,
+            carrier_eligibility_reason: None,
+            hazmat_required: None,
+            hazmat_compliance_state: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_emergency_contact: None,
+            hazmat_override_reason: None,
+            references: None,
+            documents: None,
+            tracking: None,
+            stloads_state: None,
+            owner: None,
+            created_at: now,
+            updated_at: now,
+        });
+        let detail_value = serde_json::to_value(load).unwrap();
+        assert_eq!(detail_value["contract_version"], "loads.v1");
+
+        let events = serde_json::to_value(LoadEventsResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(10),
+            events: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(events["contract_version"], "loads.v1");
+
+        let documents = serde_json::to_value(LoadDocumentsResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(10),
+            required: Vec::new(),
+            received: Vec::new(),
+            missing: Vec::new(),
+            readiness: "ready".to_string(),
+            close_blocked: false,
+            billing_blocked: false,
+        })
+        .unwrap();
+        assert_eq!(documents["contract_version"], "loads.v1");
+
+        let tracking = serde_json::to_value(LoadTrackingEventResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(10),
+            event_id: Uuid::from_u128(20),
+            event_type: "manual_check_call".to_string(),
+            tracking_state: "current".to_string(),
+            route: "POST /api/loadboard/loads/:id/tracking/events",
+        })
+        .unwrap();
+        assert_eq!(tracking["contract_version"], "loads.v1");
+
+        let rate_confirmation = serde_json::to_value(LoadRateConfirmationResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(10),
+            state: "ready".to_string(),
+            carrier: "Blue Line".to_string(),
+            rate: "$2000".to_string(),
+            sent_to: None,
+            accepted_by: None,
+            document_id: None,
+            document_route: None,
+            dispatch_blocked: false,
+            route: "GET /api/loadboard/loads/:id/rate-confirmation",
+        })
+        .unwrap();
+        assert_eq!(rate_confirmation["contract_version"], "loads.v1");
+
+        let stloads = serde_json::to_value(StloadsPushResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(10),
+            status: "queued",
+            route: "POST /api/loadboard/stloads/push",
+        })
+        .unwrap();
+        assert_eq!(stloads["contract_version"], "loads.v1");
+
+        let webhook = serde_json::to_value(StloadsStatusWebhookResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(10),
+            event_id: "evt-1".to_string(),
+            status: "posted".to_string(),
+            decision: "apply",
+        })
+        .unwrap();
+        assert_eq!(webhook["contract_version"], "loads.v1");
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads API contract versioning"));
+        assert!(route_docs.contains("docs/loads-api-contract-versioning.md"));
+        assert!(route_docs.contains("Contract version: loads.v1"));
+    }
+
+    #[test]
+    fn loads_idempotency_rejects_missing_invalid_conflicting_and_replays_json() {
+        let headers = HeaderMap::new();
+        assert!(loads_idempotency_key(&headers).is_err());
+
+        let mut invalid_headers = HeaderMap::new();
+        invalid_headers.insert(LOADS_IDEMPOTENCY_HEADER, "bad key".parse().unwrap());
+        assert!(loads_idempotency_key(&invalid_headers).is_err());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            LOADS_IDEMPOTENCY_HEADER,
+            "load-1:create:retry-1".parse().unwrap(),
+        );
+        assert_eq!(
+            loads_idempotency_key(&headers).unwrap(),
+            "load-1:create:retry-1"
+        );
+        assert_ne!(
+            loads_request_hash(
+                "POST /api/loadboard/loads",
+                &serde_json::json!({"load_number": "L-1"})
+            ),
+            loads_request_hash(
+                "POST /api/loadboard/loads",
+                &serde_json::json!({"load_number": "L-2"})
+            )
+        );
+
+        let replay = loads_idempotency_replay_response(LoadsIdempotencyStoredResponse {
+            request_hash: "hash".to_string(),
+            response_body: Some(serde_json::json!({"status": "queued"})),
+            http_status: Some(202),
+        })
+        .expect("expected replay response");
+        assert_eq!(replay.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            replay
+                .headers()
+                .get(LOADS_IDEMPOTENCY_REPLAY_HEADER)
+                .unwrap(),
+            "true"
+        );
+    }
+
+    #[test]
+    fn loads_idempotency_is_wired_to_core_retryable_write_routes() {
+        let source = include_str!("loadboard.rs");
+
+        for (function, route) in [
+            ("async fn create_load(", "POST /api/loadboard/loads"),
+            (
+                "async fn update_load_status(",
+                "PATCH /api/loadboard/loads/:id/status",
+            ),
+            ("async fn bulk_loads(", "POST /api/loadboard/loads/bulk"),
+            (
+                "async fn push_stloads_load(",
+                "POST /api/loadboard/stloads/push?load_id={load_id}",
+            ),
+        ] {
+            let start = source.find(function).expect("missing function");
+            let section = &source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())];
+            assert!(
+                section.contains("loads_idempotency_claim("),
+                "{function} must reserve an idempotency key before side effects"
+            );
+            assert!(
+                section.contains("loads_store_idempotency_json("),
+                "{function} must store a replay response"
+            );
+            assert!(section.contains(route), "{function} missing route {route}");
+        }
+
+        for required in [
+            "LOADS_IDEMPOTENCY_HEADER",
+            "loads_idempotency_required",
+            "loads_idempotency_conflict",
+            "loads_idempotency_in_progress",
+            "loads_idempotency_store_failed",
+            "x-sabertms-idempotency-replay",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing idempotency token {required}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads idempotency"));
+        assert!(route_docs.contains("docs/loads-idempotency.md"));
+        assert!(route_docs.contains("idempotency-key"));
+        assert!(route_docs.contains("x-sabertms-idempotency-replay"));
+    }
+
+    #[test]
     fn loads_partial_section_errors_preserve_rows_and_name_retryable_sections() {
         let response = load_list_response_with_section_errors(
             Vec::new(),
@@ -14114,6 +15050,7 @@ mod tests {
         let now = Utc::now();
         let loads = vec![
             LoadRecord {
+                contract_version: loads_contract_version_string(),
                 id: Uuid::from_u128(1),
                 load_number: "L-1".to_string(),
                 status: "covered".to_string(),
@@ -14132,9 +15069,16 @@ mod tests {
                 after_hours_contact: None,
                 contact_history: None,
                 rate: None,
+                revenue: None,
+                cost: None,
                 margin: None,
                 accessorials: None,
                 accessorial_state: None,
+                projected_profit: None,
+                actual_profit: None,
+                margin_risk: None,
+                data_quality_state: None,
+                data_quality_issues: None,
                 exception_state: None,
                 exception_severity: None,
                 appointment_state: None,
@@ -14157,6 +15101,7 @@ mod tests {
                 updated_at: now,
             },
             LoadRecord {
+                contract_version: loads_contract_version_string(),
                 id: Uuid::from_u128(2),
                 load_number: "L-2".to_string(),
                 status: "booked".to_string(),
@@ -14175,9 +15120,16 @@ mod tests {
                 after_hours_contact: None,
                 contact_history: None,
                 rate: None,
+                revenue: None,
+                cost: None,
                 margin: None,
                 accessorials: None,
                 accessorial_state: None,
+                projected_profit: None,
+                actual_profit: None,
+                margin_risk: None,
+                data_quality_state: None,
+                data_quality_issues: None,
                 exception_state: None,
                 exception_severity: None,
                 appointment_state: None,
@@ -16489,7 +17441,10 @@ mod tests {
             "max_rows",
             "selected_count",
             "load_export_audit_failed",
-            "loads_export_headers()",
+            "loads_export_headers(true)",
+            "loads_export_headers(false)",
+            "redact_load_profitability",
+            "can_view_load_profitability",
         ] {
             assert!(
                 source.contains(contract),
@@ -16497,8 +17452,7 @@ mod tests {
             );
         }
 
-        let headers = loads_export_headers();
-        assert_eq!(headers.len(), 28);
+        let headers = loads_export_headers(true);
         for expected in [
             "Equipment",
             "Hazmat",
@@ -16511,10 +17465,34 @@ mod tests {
             "Customer Contact",
             "Carrier Contact",
             "After Hours Contact",
+            "Revenue",
+            "Cost",
+            "Rate",
+            "Margin",
+            "Accessorials",
+            "Projected Profit",
+            "Actual Profit",
+            "Margin Risk",
         ] {
             assert!(
                 headers.contains(&expected),
                 "missing load export header {expected}"
+            );
+        }
+        let restricted_headers = loads_export_headers(false);
+        for restricted in [
+            "Revenue",
+            "Cost",
+            "Rate",
+            "Margin",
+            "Accessorials",
+            "Projected Profit",
+            "Actual Profit",
+            "Margin Risk",
+        ] {
+            assert!(
+                !restricted_headers.contains(&restricted),
+                "financial export header leaked without accounting permission: {restricted}"
             );
         }
         for restricted in [
@@ -16831,6 +17809,163 @@ mod tests {
         assert_eq!(csv_cell("Blue, Line"), "\"Blue, Line\"");
         assert_eq!(csv_cell("Needs \"quote\""), "\"Needs \"\"quote\"\"\"");
         assert_eq!(csv_cell("Line\r\nBreak"), "\"Line\nBreak\"");
+    }
+
+    #[test]
+    fn load_profitability_view_is_permission_gated_and_export_safe() {
+        let now = Utc::now();
+        let mut load = LoadRecord {
+            contract_version: loads_contract_version_string(),
+            id: Uuid::from_u128(500),
+            load_number: "L-500".to_string(),
+            status: "covered".to_string(),
+            customer_id: None,
+            customer: None,
+            origin_location_id: None,
+            origin: None,
+            destination_location_id: None,
+            destination: None,
+            pickup_at: None,
+            delivery_at: None,
+            carrier: None,
+            driver_contact: None,
+            customer_contact: None,
+            carrier_contact: None,
+            after_hours_contact: None,
+            contact_history: None,
+            rate: Some("$2,000".to_string()),
+            revenue: Some("$2,000".to_string()),
+            cost: Some("$1,450".to_string()),
+            margin: Some("$550".to_string()),
+            accessorials: Some("Detention approved $150".to_string()),
+            accessorial_state: Some("approved".to_string()),
+            projected_profit: Some("$700".to_string()),
+            actual_profit: Some("$550".to_string()),
+            margin_risk: Some("clear".to_string()),
+            data_quality_state: None,
+            data_quality_issues: None,
+            exception_state: None,
+            exception_severity: None,
+            appointment_state: None,
+            appointment_timezone: None,
+            equipment_requirements: None,
+            carrier_eligible: None,
+            carrier_eligibility_reason: None,
+            hazmat_required: None,
+            hazmat_compliance_state: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_emergency_contact: None,
+            hazmat_override_reason: None,
+            references: None,
+            documents: None,
+            tracking: None,
+            stloads_state: None,
+            owner: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let permitted_csv = loads_csv(std::slice::from_ref(&load), true);
+        assert!(permitted_csv.contains("Projected Profit"));
+        assert!(permitted_csv.contains("$700"));
+
+        let restricted_csv = loads_csv(std::slice::from_ref(&load), false);
+        assert!(!restricted_csv.contains("Projected Profit"));
+        assert!(!restricted_csv.contains("$700"));
+
+        redact_load_profitability(&mut load);
+        assert!(load.rate.is_none());
+        assert!(load.revenue.is_none());
+        assert!(load.cost.is_none());
+        assert!(load.margin.is_none());
+        assert!(load.accessorials.is_none());
+        assert!(load.projected_profit.is_none());
+        assert!(load.actual_profit.is_none());
+        assert!(load.margin_risk.is_none());
+    }
+
+    #[test]
+    fn load_data_quality_rules_detect_required_load_gaps() {
+        let now = Utc::now();
+        let mut load = LoadRecord {
+            contract_version: loads_contract_version_string(),
+            id: Uuid::from_u128(501),
+            load_number: "L-501".to_string(),
+            status: "covered".to_string(),
+            customer_id: None,
+            customer: None,
+            origin_location_id: None,
+            origin: None,
+            destination_location_id: None,
+            destination: None,
+            pickup_at: None,
+            delivery_at: None,
+            carrier: None,
+            driver_contact: None,
+            customer_contact: None,
+            carrier_contact: None,
+            after_hours_contact: None,
+            contact_history: None,
+            rate: None,
+            revenue: None,
+            cost: None,
+            margin: None,
+            accessorials: None,
+            accessorial_state: None,
+            projected_profit: None,
+            actual_profit: None,
+            margin_risk: None,
+            data_quality_state: None,
+            data_quality_issues: None,
+            exception_state: None,
+            exception_severity: None,
+            appointment_state: Some("missing".to_string()),
+            appointment_timezone: None,
+            equipment_requirements: None,
+            carrier_eligible: Some(false),
+            carrier_eligibility_reason: Some("Insurance stale".to_string()),
+            hazmat_required: None,
+            hazmat_compliance_state: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_emergency_contact: None,
+            hazmat_override_reason: None,
+            references: None,
+            documents: Some("Missing POD".to_string()),
+            tracking: None,
+            stloads_state: None,
+            owner: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let issues = load_data_quality_issue_codes(&load);
+        for expected in [
+            "missing_lane_data",
+            "missing_contact",
+            "invalid_appointment",
+            "missing_rate",
+            "stale_carrier_compliance",
+            "missing_documents",
+            "missing_references",
+        ] {
+            assert!(
+                issues.contains(&expected),
+                "missing data quality issue {expected}"
+            );
+        }
+
+        apply_load_data_quality(std::slice::from_mut(&mut load));
+        assert_eq!(load.data_quality_state.as_deref(), Some("issue"));
+        assert!(load
+            .data_quality_issues
+            .as_deref()
+            .unwrap_or_default()
+            .contains("missing_lane_data"));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads data quality"));
     }
 
     #[test]

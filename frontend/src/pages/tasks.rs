@@ -228,6 +228,27 @@ struct TaskCommentRecord {
     sensitive: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskActivityRecord {
+    id: String,
+    event_kind: String,
+    timestamp: String,
+    actor: String,
+    source: String,
+    detail: String,
+    sensitive: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskLinkedRecord {
+    id: String,
+    link_kind: String,
+    label: String,
+    route_target: String,
+    body: String,
+    sensitive: bool,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct TaskDetail {
@@ -1497,11 +1518,11 @@ fn task_inspector_sections(
         },
         TaskInspectorSection {
             title: "Activity".to_string(),
-            items: vec![("State".to_string(), "No activity".to_string())],
+            items: task_activity_items(row, &[]),
         },
         TaskInspectorSection {
             title: "Links".to_string(),
-            items: vec![("State".to_string(), "No documents or messages".to_string())],
+            items: task_link_items(row, permissions, &[]),
         },
         TaskInspectorSection {
             title: "Assignment".to_string(),
@@ -1673,6 +1694,178 @@ fn task_comment_can_delete(permissions: &[String]) -> bool {
 
 fn task_comment_can_view_sensitive(permissions: &[String]) -> bool {
     has_task_permission(permissions, "search.admin")
+}
+
+fn task_activity_items(
+    row: &TaskTableRow,
+    activity: &[TaskActivityRecord],
+) -> Vec<(String, String)> {
+    let route = task_activity_api_route(row);
+    if activity.is_empty() {
+        return vec![
+            ("State".to_string(), "No activity".to_string()),
+            ("List".to_string(), format!("GET {route}")),
+        ];
+    }
+
+    let mut sorted = activity.to_vec();
+    sorted.sort_by(|left, right| {
+        right
+            .timestamp
+            .cmp(&left.timestamp)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+
+    let mut items = Vec::new();
+    for record in sorted {
+        items.push((
+            "Event".to_string(),
+            task_activity_event_label(&record.event_kind),
+        ));
+        items.push((
+            "Time".to_string(),
+            task_summary_value(&compact_date(&record.timestamp)),
+        ));
+        items.push(("Actor".to_string(), task_summary_value(&record.actor)));
+        items.push(("Source".to_string(), task_summary_value(&record.source)));
+        items.push(("Detail".to_string(), task_activity_detail_label(&record)));
+    }
+    items
+}
+
+fn task_activity_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/activity", row.id.trim())
+}
+
+fn task_activity_event_label(event_kind: &str) -> String {
+    match normalize_task_related_kind(event_kind).as_str() {
+        "task_created" | "created" => "Created",
+        "assignment_changed" | "assigned" | "reassigned" => "Assigned",
+        "status_changed" | "status" => "Status",
+        "priority_changed" | "priority" => "Priority",
+        "due_date_changed" | "due_changed" | "due" => "Due date",
+        "comment_added" | "comment_deleted" | "comment" => "Comment",
+        "escalation_changed" | "escalated" | "escalation" => "Escalated",
+        "related_entity_linked" | "related_entity_changed" | "related" => "Related",
+        "task_completed" | "completed" => "Completed",
+        _ => "Activity",
+    }
+    .to_string()
+}
+
+fn task_activity_detail_label(record: &TaskActivityRecord) -> String {
+    let detail = record.detail.trim();
+    if detail.is_empty() {
+        return "Missing".to_string();
+    }
+
+    if record.sensitive || task_comment_text_is_sensitive(detail) {
+        "[redacted]".to_string()
+    } else {
+        detail.to_string()
+    }
+}
+
+fn task_link_items(
+    row: &TaskTableRow,
+    permissions: &[String],
+    links: &[TaskLinkedRecord],
+) -> Vec<(String, String)> {
+    if links.is_empty() {
+        return vec![
+            ("State".to_string(), "No documents or messages".to_string()),
+            (
+                "Docs".to_string(),
+                format!("GET {}", task_documents_api_route(row)),
+            ),
+            (
+                "Msgs".to_string(),
+                format!("GET {}", task_messages_api_route(row)),
+            ),
+            (
+                "Link".to_string(),
+                task_link_create_route(row, permissions)
+                    .unwrap_or_else(|| "Not permitted".to_string()),
+            ),
+        ];
+    }
+
+    let mut items = Vec::new();
+    for link in links {
+        let permitted = task_link_is_permitted(&link.link_kind, permissions);
+        items.push(("Kind".to_string(), task_link_kind_label(&link.link_kind)));
+        items.push(("Title".to_string(), task_summary_value(&link.label)));
+        items.push((
+            "Route".to_string(),
+            if permitted {
+                task_summary_value(&link.route_target)
+            } else {
+                "Not permitted".to_string()
+            },
+        ));
+        items.push(("Body".to_string(), task_link_body_label(link, permitted)));
+        items.push((
+            "Act".to_string(),
+            format!("GET {}", task_activity_api_route(row)),
+        ));
+    }
+    items
+}
+
+fn task_documents_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/documents", row.id.trim())
+}
+
+fn task_messages_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/messages", row.id.trim())
+}
+
+fn task_link_create_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    if task_link_can_create(permissions) {
+        Some(format!("POST /api/tasks/{}/links", row.id.trim()))
+    } else {
+        None
+    }
+}
+
+fn task_link_kind_label(kind: &str) -> String {
+    match normalize_task_related_kind(kind).as_str() {
+        "document" | "documents" => "Document",
+        "message" | "messages" => "Message",
+        _ => "Link",
+    }
+    .to_string()
+}
+
+fn task_link_body_label(link: &TaskLinkedRecord, permitted: bool) -> String {
+    let body = link.body.trim();
+    if body.is_empty() {
+        return "Missing".to_string();
+    }
+
+    if !permitted || link.sensitive || task_comment_text_is_sensitive(body) {
+        "[redacted]".to_string()
+    } else {
+        body.to_string()
+    }
+}
+
+fn task_link_is_permitted(kind: &str, permissions: &[String]) -> bool {
+    if has_task_permission(permissions, "search.admin") {
+        return true;
+    }
+
+    match normalize_task_related_kind(kind).as_str() {
+        "document" | "documents" | "message" | "messages" => {
+            has_task_permission(permissions, "search.documents")
+        }
+        _ => false,
+    }
+}
+
+fn task_link_can_create(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "search.documents")
+        || has_task_permission(permissions, "search.admin")
 }
 
 fn task_related_snapshot_items(
@@ -2923,6 +3116,184 @@ mod tests {
     }
 
     #[test]
+    fn tasks_activity_timeline_uses_route_owned_empty_state_without_placeholders() {
+        let row = test_task_table_row("task-1001");
+        let items = task_activity_items(&row, &[]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("State", "No activity"),
+                ("List", "GET /api/tasks/task-1001/activity"),
+            ]
+        );
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_activity_timeline_covers_required_event_types_sorted_by_backend_time() {
+        let row = test_task_table_row("task-1001");
+        let activity = vec![
+            test_task_activity("created", "task_created", "2026-05-24T09:00:00Z"),
+            test_task_activity("assigned", "assignment_changed", "2026-05-24T09:30:00Z"),
+            test_task_activity("status", "status_changed", "2026-05-24T10:00:00Z"),
+            test_task_activity("priority", "priority_changed", "2026-05-24T10:30:00Z"),
+            test_task_activity("due", "due_date_changed", "2026-05-24T11:00:00Z"),
+            test_task_activity("comment", "comment_added", "2026-05-24T11:30:00Z"),
+            test_task_activity("escalation", "escalation_changed", "2026-05-24T12:00:00Z"),
+            test_task_activity("related", "related_entity_linked", "2026-05-24T12:30:00Z"),
+            test_task_activity("completed", "task_completed", "2026-05-24T13:00:00Z"),
+        ];
+
+        let items = task_activity_items(&row, &activity);
+        let events = items
+            .iter()
+            .filter(|(label, _)| label == "Event")
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            events,
+            vec![
+                "Completed",
+                "Related",
+                "Escalated",
+                "Comment",
+                "Due date",
+                "Priority",
+                "Status",
+                "Assigned",
+                "Created",
+            ]
+        );
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Time" && value == "2026-05-24 13:00"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Actor" && value == "ops@saber.example"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Source" && value == "stloads"));
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_activity_timeline_redacts_sensitive_values_before_display() {
+        let row = test_task_table_row("task-1001");
+        let activity = vec![
+            TaskActivityRecord {
+                id: "activity-secret".to_string(),
+                event_kind: "comment_added".to_string(),
+                timestamp: "2026-05-24T13:00:00Z".to_string(),
+                actor: "ops@saber.example".to_string(),
+                source: "saber".to_string(),
+                detail: "Bearer token abc123".to_string(),
+                sensitive: false,
+            },
+            TaskActivityRecord {
+                id: "activity-rate".to_string(),
+                event_kind: "priority_changed".to_string(),
+                timestamp: "2026-05-24T12:00:00Z".to_string(),
+                actor: "billing@saber.example".to_string(),
+                source: "saber".to_string(),
+                detail: "Customer rate changed".to_string(),
+                sensitive: true,
+            },
+        ];
+
+        let items = task_activity_items(&row, &activity);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|(label, value)| label == "Detail" && value == "[redacted]")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn tasks_links_section_uses_route_owned_empty_state_without_placeholders() {
+        let row = test_task_table_row("task-1001");
+        let items = task_link_items(&row, &["search.documents".to_string()], &[]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("State", "No documents or messages"),
+                ("Docs", "GET /api/tasks/task-1001/documents"),
+                ("Msgs", "GET /api/tasks/task-1001/messages"),
+                ("Link", "POST /api/tasks/task-1001/links"),
+            ]
+        );
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_links_section_shows_permissioned_document_and_message_routes() {
+        let row = test_task_table_row("task-1001");
+        let links = vec![
+            test_task_link(
+                "doc-42",
+                "document",
+                "Rate confirmation",
+                "/documents/doc-42",
+            ),
+            test_task_link("msg-77", "message", "Customer update", "/messages/msg-77"),
+        ];
+
+        let denied_items = task_link_items(&row, &["search.read".to_string()], &links);
+        assert!(denied_items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "Not permitted"));
+        assert!(denied_items
+            .iter()
+            .any(|(label, value)| label == "Body" && value == "[redacted]"));
+
+        let allowed_items = task_link_items(&row, &["search.documents".to_string()], &links);
+        assert!(allowed_items
+            .iter()
+            .any(|(label, value)| label == "Kind" && value == "Document"));
+        assert!(allowed_items
+            .iter()
+            .any(|(label, value)| label == "Kind" && value == "Message"));
+        assert!(allowed_items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "/documents/doc-42"));
+        assert!(allowed_items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "/messages/msg-77"));
+        assert!(allowed_items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_links_section_redacts_sensitive_bodies_and_records_activity_route() {
+        let row = test_task_table_row("task-1001");
+        let links = vec![TaskLinkedRecord {
+            id: "doc-secret".to_string(),
+            link_kind: "document".to_string(),
+            label: "Carrier packet".to_string(),
+            route_target: "/documents/doc-secret".to_string(),
+            body: "password token abc123".to_string(),
+            sensitive: false,
+        }];
+
+        let items = task_link_items(&row, &["search.documents".to_string()], &links);
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Body" && value == "[redacted]"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Act" && value == "GET /api/tasks/task-1001/activity"));
+    }
+
+    #[test]
     fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
         let source = include_str!("tasks.rs");
         let styles = include_str!("../../styles.css");
@@ -3095,6 +3466,34 @@ mod tests {
             updated_label: "2026-05-24 13:30".to_string(),
             sla_label: "due soon".to_string(),
             route_target: format!("/tasks/{id}"),
+        }
+    }
+
+    fn test_task_activity(id: &str, event_kind: &str, timestamp: &str) -> TaskActivityRecord {
+        TaskActivityRecord {
+            id: id.to_string(),
+            event_kind: event_kind.to_string(),
+            timestamp: timestamp.to_string(),
+            actor: "ops@saber.example".to_string(),
+            source: "stloads".to_string(),
+            detail: format!("{event_kind} from backend activity"),
+            sensitive: false,
+        }
+    }
+
+    fn test_task_link(
+        id: &str,
+        link_kind: &str,
+        label: &str,
+        route_target: &str,
+    ) -> TaskLinkedRecord {
+        TaskLinkedRecord {
+            id: id.to_string(),
+            link_kind: link_kind.to_string(),
+            label: label.to_string(),
+            route_target: route_target.to_string(),
+            body: format!("{label} linked to task"),
+            sensitive: false,
         }
     }
 }

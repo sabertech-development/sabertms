@@ -1408,6 +1408,57 @@ mod tests {
     }
 
     #[test]
+    fn loads_post_deploy_smoke_test_doc_covers_required_release_checks() {
+        let document =
+            include_str!("../../docs/loads-post-deploy-smoke-test.md").to_ascii_lowercase();
+        let apiroutes = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "code engine",
+            "loads list",
+            "load detail",
+            "filters",
+            "create route",
+            "status update route",
+            "inspector hydration",
+            "export route",
+            "stloads push route",
+            "authenticated responses",
+            "unauthenticated responses",
+            "rollback trigger",
+            "get /api/auth/session",
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "post /api/loadboard/loads",
+            "patch /api/loadboard/loads/:id/status",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing loads post-deploy smoke test note {required}"
+            );
+        }
+
+        for required in [
+            "loads post-deploy smoke testing",
+            "docs/loads-post-deploy-smoke-test.md",
+            "get /api/auth/session",
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "post /api/loadboard/loads",
+            "patch /api/loadboard/loads/:id/status",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                apiroutes.contains(required),
+                "missing loads smoke test route ledger note {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_monitoring_alerts_doc_covers_required_signals_and_owners() {
         let document =
             include_str!("../../docs/dashboard-monitoring-alerts.md").to_ascii_lowercase();

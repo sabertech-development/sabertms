@@ -5525,7 +5525,39 @@ async fn dashboard_data_quality_health_checks(
                 select count(*)::bigint from invoices where nullif(trim(company_name), '') is null
             ) + (
                 select count(*)::bigint from tasks where nullif(trim(company_name), '') is null
-            ) as missing_company_ids
+            ) as missing_company_ids,
+            (
+                select count(*)::bigint
+                from loads
+                where origin_location_id is null
+                   or destination_location_id is null
+                   or customer_id is null
+                   or not exists (
+                       select 1
+                       from load_events
+                       where load_events.load_id = loads.id
+                         and (
+                             load_events.event_data ? 'rate'
+                             or load_events.event_data ? 'revenue'
+                             or load_events.event_data ? 'customer_rate'
+                         )
+                   )
+                   or not exists (
+                       select 1
+                       from load_events
+                       cross join lateral jsonb_each_text(load_events.event_data) as refs(reference_kind, reference_value)
+                       where load_events.load_id = loads.id
+                         and reference_kind in ('po_number', 'po', 'bol_number', 'bol', 'pro_number', 'pro', 'customer_reference', 'customer_ref', 'pickup_number', 'delivery_number', 'custom_reference', 'reference_number', 'reference', 'ref')
+                         and nullif(trim(reference_value), '') is not null
+                   )
+                   or exists (
+                       select 1
+                       from load_appointments
+                       where load_appointments.load_id = loads.id
+                         and load_appointments.company_name = loads.company_name
+                         and lower(load_appointments.state) in ('missing', 'changed', 'invalid')
+                   )
+            ) as load_data_quality_issues
         "#,
     )
     .fetch_one(db)
@@ -5572,6 +5604,12 @@ async fn dashboard_data_quality_health_checks(
             "data-quality-company",
             counts.missing_company_ids,
             "missing_company_ids",
+            checked_at,
+        ),
+        data_quality_health(
+            "data-quality-load-fields",
+            counts.load_data_quality_issues,
+            "load_data_quality_issues",
             checked_at,
         ),
     ])
@@ -6059,6 +6097,7 @@ struct DashboardDataQualityCounts {
     orphaned_activity_references: i64,
     invalid_statuses: i64,
     missing_company_ids: i64,
+    load_data_quality_issues: i64,
 }
 
 #[derive(Debug, FromRow)]
@@ -9063,6 +9102,7 @@ mod tests {
             "data-quality-documents",
             "data-quality-activity",
             "data-quality-company",
+            "data-quality-load-fields",
         ] {
             assert!(source.contains(provider), "missing provider {provider}");
         }
@@ -9075,6 +9115,7 @@ mod tests {
             "orphaned_activity_references",
             "invalid_statuses",
             "missing_company_ids",
+            "load_data_quality_issues",
         ] {
             assert!(source.contains(check), "missing check {check}");
         }
