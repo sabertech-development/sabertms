@@ -28,6 +28,17 @@ use crate::{
 };
 
 const LOADS_EXPORT_MAX_ROWS: i64 = 1000;
+const LOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
+const LOADS_CSRF_TOKEN: &str = "loads.v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoadsRateLimitBucket {
+    Read,
+    Write,
+    Bulk,
+    Export,
+    Stloads,
+}
 
 pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
@@ -391,12 +402,8 @@ async fn search_loadboard(
         Err(response) => return response,
     };
 
-    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::RemoteStloads) {
-        return api_error_with_correlation(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            correlation_id.as_deref(),
-        );
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id.as_deref());
     }
 
     let term = query.q.unwrap_or_default();
@@ -430,6 +437,10 @@ async fn push_stloads_load(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -448,8 +459,8 @@ async fn push_stloads_load(
         Err(response) => return response,
     };
 
-    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::RemoteStloads) {
-        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let load_exists = match sqlx::query_scalar::<_, bool>(
@@ -605,6 +616,10 @@ async fn list_loads(
 
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -945,6 +960,10 @@ async fn export_loads(
         return api_error(StatusCode::FORBIDDEN, "load_export_forbidden");
     }
 
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Export).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -953,10 +972,6 @@ async fn export_loads(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
-
-    if !check_user_and_company_rate_limit(&state, &user, RateLimitTier::Export) {
-        return api_error(StatusCode::TOO_MANY_REQUESTS, "load_export_rate_limited");
-    }
 
     let q = normalized_filter(query.q.as_deref());
     let status = normalized_filter(query.status.as_deref());
@@ -1295,8 +1310,16 @@ async fn bulk_loads(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Bulk).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -1433,6 +1456,10 @@ async fn get_load_preferences(State(state): State<AppState>, headers: HeaderMap)
         return response;
     }
 
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -1446,8 +1473,16 @@ async fn put_load_preferences(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     StatusCode::NO_CONTENT.into_response()
@@ -1466,6 +1501,10 @@ async fn get_load_events(
 
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -1596,8 +1635,16 @@ async fn create_load_tracking_event(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -1701,8 +1748,16 @@ async fn acknowledge_load_alert(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -1821,6 +1876,10 @@ async fn get_load_documents(
         return response;
     }
 
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -1932,8 +1991,16 @@ async fn remove_load_document(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -2047,6 +2114,10 @@ async fn get_load(
         return response;
     }
 
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -2092,8 +2163,16 @@ async fn create_load(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -2224,8 +2303,16 @@ async fn update_load_status(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_LOADS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -3281,8 +3368,16 @@ async fn mutate_load_document(
         Err(response) => return response,
     };
 
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
     if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
         return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
     let Some(db) = &state.db else {
@@ -3737,6 +3832,16 @@ fn required_company_scope(user: &AuthUser) -> Result<&str, Response> {
         .map(str::trim)
         .filter(|company_name| !company_name.is_empty())
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "missing_company_scope"))
+}
+
+fn loads_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(LOADS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == LOADS_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "loads_csrf_required"))
 }
 
 fn normalize_load_status(status: &str) -> Option<String> {
@@ -4305,17 +4410,85 @@ fn csv_cell(value: &str) -> String {
     }
 }
 
-fn check_user_and_company_rate_limit(
+fn loads_rate_limit_tier(bucket: LoadsRateLimitBucket) -> RateLimitTier {
+    match bucket {
+        LoadsRateLimitBucket::Read => RateLimitTier::LoadsRead,
+        LoadsRateLimitBucket::Write => RateLimitTier::LoadsWrite,
+        LoadsRateLimitBucket::Bulk => RateLimitTier::LoadsBulk,
+        LoadsRateLimitBucket::Export => RateLimitTier::LoadsExport,
+        LoadsRateLimitBucket::Stloads => RateLimitTier::LoadsStloads,
+    }
+}
+
+fn loads_rate_limit_label(bucket: LoadsRateLimitBucket) -> &'static str {
+    match bucket {
+        LoadsRateLimitBucket::Read => "read",
+        LoadsRateLimitBucket::Write => "write",
+        LoadsRateLimitBucket::Bulk => "bulk",
+        LoadsRateLimitBucket::Export => "export",
+        LoadsRateLimitBucket::Stloads => "stloads",
+    }
+}
+
+async fn loads_check_rate_limit(
     state: &AppState,
     user: &AuthUser,
-    tier: RateLimitTier,
+    bucket: LoadsRateLimitBucket,
 ) -> bool {
-    state
+    let tier = loads_rate_limit_tier(bucket);
+    let allowed = state
         .search_rate_limiter
         .check_user_tier(tier, &user.id.to_string())
         && state
             .search_rate_limiter
-            .check_company_tier(tier, user.company_name.as_deref())
+            .check_company_tier(tier, user.company_name.as_deref());
+
+    if !allowed {
+        loads_record_rate_limit_event(state, user, bucket).await;
+    }
+
+    allowed
+}
+
+async fn loads_record_rate_limit_event(
+    state: &AppState,
+    user: &AuthUser,
+    bucket: LoadsRateLimitBucket,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+    let event = SearchAuditEvent::rejected(
+        Some(user.id),
+        Some("rate_limited"),
+        "loads",
+        audit_filters(&[
+            ("event_type", Some("rate_limited")),
+            ("tier", Some(loads_rate_limit_label(bucket))),
+        ]),
+        0,
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("loads_rate_limit")
+    .with_operation("rate_limited")
+    .with_source("saber_tms");
+    let _ = write_search_audit(db, event).await;
+}
+
+fn loads_rate_limited(correlation_id: Option<&str>) -> Response {
+    let mut body = serde_json::json!({
+        "error": "rate_limited",
+        "message": "Try again shortly",
+        "retryable": true
+    });
+    if let Some(correlation_id) = correlation_id
+        .map(str::trim)
+        .filter(|correlation_id| !correlation_id.is_empty())
+    {
+        body["correlation_id"] = serde_json::json!(correlation_id);
+    }
+
+    (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response()
 }
 
 fn load_route_audit_event(
@@ -5498,8 +5671,8 @@ mod tests {
         for contract in [
             "LOADS_EXPORT_MAX_ROWS",
             "limit $19",
-            "RateLimitTier::Export",
-            "load_export_rate_limited",
+            "LoadsRateLimitBucket::Export",
+            "loads_rate_limited(",
             "load_export_audit_filters(",
             "max_rows",
             "selected_count",
@@ -5540,6 +5713,235 @@ mod tests {
         assert_eq!(filters["max_rows"], LOADS_EXPORT_MAX_ROWS.to_string());
         assert_eq!(filters["selected_count"], "2");
         assert_eq!(filters["status"], "covered");
+    }
+
+    #[test]
+    fn loads_csrf_header_accepts_only_loads_token() {
+        let mut headers = HeaderMap::new();
+
+        assert!(loads_require_csrf(&headers).is_err());
+        headers.insert(LOADS_CSRF_HEADER, HeaderValue::from_static("wrong-token"));
+        assert!(loads_require_csrf(&headers).is_err());
+        headers.insert(
+            LOADS_CSRF_HEADER,
+            HeaderValue::from_static(LOADS_CSRF_TOKEN),
+        );
+        assert!(loads_require_csrf(&headers).is_ok());
+    }
+
+    #[test]
+    fn loads_csrf_is_wired_to_mutation_endpoints() {
+        let source = include_str!("loadboard.rs");
+
+        for function in [
+            "push_stloads_load",
+            "bulk_loads",
+            "put_load_preferences",
+            "create_load_tracking_event",
+            "acknowledge_load_alert",
+            "remove_load_document",
+            "create_load",
+            "update_load_status",
+            "mutate_load_document",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains("loads_require_csrf(&headers)"),
+                "{function} must require CSRF"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_csrf_is_not_required_for_safe_reads_or_webhooks() {
+        let source = include_str!("loadboard.rs");
+
+        for function in [
+            "search_loadboard",
+            "receive_stloads_status_webhook",
+            "list_loads",
+            "export_loads",
+            "get_load_preferences",
+            "get_load_events",
+            "get_load_documents",
+            "get_load",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                !section.contains("loads_require_csrf(&headers)"),
+                "{function} should not require CSRF"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_csrf_route_contract_is_documented() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "x-sabertms-csrf: loads.v1",
+            "loads_csrf_required",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/loads/bulk",
+            "PUT /api/loadboard/loads/preferences",
+            "POST /api/loadboard/loads/:id/tracking/events",
+            "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements",
+            "POST /api/loadboard/loads/:id/documents",
+            "PATCH /api/loadboard/loads/:id/documents/:document_id",
+            "DELETE /api/loadboard/loads/:id/documents/:document_id",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/webhooks/status",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Loads CSRF route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_rate_limit_buckets_map_to_distinct_tiers() {
+        assert_eq!(
+            loads_rate_limit_tier(LoadsRateLimitBucket::Read),
+            RateLimitTier::LoadsRead
+        );
+        assert_eq!(
+            loads_rate_limit_tier(LoadsRateLimitBucket::Write),
+            RateLimitTier::LoadsWrite
+        );
+        assert_eq!(
+            loads_rate_limit_tier(LoadsRateLimitBucket::Bulk),
+            RateLimitTier::LoadsBulk
+        );
+        assert_eq!(
+            loads_rate_limit_tier(LoadsRateLimitBucket::Export),
+            RateLimitTier::LoadsExport
+        );
+        assert_eq!(
+            loads_rate_limit_tier(LoadsRateLimitBucket::Stloads),
+            RateLimitTier::LoadsStloads
+        );
+    }
+
+    #[tokio::test]
+    async fn loads_rate_limited_response_is_safe_retryable_and_correlated() {
+        let response = loads_rate_limited(Some("loads-123"));
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = response.into_body();
+        let body = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .expect("body bytes");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+
+        assert_eq!(json["error"], "rate_limited");
+        assert_eq!(json["retryable"], true);
+        assert_eq!(json["correlation_id"], "loads-123");
+    }
+
+    #[test]
+    fn loads_rate_limit_is_wired_to_required_route_families_and_audit() {
+        let source = include_str!("loadboard.rs");
+
+        for (function_name, bucket) in [
+            ("async fn list_loads", "LoadsRateLimitBucket::Read"),
+            ("async fn get_load", "LoadsRateLimitBucket::Read"),
+            ("async fn get_load_events", "LoadsRateLimitBucket::Read"),
+            ("async fn get_load_documents", "LoadsRateLimitBucket::Read"),
+            (
+                "async fn get_load_preferences",
+                "LoadsRateLimitBucket::Read",
+            ),
+            ("async fn create_load", "LoadsRateLimitBucket::Write"),
+            ("async fn update_load_status", "LoadsRateLimitBucket::Write"),
+            (
+                "async fn create_load_tracking_event",
+                "LoadsRateLimitBucket::Write",
+            ),
+            (
+                "async fn acknowledge_load_alert",
+                "LoadsRateLimitBucket::Write",
+            ),
+            (
+                "async fn mutate_load_document",
+                "LoadsRateLimitBucket::Write",
+            ),
+            (
+                "async fn remove_load_document",
+                "LoadsRateLimitBucket::Write",
+            ),
+            (
+                "async fn put_load_preferences",
+                "LoadsRateLimitBucket::Write",
+            ),
+            ("async fn bulk_loads", "LoadsRateLimitBucket::Bulk"),
+            ("async fn export_loads", "LoadsRateLimitBucket::Export"),
+            ("async fn search_loadboard", "LoadsRateLimitBucket::Stloads"),
+            (
+                "async fn push_stloads_load",
+                "LoadsRateLimitBucket::Stloads",
+            ),
+        ] {
+            let section = source
+                .split(function_name)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{function_name} missing"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains(&format!("loads_check_rate_limit(&state, &user, {bucket})")),
+                "{function_name} should check {bucket}"
+            );
+        }
+
+        assert!(source.contains("async fn loads_record_rate_limit_event"));
+        assert!(source.contains("\"loads_rate_limit\""));
+        assert!(source.contains("\"rate_limited\""));
+    }
+
+    #[test]
+    fn loads_rate_limit_route_contract_is_documented() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Loads rate limiting",
+            "`read`",
+            "`write`",
+            "`bulk`",
+            "`export`",
+            "`stloads`",
+            "HTTP 429",
+            "\"retryable\": true",
+            "loads_rate_limit",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "POST /api/loadboard/loads/bulk",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Loads rate-limit route doc {required}"
+            );
+        }
     }
 
     #[test]

@@ -16,6 +16,11 @@ const DEFAULT_DASHBOARD_BULK_BURST: u32 = 20;
 const DEFAULT_DASHBOARD_ACTION_BURST: u32 = 60;
 const DEFAULT_DASHBOARD_STREAM_BURST: u32 = 240;
 const DEFAULT_DASHBOARD_EXPORT_BURST: u32 = 12;
+const DEFAULT_LOADS_READ_BURST: u32 = 180;
+const DEFAULT_LOADS_WRITE_BURST: u32 = 60;
+const DEFAULT_LOADS_BULK_BURST: u32 = 20;
+const DEFAULT_LOADS_EXPORT_BURST: u32 = 12;
+const DEFAULT_LOADS_STLOADS_BURST: u32 = 40;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateLimitTier {
@@ -30,6 +35,11 @@ pub enum RateLimitTier {
     DashboardAction,
     DashboardStream,
     DashboardExport,
+    LoadsRead,
+    LoadsWrite,
+    LoadsBulk,
+    LoadsExport,
+    LoadsStloads,
 }
 
 impl RateLimitTier {
@@ -46,6 +56,11 @@ impl RateLimitTier {
             Self::DashboardAction => "dashboard_action",
             Self::DashboardStream => "dashboard_stream",
             Self::DashboardExport => "dashboard_export",
+            Self::LoadsRead => "loads_read",
+            Self::LoadsWrite => "loads_write",
+            Self::LoadsBulk => "loads_bulk",
+            Self::LoadsExport => "loads_export",
+            Self::LoadsStloads => "loads_stloads",
         }
     }
 }
@@ -128,6 +143,11 @@ impl RateLimiter {
             RateLimitTier::DashboardAction => DEFAULT_DASHBOARD_ACTION_BURST,
             RateLimitTier::DashboardStream => DEFAULT_DASHBOARD_STREAM_BURST,
             RateLimitTier::DashboardExport => DEFAULT_DASHBOARD_EXPORT_BURST,
+            RateLimitTier::LoadsRead => DEFAULT_LOADS_READ_BURST,
+            RateLimitTier::LoadsWrite => DEFAULT_LOADS_WRITE_BURST,
+            RateLimitTier::LoadsBulk => DEFAULT_LOADS_BULK_BURST,
+            RateLimitTier::LoadsExport => DEFAULT_LOADS_EXPORT_BURST,
+            RateLimitTier::LoadsStloads => DEFAULT_LOADS_STLOADS_BURST,
         }
     }
 
@@ -195,5 +215,24 @@ mod tests {
         assert!(limiter.check_company_tier(RateLimitTier::RemoteStloads, Some("Saber Logistics")));
         assert!(!limiter.check_company_tier(RateLimitTier::RemoteStloads, Some("Saber Logistics")));
         assert!(limiter.check_company_tier(RateLimitTier::RemoteStloads, Some("Other Logistics")));
+    }
+
+    #[test]
+    fn loads_tiers_have_independent_user_and_company_buckets() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let tiers = [
+            RateLimitTier::LoadsRead,
+            RateLimitTier::LoadsWrite,
+            RateLimitTier::LoadsBulk,
+            RateLimitTier::LoadsExport,
+            RateLimitTier::LoadsStloads,
+        ];
+
+        for tier in tiers {
+            assert!(limiter.check_user_tier(tier, "user-1"));
+            assert!(!limiter.check_user_tier(tier, "user-1"));
+            assert!(limiter.check_company_tier(tier, Some("Saber Logistics")));
+            assert!(!limiter.check_company_tier(tier, Some("Saber Logistics")));
+        }
     }
 }

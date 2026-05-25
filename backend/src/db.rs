@@ -1958,4 +1958,38 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn loads_performance_budget_doc_covers_targets_volumes_and_release_risks() {
+        let docs = include_str!("../../docs/loads-performance-budgets.md").to_ascii_lowercase();
+
+        for required in [
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/stloads/push",
+            "list target",
+            "detail target",
+            "refresh target",
+            "export target",
+            "stloads target",
+            "small company",
+            "operating company",
+            "large company",
+            "maximum expected row counts",
+            "performance risks",
+            "production signoff",
+            "release blocker",
+            "p95",
+            "p99",
+            "error rate",
+            "database cpu",
+            "code engine",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing loads performance budget note {required}"
+            );
+        }
+    }
 }
