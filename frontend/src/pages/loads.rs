@@ -260,6 +260,18 @@ struct LoadsListResponse {
     limit: usize,
     #[serde(default)]
     cursor: usize,
+    #[serde(default)]
+    section_errors: Vec<LoadSectionError>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct LoadSectionError {
+    #[serde(default)]
+    section: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    retryable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2613,17 +2625,37 @@ fn load_refresh_success(
 ) -> LoadRefreshOutcome {
     clear_missing_load_selection(&mut filters, &page.loads);
     let selected_id = load_selected_id_option(&filters.selected_id);
+    let stale_sections = load_section_error_names(&page.section_errors);
+    let has_partial_failure = !stale_sections.is_empty();
 
     LoadRefreshOutcome {
         loads: page.loads,
         filters,
         selected_id,
-        stale_sections: Vec::new(),
-        message: None,
-        error_kind: None,
+        stale_sections,
+        message: has_partial_failure.then(|| "Partial failure".to_string()),
+        error_kind: has_partial_failure.then_some(LoadErrorKind::PartialFailure),
         limit: page.limit,
         cursor: page.cursor,
         next_cursor: page.next_cursor,
+    }
+}
+
+fn load_section_error_names(section_errors: &[LoadSectionError]) -> Vec<String> {
+    section_errors
+        .iter()
+        .filter(|error| error.retryable)
+        .filter_map(|error| normalize_load_section_error_name(&error.section))
+        .collect()
+}
+
+fn normalize_load_section_error_name(section: &str) -> Option<String> {
+    match section.trim().to_ascii_lowercase().as_str() {
+        "summary" | "alerts" | "stops" | "carrier" | "tracking" | "documents" | "messages"
+        | "tasks" | "accounting" | "stloads" | "audit" | "inspector" => {
+            Some(section.trim().to_ascii_lowercase())
+        }
+        _ => None,
     }
 }
 
@@ -2632,7 +2664,9 @@ fn load_refresh_failure(
     filters: LoadCommandFilters,
     error_kind: LoadErrorKind,
 ) -> LoadRefreshOutcome {
-    let stale_sections = if previous_loads.is_empty() {
+    let stale_sections = if error_kind == LoadErrorKind::StloadsUnavailable {
+        vec!["stloads".to_string()]
+    } else if previous_loads.is_empty() {
         Vec::new()
     } else if load_inspector_is_open(&filters) && !filters.selected_id.trim().is_empty() {
         vec!["table".to_string(), "inspector".to_string()]
@@ -9660,6 +9694,7 @@ mod tests {
             next_cursor: Some(25),
             limit: 25,
             cursor: 0,
+            section_errors: Vec::new(),
         };
 
         let outcome = load_refresh_success(filters.clone(), page);
@@ -9679,12 +9714,61 @@ mod tests {
                 next_cursor: None,
                 limit: 50,
                 cursor: 50,
+                section_errors: Vec::new(),
             },
         );
 
         assert_eq!(cleared.selected_id, None);
         assert_eq!(cleared.filters.selected_id, "");
         assert_eq!(cleared.cursor, 50);
+    }
+
+    #[test]
+    fn load_partial_section_errors_preserve_selection_and_mark_only_failed_sections() {
+        let mut filters = LoadCommandFilters {
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let load = test_load_record();
+        filters.selected_id = load.id.clone();
+        let page = LoadsListResponse {
+            loads: vec![load],
+            next_cursor: None,
+            limit: 25,
+            cursor: 0,
+            section_errors: vec![
+                LoadSectionError {
+                    section: "documents".to_string(),
+                    code: "load_documents_query_failed".to_string(),
+                    retryable: true,
+                },
+                LoadSectionError {
+                    section: "accounting".to_string(),
+                    code: "load_accounting_query_failed".to_string(),
+                    retryable: true,
+                },
+            ],
+        };
+
+        let outcome = load_refresh_success(filters, page);
+
+        assert_eq!(outcome.loads.len(), 1);
+        assert_eq!(outcome.selected_id.as_deref(), Some("load-1"));
+        assert_eq!(
+            outcome.stale_sections,
+            vec!["documents".to_string(), "accounting".to_string()]
+        );
+        assert_eq!(outcome.message.as_deref(), Some("Partial failure"));
+        assert_eq!(outcome.error_kind, Some(LoadErrorKind::PartialFailure));
+        assert!(load_refresh_section_is_stale(
+            &outcome.stale_sections,
+            "documents"
+        ));
+        assert!(!load_refresh_section_is_stale(
+            &outcome.stale_sections,
+            "table"
+        ));
     }
 
     #[test]
@@ -9778,14 +9862,45 @@ mod tests {
         assert_eq!(outcome.loads.len(), previous.len());
         assert_eq!(outcome.message.as_deref(), Some("STLoads unavailable"));
         assert_eq!(outcome.error_kind, Some(LoadErrorKind::StloadsUnavailable));
-        assert_eq!(
-            outcome.stale_sections,
-            vec!["table".to_string(), "inspector".to_string()]
-        );
+        assert_eq!(outcome.stale_sections, vec!["stloads".to_string()]);
 
         let state = load_error_state(outcome.error_kind.unwrap(), true);
         assert!(state.preserve_existing_data);
         assert_eq!(state.retry_label, "Retry STLoads");
+    }
+
+    #[test]
+    fn stloads_degraded_refresh_marks_only_stloads_section_unavailable() {
+        let filters = LoadCommandFilters {
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let previous = vec![test_load_record()];
+
+        let outcome =
+            load_refresh_failure(previous.clone(), filters, LoadErrorKind::StloadsUnavailable);
+
+        assert_eq!(outcome.loads.len(), previous.len());
+        assert_eq!(outcome.loads[0].id, previous[0].id);
+        assert_eq!(outcome.selected_id.as_deref(), Some("load-1"));
+        assert_eq!(outcome.stale_sections, vec!["stloads".to_string()]);
+        assert!(!load_refresh_section_is_stale(
+            &outcome.stale_sections,
+            "table"
+        ));
+        assert!(!load_refresh_section_is_stale(
+            &outcome.stale_sections,
+            "inspector"
+        ));
+        assert!(load_refresh_section_is_stale(
+            &outcome.stale_sections,
+            "stloads"
+        ));
+        assert_eq!(
+            load_error_state(outcome.error_kind.unwrap(), true).retry_label,
+            "Retry STLoads"
+        );
     }
 
     #[test]

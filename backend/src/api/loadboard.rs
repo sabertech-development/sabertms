@@ -15,11 +15,11 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
+    api::auth::{api_error, require_user, AuthUser},
     api::permissions::{
         has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
-    api::search_types::SearchResponse,
+    api::search_types::{SearchResponse, SearchWarning},
     middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
@@ -125,6 +125,61 @@ pub struct LoadListResponse {
     pub next_cursor: Option<usize>,
     pub limit: usize,
     pub cursor: usize,
+    pub section_errors: Vec<LoadSectionError>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadSectionError {
+    pub section: String,
+    pub code: String,
+    pub retryable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct LoadStructuredLogEvent {
+    event_name: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    actor_user_id: String,
+    load_id: Option<String>,
+    correlation_id: Option<String>,
+    result: String,
+    success: bool,
+    duration_ms: i32,
+    result_count: i32,
+    filters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoadMetricContract {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    threshold: &'static str,
+    runbook: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct LoadMetricSample {
+    name: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    value: i64,
+    unit: String,
+    tags: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoadMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    routes: &'static [&'static str],
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -440,12 +495,16 @@ async fn search_loadboard(
         .await
     {
         Ok(outcome) => Json(SearchResponse::new(outcome.results, None)).into_response(),
-        Err(_) => api_error_with_correlation(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "loadboard_search_unavailable",
-            correlation_id.as_deref(),
-        ),
+        Err(_) => Json(stloads_unavailable_search_response()).into_response(),
     }
+}
+
+fn stloads_unavailable_search_response() -> SearchResponse {
+    SearchResponse::empty().with_warnings(vec![SearchWarning {
+        code: "stloads_unavailable".to_string(),
+        source: "stloads".to_string(),
+        message: "STLoads is unavailable; showing Saber TMS data only.".to_string(),
+    }])
 }
 
 async fn push_stloads_load(
@@ -642,6 +701,8 @@ async fn list_loads(
         return response;
     }
 
+    let started = Instant::now();
+
     if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
@@ -656,12 +717,13 @@ async fn list_loads(
     };
 
     if !should_query_loads(&query) {
-        return Json(LoadListResponse {
-            loads: Vec::new(),
-            next_cursor: None,
-            limit: load_page_limit(query.limit),
-            cursor: load_page_cursor(query.cursor),
-        })
+        return Json(load_list_response_with_section_errors(
+            Vec::new(),
+            load_page_limit(query.limit),
+            load_page_cursor(query.cursor),
+            None,
+            Vec::new(),
+        ))
         .into_response();
     }
 
@@ -957,15 +1019,72 @@ async fn list_loads(
         Ok(mut loads) => {
             let next_cursor = page_window.next_cursor(loads.len());
             loads.truncate(page_window.limit);
-            Json(LoadListResponse {
+            emit_load_structured_log_event(&load_structured_log_event(
+                &user,
+                &headers,
+                "GET /api/loadboard/loads",
+                "list_loads",
+                None::<&str>,
+                loads.len(),
+                started,
+                true,
+                load_list_audit_filters(&query),
+            ));
+            for sample in load_operational_metric_samples(
+                &loads,
+                "GET /api/loadboard/loads",
+                Some(company_name),
+            ) {
+                emit_load_metric_sample(&sample);
+            }
+            Json(load_list_response_with_section_errors(
                 loads,
+                page_window.limit,
+                page_window.cursor,
                 next_cursor,
-                limit: page_window.limit,
-                cursor: page_window.cursor,
-            })
+                Vec::new(),
+            ))
             .into_response()
         }
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+        Err(_) => {
+            emit_load_structured_log_event(&load_structured_log_event(
+                &user,
+                &headers,
+                "GET /api/loadboard/loads",
+                "list_loads",
+                None::<&str>,
+                0,
+                started,
+                false,
+                load_list_audit_filters(&query),
+            ));
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed")
+        }
+    }
+}
+
+fn load_list_response_with_section_errors(
+    loads: Vec<LoadRecord>,
+    limit: usize,
+    cursor: usize,
+    next_cursor: Option<usize>,
+    section_errors: Vec<LoadSectionError>,
+) -> LoadListResponse {
+    LoadListResponse {
+        loads,
+        next_cursor,
+        limit,
+        cursor,
+        section_errors,
+    }
+}
+
+#[cfg(test)]
+fn load_section_error(section: &str, code: &str) -> LoadSectionError {
+    LoadSectionError {
+        section: section.to_string(),
+        code: code.to_string(),
+        retryable: true,
     }
 }
 
@@ -1309,6 +1428,25 @@ async fn export_loads(
             "load_export_audit_failed",
         );
     }
+
+    emit_load_structured_log_event(&load_structured_log_event(
+        &user,
+        &headers,
+        "GET /api/loadboard/loads/export",
+        "export_loads",
+        None::<&str>,
+        rows.len(),
+        started,
+        true,
+        load_export_audit_filters(
+            status.as_deref(),
+            date_range.as_deref(),
+            customer.as_deref(),
+            carrier.as_deref(),
+            load_sort_token(query.sort.as_deref()),
+            selected_ids.as_ref().map(Vec::len),
+        ),
+    ));
 
     let mut response_headers = HeaderMap::new();
     response_headers.insert(
@@ -4767,6 +4905,17 @@ fn load_route_audit_event(
     filters: serde_json::Value,
 ) -> SearchAuditEvent {
     let load_id = load_id.map(|id| id.to_string());
+    emit_load_structured_log_event(&load_structured_log_event(
+        user,
+        headers,
+        route,
+        operation,
+        load_id.as_deref(),
+        result_count,
+        started,
+        success,
+        filters.clone(),
+    ));
     let mut event = SearchAuditEvent::new(
         Some(user.id),
         load_id.as_deref(),
@@ -4783,6 +4932,473 @@ fn load_route_audit_event(
     .with_correlation_id(correlation_id_from_headers(headers).as_deref());
     event.success = success;
     event
+}
+
+fn load_structured_log_event(
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &str,
+    operation: &str,
+    load_id: Option<impl ToString>,
+    result_count: usize,
+    started: Instant,
+    success: bool,
+    filters: serde_json::Value,
+) -> LoadStructuredLogEvent {
+    LoadStructuredLogEvent {
+        event_name: "loads.route".to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        company: user.company_name.clone(),
+        actor_user_id: user.id.to_string(),
+        load_id: load_id.map(|id| id.to_string()),
+        correlation_id: correlation_id_from_headers(headers),
+        result: if success { "ok" } else { "failed" }.to_string(),
+        success,
+        duration_ms: (started.elapsed().as_millis()).min(i32::MAX as u128) as i32,
+        result_count: (result_count as u128).min(i32::MAX as u128) as i32,
+        filters: redact_load_audit_value(filters),
+    }
+}
+
+fn emit_load_structured_log_event(event: &LoadStructuredLogEvent) {
+    let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.loads",
+        event_name = %event.event_name,
+        route = %event.route,
+        operation = %event.operation,
+        company = event.company.as_deref().unwrap_or(""),
+        actor_user_id = %event.actor_user_id,
+        load_id = event.load_id.as_deref().unwrap_or(""),
+        correlation_id = event.correlation_id.as_deref().unwrap_or(""),
+        result = %event.result,
+        success = event.success,
+        duration_ms = event.duration_ms,
+        result_count = event.result_count,
+        payload = %payload,
+    );
+    for sample in load_route_metric_samples(event) {
+        emit_load_metric_sample(&sample);
+    }
+}
+
+fn loads_metric_contract() -> &'static [LoadMetricContract] {
+    &[
+        LoadMetricContract {
+            name: "loads_query_latency_ms",
+            description: "Load route query and handler latency in milliseconds.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 750ms for 10 minutes; critical at p95 > 1500ms for 5 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+        LoadMetricContract {
+            name: "loads_mutation_failures_total",
+            description: "Failed load-owned mutations, including create, update, bulk, documents, tracking, alerts, and STLoads handoff.",
+            unit: "count",
+            threshold: "warn at 5 failures in 10 minutes; critical at 15 failures in 10 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+        LoadMetricContract {
+            name: "loads_export_rows_total",
+            description: "Rows emitted by load exports.",
+            unit: "rows",
+            threshold: "warn when a single export reaches 80% of LOADS_EXPORT_MAX_ROWS; critical when capped exports repeat 3 times in 30 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+        LoadMetricContract {
+            name: "loads_stloads_failures_total",
+            description: "Failed or rejected STLoads integration operations from Loads.",
+            unit: "count",
+            threshold: "warn at 3 failures in 10 minutes; critical at 10 failures in 10 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+        LoadMetricContract {
+            name: "loads_tracking_stale_total",
+            description: "Visible load rows with stale, missing, late, or ETA-risk tracking state.",
+            unit: "loads",
+            threshold: "warn when count > 10 for 15 minutes; critical when count > 25 for 15 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+        LoadMetricContract {
+            name: "loads_document_blockers_total",
+            description: "Visible load rows with missing, blocked, rejected, or hold document state.",
+            unit: "loads",
+            threshold: "warn when count > 10 for 30 minutes; critical when count > 25 for 30 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+        LoadMetricContract {
+            name: "loads_alerts_total",
+            description: "Visible operational load alerts derived from tracking, document, and STLoads blocker counts.",
+            unit: "alerts",
+            threshold: "warn when count > 20 for 15 minutes; critical when count > 50 for 15 minutes",
+            runbook: "docs/loads-production-readiness-checklist.md#operations-runbook",
+        },
+    ]
+}
+
+fn loads_monitoring_alert_policy() -> &'static [LoadMonitoringAlertPolicy] {
+    &[
+        LoadMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "loads_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "15 failed load mutations in 10 minutes or HTTP 5xx rate over 2% for 5 minutes",
+            response_steps: &[
+                "Check Code Engine revision logs for load route errors.",
+                "Confirm database connectivity and recent migration state.",
+                "Pause risky bulk actions if failures are mutation-specific.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads",
+                "PATCH /api/loadboard/loads/:id/status",
+                "POST /api/loadboard/loads/bulk",
+                "POST /api/loadboard/loads/:id/tracking/events",
+                "POST /api/loadboard/loads/:id/alerts/:alert_kind/acknowledgements",
+                "POST /api/loadboard/loads/:id/documents",
+                "PATCH /api/loadboard/loads/:id/documents/:document_id",
+                "DELETE /api/loadboard/loads/:id/documents/:document_id",
+            ],
+        },
+        LoadMonitoringAlertPolicy {
+            signal: "slow_queries",
+            metric: "loads_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "p95 over 750ms for 10 minutes or p95 over 1500ms for 5 minutes",
+            response_steps: &[
+                "Review load query plans and index usage.",
+                "Check database CPU, locks, and slow query logs.",
+                "Reduce operator filter breadth if broad list scans are active.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads",
+                "GET /api/loadboard/loads/:id",
+                "GET /api/loadboard/loads/:id/events",
+                "GET /api/loadboard/loads/:id/documents",
+                "GET /api/loadboard/loads/export",
+            ],
+        },
+        LoadMonitoringAlertPolicy {
+            signal: "failed_stloads_push_spike",
+            metric: "loads_stloads_failures_total",
+            owner: "loadboard owner",
+            severity: "high",
+            threshold: "3 STLoads failures in 10 minutes warns; 10 failures in 10 minutes is critical",
+            response_steps: &[
+                "Check STLoads portal availability and integration credentials.",
+                "Confirm local load handoff events are being recorded.",
+                "Keep Saber-owned load routes available while STLoads recovers.",
+            ],
+            routes: &[
+                "GET /api/loadboard/search",
+                "POST /api/loadboard/stloads/push?load_id={load_id}",
+                "POST /api/loadboard/stloads/webhooks/status",
+            ],
+        },
+        LoadMonitoringAlertPolicy {
+            signal: "failed_exports",
+            metric: "loads_export_rows_total",
+            owner: "ops owner",
+            severity: "medium",
+            threshold: "3 failed exports in 30 minutes or repeated exports reaching the configured row cap",
+            response_steps: &[
+                "Check export audit rows and operator filters.",
+                "Confirm CSV response generation and browser download behavior.",
+                "Ask operators to narrow filters if capped exports repeat.",
+            ],
+            routes: &["GET /api/loadboard/loads/export"],
+        },
+        LoadMonitoringAlertPolicy {
+            signal: "auth_failures",
+            metric: "auth_session_failures_total",
+            owner: "security owner",
+            severity: "critical",
+            threshold: "5 unexpected 401 or 403 responses per route in 10 minutes for authenticated operators",
+            response_steps: &[
+                "Check session cookie settings and auth middleware logs.",
+                "Confirm Loads permission policy has not drifted from route docs.",
+                "Escalate possible credential or permission incident to security.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads",
+                "POST /api/loadboard/loads",
+                "PATCH /api/loadboard/loads/:id/status",
+                "GET /api/loadboard/loads/export",
+                "POST /api/loadboard/stloads/push?load_id={load_id}",
+            ],
+        },
+        LoadMonitoringAlertPolicy {
+            signal: "stale_tracking_spike",
+            metric: "loads_tracking_stale_total",
+            owner: "operations owner",
+            severity: "medium",
+            threshold: "10 visible stale-tracking loads for 15 minutes warns; 25 for 15 minutes is critical",
+            response_steps: &[
+                "Review carrier update cadence and latest tracking events.",
+                "Prioritize loads with late pickup, late delivery, or ETA risk.",
+                "Create operator follow-up tasks when stale tracking remains unresolved.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads",
+                "POST /api/loadboard/loads/:id/tracking/events",
+                "GET /api/loadboard/loads/:id/events",
+            ],
+        },
+    ]
+}
+
+fn load_route_metric_samples(event: &LoadStructuredLogEvent) -> Vec<LoadMetricSample> {
+    let mut samples = vec![load_metric_sample(
+        "loads_query_latency_ms",
+        &event.route,
+        &event.operation,
+        event.company.as_deref(),
+        i64::from(event.duration_ms.max(0)),
+        "milliseconds",
+        serde_json::json!({
+            "result": event.result,
+            "success": event.success,
+            "correlation_id": event.correlation_id,
+            "filters": redact_load_audit_value(event.filters.clone())
+        }),
+    )];
+
+    if event.route == "GET /api/loadboard/loads/export" {
+        samples.push(load_metric_sample(
+            "loads_export_rows_total",
+            &event.route,
+            &event.operation,
+            event.company.as_deref(),
+            i64::from(event.result_count.max(0)),
+            "rows",
+            serde_json::json!({
+                "result": event.result,
+                "success": event.success,
+                "filters": redact_load_audit_value(event.filters.clone())
+            }),
+        ));
+    }
+
+    if !event.success && load_route_is_mutation(&event.route) {
+        samples.push(load_metric_sample(
+            "loads_mutation_failures_total",
+            &event.route,
+            &event.operation,
+            event.company.as_deref(),
+            1,
+            "count",
+            serde_json::json!({
+                "result": event.result,
+                "filters": redact_load_audit_value(event.filters.clone())
+            }),
+        ));
+    }
+
+    if !event.success && load_route_is_stloads(&event.route, &event.operation) {
+        samples.push(load_metric_sample(
+            "loads_stloads_failures_total",
+            &event.route,
+            &event.operation,
+            event.company.as_deref(),
+            1,
+            "count",
+            serde_json::json!({
+                "result": event.result,
+                "filters": redact_load_audit_value(event.filters.clone())
+            }),
+        ));
+    }
+
+    samples
+}
+
+fn load_operational_metric_samples(
+    loads: &[LoadRecord],
+    route: &str,
+    company: Option<&str>,
+) -> Vec<LoadMetricSample> {
+    let tracking_stale_count = loads
+        .iter()
+        .filter(|load| load_state_matches(load.tracking.as_deref(), LOAD_TRACKING_ALERT_TERMS))
+        .count() as i64;
+    let document_blocker_count = loads
+        .iter()
+        .filter(|load| load_state_matches(load.documents.as_deref(), LOAD_DOCUMENT_ALERT_TERMS))
+        .count() as i64;
+    let stloads_failure_count = loads
+        .iter()
+        .filter(|load| load_state_matches(load.stloads_state.as_deref(), LOAD_STLOADS_ALERT_TERMS))
+        .count() as i64;
+    let alert_count = tracking_stale_count + document_blocker_count + stloads_failure_count;
+
+    vec![
+        load_metric_sample(
+            "loads_tracking_stale_total",
+            route,
+            "list_loads",
+            company,
+            tracking_stale_count,
+            "loads",
+            serde_json::json!({"scope": "visible_rows"}),
+        ),
+        load_metric_sample(
+            "loads_document_blockers_total",
+            route,
+            "list_loads",
+            company,
+            document_blocker_count,
+            "loads",
+            serde_json::json!({"scope": "visible_rows"}),
+        ),
+        load_metric_sample(
+            "loads_stloads_failures_total",
+            route,
+            "list_loads",
+            company,
+            stloads_failure_count,
+            "count",
+            serde_json::json!({"scope": "visible_rows"}),
+        ),
+        load_metric_sample(
+            "loads_alerts_total",
+            route,
+            "list_loads",
+            company,
+            alert_count,
+            "alerts",
+            serde_json::json!({"scope": "visible_rows"}),
+        ),
+    ]
+}
+
+const LOAD_TRACKING_ALERT_TERMS: &[&str] = &[
+    "stale",
+    "missing",
+    "late",
+    "eta risk",
+    "risk",
+    "carrier update",
+    "no update",
+];
+const LOAD_DOCUMENT_ALERT_TERMS: &[&str] = &[
+    "missing", "blocked", "blocker", "rejected", "hold", "expired",
+];
+const LOAD_STLOADS_ALERT_TERMS: &[&str] = &[
+    "failed",
+    "rejected",
+    "error",
+    "unavailable",
+    "timeout",
+    "rate_limited",
+    "partial",
+];
+
+fn load_state_matches(value: Option<&str>, terms: &[&str]) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let value = value.to_ascii_lowercase();
+    terms.iter().any(|term| value.contains(term))
+}
+
+fn load_route_is_mutation(route: &str) -> bool {
+    route.starts_with("POST ")
+        || route.starts_with("PATCH ")
+        || route.starts_with("PUT ")
+        || route.starts_with("DELETE ")
+}
+
+fn load_route_is_stloads(route: &str, operation: &str) -> bool {
+    route.to_ascii_lowercase().contains("stloads")
+        || operation.to_ascii_lowercase().contains("stloads")
+}
+
+fn load_metric_sample(
+    name: &str,
+    route: &str,
+    operation: &str,
+    company: Option<&str>,
+    value: i64,
+    unit: &str,
+    tags: serde_json::Value,
+) -> LoadMetricSample {
+    LoadMetricSample {
+        name: name.to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        company: company.map(str::to_string),
+        value,
+        unit: unit.to_string(),
+        tags: redact_load_audit_value(tags),
+    }
+}
+
+fn emit_load_metric_sample(sample: &LoadMetricSample) {
+    let contract = loads_metric_contract()
+        .iter()
+        .find(|metric| metric.name == sample.name);
+    let alert_policies: Vec<&LoadMonitoringAlertPolicy> = loads_monitoring_alert_policy()
+        .iter()
+        .filter(|policy| policy.metric == sample.name)
+        .collect();
+    let unit = contract
+        .map(|metric| metric.unit)
+        .unwrap_or(sample.unit.as_str());
+    let threshold = contract.map(|metric| metric.threshold).unwrap_or("");
+    let runbook = contract.map(|metric| metric.runbook).unwrap_or("");
+    let description = contract.map(|metric| metric.description).unwrap_or("");
+    let alert_signals = alert_policies
+        .iter()
+        .map(|policy| policy.signal)
+        .collect::<Vec<_>>()
+        .join(",");
+    let alert_owners = alert_policies
+        .iter()
+        .map(|policy| policy.owner)
+        .collect::<Vec<_>>()
+        .join(",");
+    let alert_severities = alert_policies
+        .iter()
+        .map(|policy| policy.severity)
+        .collect::<Vec<_>>()
+        .join(",");
+    let alert_thresholds = alert_policies
+        .iter()
+        .map(|policy| policy.threshold)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let alert_response_steps = alert_policies
+        .iter()
+        .map(|policy| policy.response_steps.join("; "))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let alert_routes = alert_policies
+        .iter()
+        .flat_map(|policy| policy.routes.iter().copied())
+        .collect::<Vec<_>>()
+        .join(",");
+    let payload = serde_json::to_string(sample).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.loads.metrics",
+        metric = %sample.name,
+        route = %sample.route,
+        operation = %sample.operation,
+        company = sample.company.as_deref().unwrap_or(""),
+        value = sample.value,
+        unit = %unit,
+        threshold = %threshold,
+        runbook = %runbook,
+        description = %description,
+        alert_signals = %alert_signals,
+        alert_owners = %alert_owners,
+        alert_severities = %alert_severities,
+        alert_thresholds = %alert_thresholds,
+        alert_response_steps = %alert_response_steps,
+        alert_routes = %alert_routes,
+        payload = %payload,
+    );
 }
 
 fn load_mutation_audit_data(
@@ -4802,6 +5418,32 @@ fn load_mutation_audit_data(
         "before": redact_load_audit_value(before),
         "after": redact_load_audit_value(after)
     })
+}
+
+fn load_list_audit_filters(query: &LoadListQuery) -> serde_json::Value {
+    let limit = query.limit.map(|value| value.to_string());
+    let cursor = query.cursor.map(|value| value.to_string());
+    audit_filters(&[
+        ("q", query.q.as_deref()),
+        ("status", query.status.as_deref()),
+        ("date_range", query.date_range.as_deref()),
+        ("customer", query.customer.as_deref()),
+        ("carrier", query.carrier.as_deref()),
+        ("sort", query.sort.as_deref()),
+        ("limit", limit.as_deref()),
+        ("cursor", cursor.as_deref()),
+        ("owner", query.owner.as_deref()),
+        ("origin", query.origin.as_deref()),
+        ("destination", query.destination.as_deref()),
+        ("pickup_from", query.pickup_from.as_deref()),
+        ("pickup_to", query.pickup_to.as_deref()),
+        ("delivery_from", query.delivery_from.as_deref()),
+        ("delivery_to", query.delivery_to.as_deref()),
+        ("document_state", query.document_state.as_deref()),
+        ("tracking_state", query.tracking_state.as_deref()),
+        ("accounting_state", query.accounting_state.as_deref()),
+        ("stloads_state", query.stloads_state.as_deref()),
+    ])
 }
 
 fn load_export_audit_filters(
@@ -4892,15 +5534,27 @@ fn loadboard_push_audit_event(
     started: Instant,
 ) -> SearchAuditEvent {
     let load_id = load_id.to_string();
+    let filters = audit_filters(&[
+        ("operation", Some("push_to_stloads")),
+        ("load_id", Some(&load_id)),
+        ("status", Some(status)),
+    ]);
+    emit_load_structured_log_event(&load_structured_log_event(
+        user,
+        headers,
+        "POST /api/loadboard/stloads/push",
+        "push_to_stloads",
+        Some(&load_id),
+        usize::from(status == "queued"),
+        started,
+        status == "queued",
+        filters.clone(),
+    ));
     SearchAuditEvent::new(
         Some(user.id),
         Some(&load_id),
         "loadboard_push",
-        audit_filters(&[
-            ("operation", Some("push_to_stloads")),
-            ("load_id", Some(&load_id)),
-            ("status", Some(status)),
-        ]),
+        filters,
         usize::from(status == "queued"),
         started.elapsed().as_millis(),
     )
@@ -5034,6 +5688,353 @@ mod tests {
     #[test]
     fn loadboard_routes_mount_detail_endpoint() {
         let _routes = loadboard_routes();
+    }
+
+    #[test]
+    fn stloads_unavailable_search_response_is_degraded_and_operator_safe() {
+        let response = stloads_unavailable_search_response();
+
+        assert!(response.results.is_empty());
+        assert_eq!(response.warnings.len(), 1);
+        assert_eq!(response.warnings[0].code, "stloads_unavailable");
+        assert_eq!(response.warnings[0].source, "stloads");
+        assert!(response.warnings[0].message.contains("Saber TMS"));
+        assert!(!response.warnings[0]
+            .message
+            .to_ascii_lowercase()
+            .contains("token"));
+    }
+
+    #[test]
+    fn loads_partial_section_errors_preserve_rows_and_name_retryable_sections() {
+        let response = load_list_response_with_section_errors(
+            Vec::new(),
+            25,
+            0,
+            None,
+            vec![load_section_error(
+                "documents",
+                "load_documents_query_failed",
+            )],
+        );
+
+        assert_eq!(response.limit, 25);
+        assert_eq!(response.cursor, 0);
+        assert!(response.loads.is_empty());
+        assert_eq!(response.section_errors.len(), 1);
+        assert_eq!(response.section_errors[0].section, "documents");
+        assert_eq!(
+            response.section_errors[0].code,
+            "load_documents_query_failed"
+        );
+        assert!(response.section_errors[0].retryable);
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads partial database failure handling"),
+            "missing Loads partial failure route docs"
+        );
+    }
+
+    #[test]
+    fn loads_structured_log_event_captures_route_context_and_redacts_filters() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-correlation-id", "loads-corr-1".parse().unwrap());
+        let actor = user(vec!["loads.read"]);
+        let load_id = Uuid::from_u128(42);
+        let event = load_structured_log_event(
+            &actor,
+            &headers,
+            "PATCH /api/loadboard/loads/:id/status",
+            "update_status",
+            Some(load_id),
+            1,
+            Instant::now(),
+            true,
+            serde_json::json!({
+                "status": "covered",
+                "internal_notes": "private",
+                "api_token": "secret"
+            }),
+        );
+
+        assert_eq!(event.event_name, "loads.route");
+        assert_eq!(event.route, "PATCH /api/loadboard/loads/:id/status");
+        assert_eq!(event.operation, "update_status");
+        assert_eq!(event.company.as_deref(), Some("Saber"));
+        assert_eq!(event.actor_user_id, actor.id.to_string());
+        assert_eq!(event.load_id, Some(load_id.to_string()));
+        assert_eq!(event.correlation_id.as_deref(), Some("loads-corr-1"));
+        assert_eq!(event.result, "ok");
+        assert!(event.success);
+        assert_eq!(event.result_count, 1);
+        assert_eq!(event.filters["status"], "covered");
+        assert_eq!(event.filters["internal_notes"], "[redacted]");
+        assert_eq!(event.filters["api_token"], "[redacted]");
+
+        let serialized = serde_json::to_string(&event).unwrap();
+        assert!(!serialized.contains("private"));
+        assert!(!serialized.contains("secret"));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads structured logging"),
+            "missing Loads structured logging route docs"
+        );
+    }
+
+    #[test]
+    fn loads_metrics_contract_defines_names_thresholds_and_runbook_link() {
+        let metrics = loads_metric_contract();
+        let metric_names: Vec<&str> = metrics.iter().map(|metric| metric.name).collect();
+
+        for required_name in [
+            "loads_query_latency_ms",
+            "loads_mutation_failures_total",
+            "loads_export_rows_total",
+            "loads_stloads_failures_total",
+            "loads_tracking_stale_total",
+            "loads_document_blockers_total",
+            "loads_alerts_total",
+        ] {
+            assert!(
+                metric_names.contains(&required_name),
+                "missing metric {required_name}"
+            );
+        }
+
+        for metric in metrics {
+            assert!(!metric.threshold.is_empty(), "missing threshold");
+            assert!(
+                metric
+                    .runbook
+                    .contains("docs/loads-production-readiness-checklist.md"),
+                "missing loads operations runbook link"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads metrics"),
+            "missing Loads metrics route docs"
+        );
+        assert!(route_docs.contains("loads_query_latency_ms"));
+        assert!(route_docs.contains("loads_stloads_failures_total"));
+        assert!(route_docs.contains("docs/loads-production-readiness-checklist.md"));
+    }
+
+    #[test]
+    fn loads_metric_samples_cover_route_and_operational_counts_without_secrets() {
+        let route_event = LoadStructuredLogEvent {
+            event_name: "loads.route".to_string(),
+            route: "POST /api/loadboard/stloads/push".to_string(),
+            operation: "push_to_stloads".to_string(),
+            company: Some("Saber".to_string()),
+            actor_user_id: Uuid::from_u128(7).to_string(),
+            load_id: Some(Uuid::from_u128(9).to_string()),
+            correlation_id: Some("loads-metrics-corr".to_string()),
+            result: "failed".to_string(),
+            success: false,
+            duration_ms: 950,
+            result_count: 0,
+            filters: serde_json::json!({
+                "api_token": "secret",
+                "status": "queued"
+            }),
+        };
+        let route_samples = load_route_metric_samples(&route_event);
+        let route_metric_names: Vec<&str> = route_samples
+            .iter()
+            .map(|sample| sample.name.as_str())
+            .collect();
+
+        assert!(route_metric_names.contains(&"loads_query_latency_ms"));
+        assert!(route_metric_names.contains(&"loads_mutation_failures_total"));
+        assert!(route_metric_names.contains(&"loads_stloads_failures_total"));
+
+        let export_event = LoadStructuredLogEvent {
+            route: "GET /api/loadboard/loads/export".to_string(),
+            operation: "export_loads".to_string(),
+            success: true,
+            result: "ok".to_string(),
+            duration_ms: 700,
+            result_count: 17,
+            filters: serde_json::json!({"selected_count": "17"}),
+            ..route_event.clone()
+        };
+        let export_samples = load_route_metric_samples(&export_event);
+        let export_volume = export_samples
+            .iter()
+            .find(|sample| sample.name == "loads_export_rows_total")
+            .expect("missing export volume metric");
+        assert_eq!(export_volume.value, 17);
+
+        let now = Utc::now();
+        let loads = vec![
+            LoadRecord {
+                id: Uuid::from_u128(1),
+                load_number: "L-1".to_string(),
+                status: "covered".to_string(),
+                customer_id: None,
+                customer: None,
+                origin_location_id: None,
+                origin: None,
+                destination_location_id: None,
+                destination: None,
+                pickup_at: None,
+                delivery_at: None,
+                carrier: None,
+                driver_contact: None,
+                rate: None,
+                margin: None,
+                documents: Some("missing pod".to_string()),
+                tracking: Some("stale eta".to_string()),
+                stloads_state: Some("failed".to_string()),
+                owner: None,
+                created_at: now,
+                updated_at: now,
+            },
+            LoadRecord {
+                id: Uuid::from_u128(2),
+                load_number: "L-2".to_string(),
+                status: "booked".to_string(),
+                customer_id: None,
+                customer: None,
+                origin_location_id: None,
+                origin: None,
+                destination_location_id: None,
+                destination: None,
+                pickup_at: None,
+                delivery_at: None,
+                carrier: None,
+                driver_contact: None,
+                rate: None,
+                margin: None,
+                documents: Some("ready".to_string()),
+                tracking: Some("current".to_string()),
+                stloads_state: Some("posted".to_string()),
+                owner: None,
+                created_at: now,
+                updated_at: now,
+            },
+        ];
+        let operational_samples =
+            load_operational_metric_samples(&loads, "GET /api/loadboard/loads", Some("Saber"));
+
+        assert_eq!(
+            metric_sample_value(&operational_samples, "loads_tracking_stale_total"),
+            1
+        );
+        assert_eq!(
+            metric_sample_value(&operational_samples, "loads_document_blockers_total"),
+            1
+        );
+        assert_eq!(
+            metric_sample_value(&operational_samples, "loads_alerts_total"),
+            3
+        );
+
+        let serialized = serde_json::to_string(&route_samples).unwrap();
+        assert!(!serialized.contains("secret"));
+    }
+
+    fn metric_sample_value(samples: &[LoadMetricSample], name: &str) -> i64 {
+        samples
+            .iter()
+            .find(|sample| sample.name == name)
+            .map(|sample| sample.value)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn loads_monitoring_alert_policy_covers_required_signals_and_response_steps() {
+        let policies = loads_monitoring_alert_policy();
+        let signals: Vec<&str> = policies.iter().map(|policy| policy.signal).collect();
+
+        for required_signal in [
+            "high_error_rate",
+            "slow_queries",
+            "failed_stloads_push_spike",
+            "failed_exports",
+            "auth_failures",
+            "stale_tracking_spike",
+        ] {
+            assert!(
+                signals.contains(&required_signal),
+                "missing alert signal {required_signal}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.owner.is_empty(), "missing alert owner");
+            assert!(!policy.severity.is_empty(), "missing alert severity");
+            assert!(
+                !policy.response_steps.is_empty(),
+                "missing alert response steps"
+            );
+            assert!(!policy.routes.is_empty(), "missing alert route coverage");
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads monitoring alerts"),
+            "missing Loads monitoring alerts route docs"
+        );
+        assert!(route_docs.contains("docs/loads-monitoring-alerts.md"));
+        assert!(route_docs.contains("GET /api/loadboard/loads"));
+        assert!(route_docs.contains("POST /api/loadboard/stloads/push?load_id={load_id}"));
+
+        let alert_docs = include_str!("../../../docs/loads-monitoring-alerts.md");
+        for required_text in [
+            "high_error_rate",
+            "slow_queries",
+            "failed_stloads_push_spike",
+            "failed_exports",
+            "auth_failures",
+            "stale_tracking_spike",
+            "Owner",
+            "Severity",
+            "Response",
+        ] {
+            assert!(
+                alert_docs.contains(required_text),
+                "missing monitoring alert doc text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_runbook_covers_incidents_rollback_smoke_tests_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Loads incident runbook"),
+            "missing Loads incident runbook route docs"
+        );
+        assert!(route_docs.contains("docs/loads-runbook.md"));
+        assert!(route_docs.contains("GET /api/loadboard/loads"));
+        assert!(route_docs.contains("POST /api/loadboard/stloads/push?load_id={load_id}"));
+
+        let runbook = include_str!("../../../docs/loads-runbook.md");
+        for required_text in [
+            "STLoads outage",
+            "Database issue",
+            "Auth failure",
+            "Export failure",
+            "Sync backlog",
+            "Recovery actions",
+            "Rollback steps",
+            "Smoke test commands",
+            "curl",
+            "cargo test -p broker-backend",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                runbook.contains(required_text),
+                "missing loads runbook text {required_text}"
+            );
+        }
     }
 
     #[test]
