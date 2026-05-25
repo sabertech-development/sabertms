@@ -16,6 +16,9 @@ use crate::{
         has_permission, require_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS,
         SEARCH_READ,
     },
+    search::audit::{
+        audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
+    },
     state::AppState,
 };
 
@@ -142,11 +145,15 @@ struct TaskCommentsResponse {
     comments: Vec<TaskCommentRecord>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, FromRow)]
 struct TaskCommentRecord {
     id: Uuid,
+    task_id: Uuid,
+    author_user_id: Option<Uuid>,
+    author_email: Option<String>,
     body: String,
     created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize)]
@@ -534,10 +541,11 @@ async fn list_task_comments(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
-    match fetch_task_record(db, company_name, id).await {
-        Ok(Some(_)) => Json(TaskCommentsResponse {
+
+    match list_task_comment_records(db, company_name, id).await {
+        Ok(Some(comments)) => Json(TaskCommentsResponse {
             task_id: id,
-            comments: Vec::new(),
+            comments,
         })
         .into_response(),
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -565,15 +573,41 @@ async fn create_task_comment(
     if request.body.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "invalid_task_comment");
     }
+    if let Err(response) = require_task_comment_permission(&user) {
+        return response;
+    }
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
-    match fetch_task_record(db, company_name, id).await {
-        Ok(Some(_)) => api_error(StatusCode::NOT_IMPLEMENTED, "task_comments_not_implemented"),
+
+    let body = request.body.trim();
+    match create_task_comment_record(db, company_name, id, Some(user.id), body).await {
+        Ok(Some(record)) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if write_task_comment_audit(
+                db,
+                &user,
+                id,
+                Some(record.id),
+                "POST /api/tasks/:id/comments",
+                "task_comment_create",
+                body,
+                correlation_id.as_deref(),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_comment_audit_failed",
+                );
+            }
+            (StatusCode::CREATED, Json(record)).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "task_comments_query_failed",
+            "task_comment_create_failed",
         ),
     }
 }
@@ -632,6 +666,97 @@ async fn fetch_task_record(
     )
     .bind(id)
     .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn list_task_comment_records(
+    db: &PgPool,
+    company_name: &str,
+    task_id: Uuid,
+) -> Result<Option<Vec<TaskCommentRecord>>, sqlx::Error> {
+    let task_exists = sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from tasks
+            where tasks.id = $1
+              and tasks.company_name = $2
+        )
+        "#,
+    )
+    .bind(task_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await?;
+
+    if !task_exists {
+        return Ok(None);
+    }
+
+    let comments = sqlx::query_as::<_, TaskCommentRecord>(
+        r#"
+        select task_comments.id,
+               task_comments.task_id,
+               task_comments.author_user_id,
+               comment_author.email as author_email,
+               task_comments.body,
+               task_comments.created_at,
+               task_comments.updated_at
+        from task_comments
+        join tasks on tasks.id = task_comments.task_id
+        left join users comment_author on comment_author.id = task_comments.author_user_id
+        where task_comments.task_id = $1
+          and tasks.company_name = $2
+          and task_comments.company_name = $2
+        order by task_comments.created_at asc, task_comments.id asc
+        "#,
+    )
+    .bind(task_id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(Some(comments))
+}
+
+async fn create_task_comment_record(
+    db: &PgPool,
+    company_name: &str,
+    task_id: Uuid,
+    author_user_id: Option<Uuid>,
+    body: &str,
+) -> Result<Option<TaskCommentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, TaskCommentRecord>(
+        r#"
+        with scoped_task as (
+            select id
+            from tasks
+            where id = $1
+              and company_name = $2
+        ),
+        inserted as (
+            insert into task_comments (id, task_id, company_name, author_user_id, body)
+            select $3, scoped_task.id, $2, $4, $5
+            from scoped_task
+            returning id, task_id, author_user_id, body, created_at, updated_at
+        )
+        select inserted.id,
+               inserted.task_id,
+               inserted.author_user_id,
+               comment_author.email as author_email,
+               inserted.body,
+               inserted.created_at,
+               inserted.updated_at
+        from inserted
+        left join users comment_author on comment_author.id = inserted.author_user_id
+        "#,
+    )
+    .bind(task_id)
+    .bind(company_name)
+    .bind(Uuid::new_v4())
+    .bind(author_user_id)
+    .bind(body)
     .fetch_optional(db)
     .await
 }
@@ -761,6 +886,74 @@ fn required_task_company_scope(user: &AuthUser) -> Result<&str, Response> {
         .map(str::trim)
         .filter(|company_name| !company_name.is_empty())
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "missing_company_scope"))
+}
+
+fn require_task_comment_permission(user: &AuthUser) -> Result<(), Response> {
+    if has_permission(user, "tasks.comment")
+        || has_permission(user, "tasks.admin")
+        || has_permission(user, "search.admin")
+        || has_permission(user, SEARCH_READ)
+    {
+        Ok(())
+    } else {
+        Err(api_error(StatusCode::FORBIDDEN, "forbidden"))
+    }
+}
+
+async fn write_task_comment_audit(
+    db: &PgPool,
+    actor: &AuthUser,
+    task_id: Uuid,
+    comment_id: Option<Uuid>,
+    route: &str,
+    operation: &str,
+    body: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        task_comment_audit_event(
+            actor,
+            task_id,
+            comment_id,
+            route,
+            operation,
+            body,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+fn task_comment_audit_event(
+    actor: &AuthUser,
+    task_id: Uuid,
+    comment_id: Option<Uuid>,
+    route: &str,
+    operation: &str,
+    body: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id_text = task_id.to_string();
+    let comment_id_text = comment_id.map(|id| id.to_string());
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "tasks",
+        audit_filters(&[
+            ("task_id", Some(task_id_text.as_str())),
+            ("comment_id", comment_id_text.as_deref()),
+            ("body", Some(body)),
+        ]),
+        1,
+        0,
+    )
+    .for_company(actor.company_name.as_deref())
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("task_comment"), comment_id_text.as_deref())
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
 }
 
 fn task_priority_token(value: &str) -> Option<&'static str> {
@@ -1026,7 +1219,7 @@ mod tests {
             "company_name = $2",
             "insert into tasks",
             "update tasks",
-            "task_comments_not_implemented",
+            "task_comment_create_failed",
             "task_activity_not_implemented",
         ] {
             assert!(
@@ -1038,6 +1231,82 @@ mod tests {
         assert!(!production_source.contains("stloads_push_queued"));
         assert!(!production_source.contains("/api/loadboard/stloads/push"));
         assert!(!production_source.contains("or tasks.company_name is null"));
+    }
+
+    #[test]
+    fn task_comments_backend_contract_lists_creates_permissions_and_safe_errors() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let migration = include_str!("../../migrations/0034_task_comments.sql");
+
+        for snippet in [
+            "struct TaskCommentRecord",
+            "author_user_id: Option<Uuid>",
+            "author_email: Option<String>",
+            "select task_comments.id",
+            "from task_comments",
+            "left join users comment_author",
+            "task_comments.task_id = $1",
+            "tasks.company_name = $2",
+            "order by task_comments.created_at asc, task_comments.id asc",
+            "insert into task_comments",
+            "returning id, task_id, author_user_id, body, created_at, updated_at",
+            "require_task_comment_permission(&user)",
+            "invalid_task_comment",
+            "task_comments_query_failed",
+            "task_comment_create_failed",
+            "task_comment_audit_failed",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task comment backend contract snippet {snippet}"
+            );
+        }
+
+        for snippet in [
+            "create table if not exists task_comments",
+            "task_id uuid not null references tasks(id) on delete cascade",
+            "author_user_id uuid references users(id) on delete set null",
+            "company_name text not null",
+            "task_comments_company_task_created_idx",
+        ] {
+            assert!(
+                migration.contains(snippet),
+                "missing task comments migration snippet {snippet}"
+            );
+        }
+
+        assert!(!production_source.contains("task_comments_not_implemented"));
+        assert!(!production_source.contains("or task_comments.company_name is null"));
+    }
+
+    #[test]
+    fn task_comment_audit_redacts_sensitive_body_and_records_route_context() {
+        let actor = user(vec!["search.read"]);
+        let task_id = Uuid::from_u128(42);
+        let comment_id = Uuid::from_u128(43);
+        let event = task_comment_audit_event(
+            &actor,
+            task_id,
+            Some(comment_id),
+            "POST /api/tasks/:id/comments",
+            "task_comment_create",
+            "token bearer secret driver note",
+            Some("task-corr-1"),
+        );
+
+        assert_eq!(event.company_name.as_deref(), Some("Saber"));
+        assert_eq!(event.route, "POST /api/tasks/:id/comments");
+        assert_eq!(event.operation, "task_comment_create");
+        assert_eq!(event.result_type.as_deref(), Some("task_comment"));
+        let comment_id_text = comment_id.to_string();
+        assert_eq!(event.record_id.as_deref(), Some(comment_id_text.as_str()));
+        assert_eq!(event.correlation_id.as_deref(), Some("task-corr-1"));
+        assert_eq!(event.filters["task_id"], task_id.to_string());
+        assert_eq!(event.filters["comment_id"], comment_id.to_string());
+        assert_eq!(event.filters["body"], "[redacted]");
     }
 
     #[test]
