@@ -3244,6 +3244,144 @@ fn new_load_review_items(draft: &NewLoadDraft, permissions: &[String]) -> Vec<Ne
     issues
 }
 
+fn new_load_review_status_label(draft: &NewLoadDraft, permissions: &[String]) -> String {
+    let blockers = new_load_validation_blockers(draft, permissions).len();
+    let warnings = new_load_validation_warnings(draft).len();
+    match (blockers, warnings) {
+        (0, 0) => "Ready to create".to_string(),
+        (0, 1) => "Ready with 1 note".to_string(),
+        (0, notes) => format!("Ready with {notes} notes"),
+        (1, 0) => "Needs 1 item".to_string(),
+        (1, 1) => "Needs 1 item | 1 note".to_string(),
+        (1, notes) => format!("Needs 1 item | {notes} notes"),
+        (items, 0) => format!("Needs {items} items"),
+        (items, 1) => format!("Needs {items} items | 1 note"),
+        (items, notes) => format!("Needs {items} items | {notes} notes"),
+    }
+}
+
+fn new_load_review_issue_label(code: &str) -> &'static str {
+    match code {
+        "source_record_required" => "Choose the tender or template to use.",
+        "duplicate_tender_source" => "This tender already created a load.",
+        "load_number_required" => "Enter a load number.",
+        "customer_required" => "Enter a customer.",
+        "reference_required" => "Add at least one customer reference.",
+        "contact_required" => "Add a customer, carrier, billing, or driver contact.",
+        "origin_required" => "Enter an origin.",
+        "destination_required" => "Enter a destination.",
+        "pickup_at_required" => "Choose a pickup time.",
+        "delivery_at_required" => "Choose a delivery time.",
+        "delivery_before_pickup" => "Delivery must be after pickup.",
+        "invalid_timezone" => "Choose a valid facility time zone.",
+        "invalid_appointment_state" => "Choose a valid appointment status.",
+        "stop_location_required" => "Add a location for each stop.",
+        "stop_type_invalid" => "Choose a valid stop type.",
+        "stop_window_invalid" => "Fix the stop appointment window.",
+        "stop_timezone_invalid" => "Choose a valid stop time zone.",
+        "stop_appointment_state_invalid" => "Choose a valid stop appointment status.",
+        "equipment_type_required" => "Add equipment type.",
+        "length_ft_invalid" => "Enter a valid trailer length.",
+        "weight_lbs_invalid" => "Enter a valid weight.",
+        "temperature_invalid" => "Enter valid temperature values.",
+        "temperature_range_invalid" => "Temperature minimum must be below maximum.",
+        "temperature_unit_required" => "Choose Fahrenheit or Celsius.",
+        "temperature_unit_invalid" => "Use Fahrenheit or Celsius.",
+        "temperature_set_point_required" => "Enter the reefer set point.",
+        "temperature_set_point_out_of_range" => "Reefer set point must be inside the range.",
+        "hazmat_un_number_required" => "Enter the hazmat UN number.",
+        "hazmat_un_number_invalid" => "Use a valid hazmat UN number.",
+        "hazmat_class_required" => "Enter the hazmat class.",
+        "hazmat_class_invalid" => "Use a valid hazmat class.",
+        "hazmat_packing_group_required" => "Choose the hazmat packing group.",
+        "hazmat_packing_group_invalid" => "Use hazmat packing group I, II, or III.",
+        "hazmat_quantity_required" => "Enter the hazmat quantity.",
+        "hazmat_emergency_contact_required" => "Enter the hazmat emergency contact.",
+        "customer_rate_required" => "Enter the customer rate.",
+        "customer_rate_invalid" => "Enter a valid customer rate.",
+        "carrier_cost_required" => "Enter the carrier cost.",
+        "carrier_cost_invalid" => "Enter a valid carrier cost.",
+        "fuel_surcharge_invalid" => "Enter a valid fuel surcharge.",
+        "detention_expectation_invalid" => "Enter valid detention expectation.",
+        "layover_expectation_invalid" => "Enter valid layover expectation.",
+        "lumper_expectation_invalid" => "Enter valid lumper expectation.",
+        "tolls_expectation_invalid" => "Enter valid toll expectation.",
+        "other_accessorial_expectation_invalid" => "Enter valid other accessorial expectation.",
+        "currency_invalid" => "Use a valid currency code.",
+        "carrier_required" => "Assign a carrier before marking dispatch ready.",
+        "carrier_equipment_mismatch" => "Carrier equipment does not match this load.",
+        "carrier_compliance_failed" => "Carrier compliance must be cleared.",
+        "carrier_compliance_missing" => "Carrier compliance is missing.",
+        "required_document_upload_required" => "Upload required documents before creating.",
+        "invalid_required_document_type" => "Remove unsupported document types.",
+        "loads_permission_forbidden" => "Your account cannot create loads.",
+        "pickup_window_missing" => "Pickup time can be added before create.",
+        "delivery_window_missing" => "Delivery time can be added before create.",
+        "carrier_unassigned" => "Carrier can be assigned later.",
+        "default_document_set" => "Default documents will be required.",
+        _ => "Review this field.",
+    }
+}
+
+fn new_load_review_issue_area(item: &NewLoadReviewItem) -> String {
+    let field = match item.field {
+        "source_record_id" => "Source",
+        "load_number" => "Load number",
+        "customer" => "Customer",
+        "references" => "References",
+        "customer_contact" => "Contact",
+        "origin" => "Origin",
+        "destination" => "Destination",
+        "pickup_window" => "Pickup",
+        "delivery_window" => "Delivery",
+        "facility_timezone" => "Facility time zone",
+        "appointment_state" => "Appointment",
+        "additional_stops" => "Additional stops",
+        "equipment_type" => "Equipment",
+        "equipment_length_ft" => "Trailer length",
+        "weight_lbs" => "Weight",
+        "temperature_range" => "Temperature",
+        "hazmat_un_number" => "Hazmat UN number",
+        "hazmat_class" => "Hazmat class",
+        "hazmat_packing_group" => "Hazmat packing group",
+        "hazmat_quantity" => "Hazmat quantity",
+        "hazmat_emergency_contact" => "Hazmat emergency contact",
+        "customer_rate" => "Customer rate",
+        "carrier_cost" => "Carrier cost",
+        "fuel_surcharge" => "Fuel surcharge",
+        "detention_expectation" => "Detention",
+        "layover_expectation" => "Layover",
+        "lumper_expectation" => "Lumper",
+        "tolls_expectation" => "Tolls",
+        "other_accessorial_expectation" => "Other accessorials",
+        "currency" => "Currency",
+        "carrier" => "Carrier",
+        "carrier_equipment" => "Carrier equipment",
+        "carrier_compliance_state" => "Carrier compliance",
+        "document_upload_required" => "Documents",
+        "required_documents" => "Documents",
+        "create" => "Permission",
+        _ => "Form",
+    };
+    format!("{} - {}", item.section, field)
+}
+
+fn new_load_review_issue_severity_label(severity: &str) -> &'static str {
+    match severity {
+        "blocker" => "Required",
+        "warning" => "Note",
+        _ => "Review",
+    }
+}
+
+fn new_load_issue_list_is_operator_facing(items: &[NewLoadReviewItem]) -> bool {
+    items.iter().all(|item| {
+        !new_load_review_issue_label(item.code).contains('_')
+            && !new_load_review_issue_area(item).contains('_')
+            && !new_load_review_issue_severity_label(item.severity).contains('_')
+    })
+}
+
 fn new_load_push_review_row(
     rows: &mut Vec<NewLoadReviewDiffRow>,
     section: &'static str,
@@ -3526,12 +3664,6 @@ fn focus_new_load_first_invalid(_draft: &NewLoadDraft, _permissions: &[String]) 
 
 fn new_load_submit_disabled(draft: &NewLoadDraft, permissions: &[String]) -> bool {
     !new_load_validation_blockers(draft, permissions).is_empty()
-}
-
-fn new_load_review_summary(draft: &NewLoadDraft, permissions: &[String]) -> String {
-    let blockers = new_load_validation_blockers(draft, permissions).len();
-    let warnings = new_load_validation_warnings(draft).len();
-    format!("{blockers} blockers | {warnings} warnings")
 }
 
 fn new_load_issue_belongs_to_section(item: &NewLoadReviewItem, section_id: &str) -> bool {
@@ -13746,30 +13878,25 @@ pub fn NewLoadPage() -> impl IntoView {
                     <details id="new-load-review" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "review") open=true>
                         <summary class="new-load-panel-summary">
                             <h2>"Review"</h2>
-                            <span>{move || new_load_review_summary(&draft.get(), &user_permissions.get())}</span>
+                            <span>{move || new_load_review_status_label(&draft.get(), &user_permissions.get())}</span>
                         </summary>
                         <dl>
-                            <div><dt>"Route"</dt><dd>{NEW_LOAD_BROWSER_ROUTE}</dd></div>
-                            <div><dt>"Create"</dt><dd>{NEW_LOAD_FINAL_CREATE_CONTRACT}</dd></div>
-                            <div><dt>"Validate"</dt><dd>{NEW_LOAD_IMPORT_VALIDATE_CONTRACT}</dd></div>
-                            <div><dt>"Templates"</dt><dd>{NEW_LOAD_TEMPLATE_CREATE_CONTRACT}</dd></div>
-                            <div><dt>"Tenders"</dt><dd>{NEW_LOAD_TENDER_ACCEPT_CONTRACT}</dd></div>
-                            <div><dt>"Status"</dt><dd>{move || new_load_review_summary(&draft.get(), &user_permissions.get())}</dd></div>
+                            <div><dt>"Status"</dt><dd>{move || new_load_review_status_label(&draft.get(), &user_permissions.get())}</dd></div>
                             <div><dt>"Intake"</dt><dd>{move || {
                                 let errors = new_load_intake_errors(&draft.get());
-                                if errors.is_empty() { new_load_intake_route(&draft.get()) } else { errors.join(", ") }
+                                if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                             }}</dd></div>
                             <div><dt>"Identity"</dt><dd>{move || {
                                 let errors = new_load_identity_errors(&draft.get());
-                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                             }}</dd></div>
                             <div><dt>"Lane"</dt><dd>{move || {
                                 let errors = new_load_lane_errors(&draft.get());
-                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                             }}</dd></div>
                             <div><dt>"Equipment"</dt><dd>{move || {
                                 let errors = new_load_equipment_errors(&draft.get());
-                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                             }}</dd></div>
                             <div><dt>"Blockers"</dt><dd>{move || {
                                 let current = draft.get();
@@ -13780,14 +13907,14 @@ pub fn NewLoadPage() -> impl IntoView {
                             }}</dd></div>
                             <div><dt>"Carrier"</dt><dd>{move || {
                                 let errors = new_load_carrier_assignment_errors(&draft.get());
-                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                             }}</dd></div>
                             <div><dt>"Documents"</dt><dd>{move || {
                                 if !new_load_can_manage_documents(&user_permissions.get()) {
                                     "Not permitted".to_string()
                                 } else {
                                     let errors = new_load_document_errors(&draft.get());
-                                    if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                    if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                                 }
                             }}</dd></div>
                             <div><dt>"Financials"</dt><dd>{move || {
@@ -13796,21 +13923,28 @@ pub fn NewLoadPage() -> impl IntoView {
                                     "Not permitted".to_string()
                                 } else {
                                     let errors = new_load_financial_errors(&draft.get());
-                                    if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                                    if errors.is_empty() { "Ready".to_string() } else { errors.into_iter().map(new_load_review_issue_label).collect::<Vec<_>>().join(" ") }
                                 }
                             }}</dd></div>
                             <div><dt>"Margin"</dt><dd>{move || {
                                 new_load_margin_preview_label(&draft.get(), &user_permissions.get())
                             }}</dd></div>
                             <div><dt>"Stops"</dt><dd>{move || draft.get().additional_stops.len()}</dd></div>
-                            <div><dt>"Refs"</dt><dd>{move || new_load_identity_reference_payload(&draft.get()).len()}</dd></div>
-                            <div><dt>"Reqs"</dt><dd>{move || new_load_equipment_payload(&draft.get()).len()}</dd></div>
-                            <div><dt>"Docs"</dt><dd>{move || {
+                            <div><dt>"References"</dt><dd>{move || new_load_identity_reference_payload(&draft.get()).len()}</dd></div>
+                            <div><dt>"Requirements"</dt><dd>{move || new_load_equipment_payload(&draft.get()).len()}</dd></div>
+                            <div><dt>"Documents"</dt><dd>{move || {
                                 let config = document_requirement_config.get();
                                 new_load_document_requirements(&draft.get(), config.as_ref()).len()
                             }}</dd></div>
-                            <div><dt>"Fields"</dt><dd>{move || field_count()}</dd></div>
-                            <div><dt>"Draft"</dt><dd>{move || save_state.get()}</dd></div>
+                            <div><dt>"Entered fields"</dt><dd>{move || field_count()}</dd></div>
+                            <div><dt>"Draft"</dt><dd>{move || {
+                                match save_state.get().as_str() {
+                                    "Unsent local draft" => "No load has been created yet.".to_string(),
+                                    "Created database load" => "Load created.".to_string(),
+                                    "Discarded" => "Draft discarded.".to_string(),
+                                    other => other.to_string(),
+                                }
+                            }}</dd></div>
                         </dl>
                         <div class="new-load-mini-table" role="table" aria-label="Review diff">
                             <div role="row"><span role="columnheader">"Section"</span><span role="columnheader">"Field"</span><span role="columnheader">"Value"</span></div>
@@ -13834,13 +13968,13 @@ pub fn NewLoadPage() -> impl IntoView {
                                 let permissions = user_permissions.get();
                                 let items = new_load_review_items(&current, &permissions);
                                 if items.is_empty() {
-                                    view! { <div class="new-load-issue-row ready" role="listitem"><span>"ready"</span><strong>"Ready"</strong><em>"review"</em></div> }.into_view()
+                                    view! { <div class="new-load-issue-row ready" role="listitem"><span>"Ready"</span><strong>"Ready to create."</strong><em>"Review"</em></div> }.into_view()
                                 } else {
                                     items.into_iter().map(|item| view! {
                                         <div class=format!("new-load-issue-row {}", item.severity) role="listitem">
-                                            <span>{item.severity}</span>
-                                            <strong>{item.code}</strong>
-                                            <em>{format!("{} / {}", item.section, item.field)}</em>
+                                            <span>{new_load_review_issue_severity_label(item.severity)}</span>
+                                            <strong>{new_load_review_issue_label(item.code)}</strong>
+                                            <em>{new_load_review_issue_area(&item)}</em>
                                         </div>
                                     }).collect_view().into_view()
                                 }
@@ -13853,9 +13987,21 @@ pub fn NewLoadPage() -> impl IntoView {
                             <span>{move || submit_state.get().status}</span>
                         </summary>
                         <dl>
-                            <div><dt>"State"</dt><dd>{move || submit_state.get().status}</dd></div>
+                            <div><dt>"State"</dt><dd>{move || {
+                                match submit_state.get().status {
+                                    "idle" => "Ready".to_string(),
+                                    "submitting" => "Creating load".to_string(),
+                                    "validating" => "Checking load".to_string(),
+                                    "created" => "Created".to_string(),
+                                    "error" => "Needs review".to_string(),
+                                    "rate_limited" => "Try again shortly".to_string(),
+                                    "offline" => "Connection issue".to_string(),
+                                    "discarded" => "Discarded".to_string(),
+                                    other => other.to_string(),
+                                }
+                            }}</dd></div>
                             <div><dt>"Message"</dt><dd>{move || submit_state.get().message}</dd></div>
-                            <div><dt>"Target"</dt><dd>{move || submit_state.get().route_target.unwrap_or_else(|| "-".to_string())}</dd></div>
+                            <div><dt>"After create"</dt><dd>{move || submit_state.get().route_target.unwrap_or_else(|| "Opens the new load.".to_string())}</dd></div>
                         </dl>
                         <div class="new-load-actions">
                             <button type="button" on:click=move |event| leave_new_load_workspace_for_actions(event)>"Loads"</button>
@@ -13871,7 +14017,7 @@ pub fn NewLoadPage() -> impl IntoView {
                                 disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load
                                 aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
                                 on:click=create_from_template
-                            >"Create from template"</button>
+                            >"Use template"</button>
                             <button
                                 type="button"
                                 disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
@@ -13883,7 +14029,7 @@ pub fn NewLoadPage() -> impl IntoView {
                                 disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
                                 aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
                                 on:click=reject_tender
-                            >"Reject tender"</button>
+                            >"Decline tender"</button>
                             <button
                                 type="button"
                                 disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())
@@ -14901,6 +15047,43 @@ mod tests {
                 && item.code == "pickup_at_required"
                 && item.severity == "blocker"
         }));
+    }
+
+    #[test]
+    fn new_load_review_copy_is_plain_english_for_operators() {
+        let draft = NewLoadDraft::default();
+        let permissions = vec![
+            "loads.create".to_string(),
+            "loads.accounting".to_string(),
+            "loads.documents".to_string(),
+        ];
+        let items = new_load_review_items(&draft, &permissions);
+
+        assert_eq!(
+            new_load_review_status_label(&draft, &permissions),
+            "Needs 9 items | 4 notes"
+        );
+        assert!(items.iter().any(|item| {
+            item.code == "customer_required"
+                && new_load_review_issue_label(item.code) == "Enter a customer."
+        }));
+        assert!(items.iter().any(|item| {
+            item.code == "pickup_at_required"
+                && new_load_review_issue_label(item.code) == "Choose a pickup time."
+        }));
+        assert!(items.iter().any(|item| {
+            item.code == "equipment_type_required"
+                && new_load_review_issue_label(item.code) == "Add equipment type."
+        }));
+        assert!(items.iter().any(|item| {
+            item.code == "carrier_unassigned"
+                && new_load_review_issue_label(item.code) == "Carrier can be assigned later."
+        }));
+        assert!(new_load_issue_list_is_operator_facing(&items));
+        assert!(!items
+            .iter()
+            .map(|item| new_load_review_issue_label(item.code))
+            .any(|label| label.contains("POST /api") || label.contains("customer_required")));
     }
 
     #[test]
