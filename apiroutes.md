@@ -272,6 +272,35 @@ Activity route:      GET /api/tasks/:task_id/activity (planned)
 
 The `/tasks` inspector Actions section is driven by the selected backend task row and exposes create, assign, reassign, update status, change priority, change due date, add comment, link entity, complete, cancel, reopen, escalate, and export actions with explicit route targets. Unsafe actions are disabled with reason text such as missing permission, no selected task, already complete, already cancelled, or task not closed. Retryable task mutation routes require an idempotency key and must write task action audit/activity records with actor, company, route, task id, operation, before/after values, correlation id, and redacted payload values before returning success. Existing dashboard action routes continue to use `dashboard.v1` CSRF, dashboard action rate limits, idempotency-key enforcement, company-scope validation, and dashboard audit logging. Planned task-owned routes must preserve those same semantics before replacing the dashboard action compatibility routes. `GET /api/dashboard/export?section=tasks` remains a read/export route: it requires export permission and audit logging but does not require an idempotency key. STLoads remains the loadboard of record; task actions may reference STLoads-origin workflow issues but must not mutate STLoads board state except through explicit STLoads handoff routes documented under Loads.
 
+Tasks optimistic updates:
+
+```text
+Browser route:             /tasks?selected_id={task_id}&inspector=open
+Assign action route:       POST /api/dashboard/actions/assign
+Status action route:       POST /api/dashboard/actions/status
+Reassign route:            PATCH /api/tasks/:task_id/assignment (planned)
+Priority route:            PATCH /api/tasks/:task_id/priority (planned)
+Due date route:            PATCH /api/tasks/:task_id/due-date (planned)
+Task status route:         PATCH /api/tasks/:task_id/status (planned)
+Reconcile data route:      GET /api/dashboard/tasks?selected_id={task_id}
+Activity route:            GET /api/tasks/:task_id/activity (planned)
+```
+
+The `/tasks` frontend may optimistically reflect safe status, assignment, priority, and due-date edits for the selected row while the mutation route is in flight. Optimistic rows preserve task id, current table rows, filters, selected task id, inspector context, and route target; the pending row uses a terse `Saving` state and `Pending` updated timestamp. Successful backend responses reconcile the optimistic row with the backend task row returned by the mutation response or by `GET /api/dashboard/tasks?selected_id={task_id}`. Backend rejection, permission failure, validation failure, conflict, rate limit, or network failure rolls the row back to the pre-mutation snapshot and shows `Action failed` without clearing the table or inspector. STLoads remains the loadboard of record; optimistic task UI state is temporary Saber TMS operator feedback and must not create, publish, or mutate STLoads board state.
+
+Tasks refresh behavior:
+
+```text
+Browser route:        /tasks?selected_id={task_id}&inspector=open
+Data route:           GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}&q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&sort={sort_key}
+Selected data route:  GET /api/dashboard/tasks?selected_id={task_id}
+Export route:         GET /api/dashboard/export?section=tasks
+SLA route:            GET /api/tasks/:task_id/sla (planned)
+Activity route:       GET /api/tasks/:task_id/activity (planned)
+```
+
+The `/tasks` refresh control reuses the current browser URL state and the existing `GET /api/dashboard/tasks` list contract; it does not introduce a mutation route. Successful refresh reconciles rows, pagination cursor, selected task, and inspector state against the returned page. If the selected task remains in `tasks[]`, the inspector stays open and refreshes from the returned row; if the selected task is absent, `selected_id` and `inspector` are cleared while filters and table context remain. Refresh failures after usable rows already exist keep the current rows visible, preserve selected task and inspector context, mark the table and open inspector stale, and show the terse state `Refresh failed`. Initial load failures without usable rows continue to show `Tasks unavailable`. STLoads remains the loadboard of record; refresh only re-reads Saber TMS task state and does not mutate STLoads board state.
+
 Tasks bulk operations:
 
 ```text
@@ -375,6 +404,21 @@ Escalation route:    POST /api/tasks/:task_id/escalations (planned)
 ```
 
 Blocking task indicators use the existing dashboard task list and export routes with `sla=blocked`. The backend marks unresolved `status=blocked` work as blocked when it maps to load close, billing, documents, tracking, or STLoads sync categories by task type, source, related entity, queue, or title. The `/tasks` table keeps the dense column contract and shows the blocker reason in the existing SLA cell, while the inspector SLA section adds compact `Block` and `Ready` rows. Readiness links point to the related entity route that owns the workflow state: load close and tracking route to Loads, document blockers route to Documents, billing blockers route to Accounting invoices, and STLoads sync blockers route to the STLoads loadboard view. STLoads remains the loadboard of record; blocked task indicators and readiness links are Saber TMS operator workflow state and must not mutate STLoads board state.
+
+Tasks alert states:
+
+```text
+Browser route:              /tasks?sla={overdue|due_soon|stale|blocked}&selected_id={task_id}&inspector=open
+Escalated browser route:    /tasks?escalation=escalated&selected_id={task_id}&inspector=open
+Unassigned browser route:   /tasks?view=unassigned&priority={critical|high}&selected_id={task_id}&inspector=open
+Data route:                 GET /api/dashboard/tasks?sla={overdue|due_soon|stale|blocked}&priority={priority}&escalation={escalation}
+Export route:               GET /api/dashboard/export?section=tasks&sla={sla}&priority={priority}&escalation={escalation}
+SLA route:                  GET /api/tasks/:task_id/sla (planned)
+Escalation route:           POST /api/tasks/:task_id/escalations (planned)
+Readiness route:            GET /{related-workflow-route}
+```
+
+Task alert states are derived from the selected backend task row already returned by `GET /api/dashboard/tasks`; no demo alert rows are created. Alert categories are overdue, due soon, high or critical unassigned, stale, escalated, and blocked critical workflow. The `/tasks` table keeps the dense table contract by adding only a restrained row alert state and a compact live alert summary; the inspector Summary section adds one terse `Alert` row with the actionable filter route for the selected task. Blocked alert actions reuse the blocking readiness routes, including `/load-boards/stloads/{load_id}` for STLoads sync blockers. STLoads remains the loadboard of record; task alerts are Saber TMS operator workflow signals and must not mutate STLoads board state.
 
 Tasks stable sorting:
 
@@ -659,6 +703,24 @@ New Load document readiness setup:
 New Load tender and template intake modes:
 
 `/loads/new` supports intake modes `blank`, `customer_tender`, `template`, and `recurring_template`. Blank intake creates locally through `POST /api/loadboard/loads`. Customer tender intake routes source actions through `GET /api/loadboard/loads/tenders`, `POST /api/loadboard/loads/tenders/:tender_id/accept`, and `POST /api/loadboard/loads/tenders/:tender_id/reject`; template intake routes through `GET /api/loadboard/loads/templates` and `POST /api/loadboard/loads/templates/:template_id/create-load`; recurring template setup routes through `POST /api/loadboard/loads/templates/:template_id/recurrences`. Direct local create may also carry optional `source_mode`, `source_id`, and `source_label` for audited source preservation in the `load_created` event without triggering STLoads publication. Non-blank intake requires `source_id` and returns `source_record_required` when missing. Customer tender intake rejects known already-created tender sources with `duplicate_tender_source`; unsafe source labels return `invalid_source_label`. Source routes are recorded as local Saber TMS metadata only, and STLoads publication remains separate through `POST /api/loadboard/stloads/push?load_id={load_id}`.
+
+New Load validation and review before submit:
+
+`/loads/new` builds a browser-side validation review before create using stable machine-code issue values. It adds no new backend route. The review separates hard blockers from warnings, maps blockers to field ids such as `load_number`, `customer`, `origin`, `destination`, `equipment_type`, `carrier_equipment`, and `document_upload_required`, and disables Create only when blocker codes are present. Warning codes such as `pickup_window_missing`, `delivery_window_missing`, `carrier_unassigned`, and `default_document_set` do not block submit. The final create route remains `POST /api/loadboard/loads`; server validation remains authoritative for CSRF, idempotency, permission, company scope, duplicate load number, source metadata, equipment, financial, carrier, and document readiness errors.
+
+New Load create submission behavior:
+
+`/loads/new` submits sanitized browser draft data to `POST /api/loadboard/loads` with `x-sabertms-csrf: loads.v1` and `idempotency-key`. The route requires authentication, non-empty company scope, and `loads.create` or compatible legacy load permission. The browser sends only route-supported create fields: `load_number`, `status`, customer/lane display fields, pickup and delivery timestamps, references, equipment, hazmat, financial fields when accounting permission is present, carrier assignment fields, document readiness fields, and source metadata. Browser-only notes and STLoads publication fields are not sent. Successful create responses with `id` or `load_id` route to `/loads/:load_id`; failed responses preserve the draft and surface route-safe error text such as `409 duplicate_load_number`. STLoads publication remains a separate operator action through `POST /api/loadboard/stloads/push?load_id={load_id}`.
+
+New Load local draft handling:
+
+`/loads/new` stores unsent drafts only in authenticated browser session storage under `sabertms-new-load-draft-{user-or-workspace}` and adds no backend draft route. The draft state is labeled as `Unsent local draft` until `POST /api/loadboard/loads` returns a created load, then the local draft is cleared and the operator routes to `/loads/:load_id`. Explicit discard also clears the session draft and keeps the operator in New Load with `Discarded` state. Local drafts have no backend load id, are never rendered in `GET /api/loadboard/loads`, and must not appear as rows in the production Loads table. A future persisted draft workflow would require a separate company-scoped draft route; this task intentionally creates none.
+
+New Load permission and role behavior:
+
+`/loads/new` requires the authenticated operator to have `loads.create`, `loads.admin`, compatible legacy `search.loads`, or compatible legacy `search.admin` before the workspace is shown. Operators without create permission receive a safe `Not permitted` state on the browser route, the Loads command bar hides the New Load entry, and browser submit planning returns `loads_permission_forbidden` before calling `POST /api/loadboard/loads`. The backend remains authoritative and still enforces `loads.create` or compatible legacy permission on `POST /api/loadboard/loads`.
+
+Restricted New Load controls follow `docs/loads-role-management.md`. Financial fields and margin preview require `loads.accounting`, `loads.admin`, legacy `search.accounting`, or legacy `search.admin`. Document checklist and upload-before-create controls require `loads.documents`, `loads.admin`, legacy `search.documents`, or legacy `search.admin`. STLoads preparation controls require `loads.stloads`, `loads.admin`, legacy `search.loads`, or legacy `search.admin`. Admin-only controls require `loads.admin` or legacy `search.admin`. Browser create payloads omit financial fields without accounting permission and omit document checklist/upload fields without document permission. No new HTTP route is added; this hardens the existing browser route `/loads/new` and API route `POST /api/loadboard/loads`.
 
 Loads contact selection:
 

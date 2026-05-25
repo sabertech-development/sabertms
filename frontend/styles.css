@@ -2714,6 +2714,13 @@ tr:focus-visible td {
   font-weight: 750;
 }
 
+.tasks-alert-summary {
+  margin: 2px 0 0;
+  color: #e6c99c;
+  font-size: 0.72rem;
+  font-weight: 750;
+}
+
 .table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -3179,6 +3186,10 @@ td {
   box-shadow: inset 3px 0 0 #d99a2b;
 }
 
+.tasks-row-alert td {
+  border-color: #3a3024;
+}
+
 .tasks-row-selected td {
   border-color: #33586d;
   background: #102436;
@@ -3187,6 +3198,14 @@ td {
 
 .tasks-row-selected:hover td {
   background: #12304a;
+}
+
+.tasks-table-stale .dense-tasks-table {
+  border-color: #4a3b23;
+}
+
+.inspector-stale .tasks-inspector-header {
+  border-color: #4a3b23;
 }
 
 .dense-tasks-table td a {
@@ -4470,6 +4489,61 @@ dd {
 .new-load-review dd {
   color: #dce8f0;
   overflow-wrap: anywhere;
+}
+
+.new-load-field-error {
+  min-height: 14px;
+  color: #ffb4a8;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.new-load-issue-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.new-load-issue-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+  border: 1px solid #273845;
+  background: #091018;
+  padding: 8px;
+}
+
+.new-load-issue-row span {
+  color: #8fa9bc;
+  font-size: 0.66rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.new-load-issue-row strong {
+  color: #eef7fb;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.new-load-issue-row em {
+  grid-column: 2;
+  color: #8fa9bc;
+  font-size: 0.68rem;
+  font-style: normal;
+}
+
+.new-load-issue-row.blocker {
+  border-color: #8c3f38;
+}
+
+.new-load-issue-row.warning {
+  border-color: #7a6331;
+}
+
+.new-load-issue-row.ready {
+  border-color: #2f6f5b;
 }
 
 .new-load-actions {

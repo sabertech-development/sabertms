@@ -165,6 +165,13 @@ struct TaskTableRow {
     route_target: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskAlertState {
+    category: &'static str,
+    label: String,
+    route: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct TaskSessionResponse {
     user: Option<TaskSessionUser>,
@@ -269,6 +276,41 @@ struct TaskBulkFailure {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskOptimisticUpdate {
+    task_id: String,
+    route: String,
+    status: Option<String>,
+    owner: Option<String>,
+    priority: Option<String>,
+    due_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskOptimisticSnapshot {
+    rows: Vec<TaskTableRow>,
+    selected_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskOptimisticState {
+    rows: Vec<TaskTableRow>,
+    selected_id: String,
+    message: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskRefreshState {
+    rows: Vec<TaskTableRow>,
+    selected_id: String,
+    inspector_open: bool,
+    table_stale: bool,
+    inspector_stale: bool,
+    message: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TaskCommentRecord {
     id: String,
     author: String,
@@ -339,6 +381,8 @@ pub fn TasksPage() -> impl IntoView {
     let rows = create_rw_signal(Vec::<TaskTableRow>::new());
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
+    let refresh_stale = create_rw_signal(false);
+    let inspector_stale = create_rw_signal(false);
     let next_cursor = create_rw_signal(None::<String>);
     let refresh_token = create_rw_signal(0_u64);
     let navigation_token = create_rw_signal(0_u64);
@@ -424,18 +468,42 @@ pub fn TasksPage() -> impl IntoView {
                             data_navigate(&tasks_search_url(&next_filters), Default::default());
                         }
                         rows.set(next_rows);
+                        refresh_stale.set(false);
+                        inspector_stale.set(false);
                     }
-                    Err(_) => error.set(Some("Tasks unavailable".to_string())),
+                    Err(_) => {
+                        if rows.get_untracked().is_empty() {
+                            error.set(Some("Tasks unavailable".to_string()));
+                        } else {
+                            error.set(Some("Refresh failed".to_string()));
+                            refresh_stale.set(true);
+                            inspector_stale.set(task_inspector_is_open(&filters));
+                        }
+                    }
                 },
                 Ok(response) => {
                     let status = response.status();
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some(detail_error_message(status, "Tasks")));
+                        if rows.get_untracked().is_empty() {
+                            error.set(Some(detail_error_message(status, "Tasks")));
+                        } else {
+                            error.set(Some("Refresh failed".to_string()));
+                            refresh_stale.set(true);
+                            inspector_stale.set(task_inspector_is_open(&filters));
+                        }
                     }
                 }
-                Err(_) => error.set(Some("Tasks unavailable".to_string())),
+                Err(_) => {
+                    if rows.get_untracked().is_empty() {
+                        error.set(Some("Tasks unavailable".to_string()));
+                    } else {
+                        error.set(Some("Refresh failed".to_string()));
+                        refresh_stale.set(true);
+                        inspector_stale.set(task_inspector_is_open(&filters));
+                    }
+                }
             }
 
             loading.set(false);
@@ -1041,13 +1109,16 @@ pub fn TasksPage() -> impl IntoView {
                 }
                 }}
                 <div class="tasks-workspace-grid">
-                    <div class="tasks-table-panel">
+                    <div class=move || if refresh_stale.get() { "tasks-table-panel tasks-table-stale" } else { "tasks-table-panel" }>
                         <div class="grid-header">
                             <div>
                                 <p class="eyebrow">"Live queue"</p>
                                 <h2>"Task Table"</h2>
                                 <p class="tasks-queue-summary">
                                     {move || task_unassigned_queue_summary(&rows.get())}
+                                </p>
+                                <p class="tasks-alert-summary">
+                                    {move || task_alert_summary(&rows.get())}
                                 </p>
                             </div>
                         </div>
@@ -1168,6 +1239,7 @@ pub fn TasksPage() -> impl IntoView {
                         task_inspector_drawer(
                             selected_row,
                             task_inspector_is_open(&filters),
+                            inspector_stale.get(),
                             permissions.get(),
                             Rc::new(move || {
                                 let mut next = command_filters.get_untracked();
@@ -1684,6 +1756,9 @@ fn selectable_task_row_class(row: &TaskTableRow, selected_id: &str) -> String {
     if task_is_high_priority_unassigned(row) {
         classes.push("tasks-row-priority-unassigned");
     }
+    if task_alert_state(row).is_some() {
+        classes.push("tasks-row-alert");
+    }
     if !selected_id.trim().is_empty() && row.id == selected_id {
         classes.push("tasks-row-selected");
     }
@@ -2131,6 +2206,134 @@ fn task_bulk_failure_items(outcome: &TaskBulkOutcome) -> Vec<(String, String)> {
         .collect()
 }
 
+fn task_apply_optimistic_update(
+    rows: &[TaskTableRow],
+    selected_id: &str,
+    update: &TaskOptimisticUpdate,
+) -> (TaskOptimisticState, TaskOptimisticSnapshot) {
+    let snapshot = TaskOptimisticSnapshot {
+        rows: rows.to_vec(),
+        selected_id: selected_id.to_string(),
+    };
+    let mut next_rows = rows.to_vec();
+    if let Some(row) = next_rows
+        .iter_mut()
+        .find(|row| row.id.trim() == update.task_id.trim())
+    {
+        if let Some(status) = update.status.as_deref() {
+            row.status = task_lifecycle_status_token(status);
+        }
+        if let Some(owner) = update.owner.as_deref() {
+            row.owner_label = task_summary_value(owner);
+        }
+        if let Some(priority) = update.priority.as_deref() {
+            row.priority_label = task_priority_label(Some(priority));
+        }
+        if let Some(due_label) = update.due_label.as_deref() {
+            row.due_label = task_summary_value(due_label);
+        }
+        row.updated_label = "Pending".to_string();
+    }
+
+    (
+        TaskOptimisticState {
+            rows: next_rows,
+            selected_id: selected_id.to_string(),
+            message: "Saving".to_string(),
+            route: update.route.clone(),
+        },
+        snapshot,
+    )
+}
+
+fn task_reconcile_optimistic_update(
+    state: &TaskOptimisticState,
+    backend_row: TaskTableRow,
+) -> TaskOptimisticState {
+    let mut rows = state.rows.clone();
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.id.trim() == backend_row.id.trim())
+    {
+        *row = backend_row;
+    }
+    TaskOptimisticState {
+        rows,
+        selected_id: state.selected_id.clone(),
+        message: "Saved".to_string(),
+        route: state.route.clone(),
+    }
+}
+
+fn task_rollback_optimistic_update(
+    snapshot: TaskOptimisticSnapshot,
+    route: &str,
+) -> TaskOptimisticState {
+    TaskOptimisticState {
+        rows: snapshot.rows,
+        selected_id: snapshot.selected_id,
+        message: "Action failed".to_string(),
+        route: route.to_string(),
+    }
+}
+
+fn task_refresh_success_state(
+    current_rows: &[TaskTableRow],
+    filters: &TaskCommandFilters,
+    refreshed_rows: Vec<TaskTableRow>,
+    selected_id_override: Option<&str>,
+) -> TaskRefreshState {
+    let mut next_filters = filters.clone();
+    if let Some(selected_id) = selected_id_override {
+        next_filters.selected_id = selected_id.to_string();
+    }
+    clear_missing_task_selection(&mut next_filters, &refreshed_rows);
+    if next_filters.selected_id.trim().is_empty() {
+        close_task_inspector(&mut next_filters);
+    }
+
+    TaskRefreshState {
+        rows: if refreshed_rows.is_empty() {
+            current_rows.to_vec()
+        } else {
+            refreshed_rows
+        },
+        selected_id: next_filters.selected_id.clone(),
+        inspector_open: task_inspector_is_open(&next_filters),
+        table_stale: false,
+        inspector_stale: false,
+        message: "Refreshed".to_string(),
+        route: task_refresh_selected_route(&next_filters),
+    }
+}
+
+fn task_refresh_failure_state(
+    current_rows: &[TaskTableRow],
+    filters: &TaskCommandFilters,
+    partial_failure: bool,
+) -> TaskRefreshState {
+    TaskRefreshState {
+        rows: current_rows.to_vec(),
+        selected_id: filters.selected_id.clone(),
+        inspector_open: task_inspector_is_open(filters),
+        table_stale: partial_failure,
+        inspector_stale: partial_failure && task_inspector_is_open(filters),
+        message: "Refresh failed".to_string(),
+        route: task_refresh_selected_route(filters),
+    }
+}
+
+fn task_refresh_selected_route(filters: &TaskCommandFilters) -> String {
+    if filters.selected_id.trim().is_empty() {
+        "GET /api/dashboard/tasks".to_string()
+    } else {
+        format!(
+            "GET /api/dashboard/tasks?selected_id={}",
+            filters.selected_id.trim()
+        )
+    }
+}
+
 fn task_action_button(
     id: &'static str,
     label: &'static str,
@@ -2305,6 +2508,9 @@ fn task_summary_items(row: &TaskTableRow, permissions: &[String]) -> Vec<(String
         "Updated".to_string(),
         task_summary_value(&row.updated_label),
     ));
+    if let Some(alert) = task_alert_state(row) {
+        items.push(("Alert".to_string(), task_alert_action_label(&alert)));
+    }
     items
 }
 
@@ -3423,6 +3629,101 @@ fn task_is_high_priority_unassigned(row: &TaskTableRow) -> bool {
     task_priority_rank(&row.priority_label) >= task_priority_rank("high") && task_is_unassigned(row)
 }
 
+fn task_alert_state(row: &TaskTableRow) -> Option<TaskAlertState> {
+    let sla = normalize_task_related_kind(&row.sla_label);
+    if task_is_blocking(row) {
+        let task_type = normalize_task_type_token(&row.task_type_label).unwrap_or("load_follow_up");
+        return Some(TaskAlertState {
+            category: "blocked",
+            label: task_blocker_reason(row).unwrap_or("Blocked").to_string(),
+            route: format!(
+                "/tasks?sla=blocked&type={task_type}&selected_id={}&inspector=open",
+                row.id.trim()
+            ),
+        });
+    }
+    if sla == "overdue" {
+        return Some(TaskAlertState {
+            category: "overdue",
+            label: "Overdue".to_string(),
+            route: format!(
+                "/tasks?sla=overdue&selected_id={}&inspector=open",
+                row.id.trim()
+            ),
+        });
+    }
+    if task_is_high_priority_unassigned(row) {
+        return Some(TaskAlertState {
+            category: "unassigned_priority",
+            label: "Priority unassigned".to_string(),
+            route: format!(
+                "/tasks?view=unassigned&priority={}&selected_id={}&inspector=open",
+                task_priority_label(Some(&row.priority_label)),
+                row.id.trim()
+            ),
+        });
+    }
+    if sla == "stale" {
+        return Some(TaskAlertState {
+            category: "stale",
+            label: "Stale".to_string(),
+            route: format!(
+                "/tasks?sla=stale&selected_id={}&inspector=open",
+                row.id.trim()
+            ),
+        });
+    }
+    if task_is_escalated(row) {
+        return Some(TaskAlertState {
+            category: "escalated",
+            label: "Escalated".to_string(),
+            route: format!(
+                "/tasks?escalation=escalated&selected_id={}&inspector=open",
+                row.id.trim()
+            ),
+        });
+    }
+    if sla == "due_soon" {
+        return Some(TaskAlertState {
+            category: "due_soon",
+            label: "Due soon".to_string(),
+            route: format!(
+                "/tasks?sla=due_soon&selected_id={}&inspector=open",
+                row.id.trim()
+            ),
+        });
+    }
+    None
+}
+
+fn task_is_escalated(row: &TaskTableRow) -> bool {
+    normalize_task_related_kind(&row.sla_label) == "escalated"
+        || normalize_task_related_kind(&row.status).contains("escalat")
+        || normalize_task_related_kind(&row.queue_label).contains("escalat")
+}
+
+fn task_alert_action_label(alert: &TaskAlertState) -> String {
+    format!("{} -> {}", alert.label, alert.route)
+}
+
+fn task_alert_summary(rows: &[TaskTableRow]) -> String {
+    let mut total = 0;
+    let mut blocked = 0;
+    let mut escalated = 0;
+    for row in rows {
+        if let Some(alert) = task_alert_state(row) {
+            total += 1;
+            if alert.category == "blocked" {
+                blocked += 1;
+            }
+            if alert.category == "escalated" {
+                escalated += 1;
+            }
+        }
+    }
+    format!("Alerts {total} | Blocked {blocked} | Esc {escalated}")
+}
+
 #[cfg(test)]
 fn task_type_is_permitted(task_type: &str, permissions: &[String]) -> bool {
     if has_task_permission(permissions, "search.admin") {
@@ -3556,6 +3857,7 @@ fn task_table_cell(row: &TaskTableRow, column: &TaskTableColumn) -> View {
 fn task_inspector_drawer(
     row: Option<TaskTableRow>,
     is_open: bool,
+    is_stale: bool,
     permissions: Vec<String>,
     close_inspector: Rc<dyn Fn()>,
 ) -> View {
@@ -3563,7 +3865,9 @@ fn task_inspector_drawer(
     let title = task_inspector_title(row_ref);
     let state = task_inspector_state_label(row_ref);
     let sections = task_inspector_sections(row_ref, &permissions);
-    let class = if is_open && row_ref.is_some() {
+    let class = if is_open && row_ref.is_some() && is_stale {
+        "tasks-inspector-drawer inspector-open inspector-stale"
+    } else if is_open && row_ref.is_some() {
         "tasks-inspector-drawer inspector-open"
     } else {
         "tasks-inspector-drawer inspector-empty"
@@ -3986,6 +4290,52 @@ mod tests {
     }
 
     #[test]
+    fn tasks_refresh_preserves_context_and_marks_partial_failures_stale() {
+        let rows = vec![
+            test_task_table_row("task-1001"),
+            test_task_table_row("task-2002"),
+        ];
+        let filters = TaskCommandFilters {
+            selected_id: "task-1001".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let mut refreshed = rows[0].clone();
+        refreshed.updated_label = "2026-05-25 16:30".to_string();
+
+        let success = task_refresh_success_state(
+            &rows,
+            &filters,
+            vec![refreshed.clone(), rows[1].clone()],
+            None,
+        );
+        assert_eq!(success.rows[0], refreshed);
+        assert_eq!(success.selected_id, "task-1001");
+        assert!(success.inspector_open);
+        assert!(!success.table_stale);
+        assert!(!success.inspector_stale);
+        assert_eq!(success.message, "Refreshed");
+        assert_eq!(
+            success.route,
+            "GET /api/dashboard/tasks?selected_id=task-1001"
+        );
+
+        let partial = task_refresh_failure_state(&rows, &filters, true);
+        assert_eq!(partial.rows, rows);
+        assert_eq!(partial.selected_id, "task-1001");
+        assert!(partial.inspector_open);
+        assert!(partial.table_stale);
+        assert!(partial.inspector_stale);
+        assert_eq!(partial.message, "Refresh failed");
+
+        let mut missing = rows[1].clone();
+        missing.id = "task-3003".to_string();
+        let cleared = task_refresh_success_state(&rows, &filters, vec![missing], None);
+        assert!(cleared.selected_id.is_empty());
+        assert!(!cleared.inspector_open);
+    }
+
+    #[test]
     fn tasks_selection_moves_within_visible_rows_and_marks_row_class() {
         let rows = vec![
             test_task_table_row("task-1001"),
@@ -4013,11 +4363,11 @@ mod tests {
 
         assert_eq!(
             selectable_task_row_class(&rows[0], "task-1001"),
-            "tasks-row tasks-row-selected"
+            "tasks-row tasks-row-alert tasks-row-selected"
         );
         assert_eq!(
             selectable_task_row_class(&rows[0], "task-2002"),
-            "tasks-row"
+            "tasks-row tasks-row-alert"
         );
     }
 
@@ -4201,7 +4551,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 "Task", "Title", "Status", "Priority", "Type", "Owner", "Queue", "Due", "Rel Type",
-                "Source", "Related", "Creator", "Updated",
+                "Source", "Related", "Creator", "Updated", "Alert",
             ]
         );
         assert!(admin_items.iter().all(|(label, _)| label.len() <= 8));
@@ -4674,7 +5024,7 @@ mod tests {
         assert!(task_is_stale(&row));
         assert_eq!(
             selectable_task_row_class(&row, ""),
-            "tasks-row tasks-row-stale"
+            "tasks-row tasks-row-stale tasks-row-alert"
         );
 
         let sla_items = task_sla_items(&row, &["search.admin".to_string()], None);
@@ -4762,6 +5112,90 @@ mod tests {
             .iter()
             .any(|(label, value)| label == "Ready" && value == "GET /load-boards/stloads/LD-1001"));
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_alert_states_map_operational_categories_to_terse_actions() {
+        let mut overdue = test_task_table_row("task-overdue");
+        overdue.sla_label = "overdue".to_string();
+
+        let mut due_soon = test_task_table_row("task-due");
+        due_soon.sla_label = "due soon".to_string();
+
+        let mut unassigned = test_task_table_row("task-unassigned");
+        unassigned.priority_label = "critical".to_string();
+        unassigned.owner_label = "-".to_string();
+
+        let mut stale = test_task_table_row("task-stale-alert");
+        stale.sla_label = "stale".to_string();
+
+        let mut escalated = test_task_table_row("task-escalated");
+        escalated.sla_label = "escalated".to_string();
+
+        let mut blocked = test_task_table_row("task-blocked-alert");
+        blocked.status = "blocked".to_string();
+        blocked.sla_label = "blocked".to_string();
+
+        for (row, category, label, route) in [
+            (
+                &overdue,
+                "overdue",
+                "Overdue",
+                "/tasks?sla=overdue&selected_id=task-overdue&inspector=open",
+            ),
+            (
+                &due_soon,
+                "due_soon",
+                "Due soon",
+                "/tasks?sla=due_soon&selected_id=task-due&inspector=open",
+            ),
+            (
+                &unassigned,
+                "unassigned_priority",
+                "Priority unassigned",
+                "/tasks?view=unassigned&priority=critical&selected_id=task-unassigned&inspector=open",
+            ),
+            (
+                &stale,
+                "stale",
+                "Stale",
+                "/tasks?sla=stale&selected_id=task-stale-alert&inspector=open",
+            ),
+            (
+                &escalated,
+                "escalated",
+                "Escalated",
+                "/tasks?escalation=escalated&selected_id=task-escalated&inspector=open",
+            ),
+            (
+                &blocked,
+                "blocked",
+                "STLoads sync blocked",
+                "/tasks?sla=blocked&type=stloads_sync_issue&selected_id=task-blocked-alert&inspector=open",
+            ),
+        ] {
+            let alert = task_alert_state(row).expect("task alert");
+            assert_eq!(alert.category, category);
+            assert_eq!(alert.label, label);
+            assert_eq!(alert.route, route);
+            assert!(alert.label.len() <= 24);
+        }
+
+        assert_eq!(
+            task_alert_summary(&[
+                overdue.clone(),
+                due_soon.clone(),
+                unassigned.clone(),
+                stale.clone(),
+                escalated.clone(),
+                blocked.clone(),
+            ]),
+            "Alerts 6 | Blocked 1 | Esc 1"
+        );
+
+        let summary = task_summary_items(&blocked, &["search.read".to_string()]);
+        assert!(summary.iter().any(|(label, value)| label == "Alert"
+            && value == "STLoads sync blocked -> /tasks?sla=blocked&type=stloads_sync_issue&selected_id=task-blocked-alert&inspector=open"));
     }
 
     #[test]
@@ -5059,6 +5493,51 @@ mod tests {
     }
 
     #[test]
+    fn tasks_optimistic_updates_apply_reconcile_and_rollback_without_losing_context() {
+        let mut target = test_task_table_row("task-1001");
+        target.owner_label = "ops@saber.example".to_string();
+        target.priority_label = "normal".to_string();
+        target.due_label = "2026-05-25 09:00".to_string();
+        let other = test_task_table_row("task-2002");
+        let rows = vec![target.clone(), other.clone()];
+        let update = TaskOptimisticUpdate {
+            task_id: "task-1001".to_string(),
+            route: "PATCH /api/tasks/task-1001/status".to_string(),
+            status: Some("in_progress".to_string()),
+            owner: Some("lead@saber.example".to_string()),
+            priority: Some("urgent".to_string()),
+            due_label: Some("2026-05-26 14:30".to_string()),
+        };
+
+        let (pending, snapshot) = task_apply_optimistic_update(&rows, "task-1001", &update);
+        assert_eq!(pending.selected_id, "task-1001");
+        assert_eq!(pending.message, "Saving");
+        assert_eq!(pending.route, "PATCH /api/tasks/task-1001/status");
+        assert_eq!(pending.rows.len(), 2);
+        assert_eq!(pending.rows[0].status, "in_progress");
+        assert_eq!(pending.rows[0].owner_label, "lead@saber.example");
+        assert_eq!(pending.rows[0].priority_label, "critical");
+        assert_eq!(pending.rows[0].due_label, "2026-05-26 14:30");
+        assert_eq!(pending.rows[0].updated_label, "Pending");
+        assert_eq!(pending.rows[1], other);
+
+        let mut backend_row = pending.rows[0].clone();
+        backend_row.updated_label = "2026-05-25 15:45".to_string();
+        let reconciled = task_reconcile_optimistic_update(&pending, backend_row.clone());
+        assert_eq!(reconciled.selected_id, "task-1001");
+        assert_eq!(reconciled.message, "Saved");
+        assert_eq!(reconciled.rows[0], backend_row);
+        assert_eq!(reconciled.rows[1].id, "task-2002");
+
+        let rolled_back =
+            task_rollback_optimistic_update(snapshot, "PATCH /api/tasks/task-1001/status");
+        assert_eq!(rolled_back.selected_id, "task-1001");
+        assert_eq!(rolled_back.message, "Action failed");
+        assert_eq!(rolled_back.route, "PATCH /api/tasks/task-1001/status");
+        assert_eq!(rolled_back.rows, rows);
+    }
+
+    #[test]
     fn tasks_lifecycle_state_machine_defines_valid_statuses_and_transitions() {
         assert_eq!(
             task_lifecycle_statuses(),
@@ -5169,6 +5648,7 @@ mod tests {
         assert!(styles.contains(".tasks-workspace-grid"));
         assert!(styles.contains(".tasks-inspector-drawer"));
         assert!(styles.contains(".tasks-inspector-body"));
+        assert!(styles.contains(".inspector-stale"));
         assert!(styles.contains("overflow-y: auto"));
         assert!(styles.contains("@media (max-width: 900px)"));
     }
@@ -5405,7 +5885,7 @@ mod tests {
         assert!(task_is_high_priority_unassigned(&row));
         assert_eq!(
             selectable_task_row_class(&row, "task-priority"),
-            "tasks-row tasks-row-unassigned tasks-row-priority-unassigned tasks-row-selected"
+            "tasks-row tasks-row-unassigned tasks-row-priority-unassigned tasks-row-alert tasks-row-selected"
         );
 
         row.owner_label = "ops@saber.example".to_string();
@@ -5434,7 +5914,7 @@ mod tests {
         );
         assert_eq!(
             selectable_task_row_class(&unassigned, ""),
-            "tasks-row tasks-row-unassigned tasks-row-priority-unassigned"
+            "tasks-row tasks-row-unassigned tasks-row-priority-unassigned tasks-row-alert"
         );
 
         let items = task_assignment_items(&unassigned, &["search.admin".to_string()], &[]);
@@ -5460,6 +5940,9 @@ mod tests {
         assert!(styles.contains(".tasks-row-unassigned"));
         assert!(styles.contains(".tasks-row-priority-unassigned"));
         assert!(styles.contains(".tasks-row-blocking"));
+        assert!(styles.contains(".tasks-row-alert"));
+        assert!(styles.contains(".tasks-alert-summary"));
+        assert!(styles.contains(".tasks-table-stale"));
     }
 
     fn test_task_table_row(id: &str) -> TaskTableRow {
