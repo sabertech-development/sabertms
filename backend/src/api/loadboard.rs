@@ -2388,7 +2388,7 @@ async fn list_customer_tenders(State(state): State<AppState>, headers: HeaderMap
     match sqlx::query_as::<_, CustomerTenderRecord>(
         r#"
         select id, source, customer, origin, destination, pickup_at, delivery_at,
-               rate, references, notes, state, load_id,
+               rate, reference_numbers as references, notes, state, load_id,
                '/loads/tenders/' || id::text as route_target,
                created_at, updated_at
         from customer_tenders
@@ -2457,7 +2457,7 @@ async fn create_customer_tender(
         r#"
         insert into customer_tenders (
             id, company_name, source, customer, origin, destination, pickup_at, delivery_at,
-            rate, references, notes, state, created_by, updated_by
+            rate, reference_numbers, notes, state, created_by, updated_by
         )
         values ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz,
                 $9, $10, $11, 'received', $12, $12)
@@ -6432,7 +6432,7 @@ async fn customer_tender_for_company(
     sqlx::query_as::<_, CustomerTenderRecord>(
         r#"
         select id, source, customer, origin, destination, pickup_at, delivery_at,
-               rate, references, notes, state, load_id,
+               rate, reference_numbers as references, notes, state, load_id,
                '/loads/tenders/' || id::text as route_target,
                created_at, updated_at
         from customer_tenders
@@ -11465,6 +11465,16 @@ mod tests {
                 "missing customer tender route doc {expected}"
             );
         }
+
+        let migration = include_str!("../../migrations/0029_customer_tenders.sql");
+        assert!(
+            migration.contains("reference_numbers text[]"),
+            "customer tender migration must avoid reserved column names"
+        );
+        assert!(
+            !migration.contains("\n    references text[]"),
+            "customer tender migration must not use references as a column name"
+        );
     }
 
     #[test]

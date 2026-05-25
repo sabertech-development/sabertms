@@ -8,7 +8,7 @@ create table if not exists customer_tenders (
     pickup_at timestamptz not null,
     delivery_at timestamptz not null,
     rate text,
-    references text[] not null default array[]::text[],
+    reference_numbers text[] not null default array[]::text[],
     notes text,
     state text not null default 'received',
     load_id uuid references loads(id) on delete set null,
