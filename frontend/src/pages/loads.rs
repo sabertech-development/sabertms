@@ -16,21 +16,40 @@ const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
 const NEW_LOAD_CUSTOMERS_ROUTE: &str = "/api/customers";
 const NEW_LOAD_LOCATIONS_ROUTE: &str = "/api/locations";
 const NEW_LOAD_CARRIERS_ROUTE: &str = "/api/carriers";
+const NEW_LOAD_REQUIREMENTS_ROUTE: &str = "/api/loadboard/loads/requirements";
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 const NEW_LOAD_BROWSER_ROUTE: &str = "/loads/new";
 const NEW_LOAD_CREATE_ROUTE: &str = LOADS_DATA_ROUTE;
 const NEW_LOAD_IMPORT_VALIDATE_ROUTE: &str = "/api/loadboard/loads/import/validate";
 const NEW_LOAD_FINAL_CREATE_CONTRACT: &str = "POST /api/loadboard/loads";
 const NEW_LOAD_IMPORT_VALIDATE_CONTRACT: &str = "POST /api/loadboard/loads/import/validate";
+const NEW_LOAD_TEMPLATE_LIST_ROUTE: &str = "/api/loadboard/loads/templates";
 const NEW_LOAD_TEMPLATE_LIST_CONTRACT: &str = "GET /api/loadboard/loads/templates";
 const NEW_LOAD_TEMPLATE_CREATE_CONTRACT: &str =
     "POST /api/loadboard/loads/templates/:template_id/create-load";
+const NEW_LOAD_TENDER_LIST_ROUTE: &str = "/api/loadboard/loads/tenders";
 const NEW_LOAD_TENDER_LIST_CONTRACT: &str = "GET /api/loadboard/loads/tenders";
 const NEW_LOAD_TENDER_ACCEPT_CONTRACT: &str = "POST /api/loadboard/loads/tenders/:tender_id/accept";
 const NEW_LOAD_TENDER_REJECT_CONTRACT: &str = "POST /api/loadboard/loads/tenders/:tender_id/reject";
+const NEW_LOAD_REQUIREMENTS_CONTRACT: &str = "GET /api/loadboard/loads/requirements";
+const NEW_LOAD_DOCUMENTS_READ_CONTRACT: &str = "GET /api/loadboard/loads/:id/documents";
+const NEW_LOAD_DOCUMENTS_ATTACH_CONTRACT: &str = "POST /api/loadboard/loads/:id/documents";
+const NEW_LOAD_DOCUMENTS_PATCH_CONTRACT: &str =
+    "PATCH /api/loadboard/loads/:id/documents/:document_id";
+const NEW_LOAD_DOCUMENTS_DELETE_CONTRACT: &str =
+    "DELETE /api/loadboard/loads/:id/documents/:document_id";
 const NEW_LOAD_CSRF_HEADER: &str = "x-sabertms-csrf: loads.v1";
 const NEW_LOAD_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const NEW_LOAD_WORKSPACE_CLASSES: &[&str] = &["new-load-workspace", "new-load-workspace-scroll"];
+const NEW_LOAD_OBSERVABILITY_EVENTS: &[&str] = &[
+    "new_load.open",
+    "new_load.validation",
+    "new_load.create_attempt",
+    "new_load.create_success",
+    "new_load.create_failure",
+    "new_load.discard",
+    "new_load.recover_draft",
+];
 #[allow(dead_code)]
 const LOAD_CUSTOMER_TENDERS_ROUTE: &str = "/api/loadboard/loads/tenders";
 #[allow(dead_code)]
@@ -1242,6 +1261,11 @@ struct NewLoadDraft {
     customer_rate: String,
     carrier_cost: String,
     fuel_surcharge: String,
+    detention_expectation: String,
+    layover_expectation: String,
+    lumper_expectation: String,
+    tolls_expectation: String,
+    other_accessorial_expectation: String,
     accessorial_expectations: String,
     currency: String,
     #[serde(default)]
@@ -1266,12 +1290,96 @@ struct NewLoadReviewItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadReviewDiffRow {
+    section: &'static str,
+    label: &'static str,
+    value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct NewLoadSubmissionPlan {
     route: String,
     method: &'static str,
     csrf_header: (&'static str, &'static str),
     idempotency_header: (&'static str, String),
     body: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadDiscardPlan {
+    remove_storage_key: String,
+    next_draft: NewLoadDraft,
+    submit_state: NewLoadSubmitState,
+    creates_backend_row: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadCreateSuccessPlan {
+    remove_storage_key: String,
+    next_draft: NewLoadDraft,
+    submit_state: NewLoadSubmitState,
+    route_target: String,
+    created_load_id: String,
+    created_load_number: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadCreateFailurePlan {
+    next_draft: NewLoadDraft,
+    submit_state: NewLoadSubmitState,
+    route_target: Option<String>,
+    retryable: bool,
+    clears_draft: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadValidationOnlyOutcome {
+    next_draft: NewLoadDraft,
+    submit_state: NewLoadSubmitState,
+    route_target: Option<String>,
+    machine_codes: Vec<String>,
+    creates_backend_row: bool,
+    clears_draft: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadLookupDegradedState {
+    status: &'static str,
+    route: String,
+    record_count: usize,
+    preserve_draft: bool,
+    creates_backend_row: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadTemplateListPlan {
+    route: String,
+    method: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadTemplateCreatePlan {
+    route: String,
+    method: &'static str,
+    csrf_header: (&'static str, &'static str),
+    body: serde_json::Value,
+    source_metadata: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadTenderListPlan {
+    route: String,
+    method: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadTenderDecisionPlan {
+    route: String,
+    method: &'static str,
+    csrf_header: (&'static str, &'static str),
+    body: serde_json::Value,
+    source_metadata: Vec<(String, String)>,
+    creates_backend_row: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1296,6 +1404,18 @@ struct NewLoadCustomerLookupRecord {
     status: String,
     #[serde(default)]
     email: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NewLoadTemplateListResponse {
+    #[serde(default)]
+    templates: Vec<LoadTemplateRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NewLoadTenderListResponse {
+    #[serde(default)]
+    tenders: Vec<LoadCustomerTenderRecord>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -1386,6 +1506,27 @@ struct NewLoadCarrierLookupState {
     status: &'static str,
     query: String,
     carriers: Vec<NewLoadCarrierLookupRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadRequirementConfig {
+    #[serde(default)]
+    required_documents: Vec<String>,
+    #[serde(default)]
+    action_rules: Vec<NewLoadRequirementActionRule>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadRequirementActionRule {
+    action: String,
+    #[serde(default)]
+    required_documents: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadDocumentRequirementsPlan {
+    route: String,
+    contract: &'static str,
 }
 
 impl Default for NewLoadLocationLookupState {
@@ -1602,6 +1743,375 @@ fn new_load_intake_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
         }
     }
     payload
+}
+
+fn new_load_template_list_plan(
+    permissions: &[String],
+) -> Result<NewLoadTemplateListPlan, &'static str> {
+    if !new_load_permission_policy(permissions).can_create_load {
+        return Err("loads_permission_forbidden");
+    }
+
+    Ok(NewLoadTemplateListPlan {
+        route: NEW_LOAD_TEMPLATE_LIST_ROUTE.to_string(),
+        method: "GET",
+    })
+}
+
+fn new_load_apply_template_selection(
+    draft: &mut NewLoadDraft,
+    template: &LoadTemplateRecord,
+) -> Result<(), &'static str> {
+    let Some(template_id) = template.id.as_deref().and_then(new_load_trimmed_value) else {
+        return Err("template_source_required");
+    };
+    draft.intake_mode = "template".to_string();
+    draft.source_record_id = template_id.to_string();
+    draft.source_record_label = template
+        .name
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+        .unwrap_or(template_id)
+        .to_string();
+
+    if let Some(customer) = template
+        .customer
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        draft.customer = customer.to_string();
+    }
+    if let Some(origin) = template.origin.as_deref().and_then(new_load_trimmed_value) {
+        draft.origin = origin.to_string();
+    }
+    if let Some(destination) = template
+        .destination
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        draft.destination = destination.to_string();
+    }
+    if let Some(equipment) = template
+        .equipment
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        draft.equipment_type = equipment.to_string();
+    }
+
+    Ok(())
+}
+
+fn new_load_template_create_plan(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> Result<NewLoadTemplateCreatePlan, &'static str> {
+    if !new_load_permission_policy(permissions).can_create_load {
+        return Err("loads_permission_forbidden");
+    }
+    if new_load_intake_mode(&draft.intake_mode) != "template" {
+        return Err("template_mode_required");
+    }
+    if new_load_intake_errors(draft)
+        .into_iter()
+        .any(|error| error == "source_record_required")
+    {
+        return Err("source_record_required");
+    }
+
+    let route = new_load_intake_route(draft);
+    let mut body = serde_json::Map::new();
+    if let Some(load_number) = new_load_trimmed_value(&draft.load_number) {
+        body.insert(
+            "load_number".to_string(),
+            serde_json::Value::String(load_number.to_string()),
+        );
+    }
+
+    Ok(NewLoadTemplateCreatePlan {
+        route,
+        method: "POST",
+        csrf_header: ("x-sabertms-csrf", LOADS_CONTRACT_VERSION),
+        body: serde_json::Value::Object(body),
+        source_metadata: new_load_intake_payload(draft),
+    })
+}
+
+fn new_load_tender_list_plan(
+    permissions: &[String],
+) -> Result<NewLoadTenderListPlan, &'static str> {
+    if !new_load_permission_policy(permissions).can_create_load {
+        return Err("loads_permission_forbidden");
+    }
+
+    Ok(NewLoadTenderListPlan {
+        route: NEW_LOAD_TENDER_LIST_ROUTE.to_string(),
+        method: "GET",
+    })
+}
+
+fn new_load_tender_decision_guard(tender: &LoadCustomerTenderRecord) -> Result<(), &'static str> {
+    let state = tender
+        .state
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if matches!(
+        state.as_str(),
+        "accepted" | "rejected" | "cancelled" | "closed"
+    ) {
+        return Err("duplicate_tender_source");
+    }
+    Ok(())
+}
+
+fn new_load_apply_tender_selection(
+    draft: &mut NewLoadDraft,
+    tender: &LoadCustomerTenderRecord,
+) -> Result<(), &'static str> {
+    new_load_tender_decision_guard(tender)?;
+    let Some(tender_id) = tender.id.as_deref().and_then(new_load_trimmed_value) else {
+        return Err("source_record_required");
+    };
+    draft.intake_mode = "customer_tender".to_string();
+    draft.source_record_id = tender_id.to_string();
+    let source = tender
+        .source
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+        .unwrap_or("customer");
+    draft.source_record_label = format!("{source} {tender_id}");
+    draft.source_already_created = false;
+
+    if let Some(customer) = tender.customer.as_deref().and_then(new_load_trimmed_value) {
+        draft.customer = customer.to_string();
+    }
+    if let Some(origin) = tender.origin.as_deref().and_then(new_load_trimmed_value) {
+        draft.origin = origin.to_string();
+    }
+    if let Some(destination) = tender
+        .destination
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        draft.destination = destination.to_string();
+    }
+    if let Some(pickup_at) = tender.pickup_at.as_deref().and_then(new_load_trimmed_value) {
+        draft.pickup_window = pickup_at.to_string();
+    }
+    if let Some(delivery_at) = tender
+        .delivery_at
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        draft.delivery_window = delivery_at.to_string();
+    }
+    if let Some(rate) = tender.rate.as_deref().and_then(new_load_trimmed_value) {
+        draft.customer_rate = rate.to_string();
+    }
+    if let Some(references) = tender.references.as_ref() {
+        draft.custom_references = references
+            .iter()
+            .filter_map(|reference| new_load_trimmed_value(reference))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
+    Ok(())
+}
+
+fn new_load_tender_decision_plan(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    action: &str,
+) -> Result<NewLoadTenderDecisionPlan, &'static str> {
+    if !new_load_permission_policy(permissions).can_create_load {
+        return Err("loads_permission_forbidden");
+    }
+    if new_load_intake_mode(&draft.intake_mode) != "customer_tender" {
+        return Err("customer_tender_mode_required");
+    }
+    if new_load_intake_errors(draft).contains(&"source_record_required") {
+        return Err("source_record_required");
+    }
+    if new_load_intake_errors(draft).contains(&"duplicate_tender_source") {
+        return Err("duplicate_tender_source");
+    }
+
+    let action = match action.trim().to_ascii_lowercase().as_str() {
+        "accept" => "accept",
+        "reject" => "reject",
+        _ => return Err("invalid_tender_decision"),
+    };
+    let source_id = new_load_trimmed_value(&draft.source_record_id).unwrap_or_default();
+    let route = format!("/api/loadboard/loads/tenders/{source_id}/{action}");
+    let mut body = serde_json::Map::new();
+    if action == "accept" {
+        if let Some(load_number) = new_load_trimmed_value(&draft.load_number) {
+            body.insert(
+                "load_number".to_string(),
+                serde_json::Value::String(load_number.to_string()),
+            );
+        }
+    }
+
+    Ok(NewLoadTenderDecisionPlan {
+        route,
+        method: "POST",
+        csrf_header: ("x-sabertms-csrf", LOADS_CONTRACT_VERSION),
+        body: serde_json::Value::Object(body),
+        source_metadata: new_load_intake_payload(draft),
+        creates_backend_row: action == "accept",
+    })
+}
+
+fn new_load_observability_event_names() -> &'static [&'static str] {
+    NEW_LOAD_OBSERVABILITY_EVENTS
+}
+
+fn new_load_observability_correlation_id(existing: Option<&str>) -> String {
+    existing
+        .and_then(new_load_trimmed_value)
+        .filter(|value| {
+            value.len() <= 80
+                && value
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+        })
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("new-load-{}", js_timestamp_millis()))
+}
+
+fn new_load_entered_field_count(draft: &NewLoadDraft) -> usize {
+    let direct_fields = [
+        draft.create_idempotency_key.as_str(),
+        draft.intake_mode.as_str(),
+        draft.source_record_id.as_str(),
+        draft.source_record_label.as_str(),
+        draft.load_number.as_str(),
+        draft.customer_id.as_str(),
+        draft.customer.as_str(),
+        draft.customer_contact.as_str(),
+        draft.billing_contact.as_str(),
+        draft.po_number.as_str(),
+        draft.bol_number.as_str(),
+        draft.pro_number.as_str(),
+        draft.pickup_number.as_str(),
+        draft.delivery_number.as_str(),
+        draft.custom_references.as_str(),
+        draft.origin_location_id.as_str(),
+        draft.origin.as_str(),
+        draft.destination_location_id.as_str(),
+        draft.destination.as_str(),
+        draft.pickup_window.as_str(),
+        draft.delivery_window.as_str(),
+        draft.facility_timezone.as_str(),
+        draft.appointment_state.as_str(),
+        draft.facility_notes.as_str(),
+        draft.equipment_type.as_str(),
+        draft.weight.as_str(),
+        draft.temperature_range.as_str(),
+        draft.equipment_length_ft.as_str(),
+        draft.weight_lbs.as_str(),
+        draft.temperature_set_point.as_str(),
+        draft.temperature_min.as_str(),
+        draft.temperature_max.as_str(),
+        draft.temperature_unit.as_str(),
+        draft.hazmat_un_number.as_str(),
+        draft.hazmat_class.as_str(),
+        draft.hazmat_packing_group.as_str(),
+        draft.hazmat_quantity.as_str(),
+        draft.hazmat_emergency_contact.as_str(),
+        draft.special_handling.as_str(),
+        draft.customer_rate.as_str(),
+        draft.carrier_cost.as_str(),
+        draft.fuel_surcharge.as_str(),
+        draft.detention_expectation.as_str(),
+        draft.layover_expectation.as_str(),
+        draft.lumper_expectation.as_str(),
+        draft.tolls_expectation.as_str(),
+        draft.other_accessorial_expectation.as_str(),
+        draft.accessorial_expectations.as_str(),
+        draft.currency.as_str(),
+        draft.carrier_id.as_str(),
+        draft.carrier.as_str(),
+        draft.driver_contact.as_str(),
+        draft.carrier_contact.as_str(),
+        draft.carrier_equipment.as_str(),
+        draft.carrier_compliance_state.as_str(),
+        draft.carrier_assignment_state.as_str(),
+        draft.required_documents.as_str(),
+        draft.internal_notes.as_str(),
+    ]
+    .into_iter()
+    .filter(|value| new_load_trimmed_value(value).is_some())
+    .count();
+
+    direct_fields
+        + usize::from(draft.source_already_created)
+        + usize::from(draft.reefer_required)
+        + usize::from(draft.team_required)
+        + usize::from(draft.hazmat_required)
+        + usize::from(draft.document_upload_required)
+        + draft
+            .additional_stops
+            .iter()
+            .map(|stop| {
+                [
+                    stop.id.as_str(),
+                    stop.stop_type.as_str(),
+                    stop.location_id.as_str(),
+                    stop.location.as_str(),
+                    stop.window_start.as_str(),
+                    stop.window_end.as_str(),
+                    stop.facility_timezone.as_str(),
+                    stop.appointment_state.as_str(),
+                    stop.facility_notes.as_str(),
+                ]
+                .into_iter()
+                .filter(|value| new_load_trimmed_value(value).is_some())
+                .count()
+            })
+            .sum::<usize>()
+}
+
+fn new_load_client_observability_event(
+    event_name: &str,
+    correlation_id: &str,
+    route: &str,
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    outcome: &str,
+    creates_backend_row: bool,
+) -> serde_json::Value {
+    let source_mode = new_load_intake_mode(&draft.intake_mode);
+    serde_json::json!({
+        "event": if NEW_LOAD_OBSERVABILITY_EVENTS.contains(&event_name) { event_name } else { "new_load.unknown" },
+        "correlation_id": new_load_observability_correlation_id(Some(correlation_id)),
+        "route": route.trim(),
+        "source_mode": source_mode,
+        "outcome": outcome.trim(),
+        "creates_backend_row": creates_backend_row,
+        "field_count": new_load_entered_field_count(draft),
+        "blocker_count": new_load_validation_blocker_codes(draft, permissions).len(),
+        "warning_count": new_load_validation_warning_codes(draft, permissions).len(),
+        "has_source": new_load_trimmed_value(&draft.source_record_id).is_some(),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn emit_new_load_client_observability_event(event: &serde_json::Value) {
+    web_sys::console::info_1(&wasm_bindgen::JsValue::from_str(&format!(
+        "sabertms.new_load {}",
+        event
+    )));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_new_load_client_observability_event(event: &serde_json::Value) {
+    let _ = event.to_string();
 }
 
 fn new_load_identity_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
@@ -2140,6 +2650,11 @@ fn new_load_financial_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
         draft.customer_rate.as_str(),
         draft.carrier_cost.as_str(),
         draft.fuel_surcharge.as_str(),
+        draft.detention_expectation.as_str(),
+        draft.layover_expectation.as_str(),
+        draft.lumper_expectation.as_str(),
+        draft.tolls_expectation.as_str(),
+        draft.other_accessorial_expectation.as_str(),
         draft.accessorial_expectations.as_str(),
         draft.currency.as_str(),
     ]
@@ -2161,6 +2676,21 @@ fn new_load_financial_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
     if !new_load_optional_money_valid(&draft.fuel_surcharge) {
         errors.push("fuel_surcharge_invalid");
     }
+    if !new_load_optional_money_valid(&draft.detention_expectation) {
+        errors.push("detention_expectation_invalid");
+    }
+    if !new_load_optional_money_valid(&draft.layover_expectation) {
+        errors.push("layover_expectation_invalid");
+    }
+    if !new_load_optional_money_valid(&draft.lumper_expectation) {
+        errors.push("lumper_expectation_invalid");
+    }
+    if !new_load_optional_money_valid(&draft.tolls_expectation) {
+        errors.push("tolls_expectation_invalid");
+    }
+    if !new_load_optional_money_valid(&draft.other_accessorial_expectation) {
+        errors.push("other_accessorial_expectation_invalid");
+    }
     if new_load_currency(&draft.currency).is_none() {
         errors.push("currency_invalid");
     }
@@ -2180,6 +2710,17 @@ fn new_load_financial_payload(
         ("customer_rate", draft.customer_rate.as_str()),
         ("carrier_cost", draft.carrier_cost.as_str()),
         ("fuel_surcharge", draft.fuel_surcharge.as_str()),
+        (
+            "detention_expectation",
+            draft.detention_expectation.as_str(),
+        ),
+        ("layover_expectation", draft.layover_expectation.as_str()),
+        ("lumper_expectation", draft.lumper_expectation.as_str()),
+        ("tolls_expectation", draft.tolls_expectation.as_str()),
+        (
+            "other_accessorial_expectation",
+            draft.other_accessorial_expectation.as_str(),
+        ),
         (
             "accessorial_expectations",
             draft.accessorial_expectations.as_str(),
@@ -2216,6 +2757,15 @@ fn new_load_margin_preview(draft: &NewLoadDraft, permissions: &[String]) -> Opti
         margin_cents.abs() % 100,
         currency
     ))
+}
+
+fn new_load_margin_preview_label(draft: &NewLoadDraft, permissions: &[String]) -> String {
+    if !new_load_can_view_financials(permissions) {
+        return "Not permitted".to_string();
+    }
+    new_load_margin_preview(draft, permissions)
+        .map(|preview| format!("{preview} non-posted"))
+        .unwrap_or_else(|| "Not posted".to_string())
 }
 
 fn new_load_carrier_assignment_state(value: &str) -> &'static str {
@@ -2351,18 +2901,77 @@ fn new_load_document_label(kind: &str) -> String {
     }
 }
 
-fn new_load_document_requirements(draft: &NewLoadDraft) -> Vec<String> {
-    let mut required = Vec::new();
-    for raw in draft
+fn new_load_document_token_label(token: &str) -> String {
+    let words = token
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { ' ' })
+        .collect::<String>();
+    let label = words
+        .split_whitespace()
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if label.is_empty() {
+        "Document".to_string()
+    } else {
+        label
+    }
+}
+
+fn new_load_push_document_kind(required: &mut Vec<String>, kind: String) {
+    if !required.contains(&kind) {
+        required.push(kind);
+    }
+}
+
+fn new_load_draft_document_tokens(draft: &NewLoadDraft) -> Vec<&str> {
+    draft
         .required_documents
         .split([',', '\n', ';'])
-        .filter_map(new_load_document_kind)
-    {
-        if !required.contains(&raw) {
-            required.push(raw);
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn new_load_invalid_document_tokens(draft: &NewLoadDraft) -> Vec<String> {
+    new_load_draft_document_tokens(draft)
+        .into_iter()
+        .filter(|token| new_load_document_kind(token).is_none())
+        .map(str::to_string)
+        .collect()
+}
+
+fn new_load_document_requirements(
+    draft: &NewLoadDraft,
+    config: Option<&NewLoadRequirementConfig>,
+) -> Vec<String> {
+    let mut required = Vec::new();
+
+    if let Some(config) = config {
+        for kind in config
+            .required_documents
+            .iter()
+            .filter_map(|value| new_load_document_kind(value))
+        {
+            new_load_push_document_kind(&mut required, kind);
         }
     }
-    if required.is_empty() {
+
+    for kind in new_load_draft_document_tokens(draft)
+        .into_iter()
+        .filter_map(new_load_document_kind)
+    {
+        new_load_push_document_kind(&mut required, kind);
+    }
+
+    if required.is_empty() && config.is_none() {
         required.extend(
             ["bol", "pod", "rate_confirmation"]
                 .into_iter()
@@ -2371,26 +2980,60 @@ fn new_load_document_requirements(draft: &NewLoadDraft) -> Vec<String> {
     }
     if draft.hazmat_required {
         let hazmat = "hazmat_certification".to_string();
-        if !required.contains(&hazmat) {
-            required.push(hazmat);
-        }
+        new_load_push_document_kind(&mut required, hazmat);
     }
     required
 }
 
-fn new_load_document_readiness_items(draft: &NewLoadDraft) -> Vec<(String, String)> {
-    new_load_document_requirements(draft)
+fn new_load_optional_document_kinds(required: &[String], blocked: &[String]) -> Vec<String> {
+    ["rate_confirmation", "invoice"]
         .into_iter()
-        .map(|kind| (new_load_document_label(&kind), "Required".to_string()))
+        .filter(|kind| {
+            let kind = kind.to_string();
+            !required.contains(&kind) && !blocked.contains(&kind)
+        })
+        .map(str::to_string)
         .collect()
 }
 
+fn new_load_document_readiness_items(
+    draft: &NewLoadDraft,
+    config: Option<&NewLoadRequirementConfig>,
+) -> Vec<(String, String)> {
+    let required = new_load_document_requirements(draft, config);
+    let blocked = new_load_invalid_document_tokens(draft)
+        .into_iter()
+        .map(|token| {
+            new_load_document_kind(&token)
+                .unwrap_or_else(|| new_load_document_token_label(&token).to_ascii_lowercase())
+        })
+        .collect::<Vec<_>>();
+    let mut items = required
+        .iter()
+        .map(|kind| (new_load_document_label(kind), "Required".to_string()))
+        .collect::<Vec<_>>();
+    items.extend(
+        new_load_invalid_document_tokens(draft)
+            .into_iter()
+            .map(|token| (new_load_document_token_label(&token), "Blocked".to_string())),
+    );
+    items.extend(
+        new_load_optional_document_kinds(&required, &blocked)
+            .into_iter()
+            .map(|kind| (new_load_document_label(&kind), "Optional".to_string())),
+    );
+    items
+}
+
 fn new_load_document_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
-    if draft.document_upload_required {
-        vec!["required_document_upload_required"]
-    } else {
-        Vec::new()
+    let mut errors = Vec::new();
+    if !new_load_invalid_document_tokens(draft).is_empty() {
+        errors.push("invalid_required_document_type");
     }
+    if draft.document_upload_required {
+        errors.push("required_document_upload_required");
+    }
+    errors
 }
 
 fn new_load_document_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
@@ -2404,17 +3047,36 @@ fn new_load_document_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
         .collect()
 }
 
-fn new_load_document_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
+fn new_load_document_payload(
+    draft: &NewLoadDraft,
+    config: Option<&NewLoadRequirementConfig>,
+) -> Vec<(String, String)> {
     vec![
         (
             "required_documents".to_string(),
-            new_load_document_requirements(draft).join(","),
+            new_load_document_requirements(draft, config).join(","),
         ),
         ("document_readiness".to_string(), "pending".to_string()),
         (
             "document_route".to_string(),
             "GET /api/loadboard/loads/:id/documents".to_string(),
         ),
+    ]
+}
+
+fn new_load_document_requirements_plan() -> NewLoadDocumentRequirementsPlan {
+    NewLoadDocumentRequirementsPlan {
+        route: NEW_LOAD_REQUIREMENTS_ROUTE.to_string(),
+        contract: NEW_LOAD_REQUIREMENTS_CONTRACT,
+    }
+}
+
+fn new_load_document_post_create_routes() -> Vec<&'static str> {
+    vec![
+        NEW_LOAD_DOCUMENTS_READ_CONTRACT,
+        NEW_LOAD_DOCUMENTS_ATTACH_CONTRACT,
+        NEW_LOAD_DOCUMENTS_PATCH_CONTRACT,
+        NEW_LOAD_DOCUMENTS_DELETE_CONTRACT,
     ]
 }
 
@@ -2470,6 +3132,11 @@ fn new_load_map_error(
         "customer_rate_required" | "customer_rate_invalid" => "customer_rate",
         "carrier_cost_required" | "carrier_cost_invalid" => "carrier_cost",
         "fuel_surcharge_invalid" => "fuel_surcharge",
+        "detention_expectation_invalid" => "detention_expectation",
+        "layover_expectation_invalid" => "layover_expectation",
+        "lumper_expectation_invalid" => "lumper_expectation",
+        "tolls_expectation_invalid" => "tolls_expectation",
+        "other_accessorial_expectation_invalid" => "other_accessorial_expectation",
         "currency_invalid" => "currency",
         "carrier_required" => "carrier",
         "carrier_equipment_mismatch" => "carrier_equipment",
@@ -2575,6 +3242,160 @@ fn new_load_review_items(draft: &NewLoadDraft, permissions: &[String]) -> Vec<Ne
     let mut issues = new_load_validation_blockers(draft, permissions);
     issues.extend(new_load_validation_warnings(draft));
     issues
+}
+
+fn new_load_push_review_row(
+    rows: &mut Vec<NewLoadReviewDiffRow>,
+    section: &'static str,
+    label: &'static str,
+    value: Option<String>,
+) {
+    if let Some(value) = value.map(|value| value.trim().to_string()) {
+        if !value.is_empty() {
+            rows.push(NewLoadReviewDiffRow {
+                section,
+                label,
+                value,
+            });
+        }
+    }
+}
+
+fn new_load_review_join(
+    values: impl IntoIterator<Item = String>,
+    separator: &str,
+) -> Option<String> {
+    let values = values
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    (!values.is_empty()).then(|| values.join(separator))
+}
+
+fn new_load_review_lane_value(draft: &NewLoadDraft) -> Option<String> {
+    let origin = new_load_trimmed_value(&draft.origin)?;
+    let destination = new_load_trimmed_value(&draft.destination)?;
+    Some(format!("{origin} -> {destination}"))
+}
+
+fn new_load_review_diff_rows(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    document_config: Option<&NewLoadRequirementConfig>,
+) -> Vec<NewLoadReviewDiffRow> {
+    let mut rows = Vec::new();
+
+    new_load_push_review_row(
+        &mut rows,
+        "Identity",
+        "Load",
+        new_load_trimmed_value(&draft.load_number).map(str::to_string),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Identity",
+        "References",
+        new_load_review_join(new_load_reference_values(draft), ", "),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Customer",
+        "Customer",
+        new_load_trimmed_value(&draft.customer).map(str::to_string),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Customer",
+        "Contact",
+        new_load_trimmed_value(&draft.customer_contact).map(str::to_string),
+    );
+    new_load_push_review_row(&mut rows, "Lane", "Lane", new_load_review_lane_value(draft));
+    new_load_push_review_row(
+        &mut rows,
+        "Lane",
+        "Pickup",
+        new_load_trimmed_value(&draft.pickup_window).map(str::to_string),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Lane",
+        "Delivery",
+        new_load_trimmed_value(&draft.delivery_window).map(str::to_string),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Stops",
+        "Additional",
+        (!draft.additional_stops.is_empty()).then(|| draft.additional_stops.len().to_string()),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Equipment",
+        "Equipment",
+        new_load_trimmed_value(&draft.equipment_type).map(str::to_string),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Equipment",
+        "Weight",
+        new_load_trimmed_value(if draft.weight_lbs.trim().is_empty() {
+            &draft.weight
+        } else {
+            &draft.weight_lbs
+        })
+        .map(|value| format!("{value} lbs")),
+    );
+
+    if new_load_can_view_financials(permissions) {
+        new_load_push_review_row(
+            &mut rows,
+            "Financials",
+            "Customer rate",
+            new_load_trimmed_value(&draft.customer_rate).map(str::to_string),
+        );
+        new_load_push_review_row(
+            &mut rows,
+            "Financials",
+            "Carrier cost",
+            new_load_trimmed_value(&draft.carrier_cost).map(str::to_string),
+        );
+        new_load_push_review_row(
+            &mut rows,
+            "Financials",
+            "Margin",
+            Some(new_load_margin_preview_label(draft, permissions)),
+        );
+    }
+
+    new_load_push_review_row(
+        &mut rows,
+        "Carrier",
+        "Carrier",
+        new_load_trimmed_value(&draft.carrier).map(str::to_string),
+    );
+    new_load_push_review_row(
+        &mut rows,
+        "Carrier",
+        "Assignment",
+        Some(new_load_carrier_assignment_state(&draft.carrier_assignment_state).to_string()),
+    );
+
+    if new_load_can_manage_documents(permissions) {
+        new_load_push_review_row(
+            &mut rows,
+            "Documents",
+            "Required",
+            new_load_review_join(
+                new_load_document_requirements(draft, document_config)
+                    .into_iter()
+                    .map(|kind| new_load_document_label(&kind)),
+                ", ",
+            ),
+        );
+    }
+
+    rows
 }
 
 fn new_load_validation_blocker_codes(draft: &NewLoadDraft, permissions: &[String]) -> Vec<String> {
@@ -2835,6 +3656,7 @@ fn new_load_reference_values(draft: &NewLoadDraft) -> Vec<String> {
 fn new_load_create_payload(
     draft: &NewLoadDraft,
     permissions: &[String],
+    document_config: Option<&NewLoadRequirementConfig>,
 ) -> Result<serde_json::Value, &'static str> {
     if new_load_submit_disabled(draft, permissions) {
         return Err("new_load_blocked");
@@ -2967,7 +3789,7 @@ fn new_load_create_payload(
         payload.insert(
             "required_documents".to_string(),
             serde_json::Value::Array(
-                new_load_document_requirements(draft)
+                new_load_document_requirements(draft, document_config)
                     .into_iter()
                     .map(serde_json::Value::String)
                     .collect(),
@@ -3178,6 +4000,15 @@ fn new_load_create_submission_plan(
     permissions: &[String],
     idempotency_key: String,
 ) -> Result<NewLoadSubmissionPlan, &'static str> {
+    new_load_create_submission_plan_with_documents(draft, permissions, idempotency_key, None)
+}
+
+fn new_load_create_submission_plan_with_documents(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    idempotency_key: String,
+    document_config: Option<&NewLoadRequirementConfig>,
+) -> Result<NewLoadSubmissionPlan, &'static str> {
     if let Some(code) = new_load_permission_policy(permissions).create_denial_code {
         return Err(code);
     }
@@ -3187,7 +4018,7 @@ fn new_load_create_submission_plan(
         method: "POST",
         csrf_header: ("x-sabertms-csrf", "loads.v1"),
         idempotency_header: ("idempotency-key", idempotency_key),
-        body: new_load_create_payload(draft, permissions)?,
+        body: new_load_create_payload(draft, permissions, document_config)?,
     })
 }
 
@@ -3200,6 +4031,194 @@ fn new_load_import_validation_plan(rows: Vec<serde_json::Value>) -> NewLoadValid
     }
 }
 
+fn new_load_validation_only_row(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    document_config: Option<&NewLoadRequirementConfig>,
+) -> serde_json::Value {
+    let mut row = serde_json::Map::new();
+    row.insert(
+        "row_number".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(1)),
+    );
+
+    for (key, value) in [
+        ("load_number", draft.load_number.as_str()),
+        ("customer", draft.customer.as_str()),
+        ("origin", draft.origin.as_str()),
+        ("destination", draft.destination.as_str()),
+        ("pickup_at", draft.pickup_window.as_str()),
+        ("delivery_at", draft.delivery_window.as_str()),
+        ("equipment_type", draft.equipment_type.as_str()),
+    ] {
+        new_load_payload_insert_string(&mut row, key, value);
+    }
+
+    let references = new_load_reference_values(draft);
+    if !references.is_empty() {
+        row.insert(
+            "references".to_string(),
+            serde_json::Value::Array(
+                references
+                    .into_iter()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+    }
+
+    if let Some(rate) = new_load_trimmed_value(&draft.customer_rate) {
+        if new_load_can_view_financials(permissions) {
+            row.insert(
+                "rate".to_string(),
+                serde_json::Value::String(rate.to_string()),
+            );
+        }
+    }
+
+    if new_load_can_manage_documents(permissions)
+        || has_load_permission(permissions, "loads.accounting")
+    {
+        row.insert(
+            "required_documents".to_string(),
+            serde_json::Value::Array(
+                new_load_document_requirements(draft, document_config)
+                    .into_iter()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+    }
+
+    serde_json::Value::Object(row)
+}
+
+fn new_load_validation_only_plan(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    document_config: Option<&NewLoadRequirementConfig>,
+) -> Result<NewLoadValidationPlan, &'static str> {
+    if let Some(code) = new_load_permission_policy(permissions).create_denial_code {
+        return Err(code);
+    }
+
+    Ok(new_load_import_validation_plan(vec![
+        new_load_validation_only_row(draft, permissions, document_config),
+    ]))
+}
+
+fn new_load_validation_machine_codes(value: &serde_json::Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            item.get("code")
+                .or_else(|| item.get("error"))
+                .or_else(|| item.get("field"))
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn new_load_validation_only_outcome(
+    draft: &NewLoadDraft,
+    status: u16,
+    value: Option<&serde_json::Value>,
+) -> NewLoadValidationOnlyOutcome {
+    let mut machine_codes = value
+        .map(|value| {
+            let mut codes = new_load_validation_machine_codes(value, "errors");
+            codes.extend(new_load_validation_machine_codes(value, "warnings"));
+            codes
+        })
+        .unwrap_or_default();
+    machine_codes.sort();
+    machine_codes.dedup();
+
+    let valid = status < 400
+        && value
+            .and_then(|value| value.get("valid"))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(machine_codes.is_empty());
+    let (status_label, message) = if status >= 400 {
+        (
+            if status == 429 {
+                "rate_limited"
+            } else {
+                "error"
+            },
+            new_load_failure_message(status, value),
+        )
+    } else if valid && machine_codes.is_empty() {
+        ("validated", "Validated".to_string())
+    } else {
+        (
+            "validation_failed",
+            if machine_codes.is_empty() {
+                "validation_failed".to_string()
+            } else {
+                machine_codes.join(", ")
+            },
+        )
+    };
+
+    NewLoadValidationOnlyOutcome {
+        next_draft: draft.clone(),
+        submit_state: NewLoadSubmitState {
+            status: status_label,
+            message,
+            route_target: None,
+        },
+        route_target: None,
+        machine_codes,
+        creates_backend_row: false,
+        clears_draft: false,
+    }
+}
+
+fn new_load_validation_transport_failure_outcome(
+    draft: &NewLoadDraft,
+) -> NewLoadValidationOnlyOutcome {
+    NewLoadValidationOnlyOutcome {
+        next_draft: draft.clone(),
+        submit_state: NewLoadSubmitState {
+            status: "offline",
+            message: "offline".to_string(),
+            route_target: None,
+        },
+        route_target: None,
+        machine_codes: Vec::new(),
+        creates_backend_row: false,
+        clears_draft: false,
+    }
+}
+
+fn new_load_lookup_degraded_state(section: &str, route: &str) -> NewLoadLookupDegradedState {
+    let status = match section.trim() {
+        "customers" | "locations" | "carriers" | "templates" | "tenders" => "offline",
+        _ => "degraded",
+    };
+    NewLoadLookupDegradedState {
+        status,
+        route: route.trim().to_string(),
+        record_count: 0,
+        preserve_draft: true,
+        creates_backend_row: false,
+    }
+}
+
+fn new_load_backend_submission_trusted(submit_state: Option<&NewLoadSubmitState>) -> bool {
+    !matches!(
+        submit_state.map(|state| state.status),
+        Some("offline" | "submitting" | "validating" | "rate_limited")
+    )
+}
+
 fn new_load_success_route_target(value: &serde_json::Value) -> Option<String> {
     let id = value
         .get("id")
@@ -3210,6 +4229,50 @@ fn new_load_success_route_target(value: &serde_json::Value) -> Option<String> {
     Some(format!("/loads/{id}"))
 }
 
+fn new_load_success_load_id(value: &serde_json::Value) -> Option<String> {
+    value
+        .get("id")
+        .or_else(|| value.get("load_id"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn new_load_success_load_number(value: &serde_json::Value, draft: &NewLoadDraft) -> String {
+    value
+        .get("load_number")
+        .or_else(|| value.get("number"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| new_load_trimmed_value(&draft.load_number))
+        .unwrap_or("load")
+        .to_string()
+}
+
+fn new_load_create_success_plan(
+    storage_key: &str,
+    draft: &NewLoadDraft,
+    value: &serde_json::Value,
+) -> Option<NewLoadCreateSuccessPlan> {
+    let created_load_id = new_load_success_load_id(value)?;
+    let route_target = new_load_success_route_target(value)?;
+    let created_load_number = new_load_success_load_number(value, draft);
+    Some(NewLoadCreateSuccessPlan {
+        remove_storage_key: storage_key.to_string(),
+        next_draft: new_load_clear_draft_after_create(draft),
+        submit_state: NewLoadSubmitState {
+            status: "created",
+            message: format!("Created {created_load_number}"),
+            route_target: Some(route_target.clone()),
+        },
+        route_target,
+        created_load_id,
+        created_load_number,
+    })
+}
+
 fn new_load_failure_message(status: u16, value: Option<&serde_json::Value>) -> String {
     let code = value
         .and_then(|value| value.get("error"))
@@ -3218,7 +4281,71 @@ fn new_load_failure_message(status: u16, value: Option<&serde_json::Value>) -> S
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("load_create_failed");
-    format!("{status} {code}")
+    let retry_after = new_load_retry_after_seconds(value)
+        .map(|seconds| format!(" retry_after={seconds}s"))
+        .unwrap_or_default();
+    format!("{status} {code}{retry_after}")
+}
+
+fn new_load_retry_after_seconds(value: Option<&serde_json::Value>) -> Option<u64> {
+    value
+        .and_then(|value| {
+            value
+                .get("retry_after_seconds")
+                .or_else(|| value.get("retry_after"))
+                .or_else(|| value.get("retryAfter"))
+        })
+        .and_then(|value| {
+            value.as_u64().or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+            })
+        })
+        .filter(|seconds| (1..=3600).contains(seconds))
+}
+
+fn new_load_failure_retryable(status: u16, value: Option<&serde_json::Value>) -> bool {
+    value
+        .and_then(|value| value.get("retryable"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or_else(|| matches!(status, 408 | 429 | 500..=599))
+}
+
+fn new_load_create_failure_plan(
+    draft: &NewLoadDraft,
+    status: u16,
+    value: Option<&serde_json::Value>,
+) -> NewLoadCreateFailurePlan {
+    NewLoadCreateFailurePlan {
+        next_draft: draft.clone(),
+        submit_state: NewLoadSubmitState {
+            status: if status == 429 {
+                "rate_limited"
+            } else {
+                "error"
+            },
+            message: new_load_failure_message(status, value),
+            route_target: None,
+        },
+        route_target: None,
+        retryable: new_load_failure_retryable(status, value),
+        clears_draft: false,
+    }
+}
+
+fn new_load_transport_failure_plan(draft: &NewLoadDraft) -> NewLoadCreateFailurePlan {
+    NewLoadCreateFailurePlan {
+        next_draft: draft.clone(),
+        submit_state: NewLoadSubmitState {
+            status: "offline",
+            message: "offline".to_string(),
+            route_target: None,
+        },
+        route_target: None,
+        retryable: true,
+        clears_draft: false,
+    }
 }
 
 fn new_load_draft_scope_label(user_email: Option<&str>) -> String {
@@ -3227,6 +4354,49 @@ fn new_load_draft_scope_label(user_email: Option<&str>) -> String {
 
 fn new_load_draft_is_empty(draft: &NewLoadDraft) -> bool {
     draft == &NewLoadDraft::default()
+}
+
+fn new_load_draft_is_dirty(draft: &NewLoadDraft) -> bool {
+    !new_load_draft_is_empty(draft)
+}
+
+fn new_load_submit_state_clears_navigation_guard(
+    submit_state: Option<&NewLoadSubmitState>,
+) -> bool {
+    matches!(
+        submit_state.map(|state| state.status),
+        Some("created" | "discarded")
+    )
+}
+
+fn new_load_target_stays_inside_workspace(target: &str) -> bool {
+    let target = target.trim();
+    target.is_empty() || target.starts_with('#') || target == NEW_LOAD_BROWSER_ROUTE
+}
+
+fn new_load_should_confirm_navigation(
+    draft: &NewLoadDraft,
+    submit_state: Option<&NewLoadSubmitState>,
+    target: &str,
+) -> bool {
+    new_load_draft_is_dirty(draft)
+        && !new_load_submit_state_clears_navigation_guard(submit_state)
+        && !new_load_target_stays_inside_workspace(target)
+}
+
+fn new_load_navigation_discard_result(
+    _draft: &NewLoadDraft,
+    target: &str,
+) -> (NewLoadDraft, String) {
+    (
+        NewLoadDraft::default(),
+        target
+            .trim()
+            .is_empty()
+            .then_some("/loads")
+            .unwrap_or(target)
+            .to_string(),
+    )
 }
 
 fn new_load_draft_has_backend_identity(_draft: &NewLoadDraft) -> bool {
@@ -3243,6 +4413,23 @@ fn new_load_clear_draft_after_create(_draft: &NewLoadDraft) -> NewLoadDraft {
 
 fn new_load_discard_draft(_draft: &NewLoadDraft) -> NewLoadDraft {
     NewLoadDraft::default()
+}
+
+fn new_load_discard_plan(storage_key: &str, draft: &NewLoadDraft) -> NewLoadDiscardPlan {
+    NewLoadDiscardPlan {
+        remove_storage_key: storage_key.to_string(),
+        next_draft: new_load_discard_draft(draft),
+        submit_state: NewLoadSubmitState {
+            status: "discarded",
+            message: "Discarded".to_string(),
+            route_target: None,
+        },
+        creates_backend_row: false,
+    }
+}
+
+fn new_load_recover_draft_from_session(raw: &str) -> Option<NewLoadDraft> {
+    decode_new_load_draft(raw).filter(new_load_draft_is_dirty)
 }
 
 fn new_load_draft_state_label(
@@ -10896,6 +12083,52 @@ fn remove_new_load_draft(key: &str) {
 fn remove_new_load_draft(_key: &str) {}
 
 #[cfg(target_arch = "wasm32")]
+fn confirm_new_load_discard_for_navigation() -> bool {
+    web_sys::window()
+        .and_then(|window| {
+            window
+                .confirm_with_message("Discard unsaved New Load draft?")
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn confirm_new_load_discard_for_navigation() -> bool {
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn install_new_load_beforeunload_guard(
+    draft: RwSignal<NewLoadDraft>,
+    submit_state: RwSignal<NewLoadSubmitState>,
+) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let callback = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::wrap(
+        Box::new(move |event: web_sys::BeforeUnloadEvent| {
+            let current = draft.get_untracked();
+            let state = submit_state.get_untracked();
+            if new_load_should_confirm_navigation(&current, Some(&state), "/browser-close") {
+                event.prevent_default();
+                event.set_return_value("Discard unsaved New Load draft?");
+            }
+        }),
+    );
+    let _ =
+        window.add_event_listener_with_callback("beforeunload", callback.as_ref().unchecked_ref());
+    callback.forget();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn install_new_load_beforeunload_guard(
+    _draft: RwSignal<NewLoadDraft>,
+    _submit_state: RwSignal<NewLoadSubmitState>,
+) {
+}
+
+#[cfg(target_arch = "wasm32")]
 fn read_load_columns(key: &str) -> Option<String> {
     web_sys::window()
         .and_then(|window| window.local_storage().ok().flatten())
@@ -11005,7 +12238,23 @@ pub fn NewLoadPage() -> impl IntoView {
     let customer_lookup_state = create_rw_signal(NewLoadCustomerLookupState::default());
     let location_lookup_state = create_rw_signal(NewLoadLocationLookupState::default());
     let carrier_lookup_state = create_rw_signal(NewLoadCarrierLookupState::default());
+    let template_records = create_rw_signal(Vec::<LoadTemplateRecord>::new());
+    let template_state = create_rw_signal("idle".to_string());
+    let tender_records = create_rw_signal(Vec::<LoadCustomerTenderRecord>::new());
+    let tender_state = create_rw_signal("idle".to_string());
+    let document_requirement_config = create_rw_signal(None::<NewLoadRequirementConfig>);
     let navigate = use_navigate();
+    install_new_load_beforeunload_guard(draft, submit_state);
+    let new_load_correlation_id = create_rw_signal(new_load_observability_correlation_id(None));
+    emit_new_load_client_observability_event(&new_load_client_observability_event(
+        "new_load.open",
+        &new_load_correlation_id.get_untracked(),
+        NEW_LOAD_BROWSER_ROUTE,
+        &draft.get_untracked(),
+        &user_permissions.get_untracked(),
+        "open",
+        false,
+    ));
 
     spawn_local(async move {
         let Ok(response) = Request::get(LOADS_SESSION_ROUTE).send().await else {
@@ -11023,14 +12272,94 @@ pub fn NewLoadPage() -> impl IntoView {
         };
 
         let _ = user_permissions.try_set(user.permissions.clone());
+        if let Ok(plan) = new_load_template_list_plan(&user.permissions) {
+            let _ = template_state.try_set("loading".to_string());
+            match Request::get(&plan.route).send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<NewLoadTemplateListResponse>().await {
+                        Ok(body) => {
+                            let state = if body.templates.is_empty() {
+                                "empty"
+                            } else {
+                                "ready"
+                            };
+                            let _ = template_records.try_set(body.templates);
+                            let _ = template_state.try_set(state.to_string());
+                        }
+                        Err(_) => {
+                            let _ = template_state.try_set("error".to_string());
+                        }
+                    }
+                }
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = template_state.try_set("unauthorized".to_string());
+                }
+                _ => {
+                    let _ = template_state.try_set("offline".to_string());
+                }
+            }
+        } else {
+            let _ = template_state.try_set("unauthorized".to_string());
+        }
+        if let Ok(plan) = new_load_tender_list_plan(&user.permissions) {
+            let _ = tender_state.try_set("loading".to_string());
+            match Request::get(&plan.route).send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<NewLoadTenderListResponse>().await {
+                        Ok(body) => {
+                            let state = if body.tenders.is_empty() {
+                                "empty"
+                            } else {
+                                "ready"
+                            };
+                            let _ = tender_records.try_set(body.tenders);
+                            let _ = tender_state.try_set(state.to_string());
+                        }
+                        Err(_) => {
+                            let _ = tender_state.try_set("error".to_string());
+                        }
+                    }
+                }
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = tender_state.try_set("unauthorized".to_string());
+                }
+                _ => {
+                    let _ = tender_state.try_set("offline".to_string());
+                }
+            }
+        } else {
+            let _ = tender_state.try_set("unauthorized".to_string());
+        }
         let user_key = new_load_draft_storage_key(Some(&user.email));
         if let Some(restored) = read_new_load_draft(&user_key) {
+            emit_new_load_client_observability_event(&new_load_client_observability_event(
+                "new_load.recover_draft",
+                &new_load_correlation_id.get_untracked(),
+                NEW_LOAD_BROWSER_ROUTE,
+                &restored,
+                &user.permissions,
+                "recovered",
+                false,
+            ));
             let _ = draft.try_set(restored);
         } else {
             write_new_load_draft(&user_key, &draft.get_untracked());
         }
         let _ = draft_key.try_set(user_key);
         let _ = session_ready.try_set(true);
+    });
+
+    spawn_local(async move {
+        let plan = new_load_document_requirements_plan();
+        let Ok(response) = Request::get(&plan.route).send().await else {
+            return;
+        };
+        if !response.ok() {
+            return;
+        }
+        if let Ok(config) = response.json::<NewLoadRequirementConfig>().await {
+            let _ = document_requirement_config.try_set(Some(config));
+        }
     });
 
     create_effect(move |_| {
@@ -11276,6 +12605,11 @@ pub fn NewLoadPage() -> impl IntoView {
             draft.customer_rate.as_str(),
             draft.carrier_cost.as_str(),
             draft.fuel_surcharge.as_str(),
+            draft.detention_expectation.as_str(),
+            draft.layover_expectation.as_str(),
+            draft.lumper_expectation.as_str(),
+            draft.tolls_expectation.as_str(),
+            draft.other_accessorial_expectation.as_str(),
             draft.accessorial_expectations.as_str(),
             draft.currency.as_str(),
             draft.carrier.as_str(),
@@ -11314,6 +12648,7 @@ pub fn NewLoadPage() -> impl IntoView {
                 .sum::<usize>()
     };
 
+    let navigate_for_submit = navigate.clone();
     let submit_new_load = move |_| {
         let mut current = draft.get_untracked();
         let idempotency_key = new_load_ensure_idempotency_key(&mut current);
@@ -11327,10 +12662,12 @@ pub fn NewLoadPage() -> impl IntoView {
         }
         let _ = draft.try_set(current.clone());
         let permissions = user_permissions.get_untracked();
-        let plan = match new_load_create_submission_plan(
+        let document_config = document_requirement_config.get_untracked();
+        let plan = match new_load_create_submission_plan_with_documents(
             &current,
             &permissions,
             idempotency_key.clone(),
+            document_config.as_ref(),
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -11344,6 +12681,15 @@ pub fn NewLoadPage() -> impl IntoView {
             }
         };
 
+        emit_new_load_client_observability_event(&new_load_client_observability_event(
+            "new_load.create_attempt",
+            &new_load_correlation_id.get_untracked(),
+            &plan.route,
+            &current,
+            &permissions,
+            "attempt",
+            true,
+        ));
         submitting.set(true);
         in_flight_idempotency_key.set(Some(idempotency_key));
         submit_state.set(NewLoadSubmitState {
@@ -11351,7 +12697,7 @@ pub fn NewLoadPage() -> impl IntoView {
             message: "Creating".to_string(),
             route_target: None,
         });
-        let navigate = navigate.clone();
+        let navigate = navigate_for_submit.clone();
         spawn_local(async move {
             let request = Request::post(&plan.route)
                 .header(plan.csrf_header.0, plan.csrf_header.1)
@@ -11360,6 +12706,15 @@ pub fn NewLoadPage() -> impl IntoView {
             let response = match request {
                 Ok(request) => request.send().await,
                 Err(_) => {
+                    emit_new_load_client_observability_event(&new_load_client_observability_event(
+                        "new_load.create_failure",
+                        &new_load_correlation_id.get_untracked(),
+                        &plan.route,
+                        &draft.get_untracked(),
+                        &permissions,
+                        "request_prepare_failed",
+                        true,
+                    ));
                     let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
                     let _ = submit_state.try_set(NewLoadSubmitState {
@@ -11374,47 +12729,389 @@ pub fn NewLoadPage() -> impl IntoView {
             match response {
                 Ok(response) if response.ok() => {
                     let body = response.json::<serde_json::Value>().await.ok();
-                    let route_target = body.as_ref().and_then(new_load_success_route_target);
-                    let cleared = new_load_clear_draft_after_create(&draft.get_untracked());
-                    remove_new_load_draft(&draft_key.get_untracked());
-                    let _ = draft.try_set(cleared);
-                    let _ = in_flight_idempotency_key.try_set(None);
-                    let _ = submitting.try_set(false);
-                    let _ = submit_state.try_set(NewLoadSubmitState {
-                        status: "created",
-                        message: "Created".to_string(),
-                        route_target: route_target.clone(),
-                    });
-                    if let Some(route_target) = route_target {
+                    if let Some(success_plan) = body.as_ref().and_then(|body| {
+                        new_load_create_success_plan(
+                            &draft_key.get_untracked(),
+                            &draft.get_untracked(),
+                            body,
+                        )
+                    }) {
+                        remove_new_load_draft(&success_plan.remove_storage_key);
+                        let _ = draft.try_set(success_plan.next_draft);
+                        let _ = in_flight_idempotency_key.try_set(None);
+                        let _ = submitting.try_set(false);
+                        let route_target = success_plan.route_target.clone();
+                        emit_new_load_client_observability_event(
+                            &new_load_client_observability_event(
+                                "new_load.create_success",
+                                &new_load_correlation_id.get_untracked(),
+                                &plan.route,
+                                &draft.get_untracked(),
+                                &permissions,
+                                "created",
+                                true,
+                            ),
+                        );
+                        let _ = submit_state.try_set(success_plan.submit_state);
                         navigate(&route_target, Default::default());
+                    } else {
+                        emit_new_load_client_observability_event(
+                            &new_load_client_observability_event(
+                                "new_load.create_failure",
+                                &new_load_correlation_id.get_untracked(),
+                                &plan.route,
+                                &draft.get_untracked(),
+                                &permissions,
+                                "load_id_missing",
+                                true,
+                            ),
+                        );
+                        let _ = in_flight_idempotency_key.try_set(None);
+                        let _ = submitting.try_set(false);
+                        let _ = submit_state.try_set(NewLoadSubmitState {
+                            status: "error",
+                            message: "201 load_id_missing".to_string(),
+                            route_target: None,
+                        });
                     }
                 }
                 Ok(response) => {
                     let status = response.status();
                     let body = response.json::<serde_json::Value>().await.ok();
+                    let plan =
+                        new_load_create_failure_plan(&draft.get_untracked(), status, body.as_ref());
+                    emit_new_load_client_observability_event(&new_load_client_observability_event(
+                        "new_load.create_failure",
+                        &new_load_correlation_id.get_untracked(),
+                        NEW_LOAD_CREATE_ROUTE,
+                        &draft.get_untracked(),
+                        &permissions,
+                        plan.submit_state.message.as_str(),
+                        true,
+                    ));
                     let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
-                    let _ = submit_state.try_set(NewLoadSubmitState {
-                        status: "error",
-                        message: new_load_failure_message(status, body.as_ref()),
-                        route_target: None,
-                    });
+                    let _ = draft.try_set(plan.next_draft);
+                    let _ = submit_state.try_set(plan.submit_state);
                 }
                 Err(_) => {
+                    let plan = new_load_transport_failure_plan(&draft.get_untracked());
+                    emit_new_load_client_observability_event(&new_load_client_observability_event(
+                        "new_load.create_failure",
+                        &new_load_correlation_id.get_untracked(),
+                        NEW_LOAD_CREATE_ROUTE,
+                        &draft.get_untracked(),
+                        &permissions,
+                        "request_failed",
+                        true,
+                    ));
                     let _ = in_flight_idempotency_key.try_set(None);
                     let _ = submitting.try_set(false);
-                    let _ = submit_state.try_set(NewLoadSubmitState {
-                        status: "error",
-                        message: "request_failed".to_string(),
-                        route_target: None,
-                    });
+                    let _ = draft.try_set(plan.next_draft);
+                    let _ = submit_state.try_set(plan.submit_state);
                 }
             }
         });
     };
 
+    let validate_new_load = move |_| {
+        let current = draft.get_untracked();
+        let permissions = user_permissions.get_untracked();
+        let document_config = document_requirement_config.get_untracked();
+        let plan =
+            match new_load_validation_only_plan(&current, &permissions, document_config.as_ref()) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    submit_state.set(NewLoadSubmitState {
+                        status: "blocked",
+                        message: error.to_string(),
+                        route_target: None,
+                    });
+                    return;
+                }
+            };
+
+        emit_new_load_client_observability_event(&new_load_client_observability_event(
+            "new_load.validation",
+            &new_load_correlation_id.get_untracked(),
+            &plan.route,
+            &current,
+            &permissions,
+            "attempt",
+            false,
+        ));
+        submitting.set(true);
+        submit_state.set(NewLoadSubmitState {
+            status: "validating",
+            message: "Validating".to_string(),
+            route_target: None,
+        });
+        spawn_local(async move {
+            let request = Request::post(&plan.route)
+                .header(plan.csrf_header.0, plan.csrf_header.1)
+                .json(&plan.body);
+            let response = match request {
+                Ok(request) => request.send().await,
+                Err(_) => {
+                    let _ = submitting.try_set(false);
+                    let _ = submit_state.try_set(NewLoadSubmitState {
+                        status: "error",
+                        message: "request_prepare_failed".to_string(),
+                        route_target: None,
+                    });
+                    return;
+                }
+            };
+
+            match response {
+                Ok(response) => {
+                    let status = response.status();
+                    let body = response.json::<serde_json::Value>().await.ok();
+                    let outcome = new_load_validation_only_outcome(
+                        &draft.get_untracked(),
+                        status,
+                        body.as_ref(),
+                    );
+                    let _ = submitting.try_set(false);
+                    let _ = draft.try_set(outcome.next_draft);
+                    let _ = submit_state.try_set(outcome.submit_state);
+                }
+                Err(_) => {
+                    let outcome =
+                        new_load_validation_transport_failure_outcome(&draft.get_untracked());
+                    let _ = submitting.try_set(false);
+                    let _ = draft.try_set(outcome.next_draft);
+                    let _ = submit_state.try_set(outcome.submit_state);
+                }
+            }
+        });
+    };
+
+    let navigate_for_template_create = navigate.clone();
+    let create_from_template = move |_| {
+        let current = draft.get_untracked();
+        let permissions = user_permissions.get_untracked();
+        let plan = match new_load_template_create_plan(&current, &permissions) {
+            Ok(plan) => plan,
+            Err(error) => {
+                submit_state.set(NewLoadSubmitState {
+                    status: "blocked",
+                    message: error.to_string(),
+                    route_target: None,
+                });
+                return;
+            }
+        };
+
+        submitting.set(true);
+        submit_state.set(NewLoadSubmitState {
+            status: "submitting",
+            message: "Creating from template".to_string(),
+            route_target: None,
+        });
+        let navigate = navigate_for_template_create.clone();
+        spawn_local(async move {
+            let request = Request::post(&plan.route)
+                .header(plan.csrf_header.0, plan.csrf_header.1)
+                .json(&plan.body);
+            let response = match request {
+                Ok(request) => request.send().await,
+                Err(_) => {
+                    let _ = submitting.try_set(false);
+                    let _ = submit_state.try_set(NewLoadSubmitState {
+                        status: "error",
+                        message: "request_prepare_failed".to_string(),
+                        route_target: None,
+                    });
+                    return;
+                }
+            };
+
+            match response {
+                Ok(response) if response.ok() => {
+                    let body = response.json::<serde_json::Value>().await.ok();
+                    if let Some(success_plan) = body.as_ref().and_then(|body| {
+                        new_load_create_success_plan(
+                            &draft_key.get_untracked(),
+                            &draft.get_untracked(),
+                            body,
+                        )
+                    }) {
+                        remove_new_load_draft(&success_plan.remove_storage_key);
+                        let _ = draft.try_set(success_plan.next_draft);
+                        let _ = submitting.try_set(false);
+                        let route_target = success_plan.route_target.clone();
+                        let _ = submit_state.try_set(success_plan.submit_state);
+                        navigate(&route_target, Default::default());
+                    } else {
+                        let _ = submitting.try_set(false);
+                        let _ = submit_state.try_set(NewLoadSubmitState {
+                            status: "error",
+                            message: "201 load_id_missing".to_string(),
+                            route_target: None,
+                        });
+                    }
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let body = response.json::<serde_json::Value>().await.ok();
+                    let plan =
+                        new_load_create_failure_plan(&draft.get_untracked(), status, body.as_ref());
+                    let _ = submitting.try_set(false);
+                    let _ = draft.try_set(plan.next_draft);
+                    let _ = submit_state.try_set(plan.submit_state);
+                }
+                Err(_) => {
+                    let plan = new_load_transport_failure_plan(&draft.get_untracked());
+                    let _ = submitting.try_set(false);
+                    let _ = draft.try_set(plan.next_draft);
+                    let _ = submit_state.try_set(plan.submit_state);
+                }
+            }
+        });
+    };
+
+    let navigate_for_tender_decision = navigate.clone();
+    let run_tender_decision = Rc::new(move |action: &'static str| {
+        let current = draft.get_untracked();
+        let permissions = user_permissions.get_untracked();
+        let plan = match new_load_tender_decision_plan(&current, &permissions, action) {
+            Ok(plan) => plan,
+            Err(error) => {
+                submit_state.set(NewLoadSubmitState {
+                    status: "blocked",
+                    message: error.to_string(),
+                    route_target: None,
+                });
+                return;
+            }
+        };
+
+        submitting.set(true);
+        submit_state.set(NewLoadSubmitState {
+            status: "submitting",
+            message: if plan.creates_backend_row {
+                "Accepting tender".to_string()
+            } else {
+                "Rejecting tender".to_string()
+            },
+            route_target: None,
+        });
+        let navigate = navigate_for_tender_decision.clone();
+        spawn_local(async move {
+            let request = Request::post(&plan.route)
+                .header(plan.csrf_header.0, plan.csrf_header.1)
+                .json(&plan.body);
+            let response = match request {
+                Ok(request) => request.send().await,
+                Err(_) => {
+                    let _ = submitting.try_set(false);
+                    let _ = submit_state.try_set(NewLoadSubmitState {
+                        status: "error",
+                        message: "request_prepare_failed".to_string(),
+                        route_target: None,
+                    });
+                    return;
+                }
+            };
+
+            match response {
+                Ok(response) if response.ok() && plan.creates_backend_row => {
+                    let body = response.json::<serde_json::Value>().await.ok();
+                    if let Some(success_plan) = body.as_ref().and_then(|body| {
+                        new_load_create_success_plan(
+                            &draft_key.get_untracked(),
+                            &draft.get_untracked(),
+                            body,
+                        )
+                    }) {
+                        remove_new_load_draft(&success_plan.remove_storage_key);
+                        let _ = draft.try_set(success_plan.next_draft);
+                        let _ = submitting.try_set(false);
+                        let route_target = success_plan.route_target.clone();
+                        let _ = submit_state.try_set(success_plan.submit_state);
+                        navigate(&route_target, Default::default());
+                    } else {
+                        let _ = submitting.try_set(false);
+                        let _ = submit_state.try_set(NewLoadSubmitState {
+                            status: "error",
+                            message: "201 load_id_missing".to_string(),
+                            route_target: None,
+                        });
+                    }
+                }
+                Ok(response) if response.ok() => {
+                    let _ = submitting.try_set(false);
+                    let _ = submit_state.try_set(NewLoadSubmitState {
+                        status: "rejected",
+                        message: "Tender rejected".to_string(),
+                        route_target: None,
+                    });
+                    let _ = draft.try_update(|next| {
+                        next.source_already_created = true;
+                    });
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let body = response.json::<serde_json::Value>().await.ok();
+                    let plan =
+                        new_load_create_failure_plan(&draft.get_untracked(), status, body.as_ref());
+                    let _ = submitting.try_set(false);
+                    let _ = draft.try_set(plan.next_draft);
+                    let _ = submit_state.try_set(plan.submit_state);
+                }
+                Err(_) => {
+                    let plan = new_load_transport_failure_plan(&draft.get_untracked());
+                    let _ = submitting.try_set(false);
+                    let _ = draft.try_set(plan.next_draft);
+                    let _ = submit_state.try_set(plan.submit_state);
+                }
+            }
+        });
+    });
+    let accept_tender = {
+        let run_tender_decision = run_tender_decision.clone();
+        move |_| run_tender_decision("accept")
+    };
+    let reject_tender = move |_| run_tender_decision("reject");
+
     let discard_new_load_draft = move |_: ev::MouseEvent| {
-        let cleared = new_load_discard_draft(&draft.get_untracked());
+        let plan = new_load_discard_plan(&draft_key.get_untracked(), &draft.get_untracked());
+        emit_new_load_client_observability_event(&new_load_client_observability_event(
+            "new_load.discard",
+            &new_load_correlation_id.get_untracked(),
+            NEW_LOAD_BROWSER_ROUTE,
+            &draft.get_untracked(),
+            &user_permissions.get_untracked(),
+            "discarded",
+            false,
+        ));
+        remove_new_load_draft(&plan.remove_storage_key);
+        in_flight_idempotency_key.set(None);
+        draft.set(plan.next_draft);
+        submit_state.set(plan.submit_state);
+        save_state.set("Discarded".to_string());
+    };
+
+    let leave_new_load_workspace: Rc<dyn Fn(ev::MouseEvent)> = Rc::new(move |_: ev::MouseEvent| {
+        let current = draft.get_untracked();
+        let current_submit_state = submit_state.get_untracked();
+        let target = "/loads";
+        if new_load_should_confirm_navigation(&current, Some(&current_submit_state), target)
+            && !confirm_new_load_discard_for_navigation()
+        {
+            return;
+        }
+        let (cleared, route_target) = new_load_navigation_discard_result(&current, target);
+        emit_new_load_client_observability_event(&new_load_client_observability_event(
+            "new_load.discard",
+            &new_load_correlation_id.get_untracked(),
+            NEW_LOAD_BROWSER_ROUTE,
+            &current,
+            &user_permissions.get_untracked(),
+            "discarded",
+            false,
+        ));
         remove_new_load_draft(&draft_key.get_untracked());
         in_flight_idempotency_key.set(None);
         draft.set(cleared);
@@ -11424,10 +13121,13 @@ pub fn NewLoadPage() -> impl IntoView {
             route_target: None,
         });
         save_state.set("Discarded".to_string());
-    };
+        navigate(&route_target, Default::default());
+    });
 
     let run_origin_location_lookup = run_location_lookup.clone();
     let run_destination_location_lookup = run_location_lookup.clone();
+    let leave_new_load_workspace_for_gate = leave_new_load_workspace.clone();
+    let leave_new_load_workspace_for_actions = leave_new_load_workspace.clone();
 
     view! {
         <section class=NEW_LOAD_WORKSPACE_CLASSES.join(" ") aria-label="New Load">
@@ -11441,11 +13141,12 @@ pub fn NewLoadPage() -> impl IntoView {
                         </div>
                     }.into_view()
                 } else if !policy.can_open_workspace {
+                    let leave_workspace = leave_new_load_workspace_for_gate.clone();
                     view! {
                         <div class="new-load-panel new-load-denied" role="alert">
                             <h1>"New Load"</h1>
                             <p>"Not permitted"</p>
-                            <a href="/loads">"Loads"</a>
+                            <button type="button" on:click=move |event| leave_workspace(event)>"Loads"</button>
                         </div>
                     }.into_view()
                 } else {
@@ -11485,6 +13186,58 @@ pub fn NewLoadPage() -> impl IntoView {
                                 <option value="template">"Template"</option>
                                 <option value="recurring_template">"Recurring template"</option>
                             </select></label>
+                            <label>"Template"<select
+                                prop:value=move || draft.get().source_record_id
+                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                on:change=move |event| {
+                                    let template_id = event_target_value(&event);
+                                    if template_id.trim().is_empty() {
+                                        return;
+                                    }
+                                    if let Some(template) = template_records.get_untracked().into_iter().find(|template| template.id.as_deref() == Some(template_id.as_str())) {
+                                        draft.update(|next| {
+                                            let _ = new_load_apply_template_selection(next, &template);
+                                        });
+                                    }
+                                }
+                            >
+                                <option value="">"Select"</option>
+                                {move || template_records.get().into_iter().map(|template| {
+                                    let id = template.id.clone().unwrap_or_default();
+                                    let name = template.name.clone().unwrap_or_else(|| id.clone());
+                                    view! { <option value=id>{name}</option> }
+                                }).collect_view()}
+                            </select>
+                                <span class="new-load-field-error">{move || template_state.get()}</span>
+                            </label>
+                            <label>"Tender"<select
+                                prop:value=move || draft.get().source_record_id
+                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                on:change=move |event| {
+                                    let tender_id = event_target_value(&event);
+                                    if tender_id.trim().is_empty() {
+                                        return;
+                                    }
+                                    if let Some(tender) = tender_records.get_untracked().into_iter().find(|tender| tender.id.as_deref() == Some(tender_id.as_str())) {
+                                        draft.update(|next| {
+                                            let _ = new_load_apply_tender_selection(next, &tender);
+                                        });
+                                    }
+                                }
+                            >
+                                <option value="">"Select"</option>
+                                {move || tender_records.get().into_iter().map(|tender| {
+                                    let id = tender.id.clone().unwrap_or_default();
+                                    let customer = tender.customer.clone().unwrap_or_else(|| id.clone());
+                                    let lane = match (tender.origin.clone(), tender.destination.clone()) {
+                                        (Some(origin), Some(destination)) if !origin.trim().is_empty() && !destination.trim().is_empty() => format!("{customer} | {origin} -> {destination}"),
+                                        _ => customer,
+                                    };
+                                    view! { <option value=id>{lane}</option> }
+                                }).collect_view()}
+                            </select>
+                                <span class="new-load-field-error">{move || tender_state.get()}</span>
+                            </label>
                             <label>"Source id"<input id="new-load-field-source-record-id" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "source_record_id") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or_default() prop:value=move || draft.get().source_record_id on:input=move |event| draft.update(|next| next.source_record_id = event_target_value(&event))/>
                                 <span id="new-load-error-source-record-id" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or("")}</span>
                             </label>
@@ -11859,8 +13612,27 @@ pub fn NewLoadPage() -> impl IntoView {
                                     <label>"Carrier cost"<input id="new-load-field-carrier-cost" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "carrier_cost") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "carrier_cost").unwrap_or_default() prop:value=move || draft.get().carrier_cost on:input=move |event| draft.update(|next| next.carrier_cost = event_target_value(&event))/>
                                         <span id="new-load-error-carrier-cost" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "carrier_cost").unwrap_or("")}</span>
                                     </label>
-                                    <label>"Fuel"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().fuel_surcharge on:input=move |event| draft.update(|next| next.fuel_surcharge = event_target_value(&event))/></label>
-                                    <label>"Currency"<input type="text" autocomplete="off" prop:value=move || draft.get().currency on:input=move |event| draft.update(|next| next.currency = event_target_value(&event))/></label>
+                                    <label>"Fuel"<input id="new-load-field-fuel-surcharge" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "fuel_surcharge") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "fuel_surcharge").unwrap_or_default() prop:value=move || draft.get().fuel_surcharge on:input=move |event| draft.update(|next| next.fuel_surcharge = event_target_value(&event))/>
+                                        <span id="new-load-error-fuel-surcharge" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "fuel_surcharge").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Detention"<input id="new-load-field-detention-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "detention_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "detention_expectation").unwrap_or_default() prop:value=move || draft.get().detention_expectation on:input=move |event| draft.update(|next| next.detention_expectation = event_target_value(&event))/>
+                                        <span id="new-load-error-detention-expectation" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "detention_expectation").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Layover"<input id="new-load-field-layover-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "layover_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "layover_expectation").unwrap_or_default() prop:value=move || draft.get().layover_expectation on:input=move |event| draft.update(|next| next.layover_expectation = event_target_value(&event))/>
+                                        <span id="new-load-error-layover-expectation" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "layover_expectation").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Lumper"<input id="new-load-field-lumper-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "lumper_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "lumper_expectation").unwrap_or_default() prop:value=move || draft.get().lumper_expectation on:input=move |event| draft.update(|next| next.lumper_expectation = event_target_value(&event))/>
+                                        <span id="new-load-error-lumper-expectation" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "lumper_expectation").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Tolls"<input id="new-load-field-tolls-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "tolls_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "tolls_expectation").unwrap_or_default() prop:value=move || draft.get().tolls_expectation on:input=move |event| draft.update(|next| next.tolls_expectation = event_target_value(&event))/>
+                                        <span id="new-load-error-tolls-expectation" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "tolls_expectation").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Other"<input id="new-load-field-other-accessorial-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "other_accessorial_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "other_accessorial_expectation").unwrap_or_default() prop:value=move || draft.get().other_accessorial_expectation on:input=move |event| draft.update(|next| next.other_accessorial_expectation = event_target_value(&event))/>
+                                        <span id="new-load-error-other-accessorial-expectation" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "other_accessorial_expectation").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Currency"<input id="new-load-field-currency" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "currency") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "currency").unwrap_or_default() prop:value=move || draft.get().currency on:input=move |event| draft.update(|next| next.currency = event_target_value(&event))/>
+                                        <span id="new-load-error-currency" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "currency").unwrap_or("")}</span>
+                                    </label>
                                 </div>
                                 <label>"Accessorial expectations"<textarea prop:value=move || draft.get().accessorial_expectations on:input=move |event| draft.update(|next| next.accessorial_expectations = event_target_value(&event))></textarea></label>
                             }.into_view()
@@ -11948,9 +13720,12 @@ pub fn NewLoadPage() -> impl IntoView {
                                 </label>
                                 <div class="new-load-mini-table" role="table" aria-label="Document readiness">
                                     <div role="row"><span role="columnheader">"Document"</span><span role="columnheader">"State"</span></div>
-                                    {move || new_load_document_readiness_items(&draft.get()).into_iter().map(|(label, state)| view! {
+                                    {move || {
+                                        let config = document_requirement_config.get();
+                                        new_load_document_readiness_items(&draft.get(), config.as_ref()).into_iter().map(|(label, state)| view! {
                                         <div role="row"><span role="cell">{label}</span><span role="cell">{state}</span></div>
-                                    }).collect_view()}
+                                    }).collect_view()
+                                    }}
                                 </div>
                             }.into_view()
                         } else {
@@ -12025,15 +13800,34 @@ pub fn NewLoadPage() -> impl IntoView {
                                 }
                             }}</dd></div>
                             <div><dt>"Margin"</dt><dd>{move || {
-                                new_load_margin_preview(&draft.get(), &user_permissions.get()).unwrap_or_else(|| "Not posted".to_string())
+                                new_load_margin_preview_label(&draft.get(), &user_permissions.get())
                             }}</dd></div>
                             <div><dt>"Stops"</dt><dd>{move || draft.get().additional_stops.len()}</dd></div>
                             <div><dt>"Refs"</dt><dd>{move || new_load_identity_reference_payload(&draft.get()).len()}</dd></div>
                             <div><dt>"Reqs"</dt><dd>{move || new_load_equipment_payload(&draft.get()).len()}</dd></div>
-                            <div><dt>"Docs"</dt><dd>{move || new_load_document_requirements(&draft.get()).len()}</dd></div>
+                            <div><dt>"Docs"</dt><dd>{move || {
+                                let config = document_requirement_config.get();
+                                new_load_document_requirements(&draft.get(), config.as_ref()).len()
+                            }}</dd></div>
                             <div><dt>"Fields"</dt><dd>{move || field_count()}</dd></div>
                             <div><dt>"Draft"</dt><dd>{move || save_state.get()}</dd></div>
                         </dl>
+                        <div class="new-load-mini-table" role="table" aria-label="Review diff">
+                            <div role="row"><span role="columnheader">"Section"</span><span role="columnheader">"Field"</span><span role="columnheader">"Value"</span></div>
+                            {move || {
+                                let current = draft.get();
+                                let permissions = user_permissions.get();
+                                let document_config = document_requirement_config.get();
+                                let rows = new_load_review_diff_rows(&current, &permissions, document_config.as_ref());
+                                if rows.is_empty() {
+                                    view! { <div role="row"><span role="cell">"Review"</span><span role="cell">"Values"</span><span role="cell">"No entries"</span></div> }.into_view()
+                                } else {
+                                    rows.into_iter().map(|row| view! {
+                                        <div role="row"><span role="cell">{row.section}</span><span role="cell">{row.label}</span><span role="cell">{row.value}</span></div>
+                                    }).collect_view().into_view()
+                                }
+                            }}
+                        </div>
                         <div class="new-load-issue-list" role="list" aria-label="Validation review">
                             {move || {
                                 let current = draft.get();
@@ -12064,12 +13858,36 @@ pub fn NewLoadPage() -> impl IntoView {
                             <div><dt>"Target"</dt><dd>{move || submit_state.get().route_target.unwrap_or_else(|| "-".to_string())}</dd></div>
                         </dl>
                         <div class="new-load-actions">
-                            <a href="/loads">"Loads"</a>
+                            <button type="button" on:click=move |event| leave_new_load_workspace_for_actions(event)>"Loads"</button>
                             <button type="button" on:click=discard_new_load_draft>"Discard"</button>
                             <button
                                 type="button"
-                                disabled=move || submitting.get() || new_load_submit_disabled(&draft.get(), &user_permissions.get())
-                                aria-disabled=move || (submitting.get() || new_load_submit_disabled(&draft.get(), &user_permissions.get())).to_string()
+                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                aria-disabled=move || (submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                                on:click=validate_new_load
+                            >"Validate"</button>
+                            <button
+                                type="button"
+                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                                on:click=create_from_template
+                            >"Create from template"</button>
+                            <button
+                                type="button"
+                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                                on:click=accept_tender
+                            >"Accept tender"</button>
+                            <button
+                                type="button"
+                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                                on:click=reject_tender
+                            >"Reject tender"</button>
+                            <button
+                                type="button"
+                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())
+                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())).to_string()
                                 on:click=submit_new_load
                             >"Create"</button>
                         </div>
@@ -12750,6 +14568,11 @@ mod tests {
             customer_rate: "2500.00".to_string(),
             carrier_cost: "1950.00".to_string(),
             fuel_surcharge: "125.50".to_string(),
+            detention_expectation: "75.00".to_string(),
+            layover_expectation: "250.00".to_string(),
+            lumper_expectation: "40.00".to_string(),
+            tolls_expectation: "18.25".to_string(),
+            other_accessorial_expectation: "33.10".to_string(),
             accessorial_expectations: "Detention possible".to_string(),
             currency: "usd".to_string(),
             ..Default::default()
@@ -12772,6 +14595,14 @@ mod tests {
                 ("customer_rate".to_string(), "2500.00".to_string()),
                 ("carrier_cost".to_string(), "1950.00".to_string()),
                 ("fuel_surcharge".to_string(), "125.50".to_string()),
+                ("detention_expectation".to_string(), "75.00".to_string()),
+                ("layover_expectation".to_string(), "250.00".to_string()),
+                ("lumper_expectation".to_string(), "40.00".to_string()),
+                ("tolls_expectation".to_string(), "18.25".to_string()),
+                (
+                    "other_accessorial_expectation".to_string(),
+                    "33.10".to_string()
+                ),
                 (
                     "accessorial_expectations".to_string(),
                     "Detention possible".to_string()
@@ -12784,6 +14615,10 @@ mod tests {
             new_load_margin_preview(&draft, &["loads.accounting".to_string()]).as_deref(),
             Some("424.50 USD")
         );
+        assert_eq!(
+            new_load_margin_preview_label(&draft, &["loads.accounting".to_string()]),
+            "424.50 USD non-posted"
+        );
 
         let partial = NewLoadDraft {
             customer_rate: "2500.00".to_string(),
@@ -12795,14 +14630,27 @@ mod tests {
             None
         );
         assert_eq!(
+            new_load_margin_preview_label(&partial, &["loads.accounting".to_string()]),
+            "Not posted"
+        );
+        assert_eq!(
             new_load_margin_preview(&draft, &["loads.create".to_string()]),
             None
+        );
+        assert_eq!(
+            new_load_margin_preview_label(&draft, &["loads.create".to_string()]),
+            "Not permitted"
         );
 
         let invalid = NewLoadDraft {
             customer_rate: "2,500".to_string(),
             carrier_cost: "-1".to_string(),
             fuel_surcharge: "abc".to_string(),
+            detention_expectation: "1,000".to_string(),
+            layover_expectation: "-5".to_string(),
+            lumper_expectation: "forty".to_string(),
+            tolls_expectation: "3.999".to_string(),
+            other_accessorial_expectation: "bad".to_string(),
             currency: "US".to_string(),
             ..Default::default()
         };
@@ -12812,6 +14660,11 @@ mod tests {
                 "customer_rate_invalid",
                 "carrier_cost_invalid",
                 "fuel_surcharge_invalid",
+                "detention_expectation_invalid",
+                "layover_expectation_invalid",
+                "lumper_expectation_invalid",
+                "tolls_expectation_invalid",
+                "other_accessorial_expectation_invalid",
                 "currency_invalid",
             ]
         );
@@ -12885,9 +14738,16 @@ mod tests {
             hazmat_required: true,
             ..Default::default()
         };
+        let company_config = NewLoadRequirementConfig {
+            required_documents: vec!["bol".to_string(), "pod".to_string()],
+            action_rules: vec![NewLoadRequirementActionRule {
+                action: "close".to_string(),
+                required_documents: vec!["bol".to_string(), "pod".to_string()],
+            }],
+        };
 
         assert_eq!(
-            new_load_document_requirements(&draft),
+            new_load_document_requirements(&draft, Some(&company_config)),
             vec![
                 "bol",
                 "pod",
@@ -12898,7 +14758,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            new_load_document_readiness_items(&draft),
+            new_load_document_readiness_items(&draft, Some(&company_config)),
             vec![
                 ("BOL".to_string(), "Required".to_string()),
                 ("POD".to_string(), "Required".to_string()),
@@ -12906,12 +14766,13 @@ mod tests {
                 ("Lumper receipt".to_string(), "Required".to_string()),
                 ("Customer Packet".to_string(), "Required".to_string()),
                 ("Hazmat certification".to_string(), "Required".to_string()),
+                ("Invoice".to_string(), "Optional".to_string()),
             ]
         );
         assert!(new_load_document_errors(&draft).is_empty());
         assert!(new_load_document_dispatch_blockers(&draft).is_empty());
         assert_eq!(
-            new_load_document_payload(&draft),
+            new_load_document_payload(&draft, Some(&company_config)),
             vec![
                 (
                     "required_documents".to_string(),
@@ -12923,6 +14784,19 @@ mod tests {
                     "document_route".to_string(),
                     "GET /api/loadboard/loads/:id/documents".to_string()
                 ),
+            ]
+        );
+        assert_eq!(
+            new_load_document_requirements_plan().route,
+            "/api/loadboard/loads/requirements"
+        );
+        assert_eq!(
+            new_load_document_post_create_routes(),
+            vec![
+                "GET /api/loadboard/loads/:id/documents",
+                "POST /api/loadboard/loads/:id/documents",
+                "PATCH /api/loadboard/loads/:id/documents/:document_id",
+                "DELETE /api/loadboard/loads/:id/documents/:document_id",
             ]
         );
 
@@ -12938,7 +14812,32 @@ mod tests {
 
         let blank = NewLoadDraft::default();
         assert_eq!(
-            new_load_document_requirements(&blank),
+            new_load_document_requirements(&blank, Some(&company_config)),
+            vec!["bol", "pod"]
+        );
+
+        let blocked = NewLoadDraft {
+            required_documents: "BOL, ../../../secret".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            new_load_document_readiness_items(&blocked, Some(&company_config)),
+            vec![
+                ("BOL".to_string(), "Required".to_string()),
+                ("POD".to_string(), "Required".to_string()),
+                ("Secret".to_string(), "Blocked".to_string()),
+                ("Rate confirmation".to_string(), "Optional".to_string()),
+                ("Invoice".to_string(), "Optional".to_string()),
+            ]
+        );
+        assert_eq!(
+            new_load_document_errors(&blocked),
+            vec!["invalid_required_document_type"]
+        );
+
+        let default_blank = NewLoadDraft::default();
+        assert_eq!(
+            new_load_document_requirements(&default_blank, None),
             vec!["bol", "pod", "rate_confirmation"]
         );
     }
@@ -13005,6 +14904,65 @@ mod tests {
     }
 
     #[test]
+    fn new_load_review_diff_shows_entered_values_without_blank_rows() {
+        let draft = NewLoadDraft {
+            load_number: "SBR-500".to_string(),
+            customer: "Saber Customer".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-500".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            weight_lbs: "42000".to_string(),
+            customer_rate: "2500.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            carrier: "Blue Line Transport".to_string(),
+            carrier_assignment_state: "selected".to_string(),
+            required_documents: "BOL, POD".to_string(),
+            internal_notes: "Dispatch only note".to_string(),
+            ..Default::default()
+        };
+        let permissions = vec![
+            "loads.create".to_string(),
+            "loads.accounting".to_string(),
+            "loads.documents".to_string(),
+        ];
+
+        let rows = new_load_review_diff_rows(&draft, &permissions, None);
+        assert!(rows.iter().all(|row| !row.value.trim().is_empty()));
+        assert!(rows
+            .iter()
+            .any(|row| row.section == "Identity" && row.label == "Load" && row.value == "SBR-500"));
+        assert!(rows.iter().any(|row| row.section == "Customer"
+            && row.label == "Customer"
+            && row.value == "Saber Customer"));
+        assert!(rows.iter().any(|row| row.section == "Lane"
+            && row.label == "Lane"
+            && row.value == "Dallas, TX -> Austin, TX"));
+        assert!(rows.iter().any(|row| row.section == "Equipment"
+            && row.label == "Equipment"
+            && row.value == "Dry Van"));
+        assert!(rows.iter().any(|row| row.section == "Financials"
+            && row.label == "Margin"
+            && row.value == "600.00 USD non-posted"));
+        assert!(rows.iter().any(|row| row.section == "Carrier"
+            && row.label == "Carrier"
+            && row.value == "Blue Line Transport"));
+        assert!(rows.iter().any(|row| row.section == "Documents"
+            && row.label == "Required"
+            && row.value == "BOL, POD"));
+        assert!(rows.iter().all(|row| row.label != "Billing contact"));
+
+        let restricted_rows =
+            new_load_review_diff_rows(&draft, &["loads.create".to_string()], None);
+        assert!(restricted_rows
+            .iter()
+            .all(|row| row.section != "Financials" && row.section != "Documents"));
+    }
+
+    #[test]
     fn new_load_create_submission_plan_uses_route_headers_and_sanitized_payload() {
         let draft = NewLoadDraft {
             create_idempotency_key: " idem-300 ".to_string(),
@@ -13024,6 +14982,7 @@ mod tests {
             hazmat_un_number: "UN1203".to_string(),
             hazmat_class: "3".to_string(),
             hazmat_packing_group: "II".to_string(),
+            hazmat_quantity: "1 drum".to_string(),
             hazmat_emergency_contact: "CHEMTREC".to_string(),
             required_documents: "BOL, POD".to_string(),
             customer_rate: "2500.00".to_string(),
@@ -13085,6 +15044,71 @@ mod tests {
     }
 
     #[test]
+    fn new_load_observability_events_are_sanitized_and_route_owned() {
+        let draft = NewLoadDraft {
+            load_number: "SBR-SECRET".to_string(),
+            customer: "Sensitive Customer".to_string(),
+            customer_contact: "ops@sensitive.example".to_string(),
+            custom_references: "SECRET-REF".to_string(),
+            internal_notes: "password token bearer".to_string(),
+            source_record_id: "tender-obs".to_string(),
+            source_record_label: "Sensitive Tender".to_string(),
+            intake_mode: "customer_tender".to_string(),
+            ..Default::default()
+        };
+        let permissions = vec!["loads.create".to_string()];
+
+        for required in [
+            "new_load.open",
+            "new_load.validation",
+            "new_load.create_attempt",
+            "new_load.create_success",
+            "new_load.create_failure",
+            "new_load.discard",
+            "new_load.recover_draft",
+        ] {
+            assert!(new_load_observability_event_names().contains(&required));
+        }
+
+        let event = new_load_client_observability_event(
+            "new_load.create_attempt",
+            "corr-obs-1",
+            "/api/loadboard/loads/tenders/tender-obs/accept",
+            &draft,
+            &permissions,
+            "attempt",
+            true,
+        );
+
+        assert_eq!(event["event"], "new_load.create_attempt");
+        assert_eq!(event["correlation_id"], "corr-obs-1");
+        assert_eq!(
+            event["route"],
+            "/api/loadboard/loads/tenders/tender-obs/accept"
+        );
+        assert_eq!(event["source_mode"], "customer_tender");
+        assert_eq!(event["creates_backend_row"], true);
+        assert_eq!(event["outcome"], "attempt");
+        assert!(event["field_count"].as_u64().unwrap() > 0);
+        assert!(event.get("load_number").is_none());
+        assert!(event.get("customer").is_none());
+        assert!(event.get("internal_notes").is_none());
+
+        let encoded = event.to_string();
+        for forbidden in [
+            "SBR-SECRET",
+            "Sensitive Customer",
+            "ops@sensitive.example",
+            "SECRET-REF",
+            "password",
+            "token",
+            "bearer",
+        ] {
+            assert!(!encoded.contains(forbidden), "leaked {forbidden}");
+        }
+    }
+
+    #[test]
     fn new_load_customer_lookup_uses_real_customer_route_and_preserves_selected_id() {
         let plan = new_load_customer_lookup_plan(" Saber ");
         assert_eq!(plan.route, "/api/customers?q=Saber&limit=8");
@@ -13121,6 +15145,7 @@ mod tests {
                 ..Default::default()
             },
             &["loads.create".to_string()],
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -13176,7 +15201,7 @@ mod tests {
         assert_eq!(draft.destination_location_id, destination.id);
         assert_eq!(draft.additional_stops[0].location_id, location.id);
 
-        let payload = new_load_create_payload(&draft, &["loads.create".to_string()]).unwrap();
+        let payload = new_load_create_payload(&draft, &["loads.create".to_string()], None).unwrap();
         assert_eq!(
             payload["origin_location_id"],
             "660e8400-e29b-41d4-a716-446655440001"
@@ -13256,6 +15281,192 @@ mod tests {
     }
 
     #[test]
+    fn new_load_validation_only_plan_uses_intake_route_without_create_side_effects() {
+        let draft = NewLoadDraft {
+            load_number: " SBR-401 ".to_string(),
+            customer: " Saber Customer ".to_string(),
+            po_number: " PO-401 ".to_string(),
+            origin: " Dallas, TX ".to_string(),
+            destination: " Austin, TX ".to_string(),
+            pickup_window: "2026-05-25T08:00:00Z".to_string(),
+            delivery_window: "2026-05-25T14:00:00Z".to_string(),
+            equipment_type: " Van ".to_string(),
+            customer_rate: "2500.00".to_string(),
+            ..Default::default()
+        };
+        let permissions = vec!["loads.create".to_string(), "loads.accounting".to_string()];
+
+        let plan = new_load_validation_only_plan(&draft, &permissions, None).unwrap();
+        let row = &plan.body["rows"][0];
+
+        assert_eq!(plan.route, "/api/loadboard/loads/import/validate");
+        assert_eq!(plan.method, "POST");
+        assert_eq!(plan.csrf_header, ("x-sabertms-csrf", "loads.v1"));
+        assert_eq!(row["load_number"], "SBR-401");
+        assert_eq!(row["customer"], "Saber Customer");
+        assert_eq!(row["references"][0], "PO PO-401");
+        assert_eq!(row["rate"], "2500.00");
+        assert!(plan.body.get("idempotency-key").is_none());
+        assert_ne!(plan.route, "/api/loadboard/loads");
+
+        let response = serde_json::json!({
+            "valid": false,
+            "errors": [
+                { "row_number": 1, "field": "customer", "code": "customer_required" }
+            ],
+            "warnings": [
+                { "row_number": 1, "field": "references", "code": "reference_review_required" }
+            ]
+        });
+        let outcome = new_load_validation_only_outcome(&draft, 200, Some(&response));
+
+        assert_eq!(outcome.next_draft, draft);
+        assert_eq!(outcome.submit_state.status, "validation_failed");
+        assert_eq!(
+            outcome.machine_codes,
+            vec!["customer_required", "reference_review_required"]
+        );
+        assert!(!outcome.creates_backend_row);
+        assert!(outcome.route_target.is_none());
+        assert!(!outcome.clears_draft);
+    }
+
+    #[test]
+    fn new_load_template_selection_and_create_plan_use_template_routes_with_source_metadata() {
+        let template = LoadTemplateRecord {
+            id: Some("template-401".to_string()),
+            name: Some("Dallas Austin Dry Van".to_string()),
+            customer: Some("Saber Customer".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            equipment: Some("Dry Van 53".to_string()),
+            references: Some(vec!["PO".to_string(), "BOL".to_string()]),
+            recurrence: None,
+            route_target: Some("/loads/templates/template-401".to_string()),
+        };
+        let permissions = vec!["loads.create".to_string()];
+
+        let list_plan = new_load_template_list_plan(&permissions).unwrap();
+        assert_eq!(list_plan.route, "/api/loadboard/loads/templates");
+        assert_eq!(list_plan.method, "GET");
+
+        let mut draft = NewLoadDraft {
+            load_number: " SBR-TPL-401 ".to_string(),
+            ..Default::default()
+        };
+        new_load_apply_template_selection(&mut draft, &template).unwrap();
+
+        assert_eq!(draft.intake_mode, "template");
+        assert_eq!(draft.source_record_id, "template-401");
+        assert_eq!(draft.source_record_label, "Dallas Austin Dry Van");
+        assert_eq!(draft.customer, "Saber Customer");
+        assert_eq!(draft.origin, "Dallas, TX");
+        assert_eq!(draft.destination, "Austin, TX");
+        assert_eq!(draft.equipment_type, "Dry Van 53");
+
+        let create_plan = new_load_template_create_plan(&draft, &permissions).unwrap();
+        assert_eq!(
+            create_plan.route,
+            "/api/loadboard/loads/templates/template-401/create-load"
+        );
+        assert_eq!(create_plan.method, "POST");
+        assert_eq!(create_plan.csrf_header, ("x-sabertms-csrf", "loads.v1"));
+        assert_eq!(create_plan.body["load_number"], "SBR-TPL-401");
+        assert_eq!(
+            create_plan.source_metadata,
+            vec![
+                ("source_mode".to_string(), "template".to_string()),
+                ("source_id".to_string(), "template-401".to_string()),
+                (
+                    "source_label".to_string(),
+                    "Dallas Austin Dry Van".to_string()
+                ),
+            ]
+        );
+        assert!(!create_plan
+            .body
+            .as_object()
+            .unwrap()
+            .contains_key("stloads"));
+        assert!(new_load_template_create_plan(&draft, &["loads.read".to_string()]).is_err());
+    }
+
+    #[test]
+    fn new_load_tender_selection_accept_and_reject_plans_use_tender_routes_without_duplicates() {
+        let tender = LoadCustomerTenderRecord {
+            id: Some("tender-501".to_string()),
+            source: Some("edi".to_string()),
+            customer: Some("Saber Customer".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            pickup_at: Some("2026-05-25T08:00:00Z".to_string()),
+            delivery_at: Some("2026-05-25T14:00:00Z".to_string()),
+            rate: Some("2500.00".to_string()),
+            references: Some(vec!["PO-501".to_string()]),
+            state: Some("received".to_string()),
+            route_target: Some("/loads/tenders/tender-501".to_string()),
+        };
+        let permissions = vec!["loads.create".to_string()];
+
+        let list_plan = new_load_tender_list_plan(&permissions).unwrap();
+        assert_eq!(list_plan.route, "/api/loadboard/loads/tenders");
+        assert_eq!(list_plan.method, "GET");
+
+        let mut draft = NewLoadDraft {
+            load_number: " SBR-TDR-501 ".to_string(),
+            ..Default::default()
+        };
+        new_load_apply_tender_selection(&mut draft, &tender).unwrap();
+
+        assert_eq!(draft.intake_mode, "customer_tender");
+        assert_eq!(draft.source_record_id, "tender-501");
+        assert_eq!(draft.source_record_label, "edi tender-501");
+        assert_eq!(draft.customer, "Saber Customer");
+        assert_eq!(draft.origin, "Dallas, TX");
+        assert_eq!(draft.destination, "Austin, TX");
+        assert_eq!(draft.pickup_window, "2026-05-25T08:00:00Z");
+        assert_eq!(draft.delivery_window, "2026-05-25T14:00:00Z");
+        assert_eq!(draft.customer_rate, "2500.00");
+        assert_eq!(draft.custom_references, "PO-501");
+
+        let accept_plan = new_load_tender_decision_plan(&draft, &permissions, "accept").unwrap();
+        assert_eq!(
+            accept_plan.route,
+            "/api/loadboard/loads/tenders/tender-501/accept"
+        );
+        assert_eq!(accept_plan.method, "POST");
+        assert_eq!(accept_plan.csrf_header, ("x-sabertms-csrf", "loads.v1"));
+        assert_eq!(accept_plan.body["load_number"], "SBR-TDR-501");
+        assert!(accept_plan.creates_backend_row);
+        assert_eq!(
+            accept_plan.source_metadata,
+            vec![
+                ("source_mode".to_string(), "customer_tender".to_string()),
+                ("source_id".to_string(), "tender-501".to_string()),
+                ("source_label".to_string(), "edi tender-501".to_string()),
+            ]
+        );
+
+        let reject_plan = new_load_tender_decision_plan(&draft, &permissions, "reject").unwrap();
+        assert_eq!(
+            reject_plan.route,
+            "/api/loadboard/loads/tenders/tender-501/reject"
+        );
+        assert!(!reject_plan.creates_backend_row);
+        assert!(reject_plan.body.get("load_number").is_none());
+        assert!(
+            new_load_tender_decision_plan(&draft, &["loads.read".to_string()], "accept").is_err()
+        );
+
+        let mut already_decided = tender.clone();
+        already_decided.state = Some("accepted".to_string());
+        assert_eq!(
+            new_load_tender_decision_guard(&already_decided),
+            Err("duplicate_tender_source")
+        );
+    }
+
+    #[test]
     fn new_load_idempotency_key_is_draft_owned_and_blocks_same_inflight_submit() {
         let mut draft = NewLoadDraft {
             load_number: " SBR-301 ".to_string(),
@@ -13315,6 +15526,301 @@ mod tests {
     }
 
     #[test]
+    fn new_load_create_success_plan_routes_to_detail_and_preserves_created_identity() {
+        let draft = NewLoadDraft {
+            create_idempotency_key: "idem-success".to_string(),
+            load_number: "SBR-900".to_string(),
+            customer: "Saber Customer".to_string(),
+            ..Default::default()
+        };
+        let body = serde_json::json!({
+            "load_id": "load-900",
+            "load_number": "SBR-900"
+        });
+
+        let plan = new_load_create_success_plan("draft-key", &draft, &body)
+            .expect("success body should route");
+        assert_eq!(plan.route_target, "/loads/load-900");
+        assert_eq!(plan.created_load_id, "load-900");
+        assert_eq!(plan.created_load_number, "SBR-900");
+        assert_eq!(plan.remove_storage_key, "draft-key");
+        assert_eq!(plan.next_draft, NewLoadDraft::default());
+        assert_eq!(plan.submit_state.status, "created");
+        assert_eq!(plan.submit_state.message, "Created SBR-900");
+        assert_eq!(
+            plan.submit_state.route_target.as_deref(),
+            Some("/loads/load-900")
+        );
+
+        assert_eq!(
+            new_load_create_success_plan("draft-key", &draft, &serde_json::json!({ "ok": true })),
+            None
+        );
+        assert_eq!(
+            new_load_create_success_plan(
+                "draft-key",
+                &draft,
+                &serde_json::json!({ "id": "load-901" })
+            )
+            .expect("id-only response should use draft load number")
+            .created_load_number,
+            "SBR-900"
+        );
+    }
+
+    #[test]
+    fn new_load_create_failure_plan_preserves_values_and_marks_retryable_errors() {
+        let draft = NewLoadDraft {
+            create_idempotency_key: "idem-fail".to_string(),
+            load_number: "SBR-FAIL".to_string(),
+            customer: "Saber Customer".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            ..Default::default()
+        };
+
+        for (status, expected_state, body, message, retryable) in [
+            (
+                400,
+                "error",
+                serde_json::json!({ "error": "customer_required" }),
+                "400 customer_required",
+                false,
+            ),
+            (
+                403,
+                "error",
+                serde_json::json!({ "error": "loads_permission_forbidden" }),
+                "403 loads_permission_forbidden",
+                false,
+            ),
+            (
+                409,
+                "error",
+                serde_json::json!({ "error": "duplicate_load_number" }),
+                "409 duplicate_load_number",
+                false,
+            ),
+            (
+                429,
+                "rate_limited",
+                serde_json::json!({ "error": "rate_limited", "retryable": true }),
+                "429 rate_limited",
+                true,
+            ),
+            (
+                500,
+                "error",
+                serde_json::json!({ "error": "load_create_failed" }),
+                "500 load_create_failed",
+                true,
+            ),
+        ] {
+            let plan = new_load_create_failure_plan(&draft, status, Some(&body));
+            assert_eq!(plan.next_draft, draft);
+            assert_eq!(plan.submit_state.status, expected_state);
+            assert_eq!(plan.submit_state.message, message);
+            assert_eq!(plan.retryable, retryable);
+            assert!(plan.route_target.is_none());
+            assert!(!plan.clears_draft);
+        }
+
+        let transport = new_load_transport_failure_plan(&draft);
+        assert_eq!(transport.next_draft, draft);
+        assert_eq!(transport.submit_state.status, "offline");
+        assert_eq!(transport.submit_state.message, "offline");
+        assert!(transport.retryable);
+        assert!(!transport.clears_draft);
+    }
+
+    #[test]
+    fn new_load_rate_limit_failure_preserves_draft_and_surfaces_retry_timing() {
+        let draft = NewLoadDraft {
+            create_idempotency_key: "idem-rate-limit".to_string(),
+            load_number: "SBR-RATE".to_string(),
+            customer: "Saber Customer".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            ..Default::default()
+        };
+        let body = serde_json::json!({
+            "error": "rate_limited",
+            "message": "Try again shortly",
+            "retryable": true,
+            "retry_after_seconds": 45,
+            "correlation_id": "loads-rate-1"
+        });
+
+        let create_plan = new_load_create_failure_plan(&draft, 429, Some(&body));
+        assert_eq!(create_plan.next_draft, draft);
+        assert_eq!(create_plan.submit_state.status, "rate_limited");
+        assert_eq!(
+            create_plan.submit_state.message,
+            "429 rate_limited retry_after=45s"
+        );
+        assert!(create_plan.retryable);
+        assert!(!create_plan.clears_draft);
+
+        let validation = new_load_validation_only_outcome(&draft, 429, Some(&body));
+        assert_eq!(validation.next_draft, draft);
+        assert_eq!(validation.submit_state.status, "rate_limited");
+        assert_eq!(
+            validation.submit_state.message,
+            "429 rate_limited retry_after=45s"
+        );
+        assert!(!validation.creates_backend_row);
+        assert!(!validation.clears_draft);
+    }
+
+    #[test]
+    fn new_load_offline_degraded_states_preserve_draft_and_avoid_fake_rows() {
+        let draft = NewLoadDraft {
+            create_idempotency_key: "idem-offline".to_string(),
+            load_number: "SBR-OFFLINE".to_string(),
+            customer: "Saber Customer".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            ..Default::default()
+        };
+
+        let lookup = new_load_lookup_degraded_state("customers", "/api/customers?q=Saber&limit=8");
+        assert_eq!(lookup.status, "offline");
+        assert_eq!(lookup.route, "/api/customers?q=Saber&limit=8");
+        assert_eq!(lookup.record_count, 0);
+        assert!(lookup.preserve_draft);
+        assert!(!lookup.creates_backend_row);
+
+        let create = new_load_transport_failure_plan(&draft);
+        assert_eq!(create.next_draft, draft);
+        assert_eq!(create.submit_state.status, "offline");
+        assert_eq!(create.submit_state.message, "offline");
+        assert!(create.retryable);
+        assert!(!create.clears_draft);
+        assert!(create.route_target.is_none());
+        assert!(!new_load_backend_submission_trusted(Some(
+            &create.submit_state
+        )));
+
+        let validation = new_load_validation_transport_failure_outcome(&draft);
+        assert_eq!(validation.next_draft, draft);
+        assert_eq!(validation.submit_state.status, "offline");
+        assert!(!validation.creates_backend_row);
+        assert!(!validation.clears_draft);
+        assert!(validation.route_target.is_none());
+    }
+
+    #[test]
+    fn new_load_security_review_checklist_is_documented_for_release() {
+        let checklist = include_str!("../../../docs/new-load-security-review-checklist.md");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "New Load security review checklist",
+            "No credentials, tokens, cookies, bearer values, API keys, CSRF values, database URLs, or session values are logged",
+            "No internal notes, restricted notes, customer contact values, carrier contact values, references, rates, margins, or financial values are written to client observability events",
+            "POST /api/loadboard/loads",
+            "POST /api/loadboard/loads/import/validate",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "loads.create",
+            "loads.accounting",
+            "loads.documents",
+            "x-sabertms-csrf: loads.v1",
+            "idempotency-key",
+            "search_audit_log",
+            "Release blocker",
+            "Security review completion",
+        ] {
+            assert!(
+                checklist.contains(expected),
+                "missing New Load security checklist text {expected}"
+            );
+        }
+
+        assert!(routes.contains("New Load security review checklist"));
+        assert!(routes.contains("docs/new-load-security-review-checklist.md"));
+    }
+
+    #[test]
+    fn new_load_release_runbook_is_documented_for_code_engine_release() {
+        let runbook = include_str!("../../../docs/new-load-release-runbook.md");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "New Load release runbook",
+            "Code Engine release alignment",
+            "DATABASE_URL",
+            "DATABASE_SCHEMA",
+            "RUN_MIGRATIONS",
+            "COOKIE_SECURE",
+            "GET /api/auth/session",
+            "POST /api/loadboard/loads",
+            "POST /api/loadboard/loads/import/validate",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "loads.create",
+            "loads.accounting",
+            "loads.documents",
+            "x-sabertms-csrf: loads.v1",
+            "idempotency-key",
+            "Rollback criteria",
+            "Post-deploy checks",
+            "auth",
+            "create",
+            "detail redirect",
+            "audit",
+            "search_audit_log",
+            "No demo, placeholder, or production dummy loads",
+        ] {
+            assert!(
+                runbook.contains(expected),
+                "missing New Load release runbook text {expected}"
+            );
+        }
+
+        assert!(routes.contains("New Load release runbook"));
+        assert!(routes.contains("docs/new-load-release-runbook.md"));
+    }
+
+    #[test]
+    fn new_load_smoke_test_policy_forbids_dummy_production_records() {
+        let policy = include_str!("../../../docs/new-load-smoke-test-policy.md");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "New Load smoke test policy",
+            "POST /api/loadboard/loads",
+            "POST /api/loadboard/loads/import/validate",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads/:id",
+            "GET /api/loadboard/loads/:id/events",
+            "search_audit_log",
+            "test-company payloads",
+            "No production dummy loads",
+            "No placeholder customers",
+            "No fake carriers",
+            "No fake rates",
+            "cleanup or archival",
+            "smoke route",
+            "tester role",
+            "environment",
+            "result",
+            "created load id",
+            "credentials must not be recorded",
+        ] {
+            assert!(
+                policy.contains(expected),
+                "missing New Load smoke policy text {expected}"
+            );
+        }
+
+        assert!(routes.contains("New Load smoke test policy"));
+        assert!(routes.contains("docs/new-load-smoke-test-policy.md"));
+    }
+
+    #[test]
     fn new_load_draft_handling_is_local_discardable_and_not_a_backend_row() {
         let draft = NewLoadDraft {
             load_number: "SBR-LOCAL".to_string(),
@@ -13358,6 +15864,102 @@ mod tests {
             NewLoadDraft::default()
         );
         assert_eq!(new_load_discard_draft(&draft), NewLoadDraft::default());
+    }
+
+    #[test]
+    fn new_load_discard_plan_removes_session_draft_and_recovery_uses_saved_json() {
+        let draft = NewLoadDraft {
+            create_idempotency_key: "idem-discard".to_string(),
+            load_number: "SBR-DISCARD".to_string(),
+            customer: "Saber Customer".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            ..Default::default()
+        };
+        let storage_key = new_load_draft_storage_key(Some("operator@sabertechlogistics.com"));
+        let saved = encode_new_load_draft(&draft);
+
+        let recovered = new_load_recover_draft_from_session(saved.as_str())
+            .expect("saved local draft should recover");
+        assert_eq!(recovered.load_number, "SBR-DISCARD");
+        assert_eq!(recovered.create_idempotency_key, "idem-discard");
+
+        let discard = new_load_discard_plan(&storage_key, &draft);
+        assert_eq!(discard.remove_storage_key, storage_key);
+        assert_eq!(discard.next_draft, NewLoadDraft::default());
+        assert_eq!(discard.submit_state.status, "discarded");
+        assert_eq!(discard.submit_state.message, "Discarded");
+        assert!(!discard.creates_backend_row);
+        assert_eq!(
+            new_load_recover_draft_from_session("not-json"),
+            None,
+            "invalid draft recovery data must not create a draft"
+        );
+    }
+
+    #[test]
+    fn new_load_unsaved_navigation_requires_explicit_discard_until_create_or_discard() {
+        let draft = NewLoadDraft {
+            load_number: "SBR-UNSAVED".to_string(),
+            customer: "Saber Customer".to_string(),
+            ..Default::default()
+        };
+        let idle = NewLoadSubmitState {
+            status: "idle",
+            message: "Ready".to_string(),
+            route_target: None,
+        };
+        let created = NewLoadSubmitState {
+            status: "created",
+            message: "Created".to_string(),
+            route_target: Some("/loads/load-1".to_string()),
+        };
+        let discarded = NewLoadSubmitState {
+            status: "discarded",
+            message: "Discarded".to_string(),
+            route_target: None,
+        };
+
+        assert!(new_load_draft_is_dirty(&draft));
+        assert!(new_load_should_confirm_navigation(
+            &draft,
+            Some(&idle),
+            "/loads"
+        ));
+        assert!(new_load_should_confirm_navigation(
+            &draft,
+            Some(&idle),
+            "/dashboard"
+        ));
+        assert!(!new_load_should_confirm_navigation(
+            &draft,
+            Some(&idle),
+            "/loads/new"
+        ));
+        assert!(!new_load_should_confirm_navigation(
+            &draft,
+            Some(&idle),
+            "#new-load-review"
+        ));
+        assert!(!new_load_should_confirm_navigation(
+            &NewLoadDraft::default(),
+            Some(&idle),
+            "/loads"
+        ));
+        assert!(!new_load_should_confirm_navigation(
+            &draft,
+            Some(&created),
+            "/loads/load-1"
+        ));
+        assert!(!new_load_should_confirm_navigation(
+            &draft,
+            Some(&discarded),
+            "/loads"
+        ));
+        assert_eq!(
+            new_load_navigation_discard_result(&draft, "/loads"),
+            (NewLoadDraft::default(), "/loads".to_string())
+        );
     }
 
     #[test]
@@ -13424,7 +16026,7 @@ mod tests {
         assert!(!dispatcher.hidden_sections.contains(&"stloads"));
 
         let dispatcher_payload =
-            new_load_create_payload(&draft, &["loads.create".to_string()]).unwrap();
+            new_load_create_payload(&draft, &["loads.create".to_string()], None).unwrap();
         assert!(dispatcher_payload.get("customer_rate").is_none());
         assert!(dispatcher_payload.get("carrier_cost").is_none());
         assert!(dispatcher_payload.get("required_documents").is_none());
@@ -13438,6 +16040,7 @@ mod tests {
                 "loads.accounting".to_string(),
                 "loads.documents".to_string(),
             ],
+            None,
         )
         .unwrap();
         assert_eq!(accounting_docs_payload["customer_rate"], "2500.00");
@@ -13467,9 +16070,25 @@ mod tests {
             "new_load_create_submission_plan_uses_route_headers_and_sanitized_payload",
             "new_load_reference_rules_validate_required_types_without_blocking_custom_references",
             "new_load_import_validation_plan_uses_csrf_header",
+            "new_load_validation_only_plan_uses_intake_route_without_create_side_effects",
+            "new_load_template_selection_and_create_plan_use_template_routes_with_source_metadata",
+            "new_load_tender_selection_accept_and_reject_plans_use_tender_routes_without_duplicates",
+            "new_load_observability_events_are_sanitized_and_route_owned",
             "new_load_idempotency_key_is_draft_owned_and_blocks_same_inflight_submit",
+            "new_load_review_diff_shows_entered_values_without_blank_rows",
+            "new_load_unsaved_navigation_requires_explicit_discard_until_create_or_discard",
+            "new_load_discard_plan_removes_session_draft_and_recovery_uses_saved_json",
+            "new_load_create_success_plan_routes_to_detail_and_preserves_created_identity",
+            "new_load_create_failure_plan_preserves_values_and_marks_retryable_errors",
+            "new_load_rate_limit_failure_preserves_draft_and_surfaces_retry_timing",
+            "new_load_offline_degraded_states_preserve_draft_and_avoid_fake_rows",
+            "new_load_security_review_checklist_is_documented_for_release",
+            "new_load_release_runbook_is_documented_for_code_engine_release",
+            "new_load_smoke_test_policy_forbids_dummy_production_records",
             "new_load_stop_row_management_adds_removes_reorders_and_validates_rows",
             "new_load_equipment_requirements_capture_validate_and_block_dispatch",
+            "new_load_financial_entry_is_permissioned_and_uses_explicit_values_only",
+            "new_load_document_readiness_captures_checklist_without_requiring_uploads",
             "new_load_customer_lookup_uses_real_customer_route_and_preserves_selected_id",
             "new_load_location_lookup_preserves_origin_destination_and_stop_ids",
             "new_load_carrier_lookup_surfaces_compliance_and_blocks_failed_dispatch_ready",
@@ -13544,11 +16163,11 @@ mod tests {
         );
 
         let restricted_payload =
-            new_load_create_payload(&draft, &["loads.create".to_string()]).unwrap_err();
+            new_load_create_payload(&draft, &["loads.create".to_string()], None).unwrap_err();
         assert_eq!(restricted_payload, "new_load_blocked");
         draft.customer = "Saber Customer".to_string();
         let restricted_payload =
-            new_load_create_payload(&draft, &["loads.create".to_string()]).unwrap();
+            new_load_create_payload(&draft, &["loads.create".to_string()], None).unwrap();
         assert!(restricted_payload.get("customer_rate").is_none());
         assert!(restricted_payload.get("required_documents").is_none());
 

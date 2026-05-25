@@ -1603,6 +1603,9 @@ fn task_audit_value_is_sensitive(value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    if Uuid::parse_str(value).is_ok() {
+        return false;
+    }
     let lower = value.to_ascii_lowercase();
     if [
         "password",
@@ -1675,6 +1678,101 @@ fn task_comment_audit_event(
         .with_record(Some("task_comment"), comment_id_text.as_deref())
         .with_source("saber_tms")
         .with_correlation_id(correlation_id)
+}
+
+struct TaskObservabilityEventInput<'a> {
+    route: &'a str,
+    operation: &'a str,
+    task_id: Option<Uuid>,
+    result: &'a str,
+    duration_ms: u64,
+    actor: &'a AuthUser,
+    correlation_id: Option<&'a str>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct TaskObservabilityAlertThreshold {
+    signal: &'static str,
+    metric: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
+}
+
+fn task_observability_event(input: TaskObservabilityEventInput<'_>) -> serde_json::Value {
+    let mut event = serde_json::json!({
+        "source": "saber_tms",
+        "scope": "tasks",
+        "route": input.route,
+        "operation": input.operation,
+        "company": input.actor.company_name.as_deref().unwrap_or(""),
+        "actor": input.actor.id.to_string(),
+        "correlation_id": input.correlation_id.unwrap_or(""),
+        "result": input.result,
+        "duration_ms": input.duration_ms,
+    });
+    if let Some(task_id) = input.task_id {
+        event["task_id"] = serde_json::Value::String(task_id.to_string());
+    }
+    event
+}
+
+fn task_observability_metric_names() -> &'static [&'static str] {
+    &[
+        "tasks_query_latency_ms",
+        "tasks_mutation_failures_total",
+        "tasks_overdue_count",
+        "tasks_unassigned_count",
+        "tasks_escalation_count",
+        "tasks_bulk_action_failures_total",
+    ]
+}
+
+fn task_observability_alert_thresholds() -> &'static [TaskObservabilityAlertThreshold] {
+    &[
+        TaskObservabilityAlertThreshold {
+            signal: "slow_task_queries",
+            metric: "tasks_query_latency_ms",
+            severity: "high",
+            threshold: "p95 over 750ms for 10 minutes or p95 over 1500ms for 5 minutes",
+            runbook_anchor: "slow-task-queries",
+        },
+        TaskObservabilityAlertThreshold {
+            signal: "mutation_failures",
+            metric: "tasks_mutation_failures_total",
+            severity: "critical",
+            threshold: "15 failed task mutations in 10 minutes or 5xx over 2% for 5 minutes",
+            runbook_anchor: "task-mutation-failures",
+        },
+        TaskObservabilityAlertThreshold {
+            signal: "overdue_spike",
+            metric: "tasks_overdue_count",
+            severity: "high",
+            threshold: "overdue count increases by 25% in 15 minutes or exceeds 50 active tasks",
+            runbook_anchor: "overdue-spike",
+        },
+        TaskObservabilityAlertThreshold {
+            signal: "unassigned_spike",
+            metric: "tasks_unassigned_count",
+            severity: "medium",
+            threshold: "unassigned count exceeds 25 active tasks for 15 minutes",
+            runbook_anchor: "unassigned-backlog",
+        },
+        TaskObservabilityAlertThreshold {
+            signal: "escalation_spike",
+            metric: "tasks_escalation_count",
+            severity: "high",
+            threshold: "10 escalated active tasks for 10 minutes",
+            runbook_anchor: "escalation-spike",
+        },
+        TaskObservabilityAlertThreshold {
+            signal: "bulk_action_failures",
+            metric: "tasks_bulk_action_failures_total",
+            severity: "high",
+            threshold: "3 failed bulk task operations in 30 minutes",
+            runbook_anchor: "bulk-action-failures",
+        },
+    ]
 }
 
 fn task_priority_token(value: &str) -> Option<&'static str> {
@@ -2171,6 +2269,88 @@ mod tests {
 
         assert!(!production_source.contains("stloads_push_queued"));
         assert!(!production_source.contains("/api/loadboard/stloads/push"));
+    }
+
+    #[test]
+    fn task_observability_contract_records_structured_logs_metrics_thresholds_and_runbook() {
+        let actor = user(vec!["tasks.read"]);
+        let event = task_observability_event(TaskObservabilityEventInput {
+            route: "GET /api/tasks",
+            operation: "task_list",
+            task_id: None,
+            result: "success",
+            duration_ms: 84,
+            actor: &actor,
+            correlation_id: Some("task-obs-1"),
+        });
+
+        assert_eq!(event["route"], "GET /api/tasks");
+        assert_eq!(event["operation"], "task_list");
+        assert_eq!(event["company"], "Saber");
+        assert_eq!(event["actor"], actor.id.to_string());
+        assert_eq!(event["correlation_id"], "task-obs-1");
+        assert_eq!(event["result"], "success");
+        assert_eq!(event["duration_ms"], 84);
+        assert_eq!(event["source"], "saber_tms");
+        assert_eq!(event["scope"], "tasks");
+        assert!(event.get("task_id").is_none());
+
+        let mutation = task_observability_event(TaskObservabilityEventInput {
+            route: "PATCH /api/tasks/:id",
+            operation: "task_update",
+            task_id: Some(Uuid::from_u128(99)),
+            result: "failure",
+            duration_ms: 1250,
+            actor: &actor,
+            correlation_id: Some("task-obs-2"),
+        });
+        assert_eq!(mutation["task_id"], Uuid::from_u128(99).to_string());
+        assert_eq!(mutation["result"], "failure");
+
+        let metrics = task_observability_metric_names();
+        for expected in [
+            "tasks_query_latency_ms",
+            "tasks_mutation_failures_total",
+            "tasks_overdue_count",
+            "tasks_unassigned_count",
+            "tasks_escalation_count",
+            "tasks_bulk_action_failures_total",
+        ] {
+            assert!(metrics.contains(&expected), "missing metric {expected}");
+        }
+
+        let thresholds = task_observability_alert_thresholds();
+        assert!(thresholds
+            .iter()
+            .any(|threshold| threshold.signal == "slow_task_queries"
+                && threshold.metric == "tasks_query_latency_ms"
+                && threshold.severity == "high"
+                && threshold.runbook_anchor == "slow-task-queries"));
+        assert!(thresholds
+            .iter()
+            .any(|threshold| threshold.signal == "bulk_action_failures"
+                && threshold.metric == "tasks_bulk_action_failures_total"
+                && threshold.severity == "high"));
+
+        let docs = include_str!("../../../docs/tasks-observability.md");
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Task observability",
+            "GET /api/tasks",
+            "PATCH /api/tasks/:id",
+            "tasks_query_latency_ms",
+            "tasks_mutation_failures_total",
+            "tasks_bulk_action_failures_total",
+            "slow-task-queries",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing observability doc {expected}"
+            );
+        }
+        assert!(routes.contains("Tasks observability:"));
+        assert!(routes.contains("docs/tasks-observability.md"));
     }
 
     #[test]

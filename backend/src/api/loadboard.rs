@@ -1111,6 +1111,11 @@ pub struct CreateLoadRequest {
     pub customer_rate: Option<String>,
     pub carrier_cost: Option<String>,
     pub fuel_surcharge: Option<String>,
+    pub detention_expectation: Option<String>,
+    pub layover_expectation: Option<String>,
+    pub lumper_expectation: Option<String>,
+    pub tolls_expectation: Option<String>,
+    pub other_accessorial_expectation: Option<String>,
     pub accessorial_expectations: Option<String>,
     pub currency: Option<String>,
     pub carrier: Option<String>,
@@ -9577,6 +9582,11 @@ fn create_load_has_financial_fields(request: &CreateLoadRequest) -> bool {
         request.customer_rate.as_deref(),
         request.carrier_cost.as_deref(),
         request.fuel_surcharge.as_deref(),
+        request.detention_expectation.as_deref(),
+        request.layover_expectation.as_deref(),
+        request.lumper_expectation.as_deref(),
+        request.tolls_expectation.as_deref(),
+        request.other_accessorial_expectation.as_deref(),
         request.accessorial_expectations.as_deref(),
         request.currency.as_deref(),
     ]
@@ -9654,6 +9664,36 @@ fn validate_create_load_financial_fields(request: &CreateLoadRequest) -> Vec<&'s
     {
         errors.push(error);
     }
+    if let Some(error) = validate_optional_load_money(
+        request.detention_expectation.as_deref(),
+        "detention_expectation_invalid",
+    ) {
+        errors.push(error);
+    }
+    if let Some(error) = validate_optional_load_money(
+        request.layover_expectation.as_deref(),
+        "layover_expectation_invalid",
+    ) {
+        errors.push(error);
+    }
+    if let Some(error) = validate_optional_load_money(
+        request.lumper_expectation.as_deref(),
+        "lumper_expectation_invalid",
+    ) {
+        errors.push(error);
+    }
+    if let Some(error) = validate_optional_load_money(
+        request.tolls_expectation.as_deref(),
+        "tolls_expectation_invalid",
+    ) {
+        errors.push(error);
+    }
+    if let Some(error) = validate_optional_load_money(
+        request.other_accessorial_expectation.as_deref(),
+        "other_accessorial_expectation_invalid",
+    ) {
+        errors.push(error);
+    }
     if normalize_load_currency(request.currency.as_deref()).is_none() {
         errors.push("currency_invalid");
     }
@@ -9674,6 +9714,12 @@ fn create_load_financial_event_data(request: &CreateLoadRequest) -> serde_json::
     let customer_rate = load_money_string(request.customer_rate.as_deref());
     let carrier_cost = load_money_string(request.carrier_cost.as_deref());
     let fuel_surcharge = load_money_string(request.fuel_surcharge.as_deref());
+    let detention_expectation = load_money_string(request.detention_expectation.as_deref());
+    let layover_expectation = load_money_string(request.layover_expectation.as_deref());
+    let lumper_expectation = load_money_string(request.lumper_expectation.as_deref());
+    let tolls_expectation = load_money_string(request.tolls_expectation.as_deref());
+    let other_accessorial_expectation =
+        load_money_string(request.other_accessorial_expectation.as_deref());
     let accessorial_expectations = request
         .accessorial_expectations
         .as_deref()
@@ -9702,12 +9748,26 @@ fn create_load_financial_event_data(request: &CreateLoadRequest) -> serde_json::
         ("customer_rate", customer_rate),
         ("carrier_cost", carrier_cost),
         ("fuel_surcharge", fuel_surcharge),
+        ("detention_expectation", detention_expectation),
+        ("layover_expectation", layover_expectation),
+        ("lumper_expectation", lumper_expectation),
+        ("tolls_expectation", tolls_expectation),
+        (
+            "other_accessorial_expectation",
+            other_accessorial_expectation,
+        ),
         ("accessorial_expectations", accessorial_expectations),
         ("margin_preview", margin_preview),
     ] {
         if let Some(value) = value {
             data.insert(key.to_string(), serde_json::Value::String(value));
         }
+    }
+    if data.contains_key("margin_preview") {
+        data.insert(
+            "margin_preview_state".to_string(),
+            serde_json::Value::String("not_posted".to_string()),
+        );
     }
     if create_load_has_financial_fields(request) {
         data.insert("currency".to_string(), serde_json::Value::String(currency));
@@ -16526,7 +16586,8 @@ fn loads_rate_limited(correlation_id: Option<&str>) -> Response {
     let mut body = serde_json::json!({
         "error": "rate_limited",
         "message": "Try again shortly",
-        "retryable": true
+        "retryable": true,
+        "retry_after_seconds": 60
     });
     if let Some(correlation_id) = correlation_id
         .map(str::trim)
@@ -17497,6 +17558,11 @@ mod tests {
             customer_rate: None,
             carrier_cost: None,
             fuel_surcharge: None,
+            detention_expectation: Some("75.00".to_string()),
+            layover_expectation: Some("250.00".to_string()),
+            lumper_expectation: Some("40.00".to_string()),
+            tolls_expectation: Some("18.25".to_string()),
+            other_accessorial_expectation: Some("33.10".to_string()),
             accessorial_expectations: None,
             currency: None,
             carrier: None,
@@ -17557,6 +17623,16 @@ mod tests {
             customer_rate: None,
             carrier_cost: None,
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: None,
             carrier: None,
@@ -17668,6 +17744,16 @@ mod tests {
             customer_rate: Some("2500.00".to_string()),
             carrier_cost: None,
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: Some("USD".to_string()),
             carrier: None,
@@ -17756,6 +17842,11 @@ mod tests {
             customer_rate: Some("2500.00".to_string()),
             carrier_cost: Some("1950.00".to_string()),
             fuel_surcharge: Some("125.50".to_string()),
+            detention_expectation: Some("75.00".to_string()),
+            layover_expectation: Some("250.00".to_string()),
+            lumper_expectation: Some("40.00".to_string()),
+            tolls_expectation: Some("18.25".to_string()),
+            other_accessorial_expectation: Some("33.10".to_string()),
             accessorial_expectations: Some("Detention possible".to_string()),
             currency: Some("usd".to_string()),
             carrier: None,
@@ -17790,15 +17881,26 @@ mod tests {
                 "customer_rate": "2500.00",
                 "carrier_cost": "1950.00",
                 "fuel_surcharge": "125.50",
+                "detention_expectation": "75.00",
+                "layover_expectation": "250.00",
+                "lumper_expectation": "40.00",
+                "tolls_expectation": "18.25",
+                "other_accessorial_expectation": "33.10",
                 "accessorial_expectations": "Detention possible",
                 "currency": "USD",
-                "margin_preview": "424.50"
+                "margin_preview": "424.50",
+                "margin_preview_state": "not_posted"
             })
         );
 
         request.customer_rate = Some("2,500".to_string());
         request.carrier_cost = Some("-1".to_string());
         request.fuel_surcharge = Some("abc".to_string());
+        request.detention_expectation = Some("1,000".to_string());
+        request.layover_expectation = Some("-5".to_string());
+        request.lumper_expectation = Some("forty".to_string());
+        request.tolls_expectation = Some("3.999".to_string());
+        request.other_accessorial_expectation = Some("bad".to_string());
         request.currency = Some("US".to_string());
         assert_eq!(
             validate_create_load_financial_fields(&request),
@@ -17806,6 +17908,11 @@ mod tests {
                 "customer_rate_invalid",
                 "carrier_cost_invalid",
                 "fuel_surcharge_invalid",
+                "detention_expectation_invalid",
+                "layover_expectation_invalid",
+                "lumper_expectation_invalid",
+                "tolls_expectation_invalid",
+                "other_accessorial_expectation_invalid",
                 "currency_invalid",
             ]
         );
@@ -17850,6 +17957,16 @@ mod tests {
             customer_rate: None,
             carrier_cost: None,
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: None,
             carrier: None,
@@ -17952,6 +18069,16 @@ mod tests {
             customer_rate: None,
             carrier_cost: None,
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: None,
             carrier: None,
@@ -18152,6 +18279,16 @@ mod tests {
             customer_rate: None,
             carrier_cost: None,
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: None,
             carrier: None,
@@ -18359,6 +18496,16 @@ mod tests {
             customer_rate: None,
             carrier_cost: None,
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: None,
             carrier: None,
@@ -18471,6 +18618,16 @@ mod tests {
             customer_rate: Some("2500.00".to_string()),
             carrier_cost: Some("1900.00".to_string()),
             fuel_surcharge: None,
+
+            detention_expectation: None,
+
+            layover_expectation: None,
+
+            lumper_expectation: None,
+
+            tolls_expectation: None,
+
+            other_accessorial_expectation: None,
             accessorial_expectations: None,
             currency: Some("USD".to_string()),
             carrier: Some("Blue Line".to_string()),
@@ -21061,8 +21218,6 @@ mod tests {
             "create table if not exists load_requirement_configs",
             "company_name text not null unique",
             "required_documents jsonb not null",
-            "required_reference_types jsonb not null",
-            "customer_reference_rules jsonb not null",
             "reason_codes jsonb not null",
             "status_labels jsonb not null",
             "action_rules jsonb not null",
@@ -21071,6 +21226,19 @@ mod tests {
             assert!(
                 migration.contains(contract),
                 "missing migration contract {contract}"
+            );
+        }
+        let reference_rule_migration =
+            include_str!("../../migrations/0036_load_requirement_reference_rules.sql")
+                .to_ascii_lowercase();
+        for contract in [
+            "alter table load_requirement_configs",
+            "add column if not exists required_reference_types jsonb not null",
+            "add column if not exists customer_reference_rules jsonb not null",
+        ] {
+            assert!(
+                reference_rule_migration.contains(contract),
+                "missing reference rule migration contract {contract}"
             );
         }
 
@@ -22570,6 +22738,8 @@ mod tests {
         assert_eq!(json["error"], "rate_limited");
         assert_eq!(json["retryable"], true);
         assert_eq!(json["correlation_id"], "loads-123");
+        assert_eq!(json["retry_after_seconds"], 60);
+        assert!(!json.to_string().contains("token"));
     }
 
     #[test]

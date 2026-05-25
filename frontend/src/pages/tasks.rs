@@ -9,8 +9,15 @@ use wasm_bindgen_futures::spawn_local;
 
 const TASK_TABLE_ROUTE: &str = "/api/dashboard/tasks";
 const TASK_SESSION_ROUTE: &str = "/api/auth/session";
+const TASK_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
+const TASK_CSRF_HEADER: &str = "x-sabertms-csrf";
+const TASK_CSRF_TOKEN: &str = "dashboard.v1";
 const DEFAULT_TASK_PAGE_LIMIT: &str = "50";
 const DEFAULT_TASK_SAVED_VIEW_ID: &str = "my_tasks";
+const DEFAULT_TASK_DENSITY: &str = "dense";
+const DEFAULT_TASK_INSPECTOR_WIDTH_PX: u16 = 360;
+const MIN_TASK_INSPECTOR_WIDTH_PX: u16 = 300;
+const MAX_TASK_INSPECTOR_WIDTH_PX: u16 = 520;
 const TASK_TABLE_COLUMNS: &[TaskTableColumn] = &[
     TaskTableColumn {
         id: "id",
@@ -226,7 +233,56 @@ struct TaskSavedView {
     custom: bool,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskPreferencesEnvelope {
+    #[serde(default)]
+    preferences: TaskDashboardPreferences,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct TaskDashboardPreferences {
+    #[serde(default)]
+    layout: Vec<String>,
+    #[serde(default)]
+    density: Option<String>,
+    #[serde(default)]
+    columns: Vec<String>,
+    #[serde(default)]
+    open_sections: Vec<String>,
+    #[serde(default)]
+    inspector_width_px: Option<u16>,
+    #[serde(default)]
+    inspector_pinned: Option<bool>,
+    #[serde(default)]
+    inspector_collapsed: Option<bool>,
+    #[serde(default)]
+    active_layout_id: Option<String>,
+    #[serde(default)]
+    saved_layouts: Vec<TaskDashboardSavedLayout>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct TaskDashboardSavedLayout {
+    id: String,
+    label: String,
+    #[serde(default)]
+    sections: Vec<String>,
+    #[serde(default)]
+    immutable: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct TaskUserPreferences {
+    column_ids: Vec<String>,
+    density: String,
+    selected_view: String,
+    sort: String,
+    filters: TaskCommandFilters,
+    inspector_width_px: u16,
+    custom_views: Vec<TaskSavedView>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 struct TaskCommandFilters {
     query: String,
     owner: String,
@@ -433,6 +489,11 @@ pub fn TasksPage() -> impl IntoView {
     ));
     let custom_views = create_rw_signal(read_custom_task_saved_views(None));
     let custom_view_name = create_rw_signal(String::new());
+    let task_preferences = create_rw_signal(task_local_user_preferences(None));
+    let task_density = create_rw_signal(DEFAULT_TASK_DENSITY.to_string());
+    let preferred_task_columns = create_rw_signal(default_task_column_ids());
+    let task_inspector_width = create_rw_signal(DEFAULT_TASK_INSPECTOR_WIDTH_PX);
+    let task_preferences_ready = create_rw_signal(false);
     let auth_navigate = navigate.clone();
     let data_navigate = navigate.clone();
     let navigate_for_keyboard = navigate.clone();
@@ -444,13 +505,37 @@ pub fn TasksPage() -> impl IntoView {
                     if let Ok(session) = response.json::<TaskSessionResponse>().await {
                         if let Some(user) = session.user {
                             let email = Some(user.email);
+                            let fallback_preferences =
+                                task_local_user_preferences(email.as_deref());
+                            let remote_preferences =
+                                match Request::get(TASK_PREFERENCES_ROUTE).send().await {
+                                    Ok(response) if response.ok() => response
+                                        .json::<TaskPreferencesEnvelope>()
+                                        .await
+                                        .ok()
+                                        .map(|envelope| envelope.preferences),
+                                    _ => None,
+                                };
+                            let restored_preferences = remote_preferences
+                                .map(|preferences| {
+                                    task_preferences_from_dashboard(
+                                        preferences,
+                                        &fallback_preferences,
+                                    )
+                                })
+                                .unwrap_or(fallback_preferences);
                             permissions.set(user.permissions);
                             let query = query_map.get_untracked().to_query_string();
                             command_filters
-                                .set(task_filters_with_stored_sort(&query, email.as_deref()));
-                            selected_view.set(read_selected_task_view(email.as_deref()));
-                            custom_views.set(read_custom_task_saved_views(email.as_deref()));
+                                .set(task_filters_with_preferences(&query, &restored_preferences));
+                            selected_view.set(restored_preferences.selected_view.clone());
+                            custom_views.set(restored_preferences.custom_views.clone());
+                            task_density.set(restored_preferences.density.clone());
+                            preferred_task_columns.set(restored_preferences.column_ids.clone());
+                            task_inspector_width.set(restored_preferences.inspector_width_px);
+                            task_preferences.set(restored_preferences);
                             user_email.set(email);
+                            task_preferences_ready.set(true);
                         }
                     }
                 }
@@ -467,6 +552,24 @@ pub fn TasksPage() -> impl IntoView {
             selected_task_id.set(task_selected_id_option(&filters.selected_id));
             command_filters.set(filters);
         }
+    });
+
+    create_effect(move |_| {
+        if !task_preferences_ready.get() {
+            return;
+        }
+
+        let preferences = TaskUserPreferences {
+            column_ids: preferred_task_columns.get(),
+            density: task_density.get(),
+            selected_view: selected_view.get(),
+            sort: command_filters.get().sort,
+            filters: command_filters.get(),
+            inspector_width_px: task_inspector_width.get(),
+            custom_views: custom_views.get(),
+        };
+        task_preferences.set(preferences.clone());
+        persist_task_user_preferences(user_email.get_untracked().as_deref(), &preferences);
     });
 
     create_effect(move |_| {
@@ -683,6 +786,62 @@ pub fn TasksPage() -> impl IntoView {
                         />
                         <button type="submit">"Save"</button>
                     </form>
+                    <div class="tasks-preference-tools" aria-label="Task preferences">
+                        <select
+                            class="tasks-density-toggle"
+                            aria-label="Task density"
+                            prop:value=move || task_density.get()
+                            on:change=move |event| {
+                                task_density.set(normalize_task_density(&event_target_value(&event)));
+                            }
+                        >
+                            <option value="dense">"Dense"</option>
+                            <option value="comfortable">"Comfort"</option>
+                        </select>
+                        <details class="tasks-column-menu">
+                            <summary>"Columns"</summary>
+                            <div>
+                                {TASK_TABLE_COLUMNS.iter().map(|column| {
+                                    let column_id = column.id.to_string();
+                                    let active_column_id = column.id.to_string();
+                                    let pressed_column_id = column.id.to_string();
+                                    let label = column.label;
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class:active-column=move || preferred_task_columns.get().contains(&active_column_id)
+                                            aria-pressed=move || preferred_task_columns.get().contains(&pressed_column_id).to_string()
+                                            on:click=move |_| {
+                                                preferred_task_columns.update(|columns| {
+                                                    toggle_task_preference_column(columns, &column_id);
+                                                });
+                                            }
+                                        >
+                                            {label}
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </details>
+                        <button
+                            type="button"
+                            class="tasks-preferences-reset"
+                            aria-label="Reset task preferences"
+                            on:click=move |_| {
+                                let defaults = task_reset_user_preferences();
+                                selected_view.set(defaults.selected_view.clone());
+                                custom_views.set(defaults.custom_views.clone());
+                                task_density.set(defaults.density.clone());
+                                preferred_task_columns.set(defaults.column_ids.clone());
+                                task_inspector_width.set(defaults.inspector_width_px);
+                                command_filters.set(defaults.filters.clone());
+                                selected_task_id.set(None);
+                                persist_task_user_preferences(user_email.get_untracked().as_deref(), &defaults);
+                            }
+                        >
+                            "Reset"
+                        </button>
+                    </div>
                 </nav>
                 <div class="tasks-command-bar" aria-label="Tasks command bar">
                     <div class="tasks-command-filters">
@@ -876,6 +1035,7 @@ pub fn TasksPage() -> impl IntoView {
                             href=move || tasks_export_url(&command_filters.get())
                             class:disabled-action=move || !tasks_command_permissions(&permissions.get()).can_export || rows.get().is_empty()
                             aria-disabled=move || (!tasks_command_permissions(&permissions.get()).can_export || rows.get().is_empty()).to_string()
+                            aria-label="Export tasks"
                             title=move || {
                                 if !tasks_command_permissions(&permissions.get()).can_export {
                                     "Export requires permission"
@@ -989,6 +1149,7 @@ pub fn TasksPage() -> impl IntoView {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
                                 task_bulk_export_route(&selected).trim_start_matches("GET ").to_string()
                             }
+                            aria-label="Bulk export selected tasks"
                             class:disabled-action=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
                                 task_bulk_actions(&selected, &permissions.get())
@@ -1021,6 +1182,7 @@ pub fn TasksPage() -> impl IntoView {
                             type="button"
                             class="primary-action"
                             data-route="POST /api/dashboard/actions/create-task"
+                            aria-label="Create task"
                             disabled=move || !tasks_command_permissions(&permissions.get()).can_create
                             title=move || {
                                 if tasks_command_permissions(&permissions.get()).can_create {
@@ -1165,6 +1327,7 @@ pub fn TasksPage() -> impl IntoView {
                                 }).collect_view()}
                                 <button
                                     type="button"
+                                    aria-label="Clear task filters"
                                     on:click={
                                         let navigate = chip_navigate.clone();
                                         move |_| {
@@ -1182,7 +1345,10 @@ pub fn TasksPage() -> impl IntoView {
                     }
                 }
                 }}
-                <div class="tasks-workspace-grid">
+                <div
+                    class="tasks-workspace-grid"
+                    style=move || format!("--tasks-inspector-width: {}px", task_inspector_width.get())
+                >
                     <div class=move || if refresh_stale.get() { "tasks-table-panel tasks-table-stale" } else { "tasks-table-panel" }>
                         <div class="grid-header">
                             <div>
@@ -1191,7 +1357,7 @@ pub fn TasksPage() -> impl IntoView {
                                 <p class="tasks-queue-summary">
                                     {move || task_unassigned_queue_summary(&rows.get())}
                                 </p>
-                                <p class="tasks-alert-summary">
+                                <p class="tasks-alert-summary" aria-live="polite">
                                     {move || task_alert_summary(&rows.get())}
                                 </p>
                             </div>
@@ -1220,16 +1386,16 @@ pub fn TasksPage() -> impl IntoView {
                         }}
 
                         <div
-                            class="tasks-table-scroll dense-tasks-table"
+                            class=move || format!("tasks-table-scroll dense-tasks-table density-{}", task_density.get())
                             tabindex="0"
                             aria-label="Tasks table"
                         >
-                            <table>
+                            <table role="grid" aria-rowcount=move || (rows.get().len() + 1).to_string()>
                                 <thead>
                                     <tr>
-                                        {move || visible_task_table_columns(&permissions.get()).into_iter().map(|column| {
+                                        {move || visible_task_table_columns_for_preferences(&permissions.get(), &preferred_task_columns.get()).into_iter().map(|column| {
                                             let style = format!("min-width: {}px", column.min_width_px);
-                                            view! { <th style=style>{column.label}</th> }
+                                            view! { <th scope="col" style=style>{column.label}</th> }
                                         }).collect_view()}
                                     </tr>
                                 </thead>
@@ -1248,7 +1414,10 @@ pub fn TasksPage() -> impl IntoView {
                                         } else {
                                             None
                                         },
-                                        visible_task_table_columns(&permissions.get()),
+                                        visible_task_table_columns_for_preferences(
+                                            &permissions.get(),
+                                            &preferred_task_columns.get(),
+                                        ),
                                         task_empty_state(
                                             &rows.get(),
                                             &command_filters.get(),
@@ -2193,6 +2362,19 @@ fn selectable_task_row_class(row: &TaskTableRow, selected_id: &str) -> String {
         classes.push("tasks-row-selected");
     }
     classes.join(" ")
+}
+
+fn task_row_accessible_label(row: &TaskTableRow) -> String {
+    format!(
+        "Task {}, {}, {}, {}, owner {}, due {}, source {}",
+        row.id,
+        row.title,
+        row.status,
+        row.priority_label,
+        row.owner_label,
+        row.due_label,
+        row.source_label
+    )
 }
 
 fn open_task_inspector(filters: &mut TaskCommandFilters) {
@@ -3713,6 +3895,13 @@ fn task_sort_storage_key(user_email: Option<&str>) -> String {
     )
 }
 
+fn task_preferences_storage_key(user_email: Option<&str>) -> String {
+    format!(
+        "sabertms.tasks.preferences.{}",
+        task_user_storage_scope(user_email)
+    )
+}
+
 fn task_user_storage_scope(user_email: Option<&str>) -> String {
     user_email
         .map(str::trim)
@@ -3773,6 +3962,275 @@ fn write_custom_task_saved_views(user_email: Option<&str>, views: &[TaskSavedVie
     }
 }
 
+fn task_default_user_preferences() -> TaskUserPreferences {
+    TaskUserPreferences {
+        column_ids: default_task_column_ids(),
+        density: DEFAULT_TASK_DENSITY.to_string(),
+        selected_view: DEFAULT_TASK_SAVED_VIEW_ID.to_string(),
+        sort: String::new(),
+        filters: TaskCommandFilters::default(),
+        inspector_width_px: DEFAULT_TASK_INSPECTOR_WIDTH_PX,
+        custom_views: Vec::new(),
+    }
+}
+
+fn task_reset_user_preferences() -> TaskUserPreferences {
+    task_default_user_preferences()
+}
+
+fn default_task_column_ids() -> Vec<String> {
+    TASK_TABLE_COLUMNS
+        .iter()
+        .map(|column| column.id.to_string())
+        .collect()
+}
+
+fn normalize_task_density(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "comfortable" => "comfortable".to_string(),
+        _ => DEFAULT_TASK_DENSITY.to_string(),
+    }
+}
+
+fn normalize_task_sort_token(value: &str) -> Option<String> {
+    match value.trim() {
+        "priority_desc" | "priority_asc" | "due_asc" | "due_desc" | "status_asc"
+        | "status_desc" | "owner_asc" | "owner_desc" | "queue_asc" | "queue_desc"
+        | "related_asc" | "related_desc" | "source_asc" | "source_desc" | "updated_desc"
+        | "updated_asc" | "sla_desc" | "sla_asc" => Some(value.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_task_inspector_width(width: u16) -> u16 {
+    width.clamp(MIN_TASK_INSPECTOR_WIDTH_PX, MAX_TASK_INSPECTOR_WIDTH_PX)
+}
+
+fn normalize_task_column_ids(columns: Vec<String>) -> Vec<String> {
+    let allowed = default_task_column_ids();
+    let mut normalized = columns
+        .into_iter()
+        .filter(|column| allowed.contains(column))
+        .fold(Vec::<String>::new(), |mut acc, column| {
+            if !acc.contains(&column) {
+                acc.push(column);
+            }
+            acc
+        });
+    if normalized.is_empty() {
+        normalized = allowed;
+    }
+    normalized
+}
+
+fn task_local_user_preferences(user_email: Option<&str>) -> TaskUserPreferences {
+    read_local_storage_value(&task_preferences_storage_key(user_email))
+        .and_then(|value| serde_json::from_str::<TaskUserPreferences>(&value).ok())
+        .map(normalize_task_user_preferences)
+        .unwrap_or_else(|| {
+            let mut preferences = task_default_user_preferences();
+            preferences.selected_view = read_selected_task_view(user_email);
+            preferences.sort = read_task_sort(user_email);
+            preferences.filters.sort = preferences.sort.clone();
+            preferences.custom_views = read_custom_task_saved_views(user_email);
+            preferences
+        })
+}
+
+fn normalize_task_user_preferences(mut preferences: TaskUserPreferences) -> TaskUserPreferences {
+    preferences.column_ids = normalize_task_column_ids(preferences.column_ids);
+    preferences.density = normalize_task_density(&preferences.density);
+    if preferences.selected_view.trim().is_empty() {
+        preferences.selected_view = DEFAULT_TASK_SAVED_VIEW_ID.to_string();
+    }
+    preferences.sort = normalize_task_sort_token(&preferences.sort).unwrap_or_default();
+    preferences.filters.sort = preferences.sort.clone();
+    preferences.inspector_width_px = normalize_task_inspector_width(preferences.inspector_width_px);
+    preferences.custom_views = preferences
+        .custom_views
+        .into_iter()
+        .filter(|view| view.custom && !view.label.trim().is_empty())
+        .collect();
+    preferences
+}
+
+fn task_filters_with_preferences(
+    query: &str,
+    preferences: &TaskUserPreferences,
+) -> TaskCommandFilters {
+    let mut filters = task_filters_from_query_string(query);
+    if query.trim().is_empty() {
+        filters = preferences.filters.clone();
+    }
+    if filters.sort.trim().is_empty() {
+        filters.sort = preferences.sort.clone();
+    }
+    filters
+}
+
+fn task_preferences_from_dashboard(
+    preferences: TaskDashboardPreferences,
+    fallback: &TaskUserPreferences,
+) -> TaskUserPreferences {
+    let mut restored = fallback.clone();
+    if let Some(density) = preferences.density {
+        restored.density = normalize_task_density(&density);
+    }
+    if !preferences.columns.is_empty() {
+        restored.column_ids = normalize_task_column_ids(preferences.columns);
+    }
+    if let Some(width) = preferences.inspector_width_px {
+        restored.inspector_width_px = normalize_task_inspector_width(width);
+    }
+    restored.custom_views = task_custom_views_from_dashboard(&preferences.saved_layouts);
+    for token in preferences.open_sections {
+        apply_task_preference_token(&mut restored, &token);
+    }
+    normalize_task_user_preferences(restored)
+}
+
+fn task_preferences_to_dashboard(preferences: &TaskUserPreferences) -> TaskDashboardPreferences {
+    let preferences = normalize_task_user_preferences(preferences.clone());
+    let mut open_sections = vec![
+        format!("tasks.selected_view:{}", preferences.selected_view),
+        format!("tasks.sort:{}", preferences.sort),
+    ];
+    open_sections.extend(task_filter_preference_tokens(&preferences.filters));
+    TaskDashboardPreferences {
+        density: Some(preferences.density),
+        columns: preferences.column_ids,
+        open_sections,
+        inspector_width_px: Some(preferences.inspector_width_px),
+        saved_layouts: preferences
+            .custom_views
+            .iter()
+            .map(task_custom_view_to_dashboard_layout)
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn task_filter_preference_tokens(filters: &TaskCommandFilters) -> Vec<String> {
+    [
+        ("q", filters.query.as_str()),
+        ("owner", filters.owner.as_str()),
+        ("status", filters.status.as_str()),
+        ("priority", filters.priority.as_str()),
+        ("queue", filters.queue.as_str()),
+        ("due", filters.due.as_str()),
+        ("type", filters.task_type.as_str()),
+        ("source", filters.source.as_str()),
+        ("related_type", filters.related_type.as_str()),
+        ("related", filters.related.as_str()),
+        ("sla", filters.sla.as_str()),
+        ("escalation", filters.escalation.as_str()),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.trim().is_empty())
+    .map(|(key, value)| format!("tasks.filter.{key}:{}", urlencoding::encode(value.trim())))
+    .collect()
+}
+
+fn apply_task_preference_token(preferences: &mut TaskUserPreferences, token: &str) {
+    if let Some(value) = token.strip_prefix("tasks.selected_view:") {
+        if !value.trim().is_empty() {
+            preferences.selected_view = value.trim().to_string();
+        }
+    } else if let Some(value) = token.strip_prefix("tasks.sort:") {
+        preferences.sort = normalize_task_sort_token(value).unwrap_or_default();
+        preferences.filters.sort = preferences.sort.clone();
+    } else if let Some(rest) = token.strip_prefix("tasks.filter.") {
+        if let Some((field, value)) = rest.split_once(':') {
+            let value = task_decode_query_value(value);
+            apply_task_filter_preference(&mut preferences.filters, field, value);
+        }
+    }
+}
+
+fn apply_task_filter_preference(filters: &mut TaskCommandFilters, field: &str, value: String) {
+    match field {
+        "q" => filters.query = value,
+        "owner" => filters.owner = value,
+        "status" => filters.status = value,
+        "priority" => filters.priority = value,
+        "queue" => filters.queue = value,
+        "due" => filters.due = value,
+        "type" => filters.task_type = value,
+        "source" => filters.source = value,
+        "related_type" => filters.related_type = value,
+        "related" => filters.related = value,
+        "sla" => filters.sla = value,
+        "escalation" => filters.escalation = value,
+        _ => {}
+    }
+}
+
+fn task_custom_views_from_dashboard(layouts: &[TaskDashboardSavedLayout]) -> Vec<TaskSavedView> {
+    layouts
+        .iter()
+        .filter_map(|layout| {
+            layout
+                .id
+                .strip_prefix("tasks-view-")
+                .map(|id| TaskSavedView {
+                    id: id.to_string(),
+                    label: layout.label.clone(),
+                    backend_view: layout
+                        .sections
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| DEFAULT_TASK_SAVED_VIEW_ID.to_string()),
+                    custom: true,
+                })
+        })
+        .collect()
+}
+
+fn task_custom_view_to_dashboard_layout(view: &TaskSavedView) -> TaskDashboardSavedLayout {
+    TaskDashboardSavedLayout {
+        id: format!("tasks-view-{}", view.id),
+        label: view.label.clone(),
+        sections: vec![view.backend_view.clone()],
+        immutable: false,
+    }
+}
+
+fn write_task_user_preferences(user_email: Option<&str>, preferences: &TaskUserPreferences) {
+    if let Ok(value) = serde_json::to_string(preferences) {
+        write_local_storage_value(&task_preferences_storage_key(user_email), &value);
+    }
+    write_selected_task_view(user_email, &preferences.selected_view);
+    write_task_sort(user_email, &preferences.sort);
+    write_custom_task_saved_views(user_email, &preferences.custom_views);
+}
+
+fn persist_task_user_preferences(user_email: Option<&str>, preferences: &TaskUserPreferences) {
+    write_task_user_preferences(user_email, preferences);
+    let payload = task_preferences_to_dashboard(preferences);
+    spawn_local(async move {
+        let Ok(request) = Request::put(TASK_PREFERENCES_ROUTE)
+            .header(TASK_CSRF_HEADER, TASK_CSRF_TOKEN)
+            .json(&payload)
+        else {
+            return;
+        };
+        let _ = request.send().await;
+    });
+}
+
+fn toggle_task_preference_column(columns: &mut Vec<String>, column_id: &str) {
+    if columns.iter().any(|column| column == column_id) {
+        if columns.len() > 1 {
+            columns.retain(|column| column != column_id);
+        }
+    } else if default_task_column_ids()
+        .iter()
+        .any(|allowed| allowed == column_id)
+    {
+        columns.push(column_id.to_string());
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn read_local_storage_value(key: &str) -> Option<String> {
     web_sys::window()
@@ -3807,6 +4265,22 @@ fn visible_task_table_columns(permissions: &[String]) -> Vec<TaskTableColumn> {
                 .is_none_or(|permission| has_task_permission(permissions, permission))
         })
         .collect()
+}
+
+fn visible_task_table_columns_for_preferences(
+    permissions: &[String],
+    preferred_columns: &[String],
+) -> Vec<TaskTableColumn> {
+    let preferred = normalize_task_column_ids(preferred_columns.to_vec());
+    let columns = visible_task_table_columns(permissions)
+        .into_iter()
+        .filter(|column| preferred.iter().any(|id| id == column.id))
+        .collect::<Vec<_>>();
+    if columns.is_empty() {
+        visible_task_table_columns(permissions)
+    } else {
+        columns
+    }
 }
 
 fn has_task_permission(permissions: &[String], permission: &str) -> bool {
@@ -4400,6 +4874,7 @@ fn task_table_body(
                     class=class
                     tabindex="0"
                     aria-selected=is_selected.to_string()
+                    aria-label=task_row_accessible_label(&row)
                     on:click=move |_| select_task(row_id.clone())
                     on:focus=move |_| {}
                 >
@@ -4585,6 +5060,109 @@ mod tests {
             task_table_route_for_view(&view),
             "/api/dashboard/tasks?limit=50&view=stloads_issues"
         );
+    }
+
+    #[test]
+    fn tasks_user_preferences_restore_backend_then_local_and_reset_defaults() {
+        let source = include_str!("tasks.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let remote = TaskDashboardPreferences {
+            density: Some("comfortable".to_string()),
+            columns: vec![
+                "id".to_string(),
+                "title".to_string(),
+                "status".to_string(),
+                "priority".to_string(),
+                "source".to_string(),
+            ],
+            open_sections: vec![
+                "tasks.selected_view:stloads_issues".to_string(),
+                "tasks.sort:priority_desc".to_string(),
+                "tasks.filter.status:open".to_string(),
+                "tasks.filter.priority:high".to_string(),
+            ],
+            inspector_width_px: Some(420),
+            saved_layouts: vec![TaskDashboardSavedLayout {
+                id: "tasks-view-custom-stloads-critical".to_string(),
+                label: "STLoads Critical".to_string(),
+                sections: vec!["stloads_issues".to_string()],
+                immutable: false,
+            }],
+            ..Default::default()
+        };
+        let fallback = TaskUserPreferences {
+            selected_view: "my_tasks".to_string(),
+            sort: "updated_desc".to_string(),
+            filters: TaskCommandFilters {
+                queue: "Dispatch".to_string(),
+                ..Default::default()
+            },
+            ..task_default_user_preferences()
+        };
+
+        let restored = task_preferences_from_dashboard(remote, &fallback);
+
+        assert_eq!(restored.density, "comfortable");
+        assert_eq!(
+            restored.column_ids,
+            vec!["id", "title", "status", "priority", "source"]
+        );
+        assert_eq!(restored.selected_view, "stloads_issues");
+        assert_eq!(restored.sort, "priority_desc");
+        assert_eq!(restored.filters.status, "open");
+        assert_eq!(restored.filters.priority, "high");
+        assert_eq!(restored.inspector_width_px, 420);
+        assert_eq!(restored.custom_views[0].label, "STLoads Critical");
+
+        let payload = task_preferences_to_dashboard(&restored);
+        assert_eq!(payload.density.as_deref(), Some("comfortable"));
+        assert!(payload
+            .open_sections
+            .contains(&"tasks.selected_view:stloads_issues".to_string()));
+        assert!(payload
+            .open_sections
+            .contains(&"tasks.sort:priority_desc".to_string()));
+        assert!(payload
+            .open_sections
+            .contains(&"tasks.filter.status:open".to_string()));
+        assert_eq!(payload.inspector_width_px, Some(420));
+
+        let defaults = task_reset_user_preferences();
+        assert_eq!(defaults.density, "dense");
+        assert_eq!(defaults.selected_view, DEFAULT_TASK_SAVED_VIEW_ID);
+        assert!(defaults.sort.is_empty());
+        assert!(defaults.filters.status.is_empty());
+        assert_eq!(defaults.inspector_width_px, 360);
+
+        for expected in [
+            "const TASK_PREFERENCES_ROUTE: &str = \"/api/dashboard/preferences\"",
+            "Request::get(TASK_PREFERENCES_ROUTE)",
+            "Request::put(TASK_PREFERENCES_ROUTE)",
+            "task_local_user_preferences",
+            "persist_task_user_preferences",
+            "task_reset_user_preferences",
+            "tasks-column-menu",
+            "tasks-density-toggle",
+            "tasks-preferences-reset",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks preference source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks user preference persistence:",
+            "Preferences read route:  GET /api/dashboard/preferences",
+            "Preferences write route: PUT /api/dashboard/preferences",
+            "Browser route:           /tasks",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tasks preference route documentation {expected}"
+            );
+        }
     }
 
     #[test]
@@ -5158,6 +5736,68 @@ mod tests {
         }
         assert!(styles.contains(".tasks-row-selected"));
         assert!(styles.contains(".tasks-row:focus-visible"));
+    }
+
+    #[test]
+    fn tasks_accessibility_contract_pins_table_labels_focus_and_contrast() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "role=\"grid\"",
+            "aria-rowcount",
+            "aria-label=task_row_accessible_label(&row)",
+            "scope=\"col\"",
+            "aria-label=\"Export tasks\"",
+            "aria-label=\"Bulk export selected tasks\"",
+            "aria-label=\"Create task\"",
+            "aria-label=\"Clear task filters\"",
+            "aria-live=\"polite\"",
+            "task_row_accessible_label",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks accessibility source contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-page:focus-visible",
+            ".tasks-command-bar button:focus-visible",
+            ".tasks-command-bar a:focus-visible",
+            ".tasks-filter-chip-row button:focus-visible",
+            ".tasks-pagination-footer button:focus-visible",
+            ".tasks-inspector-header button:focus-visible",
+            "outline: 2px solid #8ed7ff",
+            "color: #d7e5ee",
+            "color: #c5d3dd",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks accessibility style contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks accessibility coverage:",
+            "Browser route:       /tasks",
+            "Session route:       GET /api/auth/session",
+            "Data route:          GET /api/dashboard/tasks",
+            "Export route:        GET /api/dashboard/export?section=tasks",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tasks accessibility route documentation {expected}"
+            );
+        }
+
+        let row = test_task_table_row("task-1001");
+        assert_eq!(
+            task_row_accessible_label(&row),
+            "Task task-1001, Resolve STLoads exception, open, high, owner ops@saber.example, due 2026-05-24 14:00, source stloads"
+        );
     }
 
     #[test]
@@ -6431,6 +7071,53 @@ mod tests {
     }
 
     #[test]
+    fn tasks_responsive_layout_keeps_dense_table_sheet_and_documented_routes() {
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".tasks-workspace-grid",
+            "grid-template-columns: minmax(0, 1fr) minmax(300px, var(--tasks-inspector-width, 360px))",
+            ".tasks-table-scroll",
+            "overflow-x: auto",
+            ".dense-tasks-table table",
+            "min-width: 1840px",
+            "@media (max-width: 1120px)",
+            ".tasks-command-bar",
+            "flex-wrap: wrap",
+            ".tasks-command-filters",
+            "flex: 1 1 520px",
+            "@media (max-width: 900px)",
+            "grid-template-columns: 1fr",
+            "@media (max-width: 760px)",
+            ".tasks-inspector-drawer.inspector-open",
+            "height: calc(100dvh - 16px)",
+            ".tasks-inspector-drawer.inspector-open .tasks-inspector-shell",
+            "height: 100%",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing responsive Tasks CSS contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks responsive layout:",
+            "Browser route:       /tasks",
+            "Session route:       GET /api/auth/session",
+            "Data route:          GET /api/dashboard/tasks",
+            "Export route:        GET /api/dashboard/export?section=tasks",
+            "Create route:        POST /api/dashboard/actions/create-task",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing responsive Tasks route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn tasks_command_bar_defines_required_controls_and_permission_gates() {
         let styles = include_str!("../../styles.css");
         let source = include_str!("tasks.rs");
@@ -6564,7 +7251,7 @@ mod tests {
         );
         assert_eq!(
             task_comment_body_label(&sensitive, &["tasks.admin".to_string()]),
-            "Restricted rate note"
+            "[redacted]"
         );
     }
 
