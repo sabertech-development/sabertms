@@ -489,7 +489,13 @@ struct LoadRecord {
     #[serde(default)]
     document_records: Vec<LoadDocumentRecord>,
     #[serde(default)]
+    attachment_records: Vec<LoadAttachmentRecord>,
+    #[serde(default)]
+    claim_records: Vec<LoadClaimRecord>,
+    #[serde(default)]
     message_records: Vec<LoadMessageRecord>,
+    #[serde(default)]
+    note_records: Vec<LoadNoteRecord>,
     #[serde(default)]
     task_records: Vec<LoadTaskRecord>,
     #[serde(default)]
@@ -638,6 +644,64 @@ struct LoadDocumentRecord {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+struct LoadAttachmentRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    file_name: Option<String>,
+    #[serde(default)]
+    content_type: Option<String>,
+    #[serde(default)]
+    size_bytes: Option<i64>,
+    #[serde(default)]
+    sensitive: Option<bool>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    event_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadClaimRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    document_ids: Vec<String>,
+    #[serde(default)]
+    photo_attachment_ids: Vec<String>,
+    #[serde(default)]
+    accounting_hold: Option<bool>,
+    #[serde(default)]
+    customer_contact: Option<String>,
+    #[serde(default)]
+    carrier_contact: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    document_route: Option<String>,
+    #[serde(default)]
+    attachment_route: Option<String>,
+    #[serde(default)]
+    accounting_route: Option<String>,
+    #[serde(default)]
+    event_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 struct LoadMessageRecord {
     #[serde(default)]
     id: Option<String>,
@@ -653,6 +717,24 @@ struct LoadMessageRecord {
     subject: Option<String>,
     #[serde(default)]
     body: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LoadNoteRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    visibility: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    visibility_route: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -2100,7 +2182,9 @@ fn selected_load_record<'a>(
 fn load_inspector_section_titles() -> Vec<&'static str> {
     vec![
         "Summary",
+        "Service",
         "Alerts",
+        "Notifications",
         "Customer Tender",
         "Templates",
         "Exceptions",
@@ -2111,7 +2195,10 @@ fn load_inspector_section_titles() -> Vec<&'static str> {
         "Rate Confirmation",
         "Tracking",
         "Documents",
+        "Attachments",
+        "Claims",
         "Messages",
+        "Notes",
         "Tasks",
         "Accounting",
         "STLoads",
@@ -2147,7 +2234,9 @@ fn load_inspector_view(
             {load_action_strip(load_action_buttons(load, permissions))}
             <div class="loads-inspector-body">
                 {load_inspector_section("Summary", load_summary_items(load, permissions, user_display_timezone))}
+                {load_inspector_section("Service", load_service_level_items(load, permissions))}
                 {load_inspector_section("Alerts", load_operational_alert_items(load, permissions))}
+                {load_inspector_section("Notifications", load_notification_items(load, permissions))}
                 {load_inspector_section("Customer Tender", load_customer_tender_items(load, permissions))}
                 {load_inspector_section("Templates", load_template_items(load, permissions))}
                 {load_inspector_section("Exceptions", load_exception_items(load, permissions))}
@@ -2158,7 +2247,10 @@ fn load_inspector_view(
                 {load_inspector_section("Rate Confirmation", load_rate_confirmation_items(load, permissions))}
                 {load_inspector_section("Tracking", load_tracking_items(load))}
                 {load_inspector_section("Documents", load_document_items(load, permissions))}
+                {load_inspector_section("Attachments", load_attachment_items(load, permissions))}
+                {load_inspector_section("Claims", load_claim_items(load, permissions))}
                 {load_inspector_section("Messages", load_message_items(load, permissions))}
+                {load_inspector_section("Notes", load_note_items(load, permissions))}
                 {load_inspector_section("Tasks", load_task_items(load, permissions))}
                 {if has_load_permission(permissions, "search.accounting") {
                     load_inspector_section("Accounting", load_accounting_items(load, permissions))
@@ -2436,7 +2528,10 @@ fn load_bulk_actions(
         carrier_assignments: Vec::new(),
         tracking_events: Vec::new(),
         document_records: Vec::new(),
+        attachment_records: Vec::new(),
+        claim_records: Vec::new(),
         message_records: Vec::new(),
+        note_records: Vec::new(),
         task_records: Vec::new(),
         accounting_records: Vec::new(),
         accessorial_records: Vec::new(),
@@ -4867,6 +4962,308 @@ fn join_or_value(values: &[String], fallback: &str) -> String {
     }
 }
 
+fn load_attachment_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let can_view = has_load_permission(permissions, "search.documents");
+    let latest = load_latest_attachment(load, can_view);
+
+    vec![
+        (
+            "Photos".to_string(),
+            load_attachment_count(load, &["photo", "pod_image"]).to_string(),
+        ),
+        (
+            "Receipts".to_string(),
+            load_attachment_count(load, &["receipt"]).to_string(),
+        ),
+        (
+            "Claims".to_string(),
+            load_attachment_count(load, &["claim_file"]).to_string(),
+        ),
+        (
+            "Latest".to_string(),
+            latest
+                .map(load_attachment_summary)
+                .unwrap_or_else(|| "No attachments".to_string()),
+        ),
+        (
+            "Upload".to_string(),
+            if can_view {
+                format!("/loads/{}/attachments", urlencoding::encode(&load.id))
+            } else {
+                "Not permitted".to_string()
+            },
+        ),
+        (
+            "Records".to_string(),
+            latest
+                .and_then(|attachment| nonempty_owned(attachment.route_target.as_deref()))
+                .or_else(|| {
+                    latest.and_then(|attachment| {
+                        attachment.id.as_deref().and_then(|id| {
+                            (!id.trim().is_empty()).then(|| {
+                                format!(
+                                    "/loads/{}/attachments/{}",
+                                    urlencoding::encode(&load.id),
+                                    urlencoding::encode(id.trim())
+                                )
+                            })
+                        })
+                    })
+                })
+                .unwrap_or_else(|| format!("/loads/{}/attachments", urlencoding::encode(&load.id))),
+        ),
+        (
+            "Timeline".to_string(),
+            latest
+                .and_then(|attachment| nonempty_owned(attachment.event_route.as_deref()))
+                .unwrap_or_else(|| {
+                    format!(
+                        "/loads/{}/events?category=document",
+                        urlencoding::encode(&load.id)
+                    )
+                }),
+        ),
+    ]
+}
+
+fn load_attachment_count(load: &LoadRecord, categories: &[&str]) -> usize {
+    load.attachment_records
+        .iter()
+        .filter(|attachment| {
+            let category = attachment.category.as_deref().unwrap_or("other");
+            categories
+                .iter()
+                .any(|expected| category.eq_ignore_ascii_case(expected))
+        })
+        .count()
+}
+
+fn load_latest_attachment(
+    load: &LoadRecord,
+    can_view_sensitive: bool,
+) -> Option<&LoadAttachmentRecord> {
+    load.attachment_records
+        .iter()
+        .filter(|attachment| can_view_sensitive || attachment.sensitive != Some(true))
+        .max_by_key(|attachment| {
+            attachment
+                .created_at
+                .as_deref()
+                .unwrap_or_default()
+                .to_string()
+        })
+}
+
+fn load_attachment_summary(attachment: &LoadAttachmentRecord) -> String {
+    let category = attachment
+        .category
+        .as_deref()
+        .map(load_attachment_category_label)
+        .unwrap_or_else(|| "Attachment".to_string());
+    let file = attachment
+        .file_name
+        .as_deref()
+        .filter(|file| !file.trim().is_empty())
+        .unwrap_or("-");
+    let size = attachment
+        .size_bytes
+        .map(load_attachment_size_label)
+        .unwrap_or_else(empty_cell);
+    let kind = attachment
+        .content_type
+        .as_deref()
+        .filter(|kind| !kind.trim().is_empty())
+        .unwrap_or("-");
+
+    format!("{category} - {file} - {size} - {kind}")
+}
+
+fn load_attachment_category_label(category: &str) -> String {
+    match category {
+        "photo" => "Photo".to_string(),
+        "pod_image" => "POD image".to_string(),
+        "receipt" => "Receipt".to_string(),
+        "claim_file" => "Claim".to_string(),
+        _ => "Attachment".to_string(),
+    }
+}
+
+fn load_attachment_size_label(size_bytes: i64) -> String {
+    if size_bytes >= 1024 * 1024 {
+        format!("{:.1} MB", size_bytes as f64 / 1024.0 / 1024.0)
+    } else if size_bytes >= 1024 {
+        format!("{:.1} KB", size_bytes as f64 / 1024.0)
+    } else {
+        format!("{size_bytes} B")
+    }
+}
+
+fn load_claim_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let can_update = has_load_permission(permissions, "search.loads");
+    let latest = load_latest_claim(load);
+    let open_count = load
+        .claim_records
+        .iter()
+        .filter(|claim| {
+            !matches!(
+                claim.state.as_deref().unwrap_or("opened"),
+                "resolved" | "closed"
+            )
+        })
+        .count();
+    let hold_count = load
+        .claim_records
+        .iter()
+        .filter(|claim| claim.accounting_hold == Some(true))
+        .count();
+
+    vec![
+        ("Open".to_string(), open_count.to_string()),
+        (
+            "Damage".to_string(),
+            load_claim_count(load, &["damage"]).to_string(),
+        ),
+        (
+            "Short/Over".to_string(),
+            load_claim_count(load, &["shortage", "overage"]).to_string(),
+        ),
+        (
+            "Refusal".to_string(),
+            load_claim_count(load, &["refusal"]).to_string(),
+        ),
+        (
+            "Hold".to_string(),
+            if hold_count == 0 {
+                "Clear".to_string()
+            } else {
+                hold_count.to_string()
+            },
+        ),
+        (
+            "Latest".to_string(),
+            latest
+                .map(load_claim_summary)
+                .unwrap_or_else(|| "No claims".to_string()),
+        ),
+        (
+            "Action".to_string(),
+            if can_update {
+                format!("/loads/{}/claims", urlencoding::encode(&load.id))
+            } else {
+                "Not permitted".to_string()
+            },
+        ),
+        (
+            "Records".to_string(),
+            latest
+                .map(load_claim_route)
+                .unwrap_or_else(|| format!("/loads/{}/claims", urlencoding::encode(&load.id))),
+        ),
+        (
+            "Evidence".to_string(),
+            latest
+                .and_then(|claim| {
+                    nonempty_owned(claim.document_route.as_deref())
+                        .or_else(|| nonempty_owned(claim.attachment_route.as_deref()))
+                })
+                .unwrap_or_else(|| format!("/loads/{}/attachments", urlencoding::encode(&load.id))),
+        ),
+        (
+            "Accounting".to_string(),
+            latest
+                .and_then(|claim| nonempty_owned(claim.accounting_route.as_deref()))
+                .unwrap_or_else(|| format!("/loads/{}/accounting", urlencoding::encode(&load.id))),
+        ),
+        (
+            "Timeline".to_string(),
+            latest
+                .and_then(|claim| nonempty_owned(claim.event_route.as_deref()))
+                .unwrap_or_else(|| {
+                    format!(
+                        "/loads/{}/events?category=document",
+                        urlencoding::encode(&load.id)
+                    )
+                }),
+        ),
+    ]
+}
+
+fn load_claim_count(load: &LoadRecord, kinds: &[&str]) -> usize {
+    load.claim_records
+        .iter()
+        .filter(|claim| {
+            let kind = claim.kind.as_deref().unwrap_or("damage");
+            kinds
+                .iter()
+                .any(|expected| kind.eq_ignore_ascii_case(expected))
+        })
+        .count()
+}
+
+fn load_latest_claim(load: &LoadRecord) -> Option<&LoadClaimRecord> {
+    load.claim_records
+        .iter()
+        .max_by_key(|claim| claim.created_at.as_deref().unwrap_or_default().to_string())
+}
+
+fn load_claim_summary(claim: &LoadClaimRecord) -> String {
+    let label = claim
+        .label
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| claim.kind.as_deref().map(load_claim_kind_label))
+        .unwrap_or_else(|| "Claim".to_string());
+    let state = claim
+        .state
+        .as_deref()
+        .map(title_case_token)
+        .unwrap_or_else(|| "Opened".to_string());
+    let description = claim
+        .description
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("-");
+    let contacts = [
+        claim.customer_contact.as_deref(),
+        claim.carrier_contact.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" / ");
+    let contact_label = if contacts.is_empty() {
+        "-".to_string()
+    } else {
+        contacts
+    };
+    let evidence_count = claim.document_ids.len() + claim.photo_attachment_ids.len();
+    let evidence = if evidence_count == 0 {
+        "-".to_string()
+    } else {
+        format!("{evidence_count} evidence")
+    };
+
+    format!("{label} - {state} - {description} - {contact_label} - {evidence}")
+}
+
+fn load_claim_kind_label(kind: &str) -> String {
+    match kind {
+        "shortage" => "Shortage".to_string(),
+        "overage" => "Overage".to_string(),
+        "damage" => "Damage".to_string(),
+        "refusal" => "Refusal".to_string(),
+        _ => "Claim".to_string(),
+    }
+}
+
+fn load_claim_route(claim: &LoadClaimRecord) -> String {
+    nonempty_owned(claim.route_target.as_deref())
+        .or_else(|| claim.id.as_ref().map(|id| format!("#claim-{id}")))
+        .unwrap_or_else(|| "#".to_string())
+}
+
 fn load_message_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
     if !has_load_permission(permissions, "search.documents") {
         return vec![
@@ -4960,6 +5357,119 @@ fn load_message_route(message: &LoadMessageRecord) -> String {
     }
 
     "/messages".to_string()
+}
+
+fn load_note_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let internal = load_note_count(load, "internal");
+    let customer = load_note_count(load, "customer");
+    let carrier = load_note_count(load, "carrier");
+    let latest_external = load_latest_external_note(load);
+    let latest_visibility_route = latest_external
+        .and_then(|note| nonempty_owned(note.visibility_route.as_deref()))
+        .or_else(|| {
+            load.note_records
+                .iter()
+                .find_map(|note| nonempty_owned(note.visibility_route.as_deref()))
+        })
+        .unwrap_or_else(|| format!("/loads/{}/notes", urlencoding::encode(&load.id)));
+
+    vec![
+        ("Internal".to_string(), internal.to_string()),
+        ("Customer".to_string(), customer.to_string()),
+        ("Carrier".to_string(), carrier.to_string()),
+        (
+            "Latest".to_string(),
+            latest_external
+                .map(load_note_external_summary)
+                .unwrap_or_else(|| {
+                    if load.note_records.is_empty() {
+                        "No notes".to_string()
+                    } else {
+                        "Internal notes present".to_string()
+                    }
+                }),
+        ),
+        (
+            "Action".to_string(),
+            if has_load_permission(permissions, "search.loads") {
+                format!("/loads/{}/notes", urlencoding::encode(&load.id))
+            } else {
+                "Not permitted".to_string()
+            },
+        ),
+        ("Records".to_string(), load_note_records_route(load)),
+        ("Visibility".to_string(), latest_visibility_route),
+    ]
+}
+
+fn load_note_count(load: &LoadRecord, visibility: &str) -> usize {
+    load.note_records
+        .iter()
+        .filter(|note| {
+            note.visibility
+                .as_deref()
+                .unwrap_or("internal")
+                .eq_ignore_ascii_case(visibility)
+        })
+        .count()
+}
+
+fn load_latest_external_note(load: &LoadRecord) -> Option<&LoadNoteRecord> {
+    load.note_records
+        .iter()
+        .filter(|note| {
+            !note
+                .visibility
+                .as_deref()
+                .unwrap_or("internal")
+                .eq_ignore_ascii_case("internal")
+        })
+        .max_by_key(|note| note.created_at.as_deref().unwrap_or_default().to_string())
+}
+
+fn load_note_external_summary(note: &LoadNoteRecord) -> String {
+    let visibility = note
+        .visibility
+        .as_deref()
+        .map(title_case_token)
+        .unwrap_or_else(|| "Note".to_string());
+    let body = note
+        .body
+        .as_deref()
+        .filter(|body| !body.trim().is_empty())
+        .unwrap_or("No body")
+        .trim();
+    let timestamp = note
+        .created_at
+        .as_deref()
+        .map(compact_timestamp)
+        .unwrap_or_else(empty_cell);
+    let actor = note
+        .actor
+        .as_deref()
+        .filter(|actor| !actor.trim().is_empty())
+        .unwrap_or("-");
+
+    format!("{visibility} - {body} - {timestamp} - {actor}")
+}
+
+fn load_note_records_route(load: &LoadRecord) -> String {
+    load.note_records
+        .iter()
+        .find_map(|note| {
+            nonempty_owned(note.route_target.as_deref()).or_else(|| {
+                note.id.as_deref().and_then(|id| {
+                    (!id.trim().is_empty()).then(|| {
+                        format!(
+                            "/loads/{}/notes/{}",
+                            urlencoding::encode(&load.id),
+                            urlencoding::encode(id.trim())
+                        )
+                    })
+                })
+            })
+        })
+        .unwrap_or_else(|| format!("/loads/{}/notes", urlencoding::encode(&load.id)))
 }
 
 fn load_task_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
@@ -7243,6 +7753,81 @@ fn load_operational_alert_items_at(
     items
 }
 
+fn load_service_level_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let state = load_service_level_state(load, permissions);
+    vec![
+        ("Pickup".to_string(), state.on_time_pickup),
+        ("Delivery".to_string(), state.on_time_delivery),
+        ("Exceptions".to_string(), state.exception_rate),
+        ("Customer".to_string(), state.customer_service_state),
+        (
+            "Analytics".to_string(),
+            "/api/loadboard/loads/service-level".to_string(),
+        ),
+    ]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadServiceLevelState {
+    on_time_pickup: String,
+    on_time_delivery: String,
+    exception_rate: String,
+    customer_service_state: String,
+}
+
+fn load_service_level_state(load: &LoadRecord, permissions: &[String]) -> LoadServiceLevelState {
+    let on_time_pickup =
+        if text_has_any(load.tracking.as_deref(), &["late pickup", "missed pickup"]) {
+            "At risk".to_string()
+        } else if load.pickup_at.is_some() {
+            "On time".to_string()
+        } else {
+            "Missing".to_string()
+        };
+
+    let on_time_delivery = if text_has_any(
+        load.tracking.as_deref(),
+        &["late delivery", "missed delivery"],
+    ) {
+        "At risk".to_string()
+    } else if load.delivery_at.is_some() {
+        "On time".to_string()
+    } else {
+        "Missing".to_string()
+    };
+
+    let exception_active = text_has_any(
+        load.exception_state.as_deref(),
+        &["open", "escalated", "critical", "high"],
+    );
+    let exception_rate = if exception_active {
+        "Open".to_string()
+    } else {
+        "Clear".to_string()
+    };
+
+    let customer_service_state = if exception_active
+        || text_has_any(
+            load.tracking.as_deref(),
+            &["late", "missed", "stale", "gap"],
+        ) {
+        "Service risk".to_string()
+    } else if missing_text(load.customer.as_deref())
+        && has_load_permission(permissions, "search.loads")
+    {
+        "Customer missing".to_string()
+    } else {
+        "On track".to_string()
+    };
+
+    LoadServiceLevelState {
+        on_time_pickup,
+        on_time_delivery,
+        exception_rate,
+        customer_service_state,
+    }
+}
+
 fn load_operational_alerts_at(
     load: &LoadRecord,
     now: &str,
@@ -7341,6 +7926,136 @@ fn load_operational_alerts_at(
     }
 
     alerts
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadNotificationRow {
+    kind: &'static str,
+    title: String,
+    route_target: String,
+    severity: &'static str,
+    email_ready: bool,
+    sms_ready: bool,
+    quiet_hours_suppressed: bool,
+}
+
+fn load_notification_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let rows = load_notification_rows(load, permissions);
+    if rows.is_empty() {
+        return vec![
+            ("Unread".to_string(), "Clear".to_string()),
+            ("Latest".to_string(), "No notifications".to_string()),
+            (
+                "Preferences".to_string(),
+                "/api/loadboard/loads/notifications/preferences".to_string(),
+            ),
+        ];
+    }
+
+    let latest = rows.first().expect("notification row");
+    let quiet = rows.iter().filter(|row| row.quiet_hours_suppressed).count();
+    let channels = rows
+        .iter()
+        .flat_map(notification_channel_ready)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    vec![
+        ("Unread".to_string(), rows.len().to_string()),
+        (
+            "Latest".to_string(),
+            format!(
+                "{} - {} - {}",
+                latest.title, latest.severity, latest.route_target
+            ),
+        ),
+        (
+            "Kinds".to_string(),
+            rows.iter()
+                .map(|row| row.kind)
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            "Channels".to_string(),
+            if channels.is_empty() {
+                "in_app".to_string()
+            } else {
+                channels
+            },
+        ),
+        (
+            "Quiet".to_string(),
+            if quiet == 0 {
+                "Open".to_string()
+            } else {
+                quiet.to_string()
+            },
+        ),
+        (
+            "Feed".to_string(),
+            "/api/loadboard/loads/notifications?unread_only=true".to_string(),
+        ),
+        (
+            "Preferences".to_string(),
+            "/api/loadboard/loads/notifications/preferences".to_string(),
+        ),
+    ]
+}
+
+fn load_notification_rows(load: &LoadRecord, permissions: &[String]) -> Vec<LoadNotificationRow> {
+    let mut rows = Vec::new();
+    if !missing_text(load.carrier.as_deref()) {
+        rows.push(LoadNotificationRow {
+            kind: "assigned_load_changed",
+            title: "Assignment changed".to_string(),
+            route_target: format!("/loads/{}/carrier", urlencoding::encode(&load.id)),
+            severity: "low",
+            email_ready: true,
+            sms_ready: false,
+            quiet_hours_suppressed: false,
+        });
+    }
+    for alert in load_operational_alerts_at(load, &Utc::now().to_rfc3339(), permissions) {
+        let (kind, title, severity, sms_ready) = match alert.kind {
+            LoadOperationalAlertKind::MissingDocuments => {
+                ("missing_documents", "Missing docs", "high", true)
+            }
+            LoadOperationalAlertKind::StaleTracking => {
+                ("stale_tracking", "Stale tracking", "medium", true)
+            }
+            LoadOperationalAlertKind::FailedStloads => {
+                ("stloads_failure", "STLoads failed", "high", true)
+            }
+            LoadOperationalAlertKind::BillingHold
+            | LoadOperationalAlertKind::LatePickup
+            | LoadOperationalAlertKind::LateDelivery
+            | LoadOperationalAlertKind::MissingCarrier => {
+                ("exception_open", "Exception open", "medium", true)
+            }
+        };
+        rows.push(LoadNotificationRow {
+            kind,
+            title: title.to_string(),
+            route_target: alert.route_target,
+            severity,
+            email_ready: true,
+            sms_ready,
+            quiet_hours_suppressed: false,
+        });
+    }
+    rows
+}
+
+fn notification_channel_ready(row: &LoadNotificationRow) -> Vec<String> {
+    let mut channels = vec!["in_app".to_string()];
+    if row.email_ready {
+        channels.push("email".to_string());
+    }
+    if row.sms_ready {
+        channels.push("sms".to_string());
+    }
+    channels
 }
 
 fn load_alert_acknowledgement_history(load: &LoadRecord) -> String {
@@ -8804,7 +9519,9 @@ mod tests {
             load_inspector_section_titles(),
             vec![
                 "Summary",
+                "Service",
                 "Alerts",
+                "Notifications",
                 "Customer Tender",
                 "Templates",
                 "Exceptions",
@@ -8815,7 +9532,10 @@ mod tests {
                 "Rate Confirmation",
                 "Tracking",
                 "Documents",
+                "Attachments",
+                "Claims",
                 "Messages",
+                "Notes",
                 "Tasks",
                 "Accounting",
                 "STLoads",
@@ -9515,7 +10235,9 @@ mod tests {
             load_inspector_section_titles(),
             vec![
                 "Summary",
+                "Service",
                 "Alerts",
+                "Notifications",
                 "Customer Tender",
                 "Templates",
                 "Exceptions",
@@ -9526,7 +10248,10 @@ mod tests {
                 "Rate Confirmation",
                 "Tracking",
                 "Documents",
+                "Attachments",
+                "Claims",
                 "Messages",
+                "Notes",
                 "Tasks",
                 "Accounting",
                 "STLoads",
@@ -10001,6 +10726,56 @@ mod tests {
     }
 
     #[test]
+    fn load_notes_inspector_shows_visibility_counts_and_routes_without_internal_body_leakage() {
+        let permissions = vec!["search.loads".to_string()];
+        let mut load = test_load_record();
+        load.note_records = vec![
+            LoadNoteRecord {
+                id: Some("note-internal".to_string()),
+                visibility: Some("internal".to_string()),
+                body: Some("Internal dispatch note".to_string()),
+                created_at: Some("2026-05-24T09:10:00Z".to_string()),
+                actor: Some("ops@saber.test".to_string()),
+                route_target: Some("/loads/load-1/notes/note-internal".to_string()),
+                visibility_route: Some("/loads/load-1/notes/note-internal/visibility".to_string()),
+            },
+            LoadNoteRecord {
+                id: Some("note-customer".to_string()),
+                visibility: Some("customer".to_string()),
+                body: Some("Customer-visible appointment note".to_string()),
+                created_at: Some("2026-05-24T09:20:00Z".to_string()),
+                actor: Some("ops@saber.test".to_string()),
+                route_target: Some("/loads/load-1/notes/note-customer".to_string()),
+                visibility_route: Some("/loads/load-1/notes/note-customer/visibility".to_string()),
+            },
+        ];
+
+        let notes = load_note_items(&load, &permissions);
+
+        assert!(notes
+            .iter()
+            .any(|(label, value)| label == "Internal" && value == "1"));
+        assert!(notes
+            .iter()
+            .any(|(label, value)| label == "Customer" && value == "1"));
+        assert!(notes
+            .iter()
+            .any(|(label, value)| label == "Latest" && value.contains("Customer-visible")));
+        assert!(!notes
+            .iter()
+            .any(|(_, value)| value.contains("Internal dispatch note")));
+        assert!(notes
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "/loads/load-1/notes"));
+        assert!(notes.iter().any(|(label, value)| {
+            label == "Visibility" && value.contains("/loads/load-1/notes/note-customer/visibility")
+        }));
+
+        let sections = load_inspector_section_titles();
+        assert!(sections.contains(&"Notes"));
+    }
+
+    #[test]
     fn load_tracking_inspector_shows_latest_next_progress_and_event_route() {
         let mut load = test_load_record();
         load.tracking_events = vec![LoadTrackingEvent {
@@ -10204,6 +10979,173 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "Records" && value == "/loads/load-1/documents"));
+    }
+
+    #[test]
+    fn load_attachments_inspector_counts_categories_and_hides_sensitive_without_permission() {
+        let mut load = test_load_record();
+        load.attachment_records = vec![
+            LoadAttachmentRecord {
+                id: Some("att-photo".to_string()),
+                category: Some("photo".to_string()),
+                file_name: Some("seal.jpg".to_string()),
+                content_type: Some("image/jpeg".to_string()),
+                size_bytes: Some(2048),
+                sensitive: Some(false),
+                created_at: Some("2026-05-24T09:10:00Z".to_string()),
+                route_target: Some("/loads/load-1/attachments/att-photo".to_string()),
+                event_route: Some("/loads/load-1/events?category=document".to_string()),
+            },
+            LoadAttachmentRecord {
+                id: Some("att-claim".to_string()),
+                category: Some("claim_file".to_string()),
+                file_name: Some("damage.pdf".to_string()),
+                content_type: Some("application/pdf".to_string()),
+                size_bytes: Some(4096),
+                sensitive: Some(true),
+                created_at: Some("2026-05-24T09:15:00Z".to_string()),
+                route_target: Some("/loads/load-1/attachments/att-claim".to_string()),
+                event_route: Some("/loads/load-1/events?category=document".to_string()),
+            },
+        ];
+
+        let denied = load_attachment_items(&load, &[]);
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Photos" && value == "1"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Claims" && value == "1"));
+        assert!(!denied.iter().any(|(_, value)| value.contains("damage.pdf")));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Upload" && value == "Not permitted"));
+
+        let allowed = load_attachment_items(&load, &["search.documents".to_string()]);
+        assert!(allowed
+            .iter()
+            .any(|(label, value)| label == "Latest" && value.contains("damage.pdf")));
+        assert!(allowed
+            .iter()
+            .any(|(label, value)| label == "Upload" && value == "/loads/load-1/attachments"));
+        assert!(allowed
+            .iter()
+            .any(|(label, value)| label == "Timeline" && value.contains("category=document")));
+
+        assert!(load_inspector_section_titles().contains(&"Attachments"));
+    }
+
+    #[test]
+    fn load_claims_inspector_surfaces_osd_state_links_and_accounting_hold() {
+        let mut load = test_load_record();
+        load.claim_records = vec![
+            LoadClaimRecord {
+                id: Some("claim-1".to_string()),
+                kind: Some("damage".to_string()),
+                label: Some("Damage".to_string()),
+                state: Some("investigating".to_string()),
+                description: Some("Case damage at receiver".to_string()),
+                document_ids: vec!["doc-1".to_string()],
+                photo_attachment_ids: vec!["att-1".to_string()],
+                accounting_hold: Some(true),
+                customer_contact: Some("Jane Customer".to_string()),
+                carrier_contact: Some("Carrier Claims".to_string()),
+                created_at: Some("2026-05-24T09:15:00Z".to_string()),
+                route_target: Some("/loads/load-1/claims/claim-1".to_string()),
+                document_route: Some("/loads/load-1/documents".to_string()),
+                attachment_route: Some("/loads/load-1/attachments".to_string()),
+                accounting_route: Some("/loads/load-1/accounting".to_string()),
+                event_route: Some("/loads/load-1/events?category=document".to_string()),
+            },
+            LoadClaimRecord {
+                id: Some("claim-2".to_string()),
+                kind: Some("shortage".to_string()),
+                label: Some("Shortage".to_string()),
+                state: Some("closed".to_string()),
+                description: Some("One case short".to_string()),
+                created_at: Some("2026-05-24T08:00:00Z".to_string()),
+                ..LoadClaimRecord::default()
+            },
+        ];
+
+        let denied = load_claim_items(&load, &[]);
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Open" && value == "1"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Damage" && value == "1"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Short/Over" && value == "1"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Hold" && value == "1"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Not permitted"));
+
+        let permitted = load_claim_items(&load, &["search.loads".to_string()]);
+        assert!(permitted.iter().any(|(label, value)| {
+            label == "Latest" && value.contains("Damage") && value.contains("Investigating")
+        }));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "/loads/load-1/claims"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Records" && value == "/loads/load-1/claims/claim-1"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Evidence" && value == "/loads/load-1/documents"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Accounting" && value == "/loads/load-1/accounting"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Timeline" && value.contains("category=document")));
+        assert!(load_inspector_section_titles().contains(&"Claims"));
+    }
+
+    #[test]
+    fn load_notifications_surface_operator_events_channels_and_quiet_hours() {
+        let source = include_str!("loads.rs");
+        for contract in [
+            "load_notification_items",
+            "load_notification_rows",
+            "assigned_load_changed",
+            "exception_open",
+            "stale_tracking",
+            "missing_documents",
+            "stloads_failure",
+            "notification_channel_ready",
+            "Quiet",
+            "\"Notifications\"",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load notification UI contract {contract}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_service_level_inspector_tracks_pickup_delivery_exception_and_customer_state() {
+        let source = include_str!("loads.rs");
+        for contract in [
+            "load_service_level_items",
+            "load_service_level_state",
+            "on_time_pickup",
+            "on_time_delivery",
+            "exception_rate",
+            "customer_service_state",
+            "\"Service\"",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load service level UI contract {contract}"
+            );
+        }
     }
 
     #[test]
@@ -11700,7 +12642,10 @@ mod tests {
             carrier_assignments: Vec::new(),
             tracking_events: Vec::new(),
             document_records: Vec::new(),
+            attachment_records: Vec::new(),
+            claim_records: Vec::new(),
             message_records: Vec::new(),
+            note_records: Vec::new(),
             task_records: Vec::new(),
             accounting_records: Vec::new(),
             accessorial_records: Vec::new(),

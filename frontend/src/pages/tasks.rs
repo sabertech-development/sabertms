@@ -145,6 +145,8 @@ struct TaskTableRow {
     owner_label: String,
     queue_label: String,
     due_label: String,
+    related_record_kind: String,
+    related_record_id: String,
     related_type_label: String,
     related_label: String,
     source_label: String,
@@ -215,6 +217,15 @@ struct TaskFilterChip {
 struct TaskInspectorSection {
     title: String,
     items: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskCommentRecord {
+    id: String,
+    author: String,
+    created_at: String,
+    body: String,
+    sensitive: bool,
 }
 
 #[allow(dead_code)]
@@ -1471,37 +1482,18 @@ fn task_inspector_sections(
         }];
     };
 
-    let mut summary = vec![
-        ("Task".to_string(), row.id.clone()),
-        ("Status".to_string(), row.status.clone()),
-        ("Priority".to_string(), row.priority_label.clone()),
-        ("Owner".to_string(), row.owner_label.clone()),
-        ("Queue".to_string(), row.queue_label.clone()),
-        ("Due".to_string(), row.due_label.clone()),
-        ("Type".to_string(), row.related_type_label.clone()),
-        ("Source".to_string(), row.source_label.clone()),
-        ("Updated".to_string(), row.updated_label.clone()),
-    ];
-    if has_task_permission(permissions, "search.admin") {
-        summary.push(("Created By".to_string(), row.created_by_label.clone()));
-    }
-
     vec![
         TaskInspectorSection {
             title: "Summary".to_string(),
-            items: summary,
+            items: task_summary_items(row, permissions),
         },
         TaskInspectorSection {
             title: "Related".to_string(),
-            items: vec![
-                ("Type".to_string(), row.related_type_label.clone()),
-                ("Record".to_string(), row.related_label.clone()),
-                ("Route".to_string(), row.route_target.clone()),
-            ],
+            items: task_related_snapshot_items(row, permissions),
         },
         TaskInspectorSection {
             title: "Comments".to_string(),
-            items: vec![("State".to_string(), "No comments".to_string())],
+            items: task_comment_items(row, permissions, &[]),
         },
         TaskInspectorSection {
             title: "Activity".to_string(),
@@ -1531,6 +1523,231 @@ fn task_inspector_sections(
             items: vec![("Open".to_string(), row.route_target.clone())],
         },
     ]
+}
+
+fn task_summary_items(row: &TaskTableRow, permissions: &[String]) -> Vec<(String, String)> {
+    let mut items = vec![
+        ("Task".to_string(), task_summary_value(&row.id)),
+        ("Title".to_string(), task_summary_value(&row.title)),
+        ("Status".to_string(), task_summary_value(&row.status)),
+        (
+            "Priority".to_string(),
+            task_summary_value(&row.priority_label),
+        ),
+        ("Owner".to_string(), task_summary_value(&row.owner_label)),
+        ("Queue".to_string(), task_summary_value(&row.queue_label)),
+        ("Due".to_string(), task_summary_value(&row.due_label)),
+        (
+            "Type".to_string(),
+            task_summary_value(&row.related_type_label),
+        ),
+        ("Source".to_string(), task_summary_value(&row.source_label)),
+        (
+            "Related".to_string(),
+            task_summary_value(&row.related_label),
+        ),
+    ];
+
+    if has_task_permission(permissions, "search.admin") {
+        items.push((
+            "Creator".to_string(),
+            task_summary_value(&row.created_by_label),
+        ));
+    }
+
+    items.push((
+        "Updated".to_string(),
+        task_summary_value(&row.updated_label),
+    ));
+    items
+}
+
+fn task_summary_value(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || value == "-" {
+        "Missing".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn task_comment_items(
+    row: &TaskTableRow,
+    permissions: &[String],
+    comments: &[TaskCommentRecord],
+) -> Vec<(String, String)> {
+    let route = task_comments_api_route(row);
+    if comments.is_empty() {
+        return vec![
+            ("State".to_string(), "No comments".to_string()),
+            ("List".to_string(), format!("GET {route}")),
+            (
+                "Create".to_string(),
+                task_comment_create_route(&route, permissions),
+            ),
+        ];
+    }
+
+    let mut items = Vec::new();
+    for comment in comments {
+        items.push(("Author".to_string(), task_summary_value(&comment.author)));
+        items.push((
+            "Time".to_string(),
+            task_summary_value(&compact_date(&comment.created_at)),
+        ));
+        items.push((
+            "Body".to_string(),
+            task_comment_body_label(comment, permissions),
+        ));
+        items.push((
+            "Delete".to_string(),
+            task_comment_delete_route(&route, comment, permissions),
+        ));
+    }
+    items
+}
+
+fn task_comments_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/comments", row.id.trim())
+}
+
+fn task_comment_create_route(route: &str, permissions: &[String]) -> String {
+    if task_comment_can_create(permissions) {
+        format!("POST {route}")
+    } else {
+        "Not permitted".to_string()
+    }
+}
+
+fn task_comment_delete_route(
+    route: &str,
+    comment: &TaskCommentRecord,
+    permissions: &[String],
+) -> String {
+    if task_comment_can_delete(permissions) {
+        format!("DELETE {route}/{}", comment.id.trim())
+    } else {
+        "Not permitted".to_string()
+    }
+}
+
+fn task_comment_body_label(comment: &TaskCommentRecord, permissions: &[String]) -> String {
+    let body = comment.body.trim();
+    if body.is_empty() {
+        return "Missing".to_string();
+    }
+
+    if task_comment_text_is_sensitive(body)
+        || (comment.sensitive && !task_comment_can_view_sensitive(permissions))
+    {
+        "[redacted]".to_string()
+    } else {
+        body.to_string()
+    }
+}
+
+fn task_comment_text_is_sensitive(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    [
+        "password",
+        "secret",
+        "token",
+        "bearer",
+        "authorization",
+        "api_key",
+        "cookie",
+        "session",
+    ]
+    .iter()
+    .any(|needle| value.contains(needle))
+}
+
+fn task_comment_can_create(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "search.read")
+        || has_task_permission(permissions, "search.admin")
+}
+
+fn task_comment_can_delete(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "search.admin")
+}
+
+fn task_comment_can_view_sensitive(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "search.admin")
+}
+
+fn task_related_snapshot_items(
+    row: &TaskTableRow,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let kind = row.related_record_kind.trim();
+    let record_id = row.related_record_id.trim();
+    if kind.is_empty() || record_id.is_empty() {
+        return vec![("State".to_string(), "Missing".to_string())];
+    }
+
+    vec![
+        ("Kind".to_string(), task_related_snapshot_kind(row)),
+        ("Record".to_string(), task_summary_value(&row.related_label)),
+        ("Source".to_string(), task_summary_value(&row.source_label)),
+        (
+            "Route".to_string(),
+            task_related_snapshot_route(row, permissions)
+                .unwrap_or_else(|| "Not permitted".to_string()),
+        ),
+    ]
+}
+
+fn task_related_snapshot_kind(row: &TaskTableRow) -> String {
+    let label = row.related_type_label.trim();
+    if label.is_empty() || label == "-" {
+        task_related_kind_label(&row.related_record_kind)
+    } else {
+        label.to_string()
+    }
+}
+
+fn task_related_snapshot_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    let kind = normalize_task_related_kind(&row.related_record_kind);
+    let record_id = row.related_record_id.trim();
+    if record_id.is_empty() || !task_related_route_is_permitted(&kind, permissions) {
+        return None;
+    }
+
+    match kind.as_str() {
+        "load" => Some(format!("/loads/{record_id}")),
+        "customer" => Some(format!("/customers/{record_id}")),
+        "carrier" => Some(format!("/carriers/{record_id}")),
+        "document" => Some(format!("/documents/{record_id}")),
+        "invoice" | "accounting" => Some(format!("/accounting/invoices/{record_id}")),
+        "stloads" | "stloads_issue" | "stloads_sync_issue" | "loadboard" => {
+            Some(format!("/load-boards/stloads/{record_id}"))
+        }
+        _ => None,
+    }
+}
+
+fn task_related_route_is_permitted(kind: &str, permissions: &[String]) -> bool {
+    if has_task_permission(permissions, "search.admin") {
+        return true;
+    }
+
+    match kind {
+        "load" | "stloads" | "stloads_issue" | "stloads_sync_issue" | "loadboard" => {
+            has_task_permission(permissions, "search.loads")
+        }
+        "document" => has_task_permission(permissions, "search.documents"),
+        "invoice" | "accounting" => has_task_permission(permissions, "search.accounting"),
+        "customer" | "carrier" => has_task_permission(permissions, "search.read"),
+        _ => false,
+    }
+}
+
+fn normalize_task_related_kind(kind: &str) -> String {
+    kind.trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .trim_matches('_')
+        .to_string()
 }
 
 fn should_handle_task_shortcut(key: &str, editing: bool) -> bool {
@@ -1765,6 +1982,8 @@ fn task_rows_from_response(response: TaskListContract) -> Vec<TaskTableRow> {
 
 impl From<TaskListRecord> for TaskTableRow {
     fn from(record: TaskListRecord) -> Self {
+        let related_record_kind = record.source_record_kind.unwrap_or_default();
+        let related_record_id = record.source_record_id.unwrap_or_default();
         Self {
             id: record.id,
             title: record.title,
@@ -1777,14 +1996,16 @@ impl From<TaskListRecord> for TaskTableRow {
                 .as_deref()
                 .map(compact_date)
                 .unwrap_or_else(|| "-".to_string()),
-            related_type_label: record
-                .source_record_kind
-                .as_deref()
-                .map(task_related_kind_label)
-                .unwrap_or_else(|| "-".to_string()),
+            related_type_label: if related_record_kind.trim().is_empty() {
+                "-".to_string()
+            } else {
+                task_related_kind_label(&related_record_kind)
+            },
+            related_record_kind: related_record_kind.clone(),
+            related_record_id: related_record_id.clone(),
             related_label: task_related_label(
-                record.source_record_kind.as_deref(),
-                record.source_record_id.as_deref(),
+                Some(related_record_kind.as_str()),
+                Some(related_record_id.as_str()),
             ),
             source_label: optional_value(record.source),
             created_by_label: optional_value(record.created_by),
@@ -2531,6 +2752,177 @@ mod tests {
     }
 
     #[test]
+    fn tasks_summary_inspector_section_uses_required_fields_and_permissions() {
+        let mut row = test_task_table_row("task-1001");
+        row.priority_label = "-".to_string();
+        row.due_label = "-".to_string();
+        row.related_type_label = "-".to_string();
+        row.related_label = "-".to_string();
+        row.source_label = "-".to_string();
+        row.updated_label = "-".to_string();
+
+        let admin_items = task_summary_items(&row, &["search.admin".to_string()]);
+        assert_eq!(
+            admin_items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Task", "Title", "Status", "Priority", "Owner", "Queue", "Due", "Type", "Source",
+                "Related", "Creator", "Updated",
+            ]
+        );
+        assert!(admin_items.iter().all(|(label, _)| label.len() <= 8));
+        assert!(admin_items
+            .iter()
+            .any(|(label, value)| label == "Title" && value == "Resolve STLoads exception"));
+        assert!(admin_items
+            .iter()
+            .any(|(label, value)| label == "Due" && value == "Missing"));
+        assert!(admin_items
+            .iter()
+            .any(|(label, value)| label == "Related" && value == "Missing"));
+        assert!(admin_items
+            .iter()
+            .any(|(label, value)| label == "Creator" && value == "dispatcher@saber.example"));
+
+        let operator_items = task_summary_items(&row, &["search.read".to_string()]);
+        assert!(!operator_items.iter().any(|(label, _)| label == "Creator"));
+    }
+
+    #[test]
+    fn tasks_related_snapshot_uses_row_related_entity_and_permissioned_routes() {
+        let mut row = test_task_table_row("task-1001");
+        row.related_record_kind = "load".to_string();
+        row.related_record_id = "LD-1001".to_string();
+        row.source_label = "stloads".to_string();
+
+        let load_items = task_related_snapshot_items(&row, &["search.loads".to_string()]);
+        assert_eq!(
+            load_items
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Kind", "Record", "Source", "Route"]
+        );
+        assert!(load_items.iter().all(|(label, _)| label.len() <= 8));
+        assert!(load_items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "/loads/LD-1001"));
+
+        let denied_items = task_related_snapshot_items(&row, &["search.read".to_string()]);
+        assert!(denied_items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "Not permitted"));
+
+        row.related_record_kind = "stloads_issue".to_string();
+        row.related_record_id = "sync-77".to_string();
+        row.related_type_label = "STLoads issue".to_string();
+        row.related_label = "STLoads issue sync-77".to_string();
+        let stloads_items = task_related_snapshot_items(&row, &["search.loads".to_string()]);
+        assert!(stloads_items
+            .iter()
+            .any(|(label, value)| label == "Route" && value == "/load-boards/stloads/sync-77"));
+
+        row.related_record_kind.clear();
+        row.related_record_id.clear();
+        row.related_type_label = "-".to_string();
+        row.related_label = "-".to_string();
+        assert_eq!(
+            task_related_snapshot_items(&row, &[])
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("State", "Missing")]
+        );
+    }
+
+    #[test]
+    fn tasks_comments_section_uses_route_owned_empty_state_without_placeholders() {
+        let row = test_task_table_row("task-1001");
+        let items = task_comment_items(&row, &["search.read".to_string()], &[]);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("State", "No comments"),
+                ("List", "GET /api/tasks/task-1001/comments"),
+                ("Create", "POST /api/tasks/task-1001/comments"),
+            ]
+        );
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_comments_show_author_timestamp_and_permissioned_delete_route() {
+        let row = test_task_table_row("task-1001");
+        let comments = vec![TaskCommentRecord {
+            id: "comment-42".to_string(),
+            author: "ops@saber.example".to_string(),
+            created_at: "2026-05-24T13:30:00Z".to_string(),
+            body: "Carrier confirmed STLoads sync follow-up.".to_string(),
+            sensitive: false,
+        }];
+
+        let read_items = task_comment_items(&row, &["search.read".to_string()], &comments);
+        assert!(read_items
+            .iter()
+            .any(|(label, value)| label == "Author" && value == "ops@saber.example"));
+        assert!(read_items
+            .iter()
+            .any(|(label, value)| label == "Time" && value == "2026-05-24 13:30"));
+        assert!(read_items
+            .iter()
+            .any(|(label, value)| label == "Delete" && value == "Not permitted"));
+
+        let admin_items = task_comment_items(&row, &["search.admin".to_string()], &comments);
+        assert!(admin_items.iter().any(|(label, value)| label == "Delete"
+            && value == "DELETE /api/tasks/task-1001/comments/comment-42"));
+        assert!(admin_items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_comments_redact_sensitive_values_before_display() {
+        let row = test_task_table_row("task-1001");
+        let comments = vec![
+            TaskCommentRecord {
+                id: "comment-secret".to_string(),
+                author: "ops@saber.example".to_string(),
+                created_at: "2026-05-24T13:30:00Z".to_string(),
+                body: "Bearer token abc123".to_string(),
+                sensitive: false,
+            },
+            TaskCommentRecord {
+                id: "comment-restricted".to_string(),
+                author: "billing@saber.example".to_string(),
+                created_at: "2026-05-24T13:45:00Z".to_string(),
+                body: "Customer rate is restricted.".to_string(),
+                sensitive: true,
+            },
+        ];
+
+        let admin_items = task_comment_items(&row, &["search.admin".to_string()], &comments);
+        assert!(admin_items
+            .iter()
+            .any(|(label, value)| label == "Body" && value == "[redacted]"));
+        assert!(admin_items
+            .iter()
+            .any(|(label, value)| label == "Body" && value == "Customer rate is restricted."));
+
+        let read_items = task_comment_items(&row, &["search.read".to_string()], &comments);
+        assert_eq!(
+            read_items
+                .iter()
+                .filter(|(label, value)| label == "Body" && value == "[redacted]")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
         let source = include_str!("tasks.rs");
         let styles = include_str!("../../styles.css");
@@ -2694,6 +3086,8 @@ mod tests {
             owner_label: "ops@saber.example".to_string(),
             queue_label: "STLoads".to_string(),
             due_label: "2026-05-24 14:00".to_string(),
+            related_record_kind: "load".to_string(),
+            related_record_id: "LD-1001".to_string(),
             related_type_label: "Load".to_string(),
             related_label: "Load LD-1001".to_string(),
             source_label: "stloads".to_string(),
