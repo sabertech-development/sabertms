@@ -117,6 +117,7 @@ GET  /api/loadboard/loads/:id/documents
 POST /api/loadboard/loads/:id/documents
 PATCH /api/loadboard/loads/:id/documents/:document_id
 DELETE /api/loadboard/loads/:id/documents/:document_id
+GET  /api/loadboard/loads/tenders
 GET  /api/loadboard/search?q={query}&limit={limit}
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
@@ -127,7 +128,13 @@ GET  /api/locations/:id
 GET  /api/contacts/:id
 GET  /api/documents/:id
 GET  /api/messages/:id
+GET  /api/tasks
+POST /api/tasks
 GET  /api/tasks/:id
+PATCH /api/tasks/:id
+GET  /api/tasks/:id/comments
+POST /api/tasks/:id/comments
+GET  /api/tasks/:id/activity
 GET  /api/accounting/invoices/:id
 GET  /api/search?q={query}&scope={scope}
 GET  /api/search/export?q={query}&scope={scope}
@@ -185,6 +192,7 @@ GET   /api/loadboard/loads/:id/documents
 POST  /api/loadboard/loads/:id/documents
 PATCH /api/loadboard/loads/:id/documents/:document_id
 DELETE /api/loadboard/loads/:id/documents/:document_id
+GET   /api/loadboard/loads/tenders
 POST  /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
 GET   /api/loadboard/loads/export
@@ -300,6 +308,104 @@ Activity route:       GET /api/tasks/:task_id/activity (planned)
 ```
 
 The `/tasks` refresh control reuses the current browser URL state and the existing `GET /api/dashboard/tasks` list contract; it does not introduce a mutation route. Successful refresh reconciles rows, pagination cursor, selected task, and inspector state against the returned page. If the selected task remains in `tasks[]`, the inspector stays open and refreshes from the returned row; if the selected task is absent, `selected_id` and `inspector` are cleared while filters and table context remain. Refresh failures after usable rows already exist keep the current rows visible, preserve selected task and inspector context, mark the table and open inspector stale, and show the terse state `Refresh failed`. Initial load failures without usable rows continue to show `Tasks unavailable`. STLoads remains the loadboard of record; refresh only re-reads Saber TMS task state and does not mutate STLoads board state.
+
+Tasks loading states:
+
+```text
+Initial table route:       GET /api/dashboard/tasks?limit={limit}&view={view}
+Refresh route:             GET /api/dashboard/tasks?limit={limit}&view={view}&q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&sort={sort_key}
+Pagination route:          GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}&sort={sort_key}
+Inspector hydration route: GET /api/dashboard/tasks?selected_id={task_id}
+Comments route:            GET /api/tasks/:task_id/comments (planned)
+Bulk assign route:         POST /api/dashboard/bulk
+Bulk status route:         POST /api/dashboard/bulk
+Bulk priority route:       PATCH /api/tasks/bulk/priority (planned)
+```
+
+The `/tasks` frontend distinguishes initial table load, refresh, pagination, inspector hydration, comments loading, and bulk action loading with terse labels: `Loading`, `Refreshing`, `Loading page`, `Hydrating`, and `Applying`. Table loading states render a single table state row using the current visible column count so column widths do not resize. Inspector hydration renders inside the existing inspector shell when a selected task is being re-read. Comments loading is scoped to the task comments route and never emits fake comments. Bulk loading is scoped to the selected task ids and route target while the route action is pending. STLoads remains the loadboard of record; all loading states are transient Saber TMS UI states and do not create, publish, or mutate STLoads board records.
+
+Tasks error states:
+
+```text
+Browser route:          /tasks?selected_id={task_id}&inspector=open
+List retry route:       GET /api/dashboard/tasks?limit={limit}&view={view}&q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&sort={sort_key}
+Selected retry route:   GET /api/dashboard/tasks?selected_id={task_id}
+Export route:           GET /api/dashboard/export?section=tasks
+Comments route:         GET /api/tasks/:task_id/comments (planned)
+Related entity routes:  /loads/:load_id, /documents/:document_id, /invoices/:invoice_id, /load-boards/stloads/:record_id
+```
+
+The `/tasks` frontend maps task read failures into scoped operator-safe states: permission denied, offline, stale data, backend unavailable, partial failure, rate limited, and related entity unavailable. Initial failures without rows keep the failure inside the Tasks surface and provide a retry action for the current list or selected-task read route. Refresh, rate-limit, offline, backend, or related-entity failures after usable rows already exist preserve the current table rows and open inspector, mark the visible data stale where appropriate, and show a scoped retry action instead of clearing the work queue. Error copy must not expose SQL, stack traces, tokens, credentials, or raw provider payloads. STLoads remains the loadboard of record; task error states never synthesize STLoads rows and never mutate STLoads board state.
+
+Tasks permission-aware UI:
+
+```text
+Browser route:        /tasks?selected_id={task_id}&inspector=open
+Session route:        GET /api/auth/session
+List route:           GET /api/dashboard/tasks?limit={limit}&view={view}&q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&sort={sort_key}
+Create route:         POST /api/dashboard/actions/create-task
+Assign route:         POST /api/dashboard/actions/assign
+Reassign route:       PATCH /api/tasks/:task_id/assignment (planned)
+Status route:         POST /api/dashboard/actions/status
+Task status route:    PATCH /api/tasks/:task_id/status (planned)
+Priority route:       PATCH /api/tasks/:task_id/priority (planned)
+Due date route:       PATCH /api/tasks/:task_id/due-date (planned)
+Comments route:       POST /api/tasks/:task_id/comments (planned)
+Link route:           POST /api/tasks/:task_id/links (planned)
+Escalation route:     POST /api/tasks/:task_id/escalations (planned)
+Export route:         GET /api/dashboard/export?section=tasks
+```
+
+The `/tasks` frontend gates controls from `GET /api/auth/session` permissions using task-specific capabilities with legacy admin/export compatibility. `tasks.read` or legacy `search.read` can read/filter tasks; `tasks.create`, `tasks.assign`, `tasks.status`, `tasks.priority`, `tasks.due_date`, `tasks.comment`, `tasks.link`, `tasks.escalate`, and `tasks.export` gate create, assignment, status, priority, due date, comment, link, escalation, and export controls respectively; `tasks.admin` or legacy `search.admin` may administer all controls and view admin-only data. Restricted data remains hidden: `created_by` is admin-only, sensitive comments stay redacted without admin permission, denied related/link routes render `Not permitted`, and disabled actions show a short reason rather than disappearing when the reason helps the operator. STLoads remains the loadboard of record; permission gating only controls Saber TMS task UI and does not mutate STLoads board state.
+
+Tasks tenant isolation:
+
+```text
+Browser route:         /tasks?selected_id={task_id}&inspector=open
+Session route:         GET /api/auth/session
+List route:            GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}&q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&sort={sort_key}
+Detail route:          GET /api/tasks/:id
+Selected record route: GET /api/dashboard/records/task/:task_id
+Refresh route:         POST /api/dashboard/refresh
+Stream route:          GET /api/dashboard/stream?sections=tasks
+Create route:          POST /api/dashboard/actions/create-task
+Assign route:          POST /api/dashboard/actions/assign
+Status route:          POST /api/dashboard/actions/status
+Bulk route:            POST /api/dashboard/bulk
+Export route:          GET /api/dashboard/export?section=tasks
+STLoads handoff route: POST /api/dashboard/actions/push-loadboard
+```
+
+All implemented task reads and mutations require an authenticated user with a non-empty `company_name`; missing or blank tenant scope is rejected before task rows are queried or changed. Task list, detail, selected-record hydration, refresh/stream hydration, create, assign, status, bulk, and export paths scope task SQL by `tasks.company_name = user.company_name`, bind the tenant as a required value, and return not-found/no-change semantics for cross-company task ids. Related joins for loads, customers, documents, and invoices require the related row company to match the task company and do not allow `tasks.company_name is null` fallbacks. `POST /api/dashboard/actions/push-loadboard` remains the explicit STLoads handoff path; tenant enforcement on task routes does not publish, withdraw, close, or otherwise mutate STLoads board state.
+
+Tasks backend routes:
+
+```text
+List route:            GET /api/tasks?limit={limit}&cursor={cursor}&q={query}&status={status}&priority={priority}&owner={owner}&queue={queue}&due={due}&type={task_type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&sort={sort_key}
+Create route:          POST /api/tasks
+Detail route:          GET /api/tasks/:id
+Update route:          PATCH /api/tasks/:id
+Comments list route:   GET /api/tasks/:id/comments
+Comment create route:  POST /api/tasks/:id/comments
+Activity route:        GET /api/tasks/:id/activity
+Compatibility list:    GET /api/dashboard/tasks
+Compatibility create:  POST /api/dashboard/actions/create-task
+Compatibility assign:  POST /api/dashboard/actions/assign
+Compatibility status:  POST /api/dashboard/actions/status
+Compatibility bulk:    POST /api/dashboard/bulk
+Compatibility export:  GET /api/dashboard/export?section=tasks
+STLoads handoff route: POST /api/dashboard/actions/push-loadboard
+```
+
+The task-owned backend API is mounted under `/api/tasks` for company-scoped task operations. `GET /api/tasks` returns a bounded `tasks[]` response with optional `next_cursor`; it validates `limit` to 1-100, `cursor` to 0-5000, normalizes status, priority, task type, due, SLA, escalation, and sort tokens, and supports search plus owner, queue, source, related type, and related record filters. `POST /api/tasks` creates a Saber TMS task row with normalized task type and priority; `GET /api/tasks/:id` returns a single task detail row; and `PATCH /api/tasks/:id` updates task title, status, type, priority, queue, assignee, due date, and timestamp for the current company only. `GET /api/tasks/:id/comments` and `GET /api/tasks/:id/activity` are now route-owned backend reads that verify the task exists in the current company and return empty collections until the later comments/activity storage tasks add persisted rows. `POST /api/tasks/:id/comments` is mounted, authenticates, validates a non-empty body, verifies tenant-scoped task ownership, and returns `task_comments_not_implemented` until the comments backend contract task adds durable comments and audit. Existing dashboard routes remain compatibility routes for the current UI and bulk workflows. STLoads remains the loadboard of record; task-owned routes create and mutate Saber TMS task workflow state only and do not publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
+
+Tasks route pagination and filters:
+
+```text
+List route: GET /api/tasks?limit={1-100}&cursor={0-5000}&q={query}&status={open|in_progress|blocked|completed|cancelled}&priority={critical|high|normal|low}&owner={email_or_name}&queue={queue}&due={overdue|due_soon|today|tomorrow|this_week|no_due_date}&type={task_type}&source={source}&related_type={related_type}&related={related_id_or_ref}&sla={overdue|due_soon|stale|blocked|open}&escalation={escalated|normal}&sort={priority_desc|priority_asc|due_asc|due_desc|status_asc|status_desc|queue_asc|queue_desc|updated_asc|updated_desc}
+```
+
+The task-owned list route validates query parameters before database work and returns stable machine errors: `invalid_limit`, `invalid_cursor`, `invalid_sort`, `invalid_task_status`, `invalid_task_priority`, `invalid_task_type`, `invalid_task_due_filter`, `invalid_task_sla_filter`, or `invalid_task_escalation_filter`. It fetches one extra row to calculate `next_cursor`, uses deterministic ordering with `tasks.updated_at desc, tasks.id asc` as the final tie breaker, and resets no UI state itself. Filters are applied inside the current company boundary and cover task text/id/source record search, status, priority, owner email, queue, due window, task type, source, related entity type/ref, SLA state, and escalation state. STLoads remains the loadboard of record; these filters may find STLoads-origin follow-up tasks through `source=stloads` or `type=stloads_sync_issue`, but they do not query or mutate STLoads board records.
 
 Tasks bulk operations:
 
@@ -501,23 +607,23 @@ Tasks comments:
 ```text
 Browser route: /tasks?selected_id={task_id}&inspector=open
 Data route:    GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
-List route:    GET /api/tasks/:task_id/comments (planned)
-Create route:  POST /api/tasks/:task_id/comments (planned)
+List route:    GET /api/tasks/:task_id/comments
+Create route:  POST /api/tasks/:task_id/comments
 Delete route:  DELETE /api/tasks/:task_id/comments/:comment_id (planned)
 ```
 
-The `/tasks` inspector Comments section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. Until the dedicated comments API is implemented, it renders a true `No comments` state plus the planned list/create routes and does not render demo comments, seeded placeholder comments, or STLoads stand-in records. Comment rows, when supplied by the future route, show author, timestamp, redacted body, and a permissioned delete route. Comment create is permission-gated to readable task operators, comment delete is admin-only until a narrower task-comment permission exists, and create/delete mutations must write audit records with actor, company, route, task id, comment id when available, correlation id, and redacted before/after values. Sensitive bodies, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. STLoads remains the loadboard of record; task comments are Saber TMS operator notes tied to the Saber task record and must not mutate STLoads board state.
+The `/tasks` inspector Comments section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. The list/create routes are mounted in the backend, company-scoped, and auth-gated; until durable comments storage is implemented, the list route returns a true empty `comments[]` collection and the create route validates the task/body then returns `task_comments_not_implemented`. It does not render demo comments, seeded placeholder comments, or STLoads stand-in records. Comment rows, when supplied by the future durable route, show author, timestamp, redacted body, and a permissioned delete route. Comment create is permission-gated to readable task operators, comment delete is admin-only until a narrower task-comment permission exists, and create/delete mutations must write audit records with actor, company, route, task id, comment id when available, correlation id, and redacted before/after values. Sensitive bodies, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. STLoads remains the loadboard of record; task comments are Saber TMS operator notes tied to the Saber task record and must not mutate STLoads board state.
 
 Tasks activity timeline:
 
 ```text
 Browser route:  /tasks?selected_id={task_id}&inspector=open
 Data route:     GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
-Activity route: GET /api/tasks/:task_id/activity (planned)
+Activity route: GET /api/tasks/:task_id/activity
 Dashboard feed: GET /api/dashboard/activity
 ```
 
-The `/tasks` inspector Activity section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. Until the dedicated task activity API is implemented, it renders a true `No activity` state plus the planned task activity route and does not render demo activity, placeholder timeline rows, or STLoads stand-in events. Future activity rows are displayed from backend timestamps newest first and normalize event kinds for task creation, assignment, status change, priority change, due date change, comment activity, escalation, related entity linking, and completion. Rows show event, timestamp, actor, source, and redacted detail when supplied by the backend. Sensitive details, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. The timeline is a recorded-facts surface, not a command source; task mutations, comment changes, assignment changes, status changes, and completion flows must write audit/activity records server-side with actor, company, route, task id, related entity, correlation id, source, backend timestamp, and redacted before/after values. STLoads remains the loadboard of record; STLoads-origin task activity may be referenced as source metadata but must not be invented locally or used to mutate STLoads board state.
+The `/tasks` inspector Activity section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. The task activity route is mounted in the backend, company-scoped, and auth-gated; until durable task activity storage is implemented, it returns a true empty `activity[]` collection and does not render demo activity, placeholder timeline rows, or STLoads stand-in events. Future activity rows are displayed from backend timestamps newest first and normalize event kinds for task creation, assignment, status change, priority change, due date change, comment activity, escalation, related entity linking, and completion. Rows show event, timestamp, actor, source, and redacted detail when supplied by the backend. Sensitive details, credentials, bearer tokens, session values, cookies, and secrets are redacted before display. The timeline is a recorded-facts surface, not a command source; task mutations, comment changes, assignment changes, status changes, and completion flows must write audit/activity records server-side with actor, company, route, task id, related entity, correlation id, source, backend timestamp, and redacted before/after values. STLoads remains the loadboard of record; STLoads-origin task activity may be referenced as source metadata but must not be invented locally or used to mutate STLoads board state.
 
 Tasks linked documents and messages:
 
@@ -665,6 +771,24 @@ POST /api/loadboard/loads/tenders/:tender_id/reject
 
 `GET /api/loadboard/loads/tenders` lists company-scoped customer tenders from `customer_tenders`. `POST /api/loadboard/loads/tenders` supports manual tender intake and preserves source, customer, origin, destination, pickup, delivery, rate, references, and notes; source values are `manual`, `email`, `api`, and `edi` so future email/API/EDI ingestion can reuse the same table and decision routes. `POST /api/loadboard/loads/tenders/:tender_id/accept` converts an accepted tender into a new company-scoped load, rejects duplicate load numbers, writes `customer_tender_acceptance_load_created` on the load timeline, marks the tender accepted, and audits `customer_tender_accepted`. `POST /api/loadboard/loads/tenders/:tender_id/reject` marks the tender rejected and audits `customer_tender_rejected`. All write routes require `x-sabertms-csrf: loads.v1`, `loads.create` or legacy `search.loads`, the Loads write rate-limit bucket, and non-empty company scope. Migration `0029_customer_tenders.sql` creates the persistence table; rollback is documented in `docs/migration-rollbacks/0029_customer_tenders.sql`. The `/loads` inspector exposes Customer Tender state, source, customer, lane, pickup, delivery, rate, references, and create/accept/reject routes without placeholder records.
 
+EDI tender table shell:
+
+```text
+Browser route: /edi?q={query}&status={status}&customer={customer}&partner={partner}&owner={owner}&date_range={date_range}&deadline={deadline}&pickup_window={pickup_window}&delivery_window={delivery_window}&lane={lane}&mode={mode}&equipment={equipment}&commodity={commodity}&pricing_state={pricing_state}&capacity_state={capacity_state}&duplicate_state={duplicate_state}&validation_state={validation_state}&edi_api_state={edi_api_state}&exception={exception}
+Session route: GET /api/auth/session
+Data route:    GET /api/loadboard/loads/tenders
+```
+
+The `/edi` browser route renders a production EDI / Tenders table shell from backend-returned `customer_tenders` records only. It uses `GET /api/auth/session` to hide permission-restricted financial columns and scope browser-saved EDI views, and it uses `GET /api/loadboard/loads/tenders` as the read source. Unauthorized users redirect through the normal login flow, and loading, empty, and error states remain separate from tender rows. The shell presents a dense full-width sticky-header table with horizontal scrolling for tender id, customer, trading partner, status, response deadline, time remaining, origin, destination, pickup window, delivery window, mode, equipment, weight, commodity, rate, margin estimate, capacity state, pricing state, duplicate or conflict state, EDI/API state, owner, source, and last update. Rate and margin are hidden unless the operator has `loads.accounting`, legacy `search.accounting`, `loads.admin`, or legacy `search.admin`; missing backend tender fields render as absent values, not demo data.
+
+EDI saved views are client-side filters over the backend tender rows until dedicated EDI query parameters are introduced. Built-in compact views are New, Pending Review, Auto Accept, Needs Pricing, Needs Capacity, Rejected, Accepted, Expiring Soon, Failed Responses, and Duplicate / Conflict. Custom saved views persist per user in browser local storage under `sabertms.edi.saved-views.{email}` and the selected view persists under `sabertms.edi.selected-view.{email}`, falling back to `.workspace` before session hydration. This adds no backend route and does not publish, accept, reject, or mutate STLoads state; STLoads remains the loadboard of record, and tender actions remain on the documented load-owned tender decision routes.
+
+The `/edi` command bar keeps compact operator controls for search, status, customer, partner, date range, response deadline, lane, mode, exception, refresh, export, and create task. Filter state is preserved in the browser URL with `q`, `status`, `customer`, `partner`, `date_range`, `deadline`, `lane`, `mode`, and `exception`; until a dedicated EDI list API exists, those filters are applied client-side to the rows returned by `GET /api/loadboard/loads/tenders`. Refresh re-reads the same tender data route. Export is disabled unless the operator has `loads.export`, legacy `search.export`, admin, or equivalent permission; create task is disabled unless the operator has load/read/create, legacy search read, admin, or equivalent permission. No new backend route is added by the command bar.
+
+EDI tender search behavior stays on the same `/edi?q={query}` browser route and does not introduce a mutation route. The search box debounces URL replacement before updating `q`, omits empty `q` from the route, and prevents broad empty searches unless at least one command filter is present. Search terms match backend tender id, customer, trading partner, origin, destination, combined lane, commodity, reference numbers, EDI control numbers carried in tender references, related load id, and owner. Search is applied only to rows returned by `GET /api/loadboard/loads/tenders`; STLoads remains the loadboard of record and this behavior does not publish, accept, reject, or otherwise mutate STLoads board state.
+
+EDI advanced tender filters extend the same `/edi` browser route with `owner`, `pickup_window`, `delivery_window`, `equipment`, `commodity`, `pricing_state`, `capacity_state`, `duplicate_state`, `validation_state`, and `edi_api_state`. Active filters render as compact removable chips and each chip clears only its own query key; `Clear All` returns to `/edi`. Pricing-state filtering and its chip are permission-aware and require `loads.accounting`, legacy `search.accounting`, admin, or equivalent permission. The filters remain client-side over `GET /api/loadboard/loads/tenders` until a dedicated EDI list API is introduced. No STLoads publish, accept, reject, withdraw, or board mutation route is introduced; STLoads remains the loadboard of record.
+
 Loads template and recurring load workflow:
 
 ```text
@@ -690,7 +814,7 @@ POST /api/loadboard/loads/:id/carrier-compliance/override
 
 New Load financial entry:
 
-`/loads/new` shows customer rate, carrier cost, fuel, accessorial expectations, currency, and non-posted margin preview only to users with `loads.accounting`, legacy `search.accounting`, or admin permission. Users without accounting permission see a denied financial section and the browser sends no restricted financial draft fields. `POST /api/loadboard/loads` accepts optional `customer_rate`, `carrier_cost`, `fuel_surcharge`, `accessorial_expectations`, and `currency` only from accounting-permitted users; non-permitted financial payloads return `403 load_financial_permission_forbidden`. Amount fields must be non-negative decimal values without thousands separators, currency must be a three-letter code, and invalid values return `customer_rate_invalid`, `carrier_cost_invalid`, `fuel_surcharge_invalid`, or `currency_invalid`. Margin preview is calculated only when explicit customer rate and carrier cost are present, subtracts explicit fuel when supplied, is recorded as non-posted creation event data, and does not fabricate missing financial values. No new HTTP route is added; this hardens the existing `POST /api/loadboard/loads` create contract and keeps STLoads publication separate.
+`/loads/new` shows customer rate, carrier cost, fuel, accessorial expectations, currency, and non-posted margin preview only to users with `loads.accounting`, legacy `search.accounting`, or admin permission. Users without accounting permission see a denied financial section and the browser sends no restricted financial draft fields. `POST /api/loadboard/loads` accepts optional `customer_rate`, `carrier_cost`, `fuel_surcharge`, `accessorial_expectations`, and `currency` only from accounting-permitted users; non-permitted financial payloads return `403 load_financial_permission_forbidden`. Amount fields must be non-negative decimal values without thousands separators, currency must be a three-letter code, and invalid values return `customer_rate_invalid`, `carrier_cost_invalid`, `fuel_surcharge_invalid`, or `currency_invalid`. When any financial field is submitted, both `customer_rate` and `carrier_cost` are required for route-safe data quality and missing values return `customer_rate_required` or `carrier_cost_required`. Margin preview is calculated only when explicit customer rate and carrier cost are present, subtracts explicit fuel when supplied, is recorded as non-posted creation event data, and does not fabricate missing financial values. No new HTTP route is added; this hardens the existing `POST /api/loadboard/loads` create contract and keeps STLoads publication separate.
 
 New Load carrier assignment preparation:
 
@@ -706,7 +830,31 @@ New Load tender and template intake modes:
 
 New Load validation and review before submit:
 
-`/loads/new` builds a browser-side validation review before create using stable machine-code issue values. It adds no new backend route. The review separates hard blockers from warnings, maps blockers to field ids such as `load_number`, `customer`, `origin`, `destination`, `equipment_type`, `carrier_equipment`, and `document_upload_required`, and disables Create only when blocker codes are present. Warning codes such as `pickup_window_missing`, `delivery_window_missing`, `carrier_unassigned`, and `default_document_set` do not block submit. The final create route remains `POST /api/loadboard/loads`; server validation remains authoritative for CSRF, idempotency, permission, company scope, duplicate load number, source metadata, equipment, financial, carrier, and document readiness errors.
+`/loads/new` builds a browser-side validation review before create using stable machine-code issue values. It adds no new backend route. The review separates hard blockers from warnings, maps blockers to field ids such as `load_number`, `customer`, `customer_contact`, `origin`, `destination`, `pickup_window`, `delivery_window`, `equipment_type`, `customer_rate`, `carrier_cost`, `carrier_equipment`, and `document_upload_required`, and disables Create only when blocker codes are present. Data quality blockers include `customer_required`, `origin_required`, `destination_required`, `pickup_at_required`, `delivery_at_required`, `delivery_before_pickup`, `reference_required`, `contact_required`, `equipment_type_required`, `customer_rate_required`, and `carrier_cost_required`. Warning codes such as `carrier_unassigned` and `default_document_set` do not block submit. The final create route remains `POST /api/loadboard/loads`; server validation remains authoritative for CSRF, idempotency, permission, company scope, duplicate load number, source metadata, equipment, financial, carrier, document readiness, and unsafe required-field gaps.
+
+New Load enterprise UI structure:
+
+`/loads/new` uses compact collapsible sections for Intake, Identity, Customer, Lane, Stops, Equipment, Financials, Carrier, Documents, Notes, Review, and Submit. This adds no backend route. Each section header stays visible when collapsed and shows its current ready/blocker state so active blockers are not hidden. Repeated data uses dense table-style controls: Identity exposes a reference summary table, Stops uses primary-stop and additional-stop row structures, Documents uses a document readiness table, and Review uses compact route/state rows. Section blocker summaries are derived from the same browser validation codes that gate `POST /api/loadboard/loads`; the API route remains the authoritative create contract. No demo rows, placeholder business entities, or marketing copy are introduced.
+
+New Load keyboard and accessibility behavior:
+
+`/loads/new` adds no backend route for keyboard and accessibility behavior. Required New Load fields follow a stable focus order before submission: source record, load number, customer, customer contact, references, origin, destination, pickup window, delivery window, equipment type, customer rate, carrier cost, additional stops, and document upload requirement. When browser validation blocks create, the page focuses the first invalid field before the request reaches `POST /api/loadboard/loads`. Required fields expose stable DOM ids, `aria-invalid`, and field-specific error ids through `aria-describedby`; errors remain visible as text and are not conveyed by color alone. Stop add/remove controls and custom-reference controls have explicit accessible labels. The backend create route remains authoritative for validation, permission, CSRF, idempotency, and company scope.
+
+New Load responsive behavior:
+
+`/loads/new` adds no backend route for responsive layout behavior. The browser route keeps the primary New Load form and review panel inside scrollable page-owned surfaces, uses a sticky review rail only on desktop, collapses the form and review areas into a single tablet column, and keeps the submit/discard action bar reachable without fixed rails or panels trapping the workflow. On narrow screens, the action buttons wrap instead of covering form fields, field grids collapse to one column, and review summary rows stack for readable labels and values. Final creation, validation, template creation, and tender intake continue to use the existing New Load routes documented above; no STLoads publication route is triggered by responsive layout changes.
+
+New Load backend test coverage:
+
+`backend/src/api/loadboard.rs` includes backend tests for the New Load create and intake route contract. `POST /api/loadboard/loads` coverage verifies authenticated create flow requirements, company scope, `loads.create` permission, `x-sabertms-csrf: loads.v1`, `idempotency-key`, required data-quality validation, malformed timestamp handling such as `pickup_at_invalid`, duplicate load number rejection through `duplicate_load_number`, load insertion, create events, audit, and idempotency replay storage. Failure-path coverage includes `missing_company_scope`, `loads_permission_forbidden`, `loads_csrf_required`, `loads_idempotency_required`, and route-safe malformed payload errors. Intake-path coverage verifies customer tender validation and conversion through `POST /api/loadboard/loads/tenders/:tender_id/accept`, plus template validation and creation through `POST /api/loadboard/loads/templates/:template_id/create-load`. These tests do not add a new route; they pin the existing New Load backend contract and keep STLoads publication separate from local load creation.
+
+New Load frontend test coverage:
+
+`frontend/src/pages/loads.rs` includes frontend tests for the `/loads/new` browser route without adding a backend route. Coverage pins required field validation before `POST /api/loadboard/loads`, permission-filtered accounting and document controls, local draft preservation and discard behavior, successful create response handling through `/loads/:load_id`, and failed create value preservation with route-safe error messages. The frontend tests verify `x-sabertms-csrf: loads.v1`, `idempotency-key`, sanitized payload fields, hidden restricted fields, non-rendered local drafts, and no implicit STLoads publication. STLoads publication remains separate through `POST /api/loadboard/stloads/push?load_id={load_id}`.
+
+New Load data quality gate:
+
+`POST /api/loadboard/loads` rejects unsafe create submissions before idempotency reservation or database insertion when required production facts are missing. Required create facts are customer identity (`customer_id` or `customer`), origin (`origin_location_id` or `origin`), destination (`destination_location_id` or `destination`), pickup timestamp, delivery timestamp, at least one reference, at least one operational contact, and equipment type. Pickup and delivery timestamps accept route-compatible RFC3339 values and browser `datetime-local` values; invalid timestamps return `pickup_at_invalid` or `delivery_at_invalid`, and delivery earlier than pickup returns `delivery_before_pickup`. When financial fields are submitted, both customer rate and carrier cost are required. The route returns HTTP 400 with one route-safe machine code at a time, including `customer_required`, `origin_required`, `destination_required`, `pickup_at_required`, `delivery_at_required`, `reference_required`, `contact_required`, `equipment_type_required`, `customer_rate_required`, or `carrier_cost_required`. This adds no new HTTP route; it hardens the existing browser route `/loads/new` and API route `POST /api/loadboard/loads`.
 
 New Load create submission behavior:
 
@@ -899,6 +1047,7 @@ GET   /api/loadboard/loads/:id/documents
 POST  /api/loadboard/loads/:id/documents
 PATCH /api/loadboard/loads/:id/documents/:document_id
 DELETE /api/loadboard/loads/:id/documents/:document_id
+GET   /api/loadboard/loads/tenders
 POST  /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
 GET   /api/loadboard/loads/export
@@ -1151,6 +1300,46 @@ Draft storage:         sabertms-new-load-draft-{user-or-workspace}
 ```
 
 The `/loads/new` browser route mounts a full-page production load-entry workspace from the Loads workflow. It is not modal-only, remains scrollable on desktop and tablet, and preserves unsent operator input in authenticated browser session storage scoped by `GET /api/auth/session`. The mounted sections are Identity, Customer, Lane, Stops, Equipment, Financials, Carrier, Documents, Notes, Review, and Submit. Final local load creation uses `POST /api/loadboard/loads`. Validation-only intake checks use `POST /api/loadboard/loads/import/validate` and create no load records. Template-driven creation uses `GET /api/loadboard/loads/templates` and `POST /api/loadboard/loads/templates/:template_id/create-load`. Tender-driven creation uses `GET /api/loadboard/loads/tenders`, `POST /api/loadboard/loads/tenders/:tender_id/accept`, and `POST /api/loadboard/loads/tenders/:tender_id/reject`. Browser-origin mutation routes require `x-sabertms-csrf: loads.v1`; final creation must also send an `idempotency-key`. STLoads publication remains separate from local creation and is not triggered by `/loads/new`.
+
+New Load route documentation completeness:
+
+```text
+Browser route: /loads/new
+Session route: GET /api/auth/session
+Create route: POST /api/loadboard/loads
+Validation route: POST /api/loadboard/loads/import/validate
+Template list route: GET /api/loadboard/loads/templates
+Template route: POST /api/loadboard/loads/templates/:template_id/create-load
+Tender list route: GET /api/loadboard/loads/tenders
+Tender route: POST /api/loadboard/loads/tenders/:tender_id/accept
+Tender reject route: POST /api/loadboard/loads/tenders/:tender_id/reject
+Permission: loads.create
+CSRF: x-sabertms-csrf: loads.v1
+Idempotency: idempotency-key
+Audit: load_created
+Validation errors: route-safe machine codes
+No-route UI behavior: layout, keyboard focus, accessibility labels, local draft state, review state, and responsive behavior
+STLoads separation: no STLoads publication from local create
+STLoads route: POST /api/loadboard/stloads/push?load_id={load_id}
+```
+
+The New Load route documentation covers the browser route, session dependency, API create route, validation-only route, template and tender intake routes, permission, CSRF, idempotency, audit, validation, frontend-only UI behavior, and STLoads separation. `/loads/new` may prepare local load data and source metadata, but it must not publish to STLoads, mutate STLoads board state, or call `POST /api/loadboard/stloads/push?load_id={load_id}` during local create. STLoads publication remains an explicit post-create operator action.
+
+New Load production acceptance criteria:
+
+```text
+Minimum v1 workflow:
+1. Authenticated operator opens /loads/new.
+2. Browser hydrates operator, company, and permissions through GET /api/auth/session.
+3. Operator enters identity, customer/contact, lane, references, equipment, optional financials, optional carrier preparation, documents, and source metadata.
+4. Browser blocks unsafe required-field gaps before create and may run validation-only checks through POST /api/loadboard/loads/import/validate.
+5. Final local create sends POST /api/loadboard/loads with x-sabertms-csrf: loads.v1 and idempotency-key.
+6. Successful create records a database load and routes to /loads/:load_id.
+7. Template intake uses GET /api/loadboard/loads/templates and POST /api/loadboard/loads/templates/:template_id/create-load.
+8. Tender intake uses GET /api/loadboard/loads/tenders and POST /api/loadboard/loads/tenders/:tender_id/accept.
+```
+
+Release blockers: New Load cannot be considered production-ready until there is real backend creation through `POST /api/loadboard/loads`, company scoping from the authenticated session, a `load_created` audit event, validation with route-safe machine codes, permission checks for create/accounting/documents/STLoads-prep controls, CSRF enforcement, idempotency, duplicate-load protection, and tests covering successful create plus failure paths. No demo data: acceptance evidence must prove that `/loads/new` renders no fake customers, fake carriers, fake loads, placeholder business entities, sample rates, or local-only rows as production records. Accepted evidence: record passing backend tests, passing frontend tests, route documentation, manual QA evidence for required fields and create failure preservation, and business or dispatcher signoff before release. STLoads remains separate: local New Load creation must not call `POST /api/loadboard/stloads/push?load_id={load_id}`; STLoads publication remains an explicit post-create operator action.
 
 New Load identity and references:
 
@@ -2205,8 +2394,26 @@ GET /api/documents/:id
 GET /api/messages/:id
   -> returns message id, entity_type, entity_id, subject, body, channel, status, created_at, updated_at
 
+GET /api/tasks
+  -> authenticated task list; requires `search.read`, rejects missing or blank company scope, scopes rows by `company_name = user.company_name`, supports bounded `limit`, numeric `cursor`, q/search, status, priority, owner, queue, due, type, source, related_type, related, SLA, escalation, and sort filters, returns `tasks[]` plus nullable `next_cursor`, and does not synthesize placeholder rows
+
+POST /api/tasks
+  -> authenticated task create; requires `search.read`, rejects missing or blank company scope, validates title, task type, priority, optional source record fields, assignee id, and due date JSON, inserts a company-scoped Saber TMS task row with source `tasks_api`, and does not mutate STLoads
+
 GET /api/tasks/:id
-  -> returns task id, entity_type, entity_id, title, status, assigned_user_id, due_at, created_at, updated_at
+  -> authenticated task detail; requires `search.read`, rejects missing or blank company scope, scopes lookup by task id and `company_name = user.company_name`, returns not_found for cross-company task ids, includes company_name, entity_type, entity_id, title, status, task_type, assigned_user_id, due_at, created_at, and updated_at, and rejects restricted task types with task_type_forbidden
+
+PATCH /api/tasks/:id
+  -> authenticated task update; requires `search.read`, rejects missing or blank company scope, scopes update by task id and `company_name = user.company_name`, validates status, task type, priority, title, assignee id, queue, and due date JSON, returns the updated task row, and returns not_found for cross-company task ids
+
+GET /api/tasks/:id/comments
+  -> authenticated task comments read; requires `search.read`, verifies the task id belongs to the current company, returns an empty `comments[]` route-owned collection until durable comments are implemented, and never emits demo comments
+
+POST /api/tasks/:id/comments
+  -> authenticated task comment create route placeholder; requires `search.read`, validates a non-empty body, verifies the task id belongs to the current company, and returns `task_comments_not_implemented` until the comments backend contract adds durable storage and audit
+
+GET /api/tasks/:id/activity
+  -> authenticated task activity read; requires `search.read`, verifies the task id belongs to the current company, returns an empty `activity[]` route-owned collection until durable task activity is implemented, and never emits placeholder timeline rows
 
 GET /api/accounting/invoices/:id
   -> returns invoice id, invoice_number, load_id, customer_id, status, total_amount, created_at, updated_at
@@ -2419,7 +2626,7 @@ GET /api/dashboard/loads
 GET /api/dashboard/exceptions
   -> authenticated dashboard exceptions envelope using dashboard.v1; returns exceptions and next_cursor from PostgreSQL with company scoping, owner/status/query filters, and exception filters for late pickup, late delivery, missing document, billing hold, and carrier issue; `/dashboard` renders these records as the Exceptions queue with source-record links and inspector selection
 GET /api/dashboard/tasks
-  -> authenticated dashboard my-work envelope using dashboard.v1; returns tasks and next_cursor from PostgreSQL with company scoping, bounded `limit` and numeric offset `cursor` paging, stable task sort keys, saved-view filter values `my_tasks`, `unassigned`, `overdue`, `due_today`, `exceptions`, `load_followups`, `document_followups`, `accounting_followups`, and `stloads_issues`, and command-bar filters `q`, `owner`, `status`, `priority`, `queue`, `due`, `type`, `source`, `related_type`, `related`, `sla`, and `escalation`; defaults to tasks assigned to the signed-in operator for `my_tasks` and allows admin owner filtering when permissioned; invoice search joins the current invoices schema through `invoices.id` for invoice tasks and `invoices.load_id` for load tasks; `/dashboard` renders these records as the My Work queue with due state, source links, and inspector selection, and `/tasks` uses the same route as the loadboard-of-record task table data source with compact pagination controls
+  -> authenticated dashboard my-work envelope using dashboard.v1; requires non-empty company scope and returns tasks and next_cursor from PostgreSQL with `tasks.company_name = user.company_name`, bounded `limit` and numeric offset `cursor` paging, stable task sort keys, saved-view filter values `my_tasks`, `unassigned`, `overdue`, `due_today`, `exceptions`, `load_followups`, `document_followups`, `accounting_followups`, and `stloads_issues`, and command-bar filters `q`, `owner`, `status`, `priority`, `queue`, `due`, `type`, `source`, `related_type`, `related`, `sla`, and `escalation`; defaults to tasks assigned to the signed-in operator for `my_tasks` and allows admin owner filtering when permissioned; invoice search joins the current invoices schema through `invoices.id` for invoice tasks and `invoices.load_id` for load tasks while rejecting null-company task bypass; `/dashboard` renders these records as the My Work queue with due state, source links, and inspector selection, and `/tasks` uses the same route as the loadboard-of-record task table data source with compact pagination controls
 GET /api/dashboard/health
   -> admin-only authenticated dashboard health envelope using dashboard.v1; returns database, loadboard, search, document, auth, and queue provider states; `/dashboard` renders these records as the Operational Health feed with provider state, last check, latency, failure reason, and stale indicators
 GET /api/dashboard/activity

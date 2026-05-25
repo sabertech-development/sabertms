@@ -172,6 +172,39 @@ struct TaskAlertState {
     route: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskEmptyState {
+    kind: &'static str,
+    title: &'static str,
+    message: &'static str,
+    clear_route: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskLoadTrigger {
+    Route,
+    Refresh,
+    Bulk,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskLoadingState {
+    kind: &'static str,
+    label: &'static str,
+    aria_label: &'static str,
+    route: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskErrorState {
+    kind: &'static str,
+    label: &'static str,
+    message: &'static str,
+    retry_label: &'static str,
+    route: String,
+    preserve_rows: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct TaskSessionResponse {
     user: Option<TaskSessionUser>,
@@ -380,7 +413,9 @@ pub fn TasksPage() -> impl IntoView {
     let query_map = use_query_map();
     let rows = create_rw_signal(Vec::<TaskTableRow>::new());
     let loading = create_rw_signal(true);
-    let error = create_rw_signal(None::<String>);
+    let loading_trigger = create_rw_signal(TaskLoadTrigger::Route);
+    let bulk_loading = create_rw_signal(None::<String>);
+    let error = create_rw_signal(None::<TaskErrorState>);
     let refresh_stale = create_rw_signal(false);
     let inspector_stale = create_rw_signal(false);
     let next_cursor = create_rw_signal(None::<String>);
@@ -449,6 +484,7 @@ pub fn TasksPage() -> impl IntoView {
                 rows.set(Vec::new());
                 selected_task_id.set(None);
                 loading.set(false);
+                loading_trigger.set(TaskLoadTrigger::Route);
                 return;
             }
             let route = task_table_route_for_view_and_filters(
@@ -473,9 +509,11 @@ pub fn TasksPage() -> impl IntoView {
                     }
                     Err(_) => {
                         if rows.get_untracked().is_empty() {
-                            error.set(Some("Tasks unavailable".to_string()));
+                            error.set(Some(task_backend_unavailable_error(
+                                false, &filters, &route,
+                            )));
                         } else {
-                            error.set(Some("Refresh failed".to_string()));
+                            error.set(Some(task_partial_failure_error(&filters, &route)));
                             refresh_stale.set(true);
                             inspector_stale.set(task_inspector_is_open(&filters));
                         }
@@ -483,13 +521,14 @@ pub fn TasksPage() -> impl IntoView {
                 },
                 Ok(response) => {
                     let status = response.status();
-                    if status == 401 || status == 403 {
+                    if status == 401 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        if rows.get_untracked().is_empty() {
-                            error.set(Some(detail_error_message(status, "Tasks")));
-                        } else {
-                            error.set(Some("Refresh failed".to_string()));
+                        let has_rows = !rows.get_untracked().is_empty();
+                        error.set(Some(task_http_error_state(
+                            status, has_rows, &filters, &route,
+                        )));
+                        if has_rows {
                             refresh_stale.set(true);
                             inspector_stale.set(task_inspector_is_open(&filters));
                         }
@@ -497,9 +536,9 @@ pub fn TasksPage() -> impl IntoView {
                 }
                 Err(_) => {
                     if rows.get_untracked().is_empty() {
-                        error.set(Some("Tasks unavailable".to_string()));
+                        error.set(Some(task_offline_error(false, &filters, &route)));
                     } else {
-                        error.set(Some("Refresh failed".to_string()));
+                        error.set(Some(task_offline_error(true, &filters, &route)));
                         refresh_stale.set(true);
                         inspector_stale.set(task_inspector_is_open(&filters));
                     }
@@ -507,6 +546,7 @@ pub fn TasksPage() -> impl IntoView {
             }
 
             loading.set(false);
+            loading_trigger.set(TaskLoadTrigger::Route);
         });
     });
 
@@ -824,9 +864,13 @@ pub fn TasksPage() -> impl IntoView {
                         <button
                             type="button"
                             disabled=move || loading.get()
-                            on:click=move |_| refresh_token.update(|token| *token += 1)
+                            aria-label="Refresh task table"
+                            on:click=move |_| {
+                                loading_trigger.set(TaskLoadTrigger::Refresh);
+                                refresh_token.update(|token| *token += 1);
+                            }
                         >
-                            "Refresh"
+                            {move || if loading.get() && loading_trigger.get() == TaskLoadTrigger::Refresh { "Refreshing" } else { "Refresh" }}
                         </button>
                         <a
                             href=move || tasks_export_url(&command_filters.get())
@@ -847,13 +891,23 @@ pub fn TasksPage() -> impl IntoView {
                         <button
                             type="button"
                             data-route="POST /api/dashboard/bulk"
+                            class:tasks-bulk-loading=move || bulk_loading.get().as_deref() == Some("assign")
                             disabled=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
-                                task_bulk_actions(&selected, &permissions.get())
+                                bulk_loading.get().is_some() || task_bulk_actions(&selected, &permissions.get())
                                     .into_iter()
                                     .find(|action| action.id == "assign")
                                     .and_then(|action| action.disabled_reason)
                                     .is_some()
+                            }
+                            aria-label=move || task_bulk_loading_state("assign", &task_bulk_selected_ids(selected_task_id.get()))
+                                .map(|state| state.aria_label)
+                                .unwrap_or("Bulk assign tasks")
+                            on:click=move |_| {
+                                let selected = task_bulk_selected_ids(selected_task_id.get_untracked());
+                                if task_bulk_loading_state("assign", &selected).is_some() {
+                                    start_task_bulk_loading(bulk_loading, "assign");
+                                }
                             }
                             title=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
@@ -864,18 +918,28 @@ pub fn TasksPage() -> impl IntoView {
                                     .unwrap_or_else(|| "POST /api/dashboard/bulk".to_string())
                             }
                         >
-                            "Bulk assign"
+                            {move || if bulk_loading.get().as_deref() == Some("assign") { "Applying" } else { "Bulk assign" }}
                         </button>
                         <button
                             type="button"
                             data-route="POST /api/dashboard/bulk"
+                            class:tasks-bulk-loading=move || bulk_loading.get().as_deref() == Some("status")
                             disabled=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
-                                task_bulk_actions(&selected, &permissions.get())
+                                bulk_loading.get().is_some() || task_bulk_actions(&selected, &permissions.get())
                                     .into_iter()
                                     .find(|action| action.id == "status")
                                     .and_then(|action| action.disabled_reason)
                                     .is_some()
+                            }
+                            aria-label=move || task_bulk_loading_state("status", &task_bulk_selected_ids(selected_task_id.get()))
+                                .map(|state| state.aria_label)
+                                .unwrap_or("Bulk status tasks")
+                            on:click=move |_| {
+                                let selected = task_bulk_selected_ids(selected_task_id.get_untracked());
+                                if task_bulk_loading_state("status", &selected).is_some() {
+                                    start_task_bulk_loading(bulk_loading, "status");
+                                }
                             }
                             title=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
@@ -886,18 +950,28 @@ pub fn TasksPage() -> impl IntoView {
                                     .unwrap_or_else(|| "POST /api/dashboard/bulk".to_string())
                             }
                         >
-                            "Bulk status"
+                            {move || if bulk_loading.get().as_deref() == Some("status") { "Applying" } else { "Bulk status" }}
                         </button>
                         <button
                             type="button"
                             data-route="PATCH /api/tasks/bulk/priority"
+                            class:tasks-bulk-loading=move || bulk_loading.get().as_deref() == Some("priority")
                             disabled=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
-                                task_bulk_actions(&selected, &permissions.get())
+                                bulk_loading.get().is_some() || task_bulk_actions(&selected, &permissions.get())
                                     .into_iter()
                                     .find(|action| action.id == "priority")
                                     .and_then(|action| action.disabled_reason)
                                     .is_some()
+                            }
+                            aria-label=move || task_bulk_loading_state("priority", &task_bulk_selected_ids(selected_task_id.get()))
+                                .map(|state| state.aria_label)
+                                .unwrap_or("Bulk priority tasks")
+                            on:click=move |_| {
+                                let selected = task_bulk_selected_ids(selected_task_id.get_untracked());
+                                if task_bulk_loading_state("priority", &selected).is_some() {
+                                    start_task_bulk_loading(bulk_loading, "priority");
+                                }
                             }
                             title=move || {
                                 let selected = task_bulk_selected_ids(selected_task_id.get());
@@ -908,7 +982,7 @@ pub fn TasksPage() -> impl IntoView {
                                     .unwrap_or_else(|| "PATCH /api/tasks/bulk/priority".to_string())
                             }
                         >
-                            "Bulk priority"
+                            {move || if bulk_loading.get().as_deref() == Some("priority") { "Applying" } else { "Bulk priority" }}
                         </button>
                         <a
                             href=move || {
@@ -1124,8 +1198,22 @@ pub fn TasksPage() -> impl IntoView {
                         </div>
 
                         {move || {
-                            if let Some(message) = error.get() {
-                                view! { <div class="search-alert" role="alert">{message}</div> }.into_view()
+                            if let Some(state) = error.get() {
+                                view! {
+                                    <div class="search-alert tasks-error-state" role="alert" data-kind=state.kind data-route=state.route>
+                                        <strong>{state.label}</strong>
+                                        <span>{state.message}</span>
+                                        <button
+                                            type="button"
+                                            on:click=move |_| {
+                                                loading_trigger.set(TaskLoadTrigger::Refresh);
+                                                refresh_token.update(|token| *token += 1);
+                                            }
+                                        >
+                                            {state.retry_label}
+                                        </button>
+                                    </div>
+                                }.into_view()
                             } else {
                                 view! {}.into_view()
                             }
@@ -1150,8 +1238,22 @@ pub fn TasksPage() -> impl IntoView {
                                     let select_navigate = navigate.clone();
                                     move || task_table_body(
                                         rows.get(),
-                                        loading.get(),
+                                        if loading.get() {
+                                            Some(task_table_loading_state(
+                                                &rows.get(),
+                                                &command_filters.get(),
+                                                refresh_stale.get(),
+                                                loading_trigger.get(),
+                                            ))
+                                        } else {
+                                            None
+                                        },
                                         visible_task_table_columns(&permissions.get()),
+                                        task_empty_state(
+                                            &rows.get(),
+                                            &command_filters.get(),
+                                            &selected_view.get(),
+                                        ),
                                         selected_task_id.get(),
                                         {
                                             let navigate = select_navigate.clone();
@@ -1163,6 +1265,19 @@ pub fn TasksPage() -> impl IntoView {
                                                 navigate(&tasks_search_url(&next), Default::default());
                                             })
                                         },
+                                        {
+                                            let navigate = select_navigate.clone();
+                                            Rc::new(move || {
+                                                selected_view.set(DEFAULT_TASK_SAVED_VIEW_ID.to_string());
+                                                write_selected_task_view(
+                                                    user_email.get_untracked().as_deref(),
+                                                    DEFAULT_TASK_SAVED_VIEW_ID,
+                                                );
+                                                command_filters.set(TaskCommandFilters::default());
+                                                selected_task_id.set(None);
+                                                navigate("/tasks", Default::default());
+                                            })
+                                        },
                                     )
                                     }}
                                 </tbody>
@@ -1172,9 +1287,11 @@ pub fn TasksPage() -> impl IntoView {
                             <button
                                 type="button"
                                 disabled=move || loading.get() || task_current_cursor(&command_filters.get()) == 0
+                                aria-label="Previous task page"
                                 on:click={
                                     let navigate = navigate.clone();
                                     move |_| {
+                                        loading_trigger.set(TaskLoadTrigger::Route);
                                         let next = task_previous_page_filters(&command_filters.get_untracked());
                                         command_filters.set(next.clone());
                                         navigate(&tasks_search_url(&next), Default::default());
@@ -1206,9 +1323,11 @@ pub fn TasksPage() -> impl IntoView {
                             <button
                                 type="button"
                                 disabled=move || loading.get() || next_cursor.get().is_none()
+                                aria-label="Next task page"
                                 on:click={
                                     let navigate = navigate.clone();
                                     move |_| {
+                                        loading_trigger.set(TaskLoadTrigger::Route);
                                         if let Some(cursor) = next_cursor.get_untracked() {
                                             let next = task_next_page_filters(&command_filters.get_untracked(), &cursor);
                                             command_filters.set(next.clone());
@@ -1235,10 +1354,16 @@ pub fn TasksPage() -> impl IntoView {
                         } else {
                             None
                         };
+                        let inspector_open = task_inspector_is_open(&filters);
+                        let inspector_loading = task_inspector_loading_state(
+                            loading.get(),
+                            inspector_open && selected_row.is_none(),
+                        );
                         let close_navigate = close_navigate.clone();
                         task_inspector_drawer(
                             selected_row,
-                            task_inspector_is_open(&filters),
+                            inspector_open,
+                            inspector_loading,
                             inspector_stale.get(),
                             permissions.get(),
                             Rc::new(move || {
@@ -1501,6 +1626,311 @@ fn should_request_tasks(filters: &TaskCommandFilters, selected_view: &str) -> bo
         || task_query_is_searchable(&filters.query)
         || has_task_filters_except_query(filters)
         || selected_view != DEFAULT_TASK_SAVED_VIEW_ID
+}
+
+fn task_empty_state(
+    rows: &[TaskTableRow],
+    filters: &TaskCommandFilters,
+    selected_view: &str,
+) -> Option<TaskEmptyState> {
+    if !rows.is_empty() {
+        return None;
+    }
+
+    if task_filters_hide_available_tasks(filters, selected_view) {
+        Some(TaskEmptyState {
+            kind: "no-results",
+            title: "No results",
+            message: "No backend tasks match the current filters.",
+            clear_route: Some("/tasks".to_string()),
+        })
+    } else {
+        Some(TaskEmptyState {
+            kind: "empty",
+            title: "No tasks",
+            message: "The backend returned no task records.",
+            clear_route: None,
+        })
+    }
+}
+
+fn task_filters_hide_available_tasks(filters: &TaskCommandFilters, selected_view: &str) -> bool {
+    selected_view != DEFAULT_TASK_SAVED_VIEW_ID
+        || [
+            filters.query.as_str(),
+            filters.owner.as_str(),
+            filters.status.as_str(),
+            filters.priority.as_str(),
+            filters.queue.as_str(),
+            filters.due.as_str(),
+            filters.task_type.as_str(),
+            filters.source.as_str(),
+            filters.related_type.as_str(),
+            filters.related.as_str(),
+            filters.sla.as_str(),
+            filters.escalation.as_str(),
+        ]
+        .iter()
+        .any(|value| !value.trim().is_empty())
+}
+
+fn task_table_loading_state(
+    rows: &[TaskTableRow],
+    filters: &TaskCommandFilters,
+    stale_refresh: bool,
+    trigger: TaskLoadTrigger,
+) -> TaskLoadingState {
+    let route = task_table_route_for_view_and_filters(
+        &task_saved_view_by_id(&[], DEFAULT_TASK_SAVED_VIEW_ID),
+        filters,
+    );
+    if trigger == TaskLoadTrigger::Bulk {
+        return TaskLoadingState {
+            kind: "bulk",
+            label: "Applying",
+            aria_label: "Applying bulk task action",
+            route,
+        };
+    }
+    if trigger == TaskLoadTrigger::Refresh || stale_refresh {
+        return TaskLoadingState {
+            kind: "refresh",
+            label: "Refreshing",
+            aria_label: "Refreshing task table",
+            route,
+        };
+    }
+    if !filters.cursor.trim().is_empty() && !rows.is_empty() {
+        return TaskLoadingState {
+            kind: "pagination",
+            label: "Loading page",
+            aria_label: "Loading task page",
+            route,
+        };
+    }
+    TaskLoadingState {
+        kind: "initial",
+        label: "Loading",
+        aria_label: "Loading task table",
+        route,
+    }
+}
+
+fn task_inspector_loading_state(loading: bool, hydrating: bool) -> Option<TaskLoadingState> {
+    if loading && hydrating {
+        Some(TaskLoadingState {
+            kind: "inspector",
+            label: "Hydrating",
+            aria_label: "Hydrating task inspector",
+            route: "GET /api/dashboard/tasks?selected_id={task_id}".to_string(),
+        })
+    } else {
+        None
+    }
+}
+
+fn task_bulk_loading_state(action_id: &str, selected_ids: &[String]) -> Option<TaskLoadingState> {
+    if task_bulk_selected_count(selected_ids) == 0 {
+        return None;
+    }
+    let route = task_bulk_actions(selected_ids, &["search.admin".to_string()])
+        .into_iter()
+        .find(|action| action.id == action_id && action.mutation)
+        .map(|action| action.route)?;
+    Some(TaskLoadingState {
+        kind: "bulk",
+        label: "Applying",
+        aria_label: "Applying bulk task action",
+        route,
+    })
+}
+
+fn start_task_bulk_loading(state: RwSignal<Option<String>>, action_id: &str) {
+    let action = action_id.trim().to_string();
+    if action.is_empty() {
+        return;
+    }
+    state.set(Some(action.clone()));
+    Timeout::new(600, move || {
+        if state.get_untracked().as_deref() == Some(action.as_str()) {
+            state.set(None);
+        }
+    })
+    .forget();
+}
+
+fn task_http_error_state(
+    status: u16,
+    has_rows: bool,
+    filters: &TaskCommandFilters,
+    route: &str,
+) -> TaskErrorState {
+    if has_rows {
+        return match status {
+            403 => task_permission_error(true, filters, route),
+            429 => task_rate_limited_error(true, filters, route),
+            404 if task_related_context_active(filters) => {
+                task_related_unavailable_error(true, filters, route)
+            }
+            409 => task_stale_data_error(filters, route),
+            _ => task_partial_failure_error(filters, route),
+        };
+    }
+
+    match status {
+        403 => task_permission_error(false, filters, route),
+        429 => task_rate_limited_error(false, filters, route),
+        404 if task_related_context_active(filters) => {
+            task_related_unavailable_error(false, filters, route)
+        }
+        409 => task_stale_data_error(filters, route),
+        _ => task_backend_unavailable_error(false, filters, route),
+    }
+}
+
+fn task_permission_error(
+    preserve_rows: bool,
+    filters: &TaskCommandFilters,
+    route: &str,
+) -> TaskErrorState {
+    task_error_state(
+        "permission_denied",
+        "Permission denied",
+        "You do not have access to this task view.",
+        "Retry",
+        filters,
+        route,
+        preserve_rows,
+    )
+}
+
+fn task_offline_error(
+    preserve_rows: bool,
+    filters: &TaskCommandFilters,
+    route: &str,
+) -> TaskErrorState {
+    task_error_state(
+        "offline",
+        "Offline",
+        if preserve_rows {
+            "Showing the last task rows."
+        } else {
+            "Tasks are unavailable while offline."
+        },
+        "Retry",
+        filters,
+        route,
+        preserve_rows,
+    )
+}
+
+fn task_backend_unavailable_error(
+    preserve_rows: bool,
+    filters: &TaskCommandFilters,
+    route: &str,
+) -> TaskErrorState {
+    task_error_state(
+        "backend_unavailable",
+        "Tasks unavailable",
+        "The task service did not return a usable response.",
+        "Retry",
+        filters,
+        route,
+        preserve_rows,
+    )
+}
+
+fn task_partial_failure_error(filters: &TaskCommandFilters, route: &str) -> TaskErrorState {
+    task_error_state(
+        "partial_failure",
+        "Refresh failed",
+        "Showing the last task rows.",
+        "Retry",
+        filters,
+        route,
+        true,
+    )
+}
+
+fn task_rate_limited_error(
+    preserve_rows: bool,
+    filters: &TaskCommandFilters,
+    route: &str,
+) -> TaskErrorState {
+    task_error_state(
+        "rate_limited",
+        "Rate limited",
+        "Wait before retrying this task request.",
+        "Retry",
+        filters,
+        route,
+        preserve_rows,
+    )
+}
+
+fn task_stale_data_error(filters: &TaskCommandFilters, route: &str) -> TaskErrorState {
+    task_error_state(
+        "stale_data",
+        "Stale data",
+        "Refresh before changing this task.",
+        "Refresh",
+        filters,
+        route,
+        true,
+    )
+}
+
+fn task_related_unavailable_error(
+    preserve_rows: bool,
+    filters: &TaskCommandFilters,
+    route: &str,
+) -> TaskErrorState {
+    task_error_state(
+        "related_unavailable",
+        "Related unavailable",
+        "The related record is not available.",
+        "Retry",
+        filters,
+        route,
+        preserve_rows,
+    )
+}
+
+fn task_error_state(
+    kind: &'static str,
+    label: &'static str,
+    message: &'static str,
+    retry_label: &'static str,
+    filters: &TaskCommandFilters,
+    route: &str,
+    preserve_rows: bool,
+) -> TaskErrorState {
+    TaskErrorState {
+        kind,
+        label,
+        message,
+        retry_label,
+        route: task_error_retry_route(filters, route),
+        preserve_rows,
+    }
+}
+
+fn task_error_retry_route(filters: &TaskCommandFilters, route: &str) -> String {
+    let route = route.trim();
+    if !route.is_empty() {
+        route.to_string()
+    } else {
+        task_table_route_for_view_and_filters(
+            &task_saved_view_by_id(&[], DEFAULT_TASK_SAVED_VIEW_ID),
+            filters,
+        )
+    }
+}
+
+fn task_related_context_active(filters: &TaskCommandFilters) -> bool {
+    !filters.selected_id.trim().is_empty()
+        || !filters.related.trim().is_empty()
+        || !filters.related_type.trim().is_empty()
 }
 
 fn task_query_is_searchable(query: &str) -> bool {
@@ -1874,7 +2304,7 @@ fn task_action_buttons(
             task_action_allowed(
                 true,
                 permissions,
-                "search.read",
+                "tasks.create",
                 "Requires task create permission",
             ),
             true,
@@ -1887,7 +2317,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "tasks.assign",
                 "Requires task assignment permission",
             ),
             true,
@@ -1900,7 +2330,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.read",
+                "tasks.read",
                 "Requires task read permission",
             ),
             false,
@@ -1913,7 +2343,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "tasks.assign",
                 "Requires task assignment permission",
             ),
             true,
@@ -1926,7 +2356,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "tasks.status",
                 "Requires task status permission",
             ),
             true,
@@ -1939,7 +2369,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "tasks.priority",
                 "Requires task priority permission",
             ),
             true,
@@ -1952,7 +2382,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "tasks.due_date",
                 "Requires task due date permission",
             ),
             true,
@@ -1965,7 +2395,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.read",
+                "tasks.comment",
                 "Requires task comment permission",
             ),
             true,
@@ -1978,7 +2408,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.documents",
+                "tasks.link",
                 "Requires task link permission",
             ),
             true,
@@ -2025,7 +2455,7 @@ fn task_action_buttons(
             task_selected_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "tasks.escalate",
                 "Requires task escalation permission",
             ),
             true,
@@ -2038,7 +2468,7 @@ fn task_action_buttons(
             task_action_allowed(
                 true,
                 permissions,
-                "search.export",
+                "tasks.export",
                 "Requires task export permission",
             ),
             false,
@@ -2058,7 +2488,7 @@ fn task_bulk_actions(selected_ids: &[String], permissions: &[String]) -> Vec<Tas
             task_bulk_allowed(
                 selected_ids,
                 permissions,
-                "search.admin",
+                "tasks.assign",
                 "Requires bulk assignment permission",
             ),
             true,
@@ -2071,7 +2501,7 @@ fn task_bulk_actions(selected_ids: &[String], permissions: &[String]) -> Vec<Tas
             task_bulk_allowed(
                 selected_ids,
                 permissions,
-                "search.admin",
+                "tasks.status",
                 "Requires bulk status permission",
             ),
             true,
@@ -2084,7 +2514,7 @@ fn task_bulk_actions(selected_ids: &[String], permissions: &[String]) -> Vec<Tas
             task_bulk_allowed(
                 selected_ids,
                 permissions,
-                "search.admin",
+                "tasks.priority",
                 "Requires bulk priority permission",
             ),
             true,
@@ -2097,7 +2527,7 @@ fn task_bulk_actions(selected_ids: &[String], permissions: &[String]) -> Vec<Tas
             task_bulk_allowed(
                 selected_ids,
                 permissions,
-                "search.export",
+                "tasks.export",
                 "Requires task export permission",
             ),
             false,
@@ -2373,7 +2803,7 @@ fn task_lifecycle_action_allowed(
     target_status: &str,
     denied_reason: &str,
 ) -> Result<(), String> {
-    task_selected_action_allowed(selected, permissions, "search.admin", denied_reason)?;
+    task_selected_action_allowed(selected, permissions, "tasks.status", denied_reason)?;
     let Some(row) = selected else {
         return Err("Select a task first".to_string());
     };
@@ -2392,7 +2822,7 @@ fn task_reopen_action_allowed(
     task_selected_action_allowed(
         selected,
         permissions,
-        "search.admin",
+        "tasks.status",
         "Requires task status permission",
     )?;
     let Some(row) = selected else {
@@ -2528,7 +2958,23 @@ fn task_comment_items(
     permissions: &[String],
     comments: &[TaskCommentRecord],
 ) -> Vec<(String, String)> {
+    task_comment_items_with_loading(row, permissions, comments, false)
+}
+
+fn task_comment_items_with_loading(
+    row: &TaskTableRow,
+    permissions: &[String],
+    comments: &[TaskCommentRecord],
+    loading: bool,
+) -> Vec<(String, String)> {
     let route = task_comments_api_route(row);
+    if loading {
+        return vec![
+            ("State".to_string(), "Loading".to_string()),
+            ("List".to_string(), format!("GET {route}")),
+        ];
+    }
+
     if comments.is_empty() {
         return vec![
             ("State".to_string(), "No comments".to_string()),
@@ -2615,16 +3061,19 @@ fn task_comment_text_is_sensitive(value: &str) -> bool {
 }
 
 fn task_comment_can_create(permissions: &[String]) -> bool {
-    has_task_permission(permissions, "search.read")
+    has_task_permission(permissions, "tasks.comment")
+        || has_task_permission(permissions, "tasks.admin")
         || has_task_permission(permissions, "search.admin")
 }
 
 fn task_comment_can_delete(permissions: &[String]) -> bool {
-    has_task_permission(permissions, "search.admin")
+    has_task_permission(permissions, "tasks.admin")
+        || has_task_permission(permissions, "search.admin")
 }
 
 fn task_comment_can_view_sensitive(permissions: &[String]) -> bool {
-    has_task_permission(permissions, "search.admin")
+    has_task_permission(permissions, "tasks.admin")
+        || has_task_permission(permissions, "search.admin")
 }
 
 fn task_activity_items(
@@ -2782,20 +3231,24 @@ fn task_link_body_label(link: &TaskLinkedRecord, permitted: bool) -> String {
 }
 
 fn task_link_is_permitted(kind: &str, permissions: &[String]) -> bool {
-    if has_task_permission(permissions, "search.admin") {
+    if has_task_permission(permissions, "tasks.admin")
+        || has_task_permission(permissions, "search.admin")
+    {
         return true;
     }
 
     match normalize_task_related_kind(kind).as_str() {
         "document" | "documents" | "message" | "messages" => {
-            has_task_permission(permissions, "search.documents")
+            has_task_permission(permissions, "tasks.link")
+                || has_task_permission(permissions, "search.documents")
         }
         _ => false,
     }
 }
 
 fn task_link_can_create(permissions: &[String]) -> bool {
-    has_task_permission(permissions, "search.documents")
+    has_task_permission(permissions, "tasks.link")
+        || has_task_permission(permissions, "tasks.admin")
         || has_task_permission(permissions, "search.admin")
 }
 
@@ -2880,7 +3333,9 @@ fn task_assignment_route(row: &TaskTableRow, permissions: &[String]) -> Option<S
 }
 
 fn task_assignment_can_reassign(permissions: &[String]) -> bool {
-    has_task_permission(permissions, "search.admin")
+    has_task_permission(permissions, "tasks.assign")
+        || has_task_permission(permissions, "tasks.admin")
+        || has_task_permission(permissions, "search.admin")
 }
 
 fn task_assignment_field_label(field: &str) -> &'static str {
@@ -2968,7 +3423,9 @@ fn task_escalation_route(row: &TaskTableRow, permissions: &[String]) -> Option<S
 }
 
 fn task_escalation_can_create(permissions: &[String]) -> bool {
-    has_task_permission(permissions, "search.admin")
+    has_task_permission(permissions, "tasks.escalate")
+        || has_task_permission(permissions, "tasks.admin")
+        || has_task_permission(permissions, "search.admin")
 }
 
 fn task_sla_state_label(value: &str) -> String {
@@ -3123,11 +3580,17 @@ fn task_decode_query_value(value: &str) -> String {
 
 fn tasks_command_permissions(permissions: &[String]) -> TaskCommandPermissions {
     TaskCommandPermissions {
-        can_filter: has_task_permission(permissions, "search.read"),
-        can_use_owner_filter: has_task_permission(permissions, "search.admin"),
-        can_export: has_task_permission(permissions, "search.export")
+        can_filter: has_task_permission(permissions, "tasks.read")
+            || has_task_permission(permissions, "search.read"),
+        can_use_owner_filter: has_task_permission(permissions, "tasks.admin")
             || has_task_permission(permissions, "search.admin"),
-        can_create: has_task_permission(permissions, "search.read"),
+        can_export: has_task_permission(permissions, "tasks.export")
+            || has_task_permission(permissions, "search.export")
+            || has_task_permission(permissions, "tasks.admin")
+            || has_task_permission(permissions, "search.admin"),
+        can_create: has_task_permission(permissions, "tasks.create")
+            || has_task_permission(permissions, "tasks.admin")
+            || has_task_permission(permissions, "search.admin"),
     }
 }
 
@@ -3303,9 +3766,37 @@ fn visible_task_table_columns(permissions: &[String]) -> Vec<TaskTableColumn> {
 }
 
 fn has_task_permission(permissions: &[String], permission: &str) -> bool {
+    let requested = permission.trim().to_ascii_lowercase();
     permissions
         .iter()
-        .any(|value| value.trim().eq_ignore_ascii_case(permission))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .any(|value| {
+            value == requested
+                || task_permission_aliases(&requested)
+                    .iter()
+                    .any(|alias| value == *alias)
+        })
+}
+
+fn task_permission_aliases(permission: &str) -> &'static [&'static str] {
+    match permission {
+        "tasks.read" => &["search.read"],
+        "search.read" => &["tasks.read"],
+        "tasks.create" => &["search.admin"],
+        "tasks.assign" => &["search.admin"],
+        "tasks.status" => &["search.admin"],
+        "tasks.priority" => &["search.admin"],
+        "tasks.due_date" => &["search.admin"],
+        "tasks.comment" => &["search.admin"],
+        "tasks.link" => &["search.documents", "search.admin"],
+        "tasks.escalate" => &["search.admin"],
+        "tasks.export" => &["search.export", "search.admin"],
+        "tasks.admin" => &["search.admin"],
+        "search.admin" => &["tasks.admin"],
+        "search.export" => &["tasks.export"],
+        "search.documents" => &["tasks.link"],
+        _ => &[],
+    }
 }
 
 fn task_rows_from_response(response: TaskListContract) -> Vec<TaskTableRow> {
@@ -3784,17 +4275,23 @@ fn task_sla_label(value: &str) -> String {
 
 fn task_table_body(
     rows: Vec<TaskTableRow>,
-    loading: bool,
+    loading_state: Option<TaskLoadingState>,
     columns: Vec<TaskTableColumn>,
+    empty_state: Option<TaskEmptyState>,
     selected_id: Option<String>,
     select_task: Rc<dyn Fn(String)>,
+    clear_filters: Rc<dyn Fn()>,
 ) -> View {
     let column_count = columns.len().max(1).to_string();
-    if loading {
+    if let Some(state) = loading_state {
+        let class = format!(
+            "tasks-table-state tasks-loading-state tasks-loading-{}",
+            state.kind
+        );
         return view! {
             <tr>
-                <td colspan=column_count class="tasks-table-state tasks-loading-state">
-                    <span>"Loading"</span>
+                <td colspan=column_count class=class aria-label=state.aria_label data-route=state.route>
+                    <span>{state.label}</span>
                 </td>
             </tr>
         }
@@ -3802,10 +4299,38 @@ fn task_table_body(
     }
 
     if rows.is_empty() {
+        let state = empty_state.unwrap_or(TaskEmptyState {
+            kind: "empty",
+            title: "No tasks",
+            message: "The backend returned no task records.",
+            clear_route: None,
+        });
+        let row_class = format!("tasks-empty-row tasks-{}", state.kind);
+        let show_clear = state.clear_route.is_some();
         return view! {
-            <tr>
+            <tr class=row_class>
                 <td colspan=column_count class="tasks-table-state tasks-empty-state">
-                    "No task records"
+                    <div>
+                        <strong>{state.title}</strong>
+                        <span>{state.message}</span>
+                        {move || {
+                            if show_clear {
+                                let clear_filters = clear_filters.clone();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="tasks-clear-results"
+                                        data-route=state.clear_route.clone().unwrap_or_default()
+                                        on:click=move |_| clear_filters()
+                                    >
+                                        "Clear filters"
+                                    </button>
+                                }.into_view()
+                            } else {
+                                view! {}.into_view()
+                            }
+                        }}
+                    </div>
                 </td>
             </tr>
         }
@@ -3857,6 +4382,7 @@ fn task_table_cell(row: &TaskTableRow, column: &TaskTableColumn) -> View {
 fn task_inspector_drawer(
     row: Option<TaskTableRow>,
     is_open: bool,
+    loading_state: Option<TaskLoadingState>,
     is_stale: bool,
     permissions: Vec<String>,
     close_inspector: Rc<dyn Fn()>,
@@ -3892,19 +4418,35 @@ fn task_inspector_drawer(
                     </button>
                 </header>
                 <div class="tasks-inspector-body">
-                    {sections.into_iter().map(|section| view! {
-                        <section class="tasks-inspector-section">
-                            <h3>{section.title}</h3>
-                            <dl>
-                                {section.items.into_iter().map(|(label, value)| view! {
+                    {if let Some(state) = loading_state {
+                        view! {
+                            <section class="tasks-inspector-section tasks-inspector-loading" aria-label=state.aria_label data-route=state.route>
+                                <h3>"Summary"</h3>
+                                <dl>
                                     <div>
-                                        <dt>{label}</dt>
-                                        <dd>{value}</dd>
+                                        <dt>"State"</dt>
+                                        <dd>{state.label}</dd>
                                     </div>
-                                }).collect_view()}
-                            </dl>
-                        </section>
-                    }).collect_view()}
+                                </dl>
+                            </section>
+                        }.into_view()
+                    } else {
+                        view! {
+                            {sections.into_iter().map(|section| view! {
+                                <section class="tasks-inspector-section">
+                                    <h3>{section.title}</h3>
+                                    <dl>
+                                        {section.items.into_iter().map(|(label, value)| view! {
+                                            <div>
+                                                <dt>{label}</dt>
+                                                <dd>{value}</dd>
+                                            </div>
+                                        }).collect_view()}
+                                    </dl>
+                                </section>
+                            }).collect_view()}
+                        }.into_view()
+                    }}
                 </div>
             </div>
         </aside>
@@ -4058,6 +4600,178 @@ mod tests {
             &TaskCommandFilters::default(),
             "stloads_issues"
         ));
+    }
+
+    #[test]
+    fn tasks_loading_states_distinguish_table_inspector_comments_and_bulk_without_layout_shift() {
+        let filters = TaskCommandFilters::default();
+        let initial = task_table_loading_state(&[], &filters, false, TaskLoadTrigger::Route);
+        assert_eq!(initial.kind, "initial");
+        assert_eq!(initial.label, "Loading");
+        assert_eq!(initial.aria_label, "Loading task table");
+
+        let row = test_task_table_row("task-1001");
+        let refresh =
+            task_table_loading_state(&[row.clone()], &filters, true, TaskLoadTrigger::Refresh);
+        assert_eq!(refresh.kind, "refresh");
+        assert_eq!(refresh.label, "Refreshing");
+        assert_eq!(refresh.aria_label, "Refreshing task table");
+
+        let paged_filters = TaskCommandFilters {
+            cursor: "50".to_string(),
+            ..Default::default()
+        };
+        let pagination = task_table_loading_state(
+            &[row.clone()],
+            &paged_filters,
+            false,
+            TaskLoadTrigger::Route,
+        );
+        assert_eq!(pagination.kind, "pagination");
+        assert_eq!(pagination.label, "Loading page");
+
+        let inspector = task_inspector_loading_state(true, true).unwrap();
+        assert_eq!(inspector.kind, "inspector");
+        assert_eq!(inspector.label, "Hydrating");
+        assert_eq!(inspector.aria_label, "Hydrating task inspector");
+
+        assert_eq!(
+            task_comment_items_with_loading(&row, &["search.read".to_string()], &[], true),
+            vec![
+                ("State".to_string(), "Loading".to_string()),
+                (
+                    "List".to_string(),
+                    "GET /api/tasks/task-1001/comments".to_string()
+                ),
+            ]
+        );
+
+        let bulk = task_bulk_loading_state("assign", &["task-1001".to_string()]).unwrap();
+        assert_eq!(bulk.kind, "bulk");
+        assert_eq!(bulk.label, "Applying");
+        assert_eq!(bulk.aria_label, "Applying bulk task action");
+        assert_eq!(bulk.route, "POST /api/dashboard/bulk");
+
+        let styles = include_str!("../../styles.css");
+        assert!(styles.contains(".tasks-loading-state"));
+        assert!(styles.contains("min-height: 30px"));
+        assert!(styles.contains(".tasks-inspector-loading"));
+        assert!(styles.contains(".tasks-bulk-loading"));
+    }
+
+    #[test]
+    fn tasks_error_states_are_operator_safe_scoped_and_preserve_existing_rows() {
+        let filters = TaskCommandFilters {
+            selected_id: "task-1001".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+        let route = "GET /api/dashboard/tasks?selected_id=task-1001";
+
+        let permission = task_http_error_state(403, false, &filters, route);
+        assert_eq!(permission.kind, "permission_denied");
+        assert_eq!(permission.label, "Permission denied");
+        assert!(!permission.preserve_rows);
+        assert_eq!(permission.retry_label, "Retry");
+        assert_eq!(permission.route, route);
+
+        let rate_limited = task_http_error_state(429, true, &filters, route);
+        assert_eq!(rate_limited.kind, "rate_limited");
+        assert!(rate_limited.preserve_rows);
+        assert_eq!(
+            rate_limited.message,
+            "Wait before retrying this task request."
+        );
+
+        let related = task_http_error_state(404, true, &filters, route);
+        assert_eq!(related.kind, "related_unavailable");
+        assert_eq!(related.label, "Related unavailable");
+        assert!(related.preserve_rows);
+
+        let stale = task_http_error_state(409, true, &filters, route);
+        assert_eq!(stale.kind, "stale_data");
+        assert_eq!(stale.retry_label, "Refresh");
+        assert!(stale.preserve_rows);
+
+        let offline = task_offline_error(true, &filters, route);
+        assert_eq!(offline.kind, "offline");
+        assert_eq!(offline.message, "Showing the last task rows.");
+        assert!(offline.preserve_rows);
+
+        let backend = task_backend_unavailable_error(false, &TaskCommandFilters::default(), "");
+        assert_eq!(backend.kind, "backend_unavailable");
+        assert_eq!(backend.label, "Tasks unavailable");
+        assert!(backend.route.starts_with("/api/dashboard/tasks?"));
+
+        let partial = task_partial_failure_error(&filters, route);
+        assert_eq!(partial.kind, "partial_failure");
+        assert_eq!(partial.label, "Refresh failed");
+        assert!(partial.preserve_rows);
+
+        for state in [
+            permission,
+            rate_limited,
+            related,
+            stale,
+            offline,
+            backend,
+            partial,
+        ] {
+            let combined = format!("{} {}", state.label, state.message).to_ascii_lowercase();
+            assert!(!combined.contains("sql"));
+            assert!(!combined.contains("token"));
+            assert!(!combined.contains("panic"));
+            assert!(!combined.contains("stack"));
+        }
+
+        let styles = include_str!("../../styles.css");
+        assert!(styles.contains(".tasks-error-state"));
+        assert!(styles.contains(".tasks-error-state button"));
+    }
+
+    #[test]
+    fn tasks_empty_and_no_results_states_do_not_render_placeholder_rows() {
+        let rows = Vec::<TaskTableRow>::new();
+        let empty = task_empty_state(&rows, &TaskCommandFilters::default(), "my_tasks").unwrap();
+        assert_eq!(
+            empty,
+            TaskEmptyState {
+                kind: "empty",
+                title: "No tasks",
+                message: "The backend returned no task records.",
+                clear_route: None,
+            }
+        );
+
+        let filtered = TaskCommandFilters {
+            query: "STLoads 204".to_string(),
+            ..Default::default()
+        };
+        let no_results = task_empty_state(&rows, &filtered, "my_tasks").unwrap();
+        assert_eq!(no_results.kind, "no-results");
+        assert_eq!(no_results.title, "No results");
+        assert_eq!(no_results.clear_route.as_deref(), Some("/tasks"));
+        assert!(task_filters_hide_available_tasks(&filtered, "my_tasks"));
+        assert!(task_filters_hide_available_tasks(
+            &TaskCommandFilters::default(),
+            "stloads_issues"
+        ));
+        assert!(
+            task_empty_state(&[test_task_table_row("task-1001")], &filtered, "my_tasks").is_none()
+        );
+
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        assert!(source.contains("tasks-empty-row"));
+        assert!(source.contains("tasks-clear-results"));
+        assert!(!empty.message.to_ascii_lowercase().contains("demo"));
+        assert!(!no_results
+            .message
+            .to_ascii_lowercase()
+            .contains("placeholder"));
+        assert!(styles.contains(".tasks-empty-row"));
+        assert!(styles.contains(".tasks-no-results"));
+        assert!(styles.contains(".tasks-clear-results"));
     }
 
     #[test]
@@ -4622,7 +5336,7 @@ mod tests {
     #[test]
     fn tasks_comments_section_uses_route_owned_empty_state_without_placeholders() {
         let row = test_task_table_row("task-1001");
-        let items = task_comment_items(&row, &["search.read".to_string()], &[]);
+        let items = task_comment_items(&row, &["tasks.comment".to_string()], &[]);
 
         assert_eq!(
             items
@@ -4635,6 +5349,10 @@ mod tests {
                 ("Create", "POST /api/tasks/task-1001/comments"),
             ]
         );
+        let denied_items = task_comment_items(&row, &["tasks.read".to_string()], &[]);
+        assert!(denied_items
+            .iter()
+            .any(|(label, value)| label == "Create" && value == "Not permitted"));
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
     }
 
@@ -5688,12 +6406,97 @@ mod tests {
 
         let read_only = tasks_command_permissions(&["search.read".to_string()]);
         assert!(read_only.can_filter);
-        assert!(read_only.can_create);
+        assert!(!read_only.can_create);
         assert!(!read_only.can_use_owner_filter);
         assert!(!read_only.can_export);
 
+        let creator = tasks_command_permissions(&["tasks.create".to_string()]);
+        assert!(creator.can_create);
+
         let exporter = tasks_command_permissions(&["search.export".to_string()]);
         assert!(exporter.can_export);
+    }
+
+    #[test]
+    fn tasks_permission_policy_gates_controls_and_hides_restricted_data() {
+        let row = test_task_table_row("task-1001");
+        let action_permissions = vec![
+            ("tasks.create", "create"),
+            ("tasks.assign", "assign"),
+            ("tasks.status", "update_status"),
+            ("tasks.priority", "change_priority"),
+            ("tasks.due_date", "change_due_date"),
+            ("tasks.comment", "add_comment"),
+            ("tasks.link", "link_entity"),
+            ("tasks.escalate", "escalate"),
+            ("tasks.export", "export"),
+        ];
+
+        for (permission, action_id) in action_permissions {
+            let actions = task_action_buttons(Some(&row), &[permission.to_string()]);
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| action.id == action_id && action.enabled),
+                "{permission} should enable {action_id}"
+            );
+        }
+
+        let status_actions = task_action_buttons(Some(&row), &["tasks.status".to_string()]);
+        assert!(status_actions
+            .iter()
+            .any(|action| action.id == "complete" && action.enabled));
+        assert!(status_actions
+            .iter()
+            .any(|action| action.id == "cancel" && action.enabled));
+
+        let read_only_actions = task_action_buttons(Some(&row), &["tasks.read".to_string()]);
+        assert!(read_only_actions
+            .iter()
+            .any(|action| action.id == "refresh" && action.enabled));
+        assert!(read_only_actions.iter().any(|action| action.id == "assign"
+            && action.disabled_reason.as_deref() == Some("Requires task assignment permission")));
+        assert!(read_only_actions.iter().any(|action| action.id == "export"
+            && action.disabled_reason.as_deref() == Some("Requires task export permission")));
+
+        let command = tasks_command_permissions(&["tasks.read".to_string()]);
+        assert!(command.can_filter);
+        assert!(!command.can_create);
+        assert!(!command.can_export);
+        assert!(!command.can_use_owner_filter);
+
+        let creator = tasks_command_permissions(&["tasks.create".to_string()]);
+        assert!(creator.can_create);
+
+        assert!(!visible_task_table_columns(&[])
+            .iter()
+            .any(|column| column.id == "created_by"));
+        assert!(visible_task_table_columns(&["tasks.admin".to_string()])
+            .iter()
+            .any(|column| column.id == "created_by"));
+
+        let operator_summary = task_summary_items(&row, &["tasks.read".to_string()]);
+        assert!(!operator_summary.iter().any(|(label, _)| label == "Creator"));
+        let admin_summary = task_summary_items(&row, &["tasks.admin".to_string()]);
+        assert!(admin_summary
+            .iter()
+            .any(|(label, value)| label == "Creator" && value == "dispatcher@saber.example"));
+
+        let sensitive = TaskCommentRecord {
+            id: "comment-sensitive".to_string(),
+            author: "ops@saber.example".to_string(),
+            created_at: "2026-05-24T13:30:00Z".to_string(),
+            body: "Restricted rate note".to_string(),
+            sensitive: true,
+        };
+        assert_eq!(
+            task_comment_body_label(&sensitive, &["tasks.comment".to_string()]),
+            "[redacted]"
+        );
+        assert_eq!(
+            task_comment_body_label(&sensitive, &["tasks.admin".to_string()]),
+            "Restricted rate note"
+        );
     }
 
     #[test]

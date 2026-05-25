@@ -208,6 +208,10 @@ async fn dashboard(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    if let Err(response) = dashboard_company_scope(&user) {
+        return response;
+    }
+
     let query = match normalize_dashboard_loads_query(query) {
         Ok(query) => query,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
@@ -377,7 +381,10 @@ async fn dashboard_export_endpoint(
             Err(response) => return response,
         };
 
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
     let export = match section {
         "loads" | "load-console" => {
             let export_query = DashboardLoadsQuery {
@@ -530,14 +537,12 @@ async fn dashboard_tasks_endpoint(
         }
     }
 
-    match dashboard_tasks(
-        db,
-        dashboard_company_scope(&user).unwrap_or_default(),
-        &user,
-        &query,
-    )
-    .await
-    {
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match dashboard_tasks(db, company_name, &user, &query).await {
         Ok((tasks, next_cursor)) => {
             let mut response = empty_dashboard_response_for_user(&user);
             response.tasks = tasks;
@@ -942,6 +947,10 @@ async fn dashboard_refresh_endpoint(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    if let Err(response) = dashboard_company_scope(&user) {
+        return response;
+    }
+
     let sections = match normalize_dashboard_refresh_sections(&request.sections, &user) {
         Ok(sections) => sections,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
@@ -986,6 +995,10 @@ async fn dashboard_stream_endpoint(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+
+    if let Err(response) = dashboard_company_scope(&user) {
+        return response;
+    }
 
     let sections = match normalize_dashboard_stream_sections(query.sections.as_deref(), &user) {
         Ok(sections) => sections,
@@ -1036,6 +1049,10 @@ async fn dashboard_record_endpoint(
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+
+    if let Err(response) = dashboard_company_scope(&user) {
+        return response;
+    }
 
     let Some(record_kind) = dashboard_record_kind(&path.record_kind) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
@@ -1175,7 +1192,10 @@ async fn dashboard_create_task_endpoint(
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_action");
     }
 
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
     let source_kind = request
         .source_record_kind
         .as_deref()
@@ -1332,7 +1352,10 @@ async fn dashboard_assign_endpoint(
         Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
     };
 
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
     let assignee_id =
         match dashboard_company_user_id(db, company_name, &request.assignee_email).await {
             Ok(Some(id)) => id,
@@ -1471,7 +1494,10 @@ async fn dashboard_status_endpoint(
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_action");
     }
 
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
     match dashboard_update_record_status(db, company_name, record_kind, record_id, status).await {
         Ok(Some(response)) => {
             dashboard_write_audit(
@@ -1558,7 +1584,10 @@ async fn dashboard_push_loadboard_endpoint(
         Ok(id) => id,
         Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
     };
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
 
     match dashboard_load_can_be_pushed(db, company_name, load_id).await {
         Ok(true) => {}
@@ -1694,7 +1723,10 @@ async fn dashboard_bulk_endpoint(
     let (record_ids, skipped) = dashboard_bulk_record_ids(&request.record_ids)
         .expect("dashboard bulk request validation rejects malformed selections");
 
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
     let bulk = match action {
         "status" => {
             let Some(status) = request
@@ -1809,7 +1841,7 @@ async fn dashboard_response_from_db(
     user: &AuthUser,
     loads_query: &DashboardLoadsQuerySpec,
 ) -> Result<DashboardResponse, sqlx::Error> {
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = dashboard_company_scope(user).map_err(|_| sqlx::Error::RowNotFound)?;
     let mut response = empty_dashboard_response_for_user(user);
 
     response.summary = dashboard_summary(db, company_name).await?;
@@ -1870,7 +1902,16 @@ async fn dashboard_refresh_response_from_db(
     user: &AuthUser,
     sections: &[&'static str],
 ) -> DashboardResponse {
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name = match dashboard_company_scope(user) {
+        Ok(company_name) => company_name,
+        Err(_) => {
+            let mut response = empty_dashboard_response_for_user(user);
+            response
+                .warnings
+                .push(dashboard_stale_section_warning("tasks"));
+            return response;
+        }
+    };
     let mut response = empty_dashboard_response_for_user(user);
 
     for section in sections {
@@ -2351,7 +2392,8 @@ async fn dashboard_record_response_from_db(
     record_kind: &'static str,
     record_id: &str,
 ) -> Result<Option<DashboardResponse>, DashboardRecordHydrationError> {
-    let company_name = dashboard_company_scope(&user).unwrap_or_default();
+    let company_name =
+        dashboard_company_scope(user).map_err(|_| DashboardRecordHydrationError::Forbidden)?;
     let mut response = empty_dashboard_response_for_user(user);
 
     match record_kind {
@@ -5388,17 +5430,17 @@ async fn dashboard_tasks(
             and loads.id = tasks.entity_id
             and loads.company_name = tasks.company_name
         left join customers on customers.id = loads.customer_id
-            and (customers.company_name = tasks.company_name or tasks.company_name is null)
+            and customers.company_name = tasks.company_name
         left join documents on (
             (tasks.entity_type = 'document' and documents.id = tasks.entity_id)
             or (documents.entity_type = tasks.entity_type and documents.entity_id = tasks.entity_id)
         )
-            and (documents.company_name = tasks.company_name or tasks.company_name is null)
+            and documents.company_name = tasks.company_name
         left join invoices on (
             (tasks.entity_type = 'invoice' and invoices.id = tasks.entity_id)
             or (tasks.entity_type = 'load' and invoices.load_id = tasks.entity_id)
         )
-            and (invoices.company_name = tasks.company_name or tasks.company_name is null)
+            and invoices.company_name = tasks.company_name
         left join lateral (
             select nullif(load_events.event_data->>'carrier', '') as carrier
             from load_events
@@ -8509,7 +8551,7 @@ mod tests {
         assert!(source.contains("dashboard_action_requires_permission"));
         assert!(source.contains("dashboard_source_record_exists"));
         assert!(source.contains("dashboard_company_user_id"));
-        assert!(source.contains("dashboard_company_scope(&user).unwrap_or_default()"));
+        assert!(source.contains("dashboard_company_scope(&user)"));
         assert!(source.contains("dashboard_action_forbidden"));
         assert!(source.contains("dashboard_action_scope_mismatch"));
     }
@@ -8678,6 +8720,71 @@ mod tests {
             .next()
             .expect("production dashboard source");
         assert!(!production_source.contains("($1::text is null or"));
+        assert!(!production_source.contains("or tasks.company_name is null"));
+        assert!(!production_source.contains("coalesce(tasks.company_name"));
+    }
+
+    #[test]
+    fn dashboard_task_queries_and_mutations_reject_missing_company_scope() {
+        let source = include_str!("dashboard.rs");
+
+        for function in [
+            "dashboard_tasks_endpoint",
+            "dashboard_create_task_endpoint",
+            "dashboard_assign_endpoint",
+            "dashboard_status_endpoint",
+            "dashboard_bulk_endpoint",
+            "dashboard_export_endpoint",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"))
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains("dashboard_company_scope(&user)"),
+                "{function} must require a non-empty company scope"
+            );
+            assert!(
+                !section.contains("dashboard_company_scope(&user).unwrap_or_default()"),
+                "{function} must not turn a missing company into an empty tenant"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_task_queries_and_mutations_are_company_scoped() {
+        let source = include_str!("dashboard.rs");
+
+        for function in [
+            "dashboard_tasks",
+            "dashboard_task_record",
+            "dashboard_insert_task",
+            "dashboard_assign_record",
+            "dashboard_bulk_update_status",
+            "dashboard_bulk_update_priority",
+            "dashboard_update_record_status",
+        ] {
+            let section = source
+                .split(&format!("async fn {function}("))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {function}"))
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains("company_name: &str"),
+                "{function} must require a non-optional company scope"
+            );
+            assert!(
+                section.contains("company_name = $1")
+                    || section.contains("company_name,\r\n")
+                    || section.contains("company_name,\n"),
+                "{function} must scope task reads or writes by tenant"
+            );
+        }
     }
 
     #[test]

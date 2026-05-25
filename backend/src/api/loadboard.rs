@@ -5,7 +5,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
@@ -1061,7 +1061,7 @@ struct RawLoadDocumentRecord {
     status: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CreateLoadRequest {
     pub load_number: String,
     pub status: Option<String>,
@@ -8758,6 +8758,9 @@ async fn create_load(
         return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
     };
 
+    if let Some(error) = validate_create_load_data_quality(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
     if let Some(error) = validate_create_load_equipment_requirements(&request).first() {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
@@ -8959,6 +8962,35 @@ async fn create_load(
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_event_failed");
     }
 
+    if let Some(source_event_type) = create_load_source_event_type(&source_event_data) {
+        if insert_load_event(
+            &mut tx,
+            load.id,
+            source_event_type,
+            user.id,
+            load_mutation_audit_data(
+                company_name,
+                "POST /api/loadboard/loads",
+                source_event_type,
+                correlation_id_from_headers(&headers).as_deref(),
+                serde_json::json!(null),
+                serde_json::json!({
+                    "load_id": load.id,
+                    "load_number": load.load_number,
+                    "source": source_event_data
+                }),
+            ),
+        )
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_source_event_failed",
+            );
+        }
+    }
+
     if tx.commit().await.is_err() {
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -8977,10 +9009,14 @@ async fn create_load(
             1,
             started,
             true,
-            serde_json::json!({
-                "before": null,
-                "after": { "status": load.status }
-            }),
+            create_load_creation_audit_filters(
+                &user,
+                company_name,
+                load.id,
+                &request,
+                &load.status,
+                &source_event_data,
+            ),
         ),
     )
     .await
@@ -9238,6 +9274,127 @@ fn load_hazmat_compliance_state_from_create(request: &CreateLoadRequest) -> &'st
     } else {
         "incomplete"
     }
+}
+
+fn create_load_text_present(value: Option<&str>) -> bool {
+    value.map(str::trim).is_some_and(|value| !value.is_empty())
+}
+
+fn create_load_reference_present(request: &CreateLoadRequest) -> bool {
+    request.references.as_ref().is_some_and(|references| {
+        references
+            .iter()
+            .any(|value| create_load_text_present(Some(value)))
+    })
+}
+
+fn create_load_customer_present(request: &CreateLoadRequest) -> bool {
+    request.customer_id.is_some() || create_load_text_present(request.customer.as_deref())
+}
+
+fn create_load_origin_present(request: &CreateLoadRequest) -> bool {
+    request.origin_location_id.is_some() || create_load_text_present(request.origin.as_deref())
+}
+
+fn create_load_destination_present(request: &CreateLoadRequest) -> bool {
+    request.destination_location_id.is_some()
+        || create_load_text_present(request.destination.as_deref())
+}
+
+fn create_load_contact_present(request: &CreateLoadRequest) -> bool {
+    [
+        request.customer_contact.as_deref(),
+        request.billing_contact.as_deref(),
+        request.carrier_contact.as_deref(),
+        request.driver_contact.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| create_load_text_present(Some(value)))
+}
+
+fn parse_create_load_window(value: Option<&str>) -> Option<DateTime<Utc>> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(value)
+        .map(|datetime| datetime.with_timezone(&Utc))
+        .ok()
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M")
+                .ok()
+                .map(|datetime| datetime.and_utc())
+        })
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
+                .ok()
+                .map(|datetime| datetime.and_utc())
+        })
+}
+
+fn validate_create_load_data_quality(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+
+    if !create_load_customer_present(request) {
+        errors.push("customer_required");
+    }
+    if !create_load_origin_present(request) {
+        errors.push("origin_required");
+    }
+    if !create_load_destination_present(request) {
+        errors.push("destination_required");
+    }
+
+    let pickup = parse_create_load_window(request.pickup_at.as_deref());
+    let delivery = parse_create_load_window(request.delivery_at.as_deref());
+    if request
+        .pickup_at
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        errors.push("pickup_at_required");
+    } else if pickup.is_none() {
+        errors.push("pickup_at_invalid");
+    }
+    if request
+        .delivery_at
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        errors.push("delivery_at_required");
+    } else if delivery.is_none() {
+        errors.push("delivery_at_invalid");
+    }
+    if let (Some(pickup), Some(delivery)) = (pickup, delivery) {
+        if delivery < pickup {
+            errors.push("delivery_before_pickup");
+        }
+    }
+
+    if !create_load_reference_present(request) {
+        errors.push("reference_required");
+    }
+    if !create_load_contact_present(request) {
+        errors.push("contact_required");
+    }
+    if !create_load_text_present(request.equipment_type.as_deref()) {
+        errors.push("equipment_type_required");
+    }
+    if create_load_has_financial_fields(request) {
+        if !create_load_text_present(request.customer_rate.as_deref()) {
+            errors.push("customer_rate_required");
+        }
+        if !create_load_text_present(request.carrier_cost.as_deref()) {
+            errors.push("carrier_cost_required");
+        }
+    }
+
+    errors
 }
 
 fn validate_create_load_equipment_requirements(request: &CreateLoadRequest) -> Vec<&'static str> {
@@ -9732,6 +9889,81 @@ fn create_load_source_event_data(request: &CreateLoadRequest) -> serde_json::Val
         data.insert("source_route".to_string(), serde_json::Value::String(route));
     }
     serde_json::Value::Object(data)
+}
+
+fn create_load_source_event_type(source_event_data: &serde_json::Value) -> Option<&'static str> {
+    match source_event_data
+        .get("source_mode")
+        .and_then(|value| value.as_str())
+        .unwrap_or("blank")
+    {
+        "customer_tender" => Some("customer_tender_load_created"),
+        "template" => Some("load_created_from_template"),
+        "recurring_template" => Some("load_created_from_recurring_template"),
+        _ => None,
+    }
+}
+
+fn create_load_creation_audit_filters(
+    user: &AuthUser,
+    company_name: &str,
+    load_id: Uuid,
+    request: &CreateLoadRequest,
+    status: &str,
+    source_event_data: &serde_json::Value,
+) -> serde_json::Value {
+    let source_mode = source_event_data
+        .get("source_mode")
+        .and_then(|value| value.as_str())
+        .unwrap_or("blank");
+    let source_route = source_event_data
+        .get("source_route")
+        .and_then(|value| value.as_str());
+    let reference_count = request
+        .references
+        .as_ref()
+        .map(|references| {
+            references
+                .iter()
+                .filter(|reference| !reference.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    let required_document_count = create_load_required_documents(request).len();
+    let carrier_assignment_state =
+        normalize_create_load_carrier_assignment_state(request.carrier_assignment_state.as_deref());
+
+    redact_load_audit_value(serde_json::json!({
+        "actor_user_id": user.id.to_string(),
+        "company": company_name,
+        "route": "POST /api/loadboard/loads",
+        "load_id": load_id.to_string(),
+        "source_mode": source_mode,
+        "source_id": source_event_data.get("source_id").cloned(),
+        "source_route": source_route,
+        "payload_summary": {
+            "load_number": request.load_number.trim(),
+            "status": status,
+            "has_customer": request.customer.as_deref().is_some_and(|value| !value.trim().is_empty()) || request.customer_id.is_some(),
+            "has_customer_contact": request.customer_contact.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "has_billing_contact": request.billing_contact.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "has_lane": request.origin.as_deref().is_some_and(|value| !value.trim().is_empty())
+                && request.destination.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "has_pickup_window": request.pickup_at.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "has_delivery_window": request.delivery_at.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "reference_count": reference_count,
+            "required_document_count": required_document_count,
+            "equipment_provided": request.equipment_type.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "hazmat_required": request.hazmat_required.unwrap_or(false),
+            "has_financial_fields": create_load_has_financial_fields(request),
+            "customer_rate": request.customer_rate.as_ref().map(|_| "[redacted]"),
+            "carrier_cost": request.carrier_cost.as_ref().map(|_| "[redacted]"),
+            "driver_contact": request.driver_contact.as_deref(),
+            "carrier_assignment_state": carrier_assignment_state,
+            "document_upload_required": request.document_upload_required.unwrap_or(false),
+            "facility_notes": request.facility_notes.as_deref(),
+        }
+    }))
 }
 
 fn load_hazmat_un_number_valid(value: &str) -> bool {
@@ -16874,6 +17106,90 @@ mod tests {
     }
 
     #[test]
+    fn create_load_data_quality_rejects_unsafe_required_gaps() {
+        let mut request = CreateLoadRequest {
+            load_number: "SBR-2".to_string(),
+            status: None,
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            customer: None,
+            customer_contact: None,
+            billing_contact: None,
+            origin: None,
+            destination: None,
+            pickup_at: None,
+            delivery_at: None,
+            facility_timezone: None,
+            appointment_state: None,
+            facility_notes: None,
+            references: Some(vec![" ".to_string()]),
+            equipment_type: None,
+            hazmat_required: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: None,
+            weight_lbs: None,
+            special_requirements: None,
+            customer_rate: Some("2500.00".to_string()),
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: Some("USD".to_string()),
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: None,
+            required_documents: None,
+            document_upload_required: None,
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
+        };
+
+        assert_eq!(
+            validate_create_load_data_quality(&request),
+            vec![
+                "customer_required",
+                "origin_required",
+                "destination_required",
+                "pickup_at_required",
+                "delivery_at_required",
+                "reference_required",
+                "contact_required",
+                "equipment_type_required",
+                "carrier_cost_required",
+            ]
+        );
+
+        request.customer_id = Some(Uuid::from_u128(1));
+        request.origin_location_id = Some(Uuid::from_u128(2));
+        request.destination_location_id = Some(Uuid::from_u128(3));
+        request.pickup_at = Some("2026-05-25T08:00:00Z".to_string());
+        request.delivery_at = Some("2026-05-25T14:00:00Z".to_string());
+        request.references = Some(vec!["PO-200".to_string()]);
+        request.customer_contact = Some("ops@saber.test".to_string());
+        request.equipment_type = Some("Dry Van".to_string());
+        request.carrier_cost = Some("1900.00".to_string());
+
+        assert!(validate_create_load_data_quality(&request).is_empty());
+
+        request.delivery_at = Some("2026-05-25T07:00:00Z".to_string());
+        assert_eq!(
+            validate_create_load_data_quality(&request),
+            vec!["delivery_before_pickup"]
+        );
+    }
+
+    #[test]
     fn create_load_financial_fields_require_accounting_permission_and_safe_values() {
         let mut request = CreateLoadRequest {
             load_number: "SBR-1".to_string(),
@@ -17154,6 +17470,253 @@ mod tests {
     }
 
     #[test]
+    fn new_load_backend_tests_cover_create_failures_and_intake_paths() {
+        let source = include_str!("loadboard.rs");
+        let create_start = source
+            .find("async fn create_load(")
+            .expect("missing create load route");
+        let create_section = &source[create_start
+            ..source[create_start..]
+                .find("\nasync fn ")
+                .map(|idx| create_start + idx)
+                .unwrap_or(source.len())];
+
+        for required in [
+            "require_user(&state, &headers)",
+            "loads_require_csrf(&headers)",
+            "load_require_permission(&user, \"POST /api/loadboard/loads\")",
+            "loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write)",
+            "required_company_scope(&user)",
+            "validate_create_load_data_quality(&request)",
+            "validate_create_load_equipment_requirements(&request)",
+            "validate_create_load_financial_fields(&request)",
+            "validate_create_load_carrier_assignment(&request)",
+            "validate_create_load_document_readiness(&request)",
+            "validate_create_load_source_metadata(&request)",
+            "loads_idempotency_claim(db, &user, &headers, \"POST /api/loadboard/loads\", &request)",
+            "load_number_exists_for_company(db, company_name, load_number)",
+            "api_error(StatusCode::CONFLICT, \"duplicate_load_number\")",
+            "insert into loads",
+            "insert_load_event(",
+            "\"load_created\"",
+            "write_search_audit(",
+            "loads_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &load)",
+        ] {
+            assert!(
+                create_section.contains(required),
+                "create route missing backend test contract {required}"
+            );
+        }
+
+        assert!(
+            create_section
+                .find("loads_idempotency_claim(")
+                .expect("missing idempotency claim")
+                < create_section
+                    .find("load_number_exists_for_company")
+                    .expect("missing duplicate check"),
+            "idempotency must be reserved before duplicate checks"
+        );
+        assert!(
+            create_section
+                .find("load_number_exists_for_company")
+                .expect("missing duplicate check")
+                < create_section
+                    .find("insert into loads")
+                    .expect("missing load insert"),
+            "duplicate checks must run before insert"
+        );
+
+        let mut headers = HeaderMap::new();
+        assert!(loads_require_csrf(&headers).is_err());
+        assert!(loads_idempotency_key(&headers).is_err());
+        headers.insert(
+            LOADS_CSRF_HEADER,
+            HeaderValue::from_static(LOADS_CSRF_TOKEN),
+        );
+        headers.insert(
+            LOADS_IDEMPOTENCY_HEADER,
+            "new-load:create:1".parse().unwrap(),
+        );
+        assert!(loads_require_csrf(&headers).is_ok());
+        assert_eq!(
+            loads_idempotency_key(&headers).unwrap(),
+            "new-load:create:1"
+        );
+
+        let denied = user(vec!["loads.read"]);
+        assert!(load_require_permission(&denied, "POST /api/loadboard/loads").is_err());
+        let mut missing_scope = user(vec!["loads.create"]);
+        missing_scope.company_name = None;
+        assert!(required_company_scope(&missing_scope).is_err());
+
+        let valid_create = CreateLoadRequest {
+            load_number: "SBR-900".to_string(),
+            status: Some("entered".to_string()),
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            customer: Some("Acme".to_string()),
+            customer_contact: Some("ops@acme.test".to_string()),
+            billing_contact: None,
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            pickup_at: Some("2026-05-25T08:00:00Z".to_string()),
+            delivery_at: Some("2026-05-25T14:00:00Z".to_string()),
+            facility_timezone: None,
+            appointment_state: None,
+            facility_notes: None,
+            references: Some(vec!["PO-900".to_string()]),
+            equipment_type: Some("Dry Van".to_string()),
+            hazmat_required: Some(false),
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: Some(53),
+            weight_lbs: Some(42000),
+            special_requirements: None,
+            customer_rate: None,
+            carrier_cost: None,
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: None,
+            carrier: None,
+            driver_contact: None,
+            carrier_contact: None,
+            carrier_equipment: None,
+            carrier_compliance_state: None,
+            carrier_assignment_state: Some("unassigned".to_string()),
+            required_documents: Some(vec!["bol".to_string(), "pod".to_string()]),
+            document_upload_required: Some(false),
+            source_mode: None,
+            source_id: None,
+            source_label: None,
+            source_already_created: None,
+        };
+        assert!(validate_create_load_data_quality(&valid_create).is_empty());
+        assert!(validate_create_load_equipment_requirements(&valid_create).is_empty());
+        assert!(validate_create_load_financial_fields(&valid_create).is_empty());
+        assert!(validate_create_load_carrier_assignment(&valid_create).is_empty());
+        assert!(validate_create_load_document_readiness(&valid_create).is_empty());
+        assert!(validate_create_load_source_metadata(&valid_create).is_empty());
+        assert_eq!(
+            create_load_document_readiness_event_data(&valid_create)["document_route"],
+            "GET /api/loadboard/loads/:id/documents"
+        );
+
+        let malformed = CreateLoadRequest {
+            pickup_at: Some("not-a-date".to_string()),
+            delivery_at: Some("2026-05-25T14:00:00Z".to_string()),
+            ..valid_create.clone()
+        };
+        assert_eq!(
+            validate_create_load_data_quality(&malformed),
+            vec!["pickup_at_invalid"]
+        );
+
+        let tender = validate_customer_tender_intake(CustomerTenderIntakeRequest {
+            source: Some("edi".to_string()),
+            customer: Some("Acme".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            pickup_at: Some("2026-05-25T08:00:00Z".to_string()),
+            delivery_at: Some("2026-05-25T14:00:00Z".to_string()),
+            rate: Some("2500.00".to_string()),
+            references: Some(vec!["PO-900".to_string()]),
+            notes: Some("Tender source".to_string()),
+        })
+        .expect("valid customer tender");
+        assert_eq!(tender["source"], "edi");
+        assert_eq!(tender["references"][0], "PO-900");
+
+        let template = validate_load_template_request(LoadTemplateRequest {
+            name: Some("Dallas Austin Dry Van".to_string()),
+            customer: Some("Acme".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            equipment: Some("Dry Van".to_string()),
+            references: Some(vec!["PO".to_string()]),
+            stops: Some(vec![
+                "Pickup Dallas".to_string(),
+                "Delivery Austin".to_string(),
+            ]),
+            notes: None,
+        })
+        .expect("valid load template");
+        assert_eq!(template["name"], "Dallas Austin Dry Van");
+        assert_eq!(template["stops"][1], "Delivery Austin");
+
+        for (function, route) in [
+            (
+                "async fn create_customer_tender",
+                "POST /api/loadboard/loads/tenders",
+            ),
+            (
+                "async fn create_load_from_template",
+                "POST /api/loadboard/loads/templates/:template_id/create-load",
+            ),
+        ] {
+            let start = source.find(function).expect("missing intake function");
+            let section = &source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())];
+            assert!(section.contains(route), "missing intake route {route}");
+            assert!(
+                section.contains("loads_require_csrf(&headers)"),
+                "{function} must require CSRF"
+            );
+        }
+        let tender_decision_start = source
+            .find("async fn decide_customer_tender")
+            .expect("missing tender decision helper");
+        let tender_decision_section = &source[tender_decision_start
+            ..source[tender_decision_start..]
+                .find("\nasync fn ")
+                .map(|idx| tender_decision_start + idx)
+                .unwrap_or(source.len())];
+        for route in [
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+        ] {
+            assert!(source.contains(route), "missing tender route {route}");
+        }
+        for required in [
+            "loads_require_csrf(&headers)",
+            "create_load_from_customer_tender",
+        ] {
+            assert!(
+                tender_decision_section.contains(required),
+                "missing tender decision contract {required}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "New Load backend test coverage:",
+            "POST /api/loadboard/loads",
+            "duplicate_load_number",
+            "missing_company_scope",
+            "loads_permission_forbidden",
+            "loads_csrf_required",
+            "loads_idempotency_required",
+            "pickup_at_invalid",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing New Load backend test route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn create_load_source_metadata_preserves_tender_template_and_recurring_modes() {
         let source_id = Uuid::from_u128(42);
         let mut request = CreateLoadRequest {
@@ -17257,6 +17820,101 @@ mod tests {
         assert_eq!(
             create_load_source_event_data(&request),
             serde_json::json!({ "source_mode": "blank", "source_label": "Acme Dallas tender" })
+        );
+    }
+
+    #[test]
+    fn create_load_audit_filters_capture_actor_route_source_and_redacted_summary() {
+        let load_id = Uuid::from_u128(500);
+        let actor = user(vec!["loads.create", "loads.accounting"]);
+        let request = CreateLoadRequest {
+            load_number: "SBR-500".to_string(),
+            status: Some("entered".to_string()),
+            customer_id: None,
+            origin_location_id: None,
+            destination_location_id: None,
+            customer: Some("Acme".to_string()),
+            customer_contact: Some("dispatcher@example.com".to_string()),
+            billing_contact: Some("billing@example.com".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            pickup_at: Some("2026-05-25T08:00".to_string()),
+            delivery_at: Some("2026-05-25T14:00".to_string()),
+            facility_timezone: None,
+            appointment_state: None,
+            facility_notes: Some("internal_notes should redact".to_string()),
+            references: Some(vec!["PO 500".to_string(), "BOL 500".to_string()]),
+            equipment_type: Some("Reefer".to_string()),
+            hazmat_required: Some(false),
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: Some(53),
+            weight_lbs: Some(42000),
+            special_requirements: None,
+            customer_rate: Some("2500.00".to_string()),
+            carrier_cost: Some("1900.00".to_string()),
+            fuel_surcharge: None,
+            accessorial_expectations: None,
+            currency: Some("USD".to_string()),
+            carrier: Some("Blue Line".to_string()),
+            driver_contact: Some("driver@example.com".to_string()),
+            carrier_contact: Some("carrier@example.com".to_string()),
+            carrier_equipment: Some("53 Reefer".to_string()),
+            carrier_compliance_state: Some("eligible".to_string()),
+            carrier_assignment_state: Some("selected".to_string()),
+            required_documents: Some(vec!["bol".to_string(), "pod".to_string()]),
+            document_upload_required: Some(false),
+            source_mode: Some("template".to_string()),
+            source_id: Some(Uuid::from_u128(42)),
+            source_label: Some("Dallas recurring lane".to_string()),
+            source_already_created: Some(false),
+        };
+        let source_data = create_load_source_event_data(&request);
+
+        let filters = create_load_creation_audit_filters(
+            &actor,
+            "Saber",
+            load_id,
+            &request,
+            "entered",
+            &source_data,
+        );
+
+        assert_eq!(filters["actor_user_id"], actor.id.to_string());
+        assert_eq!(filters["company"], "Saber");
+        assert_eq!(filters["route"], "POST /api/loadboard/loads");
+        assert_eq!(filters["load_id"], load_id.to_string());
+        assert_eq!(filters["source_mode"], "template");
+        assert_eq!(
+            filters["source_route"],
+            format!(
+                "POST /api/loadboard/loads/templates/{}/create-load",
+                Uuid::from_u128(42)
+            )
+        );
+        assert_eq!(filters["payload_summary"]["reference_count"], 2);
+        assert_eq!(filters["payload_summary"]["required_document_count"], 2);
+        assert_eq!(filters["payload_summary"]["has_customer_contact"], true);
+        assert_eq!(filters["payload_summary"]["has_financial_fields"], true);
+        assert_eq!(filters["payload_summary"]["customer_rate"], "[redacted]");
+        assert_eq!(filters["payload_summary"]["carrier_cost"], "[redacted]");
+        assert_eq!(filters["payload_summary"]["driver_contact"], "[redacted]");
+        assert_eq!(filters["payload_summary"]["facility_notes"], "[redacted]");
+        assert_eq!(
+            create_load_source_event_type(&source_data),
+            Some("load_created_from_template")
+        );
+
+        let mut tender = request.clone();
+        tender.source_mode = Some("customer_tender".to_string());
+        assert_eq!(
+            create_load_source_event_type(&create_load_source_event_data(&tender)),
+            Some("customer_tender_load_created")
         );
     }
 

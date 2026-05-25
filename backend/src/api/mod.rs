@@ -257,7 +257,27 @@ mod route_integration_tests {
             (Method::GET, format!("/api/contacts/{id}"), None),
             (Method::GET, format!("/api/documents/{id}"), None),
             (Method::GET, format!("/api/messages/{id}"), None),
+            (Method::GET, "/api/tasks".to_string(), None),
+            (
+                Method::POST,
+                "/api/tasks".to_string(),
+                Some(
+                    r#"{"title":"Call carrier","source_record_kind":"load","source_record_id":"00000000-0000-0000-0000-000000000001"}"#,
+                ),
+            ),
             (Method::GET, format!("/api/tasks/{id}"), None),
+            (
+                Method::PATCH,
+                format!("/api/tasks/{id}"),
+                Some(r#"{"status":"in_progress"}"#),
+            ),
+            (Method::GET, format!("/api/tasks/{id}/comments"), None),
+            (
+                Method::POST,
+                format!("/api/tasks/{id}/comments"),
+                Some(r#"{"body":"Called carrier"}"#),
+            ),
+            (Method::GET, format!("/api/tasks/{id}/activity"), None),
             (Method::GET, format!("/api/accounting/invoices/{id}"), None),
             (Method::GET, format!("/api/loadboard/loads/{id}"), None),
             (
