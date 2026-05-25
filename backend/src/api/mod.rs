@@ -220,6 +220,37 @@ mod route_integration_tests {
                 "/api/loadboard/loads/preferences".to_string(),
                 Some("{}"),
             ),
+            (
+                Method::POST,
+                "/api/loadboard/loads/import/validate".to_string(),
+                Some(
+                    r#"{"rows":[{"row_number":1,"load_number":"SBR-1","customer":"Acme","origin":"Dallas, TX","destination":"Tulsa, OK","pickup_at":"2026-05-24T08:00:00Z","delivery_at":"2026-05-25T08:00:00Z","rate":"1200","references":["PO-1"]}]}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/requirements".to_string(),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/loadboard/loads/requirements".to_string(),
+                Some(
+                    r#"{"required_documents":["bol","pod"],"reason_codes":["weather"],"status_labels":[],"action_rules":[]}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/feature-flags".to_string(),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/loadboard/loads/feature-flags".to_string(),
+                Some(
+                    r#"{"flags":[{"key":"bulk_stloads_actions","enabled":false},{"key":"automated_republish","enabled":false},{"key":"carrier_compliance_overrides","enabled":false}]}"#,
+                ),
+            ),
             (Method::GET, format!("/api/customers/{id}"), None),
             (Method::GET, format!("/api/carriers/{id}"), None),
             (Method::GET, format!("/api/locations/{id}"), None),

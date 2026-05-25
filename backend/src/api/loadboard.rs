@@ -68,6 +68,15 @@ pub fn loadboard_routes() -> Router<AppState> {
         )
         .route("/loads/export", get(export_loads))
         .route("/loads/bulk", post(bulk_loads))
+        .route("/loads/import/validate", post(validate_load_import))
+        .route(
+            "/loads/requirements",
+            get(get_load_requirements).put(put_load_requirements),
+        )
+        .route(
+            "/loads/feature-flags",
+            get(get_load_feature_flags).put(put_load_feature_flags),
+        )
         .route(
             "/loads/preferences",
             get(get_load_preferences).put(put_load_preferences),
@@ -126,6 +135,53 @@ pub struct LoadListResponse {
     pub limit: usize,
     pub cursor: usize,
     pub section_errors: Vec<LoadSectionError>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LoadRequirementConfig {
+    pub required_documents: Vec<String>,
+    pub reason_codes: Vec<String>,
+    pub status_labels: Vec<LoadStatusLabel>,
+    pub action_rules: Vec<LoadActionRule>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LoadFeatureFlagsResponse {
+    pub flags: Vec<LoadFeatureFlag>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LoadFeatureFlag {
+    pub key: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LoadStatusLabel {
+    pub status: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LoadActionRule {
+    pub action: String,
+    pub required_documents: Vec<String>,
+    pub reason_required: bool,
+    pub override_permission: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct LoadRequirementConfigRow {
+    required_documents: serde_json::Value,
+    reason_codes: serde_json::Value,
+    status_labels: serde_json::Value,
+    action_rules: serde_json::Value,
+}
+
+#[derive(Debug, FromRow)]
+struct LoadFeatureFlagRow {
+    flag_key: String,
+    enabled: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -447,6 +503,39 @@ pub struct BulkLoadsResponse {
     pub skipped: usize,
     pub partial_failures: Vec<BulkLoadFailure>,
     pub export_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadImportValidationRequest {
+    pub rows: Vec<LoadImportRow>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadImportRow {
+    pub row_number: Option<usize>,
+    pub load_number: Option<String>,
+    pub customer: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_at: Option<String>,
+    pub delivery_at: Option<String>,
+    pub rate: Option<String>,
+    pub references: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadImportValidationResponse {
+    pub valid: bool,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub errors: Vec<LoadImportRowError>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadImportRowError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
 }
 
 #[derive(Debug, FromRow)]
@@ -1561,6 +1650,18 @@ async fn bulk_loads(
             if let Err(response) = load_require_bulk_operation_permission(&user, "stloads_push") {
                 return response;
             }
+            let feature_flags = match load_feature_flags_from_db(db, company_name).await {
+                Ok(flags) => flags,
+                Err(_) => {
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "load_feature_flags_query_failed",
+                    );
+                }
+            };
+            if !load_feature_flag_enabled(&feature_flags, "bulk_stloads_actions") {
+                return api_error(StatusCode::FORBIDDEN, "load_feature_disabled");
+            }
             match bulk_loads_push_stloads(
                 db,
                 company_name,
@@ -1579,6 +1680,18 @@ async fn bulk_loads(
             if let Err(response) = load_require_bulk_operation_permission(&user, "stloads_withdraw")
             {
                 return response;
+            }
+            let feature_flags = match load_feature_flags_from_db(db, company_name).await {
+                Ok(flags) => flags,
+                Err(_) => {
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "load_feature_flags_query_failed",
+                    );
+                }
+            };
+            if !load_feature_flag_enabled(&feature_flags, "bulk_stloads_actions") {
+                return api_error(StatusCode::FORBIDDEN, "load_feature_disabled");
             }
             match bulk_loads_withdraw_stloads(
                 db,
@@ -1626,6 +1739,67 @@ async fn bulk_loads(
     Json(response).into_response()
 }
 
+async fn validate_load_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LoadImportValidationRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/loads/import/validate")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let response = validate_load_import_rows(&request);
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/import/validate",
+            "load_import_validate",
+            None::<Uuid>,
+            response.accepted_count,
+            started,
+            response.valid,
+            load_import_validation_audit_filters(company_name, &request, &response),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_import_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
 async fn get_load_preferences(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
@@ -1666,6 +1840,214 @@ async fn put_load_preferences(
     }
 
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn get_load_requirements(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/requirements") {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return Json(default_load_requirement_config()).into_response();
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_requirement_config_from_db(db, company_name).await {
+        Ok(config) => Json(config).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_requirements_query_failed",
+        ),
+    }
+}
+
+async fn put_load_requirements(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LoadRequirementConfig>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(&user, "PUT /api/loadboard/loads/requirements") {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let config = match normalize_load_requirement_config(request) {
+        Ok(config) => config,
+        Err(response) => return response,
+    };
+
+    match upsert_load_requirement_config(db, company_name, &user, &config).await {
+        Ok(config) => {
+            if write_search_audit(
+                db,
+                load_route_audit_event(
+                    &user,
+                    &headers,
+                    "PUT /api/loadboard/loads/requirements",
+                    "load_requirements_update",
+                    None::<Uuid>,
+                    1,
+                    started,
+                    true,
+                    load_requirements_audit_filters(&config),
+                ),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_requirements_audit_failed",
+                );
+            }
+
+            Json(config).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_requirements_write_failed",
+        ),
+    }
+}
+
+async fn get_load_feature_flags(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/feature-flags")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return Json(default_load_feature_flags()).into_response();
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_feature_flags_from_db(db, company_name).await {
+        Ok(flags) => Json(flags).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_feature_flags_query_failed",
+        ),
+    }
+}
+
+async fn put_load_feature_flags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LoadFeatureFlagsResponse>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(&user, "PUT /api/loadboard/loads/feature-flags")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let feature_flags = match normalize_load_feature_flags(request) {
+        Ok(feature_flags) => feature_flags,
+        Err(response) => return response,
+    };
+
+    match upsert_load_feature_flags(db, company_name, &user, &feature_flags).await {
+        Ok(feature_flags) => {
+            if write_search_audit(
+                db,
+                load_route_audit_event(
+                    &user,
+                    &headers,
+                    "PUT /api/loadboard/loads/feature-flags",
+                    "load_feature_flags_update",
+                    None::<Uuid>,
+                    1,
+                    started,
+                    true,
+                    load_feature_flags_audit_filters(&feature_flags),
+                ),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_feature_flags_audit_failed",
+                );
+            }
+
+            Json(feature_flags).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_feature_flags_write_failed",
+        ),
+    }
 }
 
 async fn get_load_events(
@@ -2745,6 +3127,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/requirements",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/feature-flags",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/:id",
             action: "read",
             permission: LOADS_READ,
@@ -2769,6 +3163,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/import/validate",
+            action: "create",
+            permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "PATCH /api/loadboard/loads/:id/status",
             action: "update",
             permission: LOADS_UPDATE,
@@ -2779,6 +3179,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             action: "update",
             permission: LOADS_UPDATE,
             legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PUT /api/loadboard/loads/requirements",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PUT /api/loadboard/loads/feature-flags",
+            action: "admin",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/:id/tracking/events",
@@ -4066,6 +4478,354 @@ fn load_documents_response(
     }
 }
 
+async fn load_requirement_config_from_db(
+    db: &sqlx::PgPool,
+    company_name: &str,
+) -> Result<LoadRequirementConfig, sqlx::Error> {
+    let Some(row) = sqlx::query_as::<_, LoadRequirementConfigRow>(
+        r#"
+        select required_documents, reason_codes, status_labels, action_rules
+        from load_requirement_configs
+        where company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(default_load_requirement_config());
+    };
+
+    Ok(load_requirement_config_from_row(row))
+}
+
+async fn upsert_load_requirement_config(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    config: &LoadRequirementConfig,
+) -> Result<LoadRequirementConfig, sqlx::Error> {
+    let row = sqlx::query_as::<_, LoadRequirementConfigRow>(
+        r#"
+        insert into load_requirement_configs (
+            id, company_name, required_documents, reason_codes, status_labels,
+            action_rules, created_by, updated_by, created_at, updated_at
+        )
+        values ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7, $7, now(), now())
+        on conflict (company_name) do update set
+            required_documents = excluded.required_documents,
+            reason_codes = excluded.reason_codes,
+            status_labels = excluded.status_labels,
+            action_rules = excluded.action_rules,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning required_documents, reason_codes, status_labels, action_rules
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(json_value(&config.required_documents))
+    .bind(json_value(&config.reason_codes))
+    .bind(json_value(&config.status_labels))
+    .bind(json_value(&config.action_rules))
+    .bind(user.id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(load_requirement_config_from_row(row))
+}
+
+fn load_requirement_config_from_row(row: LoadRequirementConfigRow) -> LoadRequirementConfig {
+    normalize_load_requirement_config(LoadRequirementConfig {
+        required_documents: serde_json::from_value(row.required_documents).unwrap_or_default(),
+        reason_codes: serde_json::from_value(row.reason_codes).unwrap_or_default(),
+        status_labels: serde_json::from_value(row.status_labels).unwrap_or_default(),
+        action_rules: serde_json::from_value(row.action_rules).unwrap_or_default(),
+    })
+    .unwrap_or_else(|_| default_load_requirement_config())
+}
+
+fn validate_load_import_rows(
+    request: &LoadImportValidationRequest,
+) -> LoadImportValidationResponse {
+    let mut errors = Vec::new();
+
+    if request.rows.is_empty() {
+        errors.push(LoadImportRowError {
+            row_number: 1,
+            field: "rows".to_string(),
+            code: "missing_import_rows".to_string(),
+        });
+    }
+
+    for (index, row) in request.rows.iter().enumerate() {
+        let row_number = row.row_number.unwrap_or(index + 1);
+        validate_required_import_text(&mut errors, row_number, "load_number", &row.load_number);
+        validate_required_import_text(&mut errors, row_number, "customer", &row.customer);
+        validate_required_import_text(&mut errors, row_number, "origin", &row.origin);
+        validate_required_import_text(&mut errors, row_number, "destination", &row.destination);
+        validate_required_import_datetime(&mut errors, row_number, "pickup_at", &row.pickup_at);
+        validate_required_import_datetime(&mut errors, row_number, "delivery_at", &row.delivery_at);
+        validate_required_import_rate(&mut errors, row_number, &row.rate);
+        validate_required_import_references(&mut errors, row_number, row.references.as_deref());
+    }
+
+    let rejected_rows: HashSet<usize> = errors.iter().map(|error| error.row_number).collect();
+    let rejected_count = rejected_rows.len();
+    let accepted_count = request.rows.len().saturating_sub(rejected_count);
+
+    LoadImportValidationResponse {
+        valid: errors.is_empty(),
+        accepted_count,
+        rejected_count,
+        errors,
+    }
+}
+
+fn validate_required_import_text(
+    errors: &mut Vec<LoadImportRowError>,
+    row_number: usize,
+    field: &'static str,
+    value: &Option<String>,
+) {
+    if value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 120)
+        .is_none()
+    {
+        errors.push(load_import_error(row_number, field, "required"));
+    }
+}
+
+fn validate_required_import_datetime(
+    errors: &mut Vec<LoadImportRowError>,
+    row_number: usize,
+    field: &'static str,
+    value: &Option<String>,
+) {
+    let Some(value) = value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        errors.push(load_import_error(row_number, field, "required"));
+        return;
+    };
+
+    if DateTime::parse_from_rfc3339(value).is_err() {
+        errors.push(load_import_error(row_number, field, "invalid_datetime"));
+    }
+}
+
+fn validate_required_import_rate(
+    errors: &mut Vec<LoadImportRowError>,
+    row_number: usize,
+    value: &Option<String>,
+) {
+    let Some(value) = value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        errors.push(load_import_error(row_number, "rate", "required"));
+        return;
+    };
+
+    let normalized = value.trim_start_matches('$').replace(',', "");
+    match normalized.parse::<f64>() {
+        Ok(rate) if rate.is_finite() && rate >= 0.0 => {}
+        _ => errors.push(load_import_error(row_number, "rate", "invalid_rate")),
+    }
+}
+
+fn validate_required_import_references(
+    errors: &mut Vec<LoadImportRowError>,
+    row_number: usize,
+    references: Option<&[String]>,
+) {
+    let Some(references) = references else {
+        errors.push(load_import_error(row_number, "references", "required"));
+        return;
+    };
+
+    if !references
+        .iter()
+        .any(|reference| !reference.trim().is_empty() && reference.len() <= 80)
+    {
+        errors.push(load_import_error(row_number, "references", "required"));
+    }
+}
+
+fn load_import_error(row_number: usize, field: &str, code: &str) -> LoadImportRowError {
+    LoadImportRowError {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
+fn load_import_validation_audit_filters(
+    company_name: &str,
+    request: &LoadImportValidationRequest,
+    response: &LoadImportValidationResponse,
+) -> serde_json::Value {
+    serde_json::json!({
+        "company_name": company_name,
+        "rows": request.rows.len(),
+        "accepted_count": response.accepted_count,
+        "rejected_count": response.rejected_count,
+        "error_count": response.errors.len(),
+        "created_count": 0,
+        "validation_only": true,
+    })
+}
+
+async fn load_feature_flags_from_db(
+    db: &sqlx::PgPool,
+    company_name: &str,
+) -> Result<LoadFeatureFlagsResponse, sqlx::Error> {
+    let rows = sqlx::query_as::<_, LoadFeatureFlagRow>(
+        r#"
+        select flag_key, enabled
+        from load_feature_flags
+        where company_name = $1
+        order by flag_key
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    if rows.is_empty() {
+        return Ok(default_load_feature_flags());
+    }
+
+    normalize_load_feature_flags(LoadFeatureFlagsResponse {
+        flags: rows
+            .into_iter()
+            .map(|row| LoadFeatureFlag {
+                key: row.flag_key,
+                enabled: row.enabled,
+            })
+            .collect(),
+    })
+    .map_err(|_| sqlx::Error::RowNotFound)
+}
+
+async fn upsert_load_feature_flags(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    feature_flags: &LoadFeatureFlagsResponse,
+) -> Result<LoadFeatureFlagsResponse, sqlx::Error> {
+    let mut transaction = db.begin().await?;
+    for flag in &feature_flags.flags {
+        sqlx::query(
+            r#"
+            insert into load_feature_flags (
+                id, company_name, flag_key, enabled, created_by, updated_by, created_at, updated_at
+            )
+            values ($1, $2, $3, $4, $5, $5, now(), now())
+            on conflict (company_name, flag_key) do update set
+                enabled = excluded.enabled,
+                updated_by = excluded.updated_by,
+                updated_at = now()
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(&flag.key)
+        .bind(flag.enabled)
+        .bind(user.id)
+        .execute(&mut *transaction)
+        .await?;
+    }
+
+    transaction.commit().await?;
+    load_feature_flags_from_db(db, company_name).await
+}
+
+fn json_value<T: serde::Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+}
+
+fn default_load_feature_flags() -> LoadFeatureFlagsResponse {
+    LoadFeatureFlagsResponse {
+        flags: load_feature_flag_keys()
+            .into_iter()
+            .map(|key| LoadFeatureFlag {
+                key: key.to_string(),
+                enabled: false,
+            })
+            .collect(),
+    }
+}
+
+fn normalize_load_feature_flags(
+    request: LoadFeatureFlagsResponse,
+) -> Result<LoadFeatureFlagsResponse, Response> {
+    let mut response = default_load_feature_flags();
+
+    for flag in request.flags {
+        let key = normalize_load_feature_flag_key(&flag.key)?;
+        let Some(existing) = response
+            .flags
+            .iter_mut()
+            .find(|existing| existing.key == key)
+        else {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_load_feature_flag",
+            ));
+        };
+        existing.enabled = flag.enabled;
+    }
+
+    Ok(response)
+}
+
+fn load_feature_flag_enabled(flags: &LoadFeatureFlagsResponse, key: &str) -> bool {
+    normalize_load_feature_flag_key(key)
+        .ok()
+        .and_then(|normalized| {
+            flags
+                .flags
+                .iter()
+                .find(|flag| flag.key == normalized)
+                .map(|flag| flag.enabled)
+        })
+        .unwrap_or(false)
+}
+
+fn load_feature_flags_audit_filters(flags: &LoadFeatureFlagsResponse) -> serde_json::Value {
+    serde_json::json!({
+        "bulk_stloads_actions": load_feature_flag_enabled(flags, "bulk_stloads_actions"),
+        "automated_republish": load_feature_flag_enabled(flags, "automated_republish"),
+        "carrier_compliance_overrides": load_feature_flag_enabled(flags, "carrier_compliance_overrides"),
+    })
+}
+
+fn normalize_load_feature_flag_key(key: &str) -> Result<String, Response> {
+    let normalized = normalize_load_token(key);
+    if load_feature_flag_keys().contains(&normalized.as_str()) {
+        Ok(normalized)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_feature_flag",
+        ))
+    }
+}
+
+fn load_feature_flag_keys() -> Vec<&'static str> {
+    vec![
+        "bulk_stloads_actions",
+        "automated_republish",
+        "carrier_compliance_overrides",
+    ]
+}
+
 fn normalize_required_document_types<T>(types: T) -> Vec<String>
 where
     T: IntoIterator,
@@ -4082,6 +4842,221 @@ where
     }
 
     normalized
+}
+
+fn default_load_requirement_config() -> LoadRequirementConfig {
+    LoadRequirementConfig {
+        required_documents: normalize_required_document_types(["bol", "pod", "rate_confirmation"]),
+        reason_codes: vec![
+            "carrier_delay".to_string(),
+            "customer_request".to_string(),
+            "weather".to_string(),
+            "capacity_issue".to_string(),
+        ],
+        status_labels: load_default_status_labels(),
+        action_rules: vec![
+            LoadActionRule {
+                action: "dispatch".to_string(),
+                required_documents: normalize_document_types(["bol", "rate_confirmation"]),
+                reason_required: false,
+                override_permission: None,
+            },
+            LoadActionRule {
+                action: "close".to_string(),
+                required_documents: normalize_required_document_types([
+                    "bol",
+                    "pod",
+                    "rate_confirmation",
+                ]),
+                reason_required: false,
+                override_permission: None,
+            },
+            LoadActionRule {
+                action: "cancel".to_string(),
+                required_documents: Vec::new(),
+                reason_required: true,
+                override_permission: Some(LOADS_OVERRIDE.to_string()),
+            },
+            LoadActionRule {
+                action: "stloads_push".to_string(),
+                required_documents: normalize_document_types(["bol", "rate_confirmation"]),
+                reason_required: false,
+                override_permission: None,
+            },
+        ],
+    }
+}
+
+fn normalize_load_requirement_config(
+    config: LoadRequirementConfig,
+) -> Result<LoadRequirementConfig, Response> {
+    let required_documents = normalize_required_document_types(config.required_documents);
+    let reason_codes = normalize_load_reason_codes(config.reason_codes)?;
+    let status_labels = normalize_load_status_labels(config.status_labels)?;
+    let action_rules = normalize_load_action_rules(config.action_rules)?;
+
+    Ok(LoadRequirementConfig {
+        required_documents,
+        reason_codes,
+        status_labels,
+        action_rules,
+    })
+}
+
+fn normalize_load_reason_codes<T>(codes: T) -> Result<Vec<String>, Response>
+where
+    T: IntoIterator,
+    T::Item: AsRef<str>,
+{
+    let mut normalized = Vec::new();
+    for code in codes {
+        let code = normalize_load_token(code.as_ref());
+        if code.is_empty() {
+            continue;
+        }
+        if code.len() > 64 {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_load_reason_code",
+            ));
+        }
+        if !normalized.contains(&code) {
+            normalized.push(code);
+        }
+    }
+    Ok(normalized)
+}
+
+fn normalize_load_status_labels(
+    labels: Vec<LoadStatusLabel>,
+) -> Result<Vec<LoadStatusLabel>, Response> {
+    let mut normalized = Vec::new();
+    let source_labels = if labels.is_empty() {
+        load_default_status_labels()
+    } else {
+        labels
+    };
+
+    for label in source_labels {
+        let Some(status) = normalize_load_status(&label.status) else {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_load_status_label",
+            ));
+        };
+        let display = clean_load_label(&label.label, "invalid_load_status_label")?;
+        if !normalized
+            .iter()
+            .any(|existing: &LoadStatusLabel| existing.status == status)
+        {
+            normalized.push(LoadStatusLabel {
+                status,
+                label: display,
+            });
+        }
+    }
+
+    Ok(normalized)
+}
+
+fn normalize_load_action_rules(
+    rules: Vec<LoadActionRule>,
+) -> Result<Vec<LoadActionRule>, Response> {
+    let mut normalized = Vec::new();
+    let source_rules = if rules.is_empty() {
+        default_load_requirement_config().action_rules
+    } else {
+        rules
+    };
+
+    for rule in source_rules {
+        let action = normalize_load_token(&rule.action);
+        if !load_requirement_action_is_allowed(&action) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_load_action_rule",
+            ));
+        }
+        let override_permission = match rule.override_permission.as_deref().map(str::trim) {
+            Some("") | None => None,
+            Some(LOADS_OVERRIDE) | Some(LOADS_ADMIN) => Some(
+                rule.override_permission
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            ),
+            Some("search.admin") => Some("search.admin".to_string()),
+            Some(_) => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_load_action_rule",
+                ));
+            }
+        };
+        let required_documents = normalize_document_types(rule.required_documents);
+
+        if !normalized
+            .iter()
+            .any(|existing: &LoadActionRule| existing.action == action)
+        {
+            normalized.push(LoadActionRule {
+                action,
+                required_documents,
+                reason_required: rule.reason_required,
+                override_permission,
+            });
+        }
+    }
+
+    Ok(normalized)
+}
+
+fn load_default_status_labels() -> Vec<LoadStatusLabel> {
+    [
+        ("entered", "Entered"),
+        ("tendered", "Tendered"),
+        ("covered", "Covered"),
+        ("dispatched", "Dispatched"),
+        ("in_transit", "In transit"),
+        ("delivered", "Delivered"),
+        ("closed", "Closed"),
+        ("cancelled", "Cancelled"),
+        ("on_hold", "On hold"),
+    ]
+    .into_iter()
+    .map(|(status, label)| LoadStatusLabel {
+        status: status.to_string(),
+        label: label.to_string(),
+    })
+    .collect()
+}
+
+fn load_requirement_action_is_allowed(action: &str) -> bool {
+    matches!(
+        action,
+        "dispatch" | "close" | "cancel" | "hold" | "stloads_push" | "override_status"
+    )
+}
+
+fn normalize_load_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn clean_load_label(value: &str, error: &'static str) -> Result<String, Response> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 48 || load_audit_text_is_sensitive(value) {
+        return Err(api_error(StatusCode::BAD_REQUEST, error));
+    }
+    Ok(value.to_string())
 }
 
 fn normalize_document_types<T>(types: T) -> Vec<String>
@@ -5446,6 +6421,16 @@ fn load_list_audit_filters(query: &LoadListQuery) -> serde_json::Value {
     ])
 }
 
+fn load_requirements_audit_filters(config: &LoadRequirementConfig) -> serde_json::Value {
+    serde_json::json!({
+        "required_document_count": config.required_documents.len(),
+        "reason_code_count": config.reason_codes.len(),
+        "status_label_count": config.status_labels.len(),
+        "action_rule_count": config.action_rules.len(),
+        "actions": config.action_rules.iter().map(|rule| rule.action.as_str()).collect::<Vec<_>>(),
+    })
+}
+
 fn load_export_audit_filters(
     status: Option<&str>,
     date_range: Option<&str>,
@@ -6708,6 +7693,221 @@ mod tests {
     }
 
     #[test]
+    fn load_admin_requirement_config_normalizes_rules_without_ambiguous_statuses() {
+        let config = normalize_load_requirement_config(LoadRequirementConfig {
+            required_documents: vec![
+                "Bill of Lading".to_string(),
+                "POD".to_string(),
+                "rate-confirmation".to_string(),
+                "pod".to_string(),
+            ],
+            reason_codes: vec![
+                " Carrier Delay ".to_string(),
+                "carrier-delay".to_string(),
+                "Customer Request".to_string(),
+            ],
+            status_labels: vec![
+                LoadStatusLabel {
+                    status: "In Transit".to_string(),
+                    label: "Rolling".to_string(),
+                },
+                LoadStatusLabel {
+                    status: "closed".to_string(),
+                    label: "Closed".to_string(),
+                },
+            ],
+            action_rules: vec![
+                LoadActionRule {
+                    action: "Close".to_string(),
+                    required_documents: vec!["pod".to_string(), "bol".to_string()],
+                    reason_required: true,
+                    override_permission: Some("loads.override".to_string()),
+                },
+                LoadActionRule {
+                    action: "stloads push".to_string(),
+                    required_documents: vec!["rate confirmation".to_string()],
+                    reason_required: false,
+                    override_permission: None,
+                },
+            ],
+        })
+        .unwrap();
+
+        assert_eq!(
+            config.required_documents,
+            vec!["bol", "pod", "rate_confirmation"]
+        );
+        assert_eq!(
+            config.reason_codes,
+            vec!["carrier_delay", "customer_request"]
+        );
+        assert_eq!(config.status_labels[0].status, "in_transit");
+        assert_eq!(config.status_labels[0].label, "Rolling");
+        assert_eq!(config.action_rules[0].action, "close");
+        assert_eq!(
+            config.action_rules[0].required_documents,
+            vec!["pod", "bol"]
+        );
+        assert!(config.action_rules[0].reason_required);
+        assert_eq!(
+            config.action_rules[0].override_permission.as_deref(),
+            Some("loads.override")
+        );
+
+        assert!(normalize_load_requirement_config(LoadRequirementConfig {
+            status_labels: vec![LoadStatusLabel {
+                status: "maybe".to_string(),
+                label: "Maybe".to_string(),
+            }],
+            ..default_load_requirement_config()
+        })
+        .is_err());
+        assert!(normalize_load_requirement_config(LoadRequirementConfig {
+            action_rules: vec![LoadActionRule {
+                action: "free form action".to_string(),
+                required_documents: Vec::new(),
+                reason_required: false,
+                override_permission: None,
+            }],
+            ..default_load_requirement_config()
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn load_admin_requirement_routes_are_permission_gated_audited_and_documented() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/requirements\"",
+            "get(get_load_requirements).put(put_load_requirements)",
+            "GET /api/loadboard/loads/requirements",
+            "PUT /api/loadboard/loads/requirements",
+            "load_requirements_update",
+            "load_requirements_audit_failed",
+            "loads_require_csrf(&headers)",
+            "LOADS_ADMIN",
+            "normalize_load_requirement_config",
+            "upsert_load_requirement_config",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing admin requirement contract {contract}"
+            );
+        }
+
+        let migration =
+            include_str!("../../migrations/0025_load_requirement_configs.sql").to_ascii_lowercase();
+        for contract in [
+            "create table if not exists load_requirement_configs",
+            "company_name text not null unique",
+            "required_documents jsonb not null",
+            "reason_codes jsonb not null",
+            "status_labels jsonb not null",
+            "action_rules jsonb not null",
+            "updated_by uuid references users(id)",
+        ] {
+            assert!(
+                migration.contains(contract),
+                "missing migration contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads admin-configurable requirements"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/requirements"));
+        assert!(route_docs.contains("PUT /api/loadboard/loads/requirements"));
+        assert!(route_docs.contains("loads.admin"));
+        assert!(route_docs.contains("x-sabertms-csrf: loads.v1"));
+    }
+
+    #[test]
+    fn load_feature_flags_default_risky_workflows_off_and_gate_bulk_stloads() {
+        let flags = default_load_feature_flags();
+        for required_flag in [
+            "bulk_stloads_actions",
+            "automated_republish",
+            "carrier_compliance_overrides",
+        ] {
+            let flag = flags
+                .flags
+                .iter()
+                .find(|flag| flag.key == required_flag)
+                .unwrap_or_else(|| panic!("missing flag {required_flag}"));
+            assert!(
+                !flag.enabled,
+                "risky Loads feature flag {required_flag} must default off"
+            );
+        }
+
+        assert!(!load_feature_flag_enabled(&flags, "bulk_stloads_actions"));
+        assert!(!load_feature_flag_enabled(&flags, "automated_republish"));
+        assert!(!load_feature_flag_enabled(
+            &flags,
+            "carrier_compliance_overrides"
+        ));
+
+        let enabled = normalize_load_feature_flags(LoadFeatureFlagsResponse {
+            flags: vec![LoadFeatureFlag {
+                key: "Bulk STLoads Actions".to_string(),
+                enabled: true,
+            }],
+        })
+        .unwrap();
+        assert!(load_feature_flag_enabled(&enabled, "bulk_stloads_actions"));
+
+        assert!(normalize_load_feature_flags(LoadFeatureFlagsResponse {
+            flags: vec![LoadFeatureFlag {
+                key: "unsafe_free_text".to_string(),
+                enabled: true,
+            }],
+        })
+        .is_err());
+
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/feature-flags\"",
+            "get(get_load_feature_flags).put(put_load_feature_flags)",
+            "GET /api/loadboard/loads/feature-flags",
+            "PUT /api/loadboard/loads/feature-flags",
+            "load_feature_flags_update",
+            "load_feature_flags_audit_failed",
+            "load_feature_disabled",
+            "bulk_stloads_actions",
+            "load_feature_flag_enabled(&feature_flags, \"bulk_stloads_actions\")",
+            "loads_require_csrf(&headers)",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load feature flag contract {contract}"
+            );
+        }
+
+        let migration =
+            include_str!("../../migrations/0026_load_feature_flags.sql").to_ascii_lowercase();
+        for contract in [
+            "create table if not exists load_feature_flags",
+            "company_name text not null",
+            "flag_key text not null",
+            "enabled boolean not null default false",
+            "unique(company_name, flag_key)",
+            "updated_by uuid references users(id)",
+        ] {
+            assert!(
+                migration.contains(contract),
+                "missing feature flag migration contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads feature flags"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/feature-flags"));
+        assert!(route_docs.contains("PUT /api/loadboard/loads/feature-flags"));
+        assert!(route_docs.contains("bulk_stloads_actions"));
+        assert!(route_docs.contains("automated_republish"));
+        assert!(route_docs.contains("carrier_compliance_overrides"));
+    }
+
+    #[test]
     fn load_document_mutation_validation_allows_known_types_and_safe_files() {
         assert_eq!(
             validate_load_document_type("rate confirmation").unwrap(),
@@ -7446,6 +8646,86 @@ mod tests {
         assert_eq!(csv_cell("Blue, Line"), "\"Blue, Line\"");
         assert_eq!(csv_cell("Needs \"quote\""), "\"Needs \"\"quote\"\"\"");
         assert_eq!(csv_cell("Line\r\nBreak"), "\"Line\nBreak\"");
+    }
+
+    #[test]
+    fn load_import_validation_rejects_invalid_rows_without_creating_loads() {
+        let response = validate_load_import_rows(&LoadImportValidationRequest {
+            rows: vec![
+                LoadImportRow {
+                    row_number: Some(7),
+                    load_number: Some("SBR-100".to_string()),
+                    customer: Some("Acme".to_string()),
+                    origin: Some("Dallas, TX".to_string()),
+                    destination: Some("Tulsa, OK".to_string()),
+                    pickup_at: Some("2026-05-24T08:00:00Z".to_string()),
+                    delivery_at: Some("2026-05-25T08:00:00Z".to_string()),
+                    rate: Some("$1,200.00".to_string()),
+                    references: Some(vec!["PO-1".to_string()]),
+                },
+                LoadImportRow {
+                    row_number: Some(8),
+                    load_number: Some("".to_string()),
+                    customer: None,
+                    origin: Some("Dallas, TX".to_string()),
+                    destination: None,
+                    pickup_at: Some("bad-date".to_string()),
+                    delivery_at: None,
+                    rate: Some("not-money".to_string()),
+                    references: Some(vec![" ".to_string()]),
+                },
+            ],
+        });
+
+        assert!(!response.valid);
+        assert_eq!(response.accepted_count, 1);
+        assert_eq!(response.rejected_count, 1);
+
+        for contract in [
+            (8, "load_number", "required"),
+            (8, "customer", "required"),
+            (8, "destination", "required"),
+            (8, "pickup_at", "invalid_datetime"),
+            (8, "delivery_at", "required"),
+            (8, "rate", "invalid_rate"),
+            (8, "references", "required"),
+        ] {
+            assert!(
+                response
+                    .errors
+                    .iter()
+                    .any(|error| error.row_number == contract.0
+                        && error.field == contract.1
+                        && error.code == contract.2),
+                "missing import row error {:?}",
+                contract
+            );
+        }
+    }
+
+    #[test]
+    fn load_import_validation_route_is_permission_gated_audited_and_documented() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            ".route(\"/loads/import/validate\", post(validate_load_import))",
+            "POST /api/loadboard/loads/import/validate",
+            "loads_require_csrf(&headers)",
+            "LoadsRateLimitBucket::Write",
+            "LOADS_CREATE",
+            "load_import_validate",
+            "load_import_audit_failed",
+            "\"created_count\": 0",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing import validation contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("POST /api/loadboard/loads/import/validate"));
+        assert!(route_docs.contains("docs/loads-import-validation.md"));
+        assert!(route_docs.contains("row-level errors"));
     }
 
     #[test]

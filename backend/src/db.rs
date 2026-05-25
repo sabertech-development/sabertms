@@ -830,6 +830,129 @@ mod tests {
     }
 
     #[test]
+    fn loads_role_management_doc_maps_roles_permissions_routes_and_ui_controls() {
+        let document = include_str!("../../docs/loads-role-management.md").to_ascii_lowercase();
+
+        for role in ["dispatcher", "accounting", "admin", "manager", "read-only"] {
+            assert!(document.contains(role), "missing loads role {role}");
+        }
+
+        for permission in [
+            "loads.read",
+            "loads.create",
+            "loads.update",
+            "loads.assign_carrier",
+            "loads.accounting",
+            "loads.export",
+            "loads.documents",
+            "loads.stloads",
+            "loads.admin",
+            "loads.override",
+        ] {
+            assert!(
+                document.contains(permission),
+                "missing loads permission {permission}"
+            );
+        }
+
+        for route in [
+            "get /api/loadboard/loads",
+            "post /api/loadboard/loads",
+            "patch /api/loadboard/loads/:id/status",
+            "post /api/loadboard/loads/bulk",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/stloads/push?load_id={load_id}",
+            "get /api/loadboard/loads/requirements",
+            "put /api/loadboard/loads/feature-flags",
+        ] {
+            assert!(document.contains(route), "missing loads role route {route}");
+        }
+
+        for ui_control in [
+            "new load",
+            "bulk assign",
+            "export",
+            "document upload",
+            "accounting fields",
+            "stloads actions",
+            "admin configuration",
+        ] {
+            assert!(
+                document.contains(ui_control),
+                "missing loads UI control {ui_control}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_csv_export_doc_covers_filters_permissions_limits_and_audit() {
+        let document = include_str!("../../docs/loads-csv-export.md").to_ascii_lowercase();
+
+        for route in [
+            "get /api/loadboard/loads/export",
+            "get /api/loadboard/loads",
+            "post /api/loadboard/loads/bulk",
+        ] {
+            assert!(document.contains(route), "missing export route {route}");
+        }
+
+        for requirement in [
+            "loads.export",
+            "search.export",
+            "company scope",
+            "filtered load list",
+            "selected_ids",
+            "loads_export_max_rows",
+            "safe filename",
+            "csv escaping",
+            "allowlisted csv headers",
+            "search_audit_log",
+            "load_export_audit_failed",
+            "no internal ids",
+            "no secret-bearing fields",
+        ] {
+            assert!(
+                document.contains(requirement),
+                "missing export requirement {requirement}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_import_validation_doc_covers_bulk_intake_guards() {
+        let document = include_str!("../../docs/loads-import-validation.md").to_ascii_lowercase();
+
+        for route in [
+            "post /api/loadboard/loads/import/validate",
+            "post /api/loadboard/loads",
+            "get /api/loadboard/loads",
+        ] {
+            assert!(document.contains(route), "missing import route {route}");
+        }
+
+        for requirement in [
+            "load number",
+            "customer",
+            "stops",
+            "dates",
+            "rates",
+            "required references",
+            "row-level errors",
+            "validation only",
+            "no partial loads",
+            "search_audit_log",
+            "load_import_audit_failed",
+            "loads.create",
+            "x-sabertms-csrf: loads.v1",
+        ] {
+            assert!(
+                document.contains(requirement),
+                "missing import validation requirement {requirement}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_incident_response_doc_covers_diagnosis_observability_and_escalation() {
         let document =
             include_str!("../../docs/dashboard-incident-response.md").to_ascii_lowercase();
