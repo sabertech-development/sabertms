@@ -2458,6 +2458,9 @@ fn validate_dashboard_create_task_request(
         return Err("invalid_dashboard_assignee");
     }
 
+    let due_at = request.due_at.as_ref().map(DateTime::<Utc>::to_rfc3339);
+    validate_dashboard_task_due_at(due_at.as_deref())?;
+
     Ok(())
 }
 
