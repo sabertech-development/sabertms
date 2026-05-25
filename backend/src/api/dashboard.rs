@@ -1172,6 +1172,7 @@ async fn dashboard_create_task_endpoint(
         source_record_ref,
         assignee_id,
         request.due_at,
+        user.id,
     )
     .await
     {
@@ -3384,6 +3385,7 @@ async fn dashboard_insert_task(
     source_record_ref: Option<&str>,
     assigned_user_id: Option<Uuid>,
     due_at: Option<DateTime<Utc>>,
+    created_by_user_id: Uuid,
 ) -> Result<DashboardTask, sqlx::Error> {
     let row = sqlx::query_as::<_, DashboardTaskRow>(
         r#"
@@ -3396,10 +3398,32 @@ async fn dashboard_insert_task(
             assigned_user_id,
             due_at,
             company_name,
-            source_record_ref
+            source_record_ref,
+            priority,
+            source,
+            created_by_user_id
         )
-        values ($1, $2, $3, $4, 'open', $5, $6, $7, $8)
-        returning id, title, status, null::text as owner, due_at, coalesce(source_record_ref, entity_id::text) as source_record_id, entity_type as source_record_kind
+        values ($1, $2, $3, $4, 'open', $5, $6, $7, $8, 'normal', 'dashboard', $9)
+        returning
+            id,
+            title,
+            status,
+            priority,
+            null::text as owner,
+            queue,
+            due_at,
+            coalesce(source_record_ref, entity_id::text) as source_record_id,
+            entity_type as source_record_kind,
+            source,
+            null::text as created_by,
+            updated_at,
+            case
+                when status in ('done', 'closed', 'cancelled') then 'closed'
+                when due_at is null then 'open'
+                when due_at < now() then 'overdue'
+                when due_at <= now() + interval '24 hours' then 'due_soon'
+                else 'open'
+            end as sla_state
         "#,
     )
     .bind(Uuid::new_v4())
@@ -3410,6 +3434,7 @@ async fn dashboard_insert_task(
     .bind(due_at)
     .bind(company_name)
     .bind(source_record_ref)
+    .bind(created_by_user_id)
     .fetch_one(db)
     .await?;
 
@@ -5003,12 +5028,25 @@ async fn dashboard_tasks(
             tasks.id,
             tasks.title,
             tasks.status,
+            tasks.priority,
             users.email as owner,
+            tasks.queue,
             tasks.due_at,
             coalesce(tasks.source_record_ref, tasks.entity_id::text) as source_record_id,
-            tasks.entity_type as source_record_kind
+            tasks.entity_type as source_record_kind,
+            tasks.source,
+            task_creator.email as created_by,
+            tasks.updated_at,
+            case
+                when tasks.status in ('done', 'closed', 'cancelled') then 'closed'
+                when tasks.due_at is null then 'open'
+                when tasks.due_at < now() then 'overdue'
+                when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
+                else 'open'
+            end as sla_state
         from tasks
         left join users on users.id = tasks.assigned_user_id
+        left join users task_creator on task_creator.id = tasks.created_by_user_id
         where tasks.status not in ('done', 'closed', 'cancelled')
           and (tasks.assigned_user_id = $2 or ($3::bool and $4::text is not null))
           and ($4::text is null or ($3::bool and users.email ilike $4 escape '\'))
@@ -5060,12 +5098,25 @@ async fn dashboard_task_record(
             tasks.id,
             tasks.title,
             tasks.status,
+            tasks.priority,
             users.email as owner,
+            tasks.queue,
             tasks.due_at,
             coalesce(tasks.source_record_ref, tasks.entity_id::text) as source_record_id,
-            tasks.entity_type as source_record_kind
+            tasks.entity_type as source_record_kind,
+            tasks.source,
+            task_creator.email as created_by,
+            tasks.updated_at,
+            case
+                when tasks.status in ('done', 'closed', 'cancelled') then 'closed'
+                when tasks.due_at is null then 'open'
+                when tasks.due_at < now() then 'overdue'
+                when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
+                else 'open'
+            end as sla_state
         from tasks
         left join users on users.id = tasks.assigned_user_id
+        left join users task_creator on task_creator.id = tasks.created_by_user_id
         where tasks.id = $3
           and tasks.status not in ('done', 'closed', 'cancelled')
           and (tasks.assigned_user_id = $2 or $4::bool)
@@ -6405,10 +6456,16 @@ struct DashboardTaskRow {
     id: Uuid,
     title: String,
     status: String,
+    priority: Option<String>,
     owner: Option<String>,
+    queue: Option<String>,
     due_at: Option<DateTime<Utc>>,
     source_record_id: Option<String>,
     source_record_kind: Option<String>,
+    source: Option<String>,
+    created_by: Option<String>,
+    updated_at: Option<DateTime<Utc>>,
+    sla_state: Option<String>,
 }
 
 impl From<DashboardTaskRow> for DashboardTask {
@@ -6418,10 +6475,16 @@ impl From<DashboardTaskRow> for DashboardTask {
             id: id.clone(),
             title: row.title,
             status: row.status,
+            priority: row.priority,
             owner: row.owner,
+            queue: row.queue,
             due_at: row.due_at,
             source_record_id: row.source_record_id,
             source_record_kind: row.source_record_kind,
+            source: row.source,
+            created_by: row.created_by,
+            updated_at: row.updated_at,
+            sla_state: row.sla_state,
             route_target: format!("/tasks/{id}"),
         }
     }

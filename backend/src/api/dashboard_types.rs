@@ -136,10 +136,22 @@ pub struct DashboardTask {
     pub id: String,
     pub title: String,
     pub status: String,
+    #[serde(default)]
+    pub priority: Option<String>,
     pub owner: Option<String>,
+    #[serde(default)]
+    pub queue: Option<String>,
     pub due_at: Option<DateTime<Utc>>,
     pub source_record_id: Option<String>,
     pub source_record_kind: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub sla_state: Option<String>,
     pub route_target: String,
 }
 
@@ -317,10 +329,16 @@ mod tests {
                 "id": "task-1",
                 "title": "Call carrier",
                 "status": "open",
+                "priority": "normal",
                 "owner": null,
+                "queue": "dispatch",
                 "due_at": null,
                 "source_record_id": "load-1",
                 "source_record_kind": "load",
+                "source": "manual",
+                "created_by": "ops@saber.example",
+                "updated_at": "2026-05-23T14:30:00Z",
+                "sla_state": "open",
                 "route_target": "/tasks/task-1"
             }],
             "health": [{
@@ -368,6 +386,14 @@ mod tests {
         assert_eq!(response.loads[0].carrier, None);
         assert_eq!(response.exceptions[0].owner, None);
         assert_eq!(response.tasks[0].due_at, None);
+        assert_eq!(response.tasks[0].priority.as_deref(), Some("normal"));
+        assert_eq!(response.tasks[0].queue.as_deref(), Some("dispatch"));
+        assert_eq!(response.tasks[0].source.as_deref(), Some("manual"));
+        assert_eq!(
+            response.tasks[0].created_by.as_deref(),
+            Some("ops@saber.example")
+        );
+        assert_eq!(response.tasks[0].sla_state.as_deref(), Some("open"));
         assert_eq!(response.health[0].latency_ms, None);
         assert_eq!(response.activity[0].actor, None);
         assert_eq!(response.preferences.active_layout_id, None);

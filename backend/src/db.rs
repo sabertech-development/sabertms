@@ -792,6 +792,66 @@ mod tests {
     }
 
     #[test]
+    fn loads_browser_support_doc_covers_matrix_workflows_and_fallbacks() {
+        let document = include_str!("../../docs/loads-browser-support.md").to_ascii_lowercase();
+
+        for browser in [
+            "chrome",
+            "edge",
+            "firefox",
+            "safari",
+            "ios safari",
+            "android chrome",
+        ] {
+            assert!(
+                document.contains(browser),
+                "missing loads browser {browser}"
+            );
+        }
+
+        for workflow in [
+            "table scrolling",
+            "inspector drawer",
+            "filters",
+            "keyboard navigation",
+            "tablet",
+        ] {
+            assert!(
+                document.contains(workflow),
+                "missing loads browser workflow {workflow}"
+            );
+        }
+
+        for requirement in [
+            "supported desktop browsers",
+            "supported tablet browsers",
+            "unsupported browser behavior",
+            "manual qa",
+            "release checklist",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(requirement),
+                "missing loads browser requirement {requirement}"
+            );
+        }
+
+        for route in [
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "get /api/loadboard/loads/:id/events",
+            "get /api/loadboard/loads/:id/documents",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                document.contains(route),
+                "missing loads browser route {route}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_wcag_target_doc_covers_accessibility_gates_and_remediation() {
         let document = include_str!("../../docs/dashboard-wcag-target.md").to_ascii_lowercase();
 
@@ -825,6 +885,130 @@ mod tests {
             assert!(
                 document.contains(route),
                 "missing accessibility route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_wcag_target_doc_covers_accessibility_gates_and_remediation() {
+        let document = include_str!("../../docs/loads-wcag-target.md").to_ascii_lowercase();
+
+        for target in [
+            "wcag 2.2 aa",
+            "contrast",
+            "focus order",
+            "keyboard navigation",
+            "table semantics",
+            "screen-reader labels",
+            "dark theme",
+        ] {
+            assert!(
+                document.contains(target),
+                "missing Loads accessibility target {target}"
+            );
+        }
+
+        for gate in [
+            "automated test",
+            "manual qa",
+            "accessibility exception",
+            "remediation task",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(gate),
+                "missing Loads accessibility gate {gate}"
+            );
+        }
+
+        for route in [
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "get /api/loadboard/loads/:id/events",
+            "get /api/loadboard/loads/:id/documents",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/loads/bulk",
+            "post /api/loadboard/loads/import/validate",
+        ] {
+            assert!(
+                document.contains(route),
+                "missing Loads accessibility route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_rollback_procedure_doc_covers_required_recovery_paths_and_smoke_tests() {
+        let document = include_str!("../../docs/loads-rollback-procedure.md").to_ascii_lowercase();
+
+        for required in [
+            "frontend regression rollback",
+            "backend route regression rollback",
+            "migration failure rollback",
+            "stloads sync failure rollback",
+            "last known good image",
+            "last known good code engine revision",
+            "database restore constraints",
+            "post-rollback smoke tests",
+            "get /api/auth/session",
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "get /api/loadboard/loads/:id/events",
+            "get /api/loadboard/loads/:id/documents",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/loads/bulk",
+            "post /api/loadboard/stloads/push?load_id={load_id}",
+            "post /api/loadboard/stloads/webhooks/status",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing loads rollback procedure note {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_acceptance_criteria_doc_covers_workflows_routes_states_and_signoff() {
+        let document = include_str!("../../docs/loads-acceptance-criteria.md").to_ascii_lowercase();
+
+        for required in [
+            "v1 production workflows",
+            "load list",
+            "load detail",
+            "create load",
+            "status update",
+            "bulk action",
+            "csv export",
+            "import validation",
+            "tracking event",
+            "document workflow",
+            "stloads push",
+            "backend routes and tests",
+            "get /api/loadboard/loads",
+            "get /api/loadboard/loads/:id",
+            "get /api/loadboard/loads/:id/events",
+            "get /api/loadboard/loads/:id/documents",
+            "get /api/loadboard/loads/export",
+            "post /api/loadboard/loads",
+            "patch /api/loadboard/loads/:id/status",
+            "post /api/loadboard/loads/bulk",
+            "post /api/loadboard/loads/import/validate",
+            "post /api/loadboard/stloads/push?load_id={load_id}",
+            "ui states",
+            "loading state",
+            "empty state",
+            "loaded state",
+            "error state",
+            "permission-denied state",
+            "stale state",
+            "business signoff",
+            "dispatcher signoff",
+            "release blocker",
+        ] {
+            assert!(
+                document.contains(required),
+                "missing loads acceptance criteria note {required}"
             );
         }
     }
@@ -2051,6 +2235,38 @@ mod tests {
                     "index statement is not idempotent: {line}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn loads_duplicate_detection_migration_scopes_load_numbers_by_company() {
+        let migration =
+            include_str!("../migrations/0028_load_duplicate_detection.sql").to_ascii_lowercase();
+        let rollback =
+            include_str!("../../docs/migration-rollbacks/0028_load_duplicate_detection.sql")
+                .to_ascii_lowercase();
+
+        for required in [
+            "drop constraint if exists loads_load_number_key",
+            "loads_company_load_number_unique_idx",
+            "coalesce(company_name, '')",
+            "lower(load_number)",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing duplicate detection migration note {required}"
+            );
+        }
+
+        for required in [
+            "drop index if exists loads_company_load_number_unique_idx",
+            "loads_load_number_key",
+            "cross-company load_number collisions",
+        ] {
+            assert!(
+                rollback.contains(required),
+                "missing duplicate detection rollback note {required}"
+            );
         }
     }
 

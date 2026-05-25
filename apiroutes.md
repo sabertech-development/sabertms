@@ -90,6 +90,9 @@ Migration order:
 0022_load_assignment.sql
 0023_dashboard_idempotency_keys.sql
 0024_loads_query_indexes.sql
+0025_load_requirement_configs.sql
+0026_load_feature_flags.sql
+0027_task_table_columns.sql
 ```
 
 Current local backend API prefix:
@@ -232,6 +235,15 @@ Browser workflow routes currently used by the Loads tab:
 /load-boards/stloads
 /load-boards/stloads/:load_id
 ```
+
+Tasks table shell route contract:
+
+```text
+Browser route: /tasks
+Data route:    GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&q={query}&status={status}&owner={owner}
+```
+
+The `/tasks` browser route currently renders its production table shell from the existing company-scoped dashboard task list route. It does not render demo or placeholder task rows. The table uses only backend-returned task records from `tasks[]`, including `id`, `title`, `status`, `priority`, `owner`, `queue`, `due_at`, `source_record_id`, `source_record_kind`, `source`, `created_by`, `updated_at`, `sla_state`, and `route_target`; empty, loading, and error states remain separate table states. `created_by` is treated as an admin-visible column in the UI and is hidden when the user lacks `search.admin`. Migration `0027_task_table_columns.sql` adds nullable or defaulted task metadata columns for priority, queue, source, and creator. This adds no new backend route and keeps `GET /api/dashboard/tasks` as the read source until the dedicated Tasks API list route is implemented.
 
 Missing backend routes required to make the Loads UI enterprise-complete:
 
@@ -442,6 +454,14 @@ Browser route: /loads
 
 `GET /api/loadboard/loads/export` requires `search.export` or `search.admin`, enforces authenticated non-empty company scope, and uses the export rate-limit bucket before database work. Rate-limited requests return `429 load_export_rate_limited`; missing permission returns `403 load_export_forbidden`. The backend caps exports at `LOADS_EXPORT_MAX_ROWS` rows, applies the same company-scoped filters and selected-id restrictions as the Loads table, and emits only the allowlisted CSV headers: Load, Status, Customer, Origin, Destination, Pickup, Delivery, Carrier, Driver, Rate, Margin, Docs, Track, Board, Updated, and Owner. Internal ids, location ids, assigned user ids, internal notes, and secret-bearing fields are not exported. Every successful export writes `search_audit_log` with route `GET /api/loadboard/loads/export`, operation `export`, company, actor, correlation id, filters, sort, selected count when present, `max_rows`, result count, and duration. Audit write failure returns `500 load_export_audit_failed` so exports cannot silently bypass audit. This hardens the existing export route and adds no new route.
 Loads CSV export production rules are documented in `docs/loads-csv-export.md` and add no new route. The document binds `GET /api/loadboard/loads/export` to the current filtered load list, `selected_ids`, `LOADS_EXPORT_MAX_ROWS`, safe filenames, CSV escaping, allowlisted CSV headers, permission-gated fields, company scope, and `search_audit_log` evidence. `POST /api/loadboard/loads/bulk` export continues to return an `export_url` for the same route.
+Loads browser support is documented in `docs/loads-browser-support.md` and adds no backend route. The browser matrix covers supported desktop browsers Chrome, Edge, Firefox, and Safari, plus supported tablet browsers iPadOS Safari, Android Chrome, and Edge on Windows tablet. Manual QA must verify table scrolling, inspector drawer behavior, filters, keyboard navigation, empty/error states, and safe unsupported browser behavior. Route coverage includes `GET /api/loadboard/loads`, `GET /api/loadboard/loads/:id`, `GET /api/loadboard/loads/:id/events`, `GET /api/loadboard/loads/:id/documents`, `GET /api/loadboard/loads/export`, `POST /api/loadboard/loads/bulk`, `POST /api/loadboard/loads/import/validate`, and `POST /api/loadboard/stloads/push?load_id={load_id}`. Any failed Loads browser workflow is a release blocker until fixed or explicitly cut from scope.
+Loads WCAG target is documented in `docs/loads-wcag-target.md` and adds no backend route. Loads targets WCAG 2.2 AA and requires verification for contrast, focus order, keyboard navigation, table semantics, screen-reader labels, and reduced motion on the dark theme. Accessibility exceptions must record owner, affected workflow, route or frontend surface, severity, remediation task, verification step, and release blocker status. Route coverage includes `GET /api/loadboard/loads`, `GET /api/loadboard/loads/:id`, `GET /api/loadboard/loads/:id/events`, `GET /api/loadboard/loads/:id/documents`, `GET /api/loadboard/loads/export`, `POST /api/loadboard/loads/bulk`, `POST /api/loadboard/loads/import/validate`, and `POST /api/loadboard/stloads/push?load_id={load_id}`.
+
+Loads rollback procedure is documented in `docs/loads-rollback-procedure.md` and adds no backend route. The rollback procedure covers frontend regression rollback, backend route regression rollback, migration failure rollback, and STLoads sync failure rollback. Release records must identify the last known good image, last known good Code Engine revision, database restore constraints, rollback owner, and post-rollback smoke tests. Route coverage includes `GET /api/auth/session`, `GET /api/loadboard/loads`, `GET /api/loadboard/loads/:id`, `GET /api/loadboard/loads/:id/events`, `GET /api/loadboard/loads/:id/documents`, `GET /api/loadboard/loads/export`, `POST /api/loadboard/loads`, `PATCH /api/loadboard/loads/:id/status`, `POST /api/loadboard/loads/bulk`, `POST /api/loadboard/loads/import/validate`, tracking, alert acknowledgement, and document mutation routes, `GET /api/loadboard/search`, `POST /api/loadboard/stloads/push?load_id={load_id}`, and `POST /api/loadboard/stloads/webhooks/status`. Production release is blocked when the rollback path, database restore constraints, STLoads recovery path, or smoke test evidence is missing.
+
+Loads acceptance criteria are documented in `docs/loads-acceptance-criteria.md` and add no backend route. The criteria define required v1 production workflows for load list, load detail, create load, status update, bulk action, CSV export, import validation, tracking event, document workflow, and STLoads push. Required UI states are loading, empty, loaded, error, permission-denied, and stale. Route coverage includes `GET /api/loadboard/loads`, `GET /api/loadboard/loads/:id`, `GET /api/loadboard/loads/:id/events`, `GET /api/loadboard/loads/:id/documents`, `GET /api/loadboard/loads/export`, `POST /api/loadboard/loads`, `PATCH /api/loadboard/loads/:id/status`, `POST /api/loadboard/loads/bulk`, `POST /api/loadboard/loads/import/validate`, tracking, alert acknowledgement, and document mutation routes, `GET /api/loadboard/search`, `POST /api/loadboard/stloads/push?load_id={load_id}`, and `POST /api/loadboard/stloads/webhooks/status`. Production release is blocked when acceptance evidence is missing for required workflows, backend routes and tests, UI states, business signoff, dispatcher signoff, or route ledger entries.
+
+Loads duplicate detection is implemented for `POST /api/loadboard/loads` and `POST /api/loadboard/loads/import/validate`. `POST /api/loadboard/loads` checks `company_name` plus case-insensitive `load_number` before insert and returns HTTP 409 with `{ "error": "duplicate_load_number" }` when the same company already owns that load number. Migration `0028_load_duplicate_detection.sql` replaces the legacy global `loads.load_number` uniqueness rule with `loads_company_load_number_unique_idx` on company plus normalized load number; rollback is documented in `docs/migration-rollbacks/0028_load_duplicate_detection.sql`. `POST /api/loadboard/loads/import/validate` rejects duplicate load numbers within the submitted import batch with `duplicate_load_number` and returns `warnings` entries with `likely_duplicate_tender` when customer, lane, pickup window, delivery window, and reference numbers indicate a likely duplicate tender before creation. The import route remains validation-only and creates no loads.
 
 Loads retention policy:
 

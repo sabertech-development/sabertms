@@ -2730,6 +2730,106 @@ td {
   font-size: 0.82rem;
 }
 
+.tasks-work-area {
+  margin-top: 12px;
+}
+
+.tasks-table-scroll {
+  width: 100%;
+  min-height: 340px;
+  max-height: min(68vh, 760px);
+  overflow: auto;
+}
+
+.tasks-table-scroll:focus-visible {
+  outline: 2px solid rgba(135, 198, 231, 0.55);
+  outline-offset: 2px;
+}
+
+.dense-tasks-table table {
+  width: 100%;
+  min-width: 1840px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.dense-tasks-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 34px;
+  border-bottom: 1px solid #2b3d4a;
+  border-right: 1px solid #202c35;
+  background: #111a22;
+  color: #9fb1bf;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.dense-tasks-table tbody td {
+  height: 32px;
+  border-bottom: 1px solid #1f2b34;
+  border-right: 1px solid #17232c;
+  background: #0e151d;
+  color: #c5d3dd;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dense-tasks-table tbody tr:hover td {
+  background: #111d27;
+}
+
+.dense-tasks-table td a {
+  color: #9bd7f5;
+  font-weight: 850;
+}
+
+.tasks-status-chip {
+  display: inline-grid;
+  min-height: 22px;
+  align-items: center;
+  border: 1px solid #354957;
+  background: #101820;
+  color: #d7e5ee;
+  padding: 0 8px;
+  font-size: 0.72rem;
+  font-weight: 760;
+}
+
+.tasks-table-state {
+  height: 240px;
+  text-align: center;
+  color: #7f93a3;
+}
+
+.tasks-loading-state {
+  color: #9bd7f5;
+}
+
+.tasks-loading-state span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 112px;
+  min-height: 30px;
+  border: 1px solid #31576a;
+  background: #0d1821;
+  color: #c9efff;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.tasks-empty-state {
+  font-size: 0.78rem;
+  font-weight: 850;
+}
+
 .density-dense th,
 .density-dense td {
   height: 32px;
@@ -4819,6 +4919,42 @@ dd {
   }
 
   .dashboard-table-wrap td::before {
+    content: "";
+  }
+
+  .tasks-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+
+  .dense-tasks-table table {
+    display: table;
+    min-width: 1840px;
+  }
+
+  .dense-tasks-table thead {
+    display: table-header-group;
+  }
+
+  .dense-tasks-table tbody {
+    display: table-row-group;
+    padding: 0;
+  }
+
+  .dense-tasks-table tr {
+    display: table-row;
+    border: 0;
+    background: transparent;
+  }
+
+  .dense-tasks-table th,
+  .dense-tasks-table td {
+    display: table-cell;
+    white-space: nowrap;
+  }
+
+  .dense-tasks-table td::before {
     content: "";
   }
 

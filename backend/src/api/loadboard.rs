@@ -529,10 +529,18 @@ pub struct LoadImportValidationResponse {
     pub accepted_count: usize,
     pub rejected_count: usize,
     pub errors: Vec<LoadImportRowError>,
+    pub warnings: Vec<LoadImportRowWarning>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct LoadImportRowError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadImportRowWarning {
     pub row_number: usize,
     pub field: String,
     pub code: String,
@@ -2761,6 +2769,17 @@ async fn create_load(
         return api_error(StatusCode::BAD_REQUEST, "missing_load_number");
     }
 
+    match load_number_exists_for_company(db, company_name, load_number).await {
+        Ok(true) => return api_error(StatusCode::CONFLICT, "duplicate_load_number"),
+        Ok(false) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_duplicate_check_failed",
+            )
+        }
+    }
+
     let requested_status = request.status.unwrap_or_else(|| "entered".to_string());
     let Some(status) = normalize_load_status(&requested_status) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
@@ -2861,6 +2880,27 @@ async fn create_load(
     }
 
     (StatusCode::CREATED, Json(load)).into_response()
+}
+
+async fn load_number_exists_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load_number: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from loads
+            where company_name = $1
+              and lower(load_number) = lower($2)
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_number.trim())
+    .fetch_one(db)
+    .await
 }
 
 async fn update_load_status(
@@ -4549,6 +4589,9 @@ fn validate_load_import_rows(
     request: &LoadImportValidationRequest,
 ) -> LoadImportValidationResponse {
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let mut load_numbers_by_key: HashMap<String, usize> = HashMap::new();
+    let mut tender_rows_by_key: HashMap<String, usize> = HashMap::new();
 
     if request.rows.is_empty() {
         errors.push(LoadImportRowError {
@@ -4568,6 +4611,29 @@ fn validate_load_import_rows(
         validate_required_import_datetime(&mut errors, row_number, "delivery_at", &row.delivery_at);
         validate_required_import_rate(&mut errors, row_number, &row.rate);
         validate_required_import_references(&mut errors, row_number, row.references.as_deref());
+
+        if let Some(load_number_key) = normalized_load_number_key(row.load_number.as_deref()) {
+            if load_numbers_by_key
+                .insert(load_number_key, row_number)
+                .is_some()
+            {
+                errors.push(load_import_error(
+                    row_number,
+                    "load_number",
+                    "duplicate_load_number",
+                ));
+            }
+        }
+
+        if let Some(tender_key) = likely_duplicate_tender_key(row) {
+            if tender_rows_by_key.insert(tender_key, row_number).is_some() {
+                warnings.push(load_import_warning(
+                    row_number,
+                    "tender",
+                    "likely_duplicate_tender",
+                ));
+            }
+        }
     }
 
     let rejected_rows: HashSet<usize> = errors.iter().map(|error| error.row_number).collect();
@@ -4579,7 +4645,52 @@ fn validate_load_import_rows(
         accepted_count,
         rejected_count,
         errors,
+        warnings,
     }
+}
+
+fn normalized_load_number_key(load_number: Option<&str>) -> Option<String> {
+    let key: String = load_number?
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+
+    (!key.is_empty()).then_some(key)
+}
+
+fn likely_duplicate_tender_key(row: &LoadImportRow) -> Option<String> {
+    let customer = normalized_duplicate_text(row.customer.as_deref())?;
+    let origin = normalized_duplicate_text(row.origin.as_deref())?;
+    let destination = normalized_duplicate_text(row.destination.as_deref())?;
+    let pickup_bucket = duplicate_time_bucket(row.pickup_at.as_deref()?)?;
+    let delivery_bucket = duplicate_time_bucket(row.delivery_at.as_deref()?)?;
+    let reference = row
+        .references
+        .as_deref()?
+        .iter()
+        .filter_map(|reference| normalized_duplicate_text(Some(reference.as_str())))
+        .min()?;
+
+    Some(format!(
+        "{customer}|{origin}|{destination}|{pickup_bucket}|{delivery_bucket}|{reference}"
+    ))
+}
+
+fn normalized_duplicate_text(value: Option<&str>) -> Option<String> {
+    let normalized = value?
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn duplicate_time_bucket(value: &str) -> Option<i64> {
+    let timestamp = DateTime::parse_from_rfc3339(value).ok()?.timestamp();
+    Some(timestamp / 7_200)
 }
 
 fn validate_required_import_text(
@@ -4665,6 +4776,14 @@ fn load_import_error(row_number: usize, field: &str, code: &str) -> LoadImportRo
     }
 }
 
+fn load_import_warning(row_number: usize, field: &str, code: &str) -> LoadImportRowWarning {
+    LoadImportRowWarning {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
 fn load_import_validation_audit_filters(
     company_name: &str,
     request: &LoadImportValidationRequest,
@@ -4676,6 +4795,7 @@ fn load_import_validation_audit_filters(
         "accepted_count": response.accepted_count,
         "rejected_count": response.rejected_count,
         "error_count": response.errors.len(),
+        "warning_count": response.warnings.len(),
         "created_count": 0,
         "validation_only": true,
     })
@@ -8701,6 +8821,83 @@ mod tests {
                 contract
             );
         }
+    }
+
+    #[test]
+    fn load_import_validation_flags_duplicate_load_numbers_and_likely_duplicate_tenders() {
+        let response = validate_load_import_rows(&LoadImportValidationRequest {
+            rows: vec![
+                LoadImportRow {
+                    row_number: Some(1),
+                    load_number: Some("SBR-100".to_string()),
+                    customer: Some("Acme".to_string()),
+                    origin: Some("Dallas, TX".to_string()),
+                    destination: Some("Tulsa, OK".to_string()),
+                    pickup_at: Some("2026-05-24T08:00:00Z".to_string()),
+                    delivery_at: Some("2026-05-25T08:00:00Z".to_string()),
+                    rate: Some("$1,200.00".to_string()),
+                    references: Some(vec!["PO-1".to_string()]),
+                },
+                LoadImportRow {
+                    row_number: Some(2),
+                    load_number: Some(" sbr100 ".to_string()),
+                    customer: Some("Acme".to_string()),
+                    origin: Some("Dallas, TX".to_string()),
+                    destination: Some("Tulsa, OK".to_string()),
+                    pickup_at: Some("2026-05-24T09:00:00Z".to_string()),
+                    delivery_at: Some("2026-05-25T09:00:00Z".to_string()),
+                    rate: Some("1200".to_string()),
+                    references: Some(vec!["PO-1".to_string()]),
+                },
+                LoadImportRow {
+                    row_number: Some(3),
+                    load_number: Some("SBR-101".to_string()),
+                    customer: Some("Acme".to_string()),
+                    origin: Some("Dallas, TX".to_string()),
+                    destination: Some("Tulsa, OK".to_string()),
+                    pickup_at: Some("2026-05-24T09:30:00Z".to_string()),
+                    delivery_at: Some("2026-05-25T09:30:00Z".to_string()),
+                    rate: Some("1200".to_string()),
+                    references: Some(vec!["PO-1".to_string()]),
+                },
+            ],
+        });
+
+        assert!(!response.valid);
+        assert_eq!(response.accepted_count, 2);
+        assert_eq!(response.rejected_count, 1);
+        assert!(response.errors.iter().any(|error| {
+            error.row_number == 2
+                && error.field == "load_number"
+                && error.code == "duplicate_load_number"
+        }));
+        assert!(response.warnings.iter().any(|warning| {
+            warning.row_number == 3
+                && warning.field == "tender"
+                && warning.code == "likely_duplicate_tender"
+        }));
+    }
+
+    #[test]
+    fn create_load_duplicate_detection_is_company_scoped_and_documented() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "duplicate_load_number",
+            "load_number_exists_for_company",
+            "StatusCode::CONFLICT",
+            "lower(load_number) = lower($2)",
+            "POST /api/loadboard/loads",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing duplicate load create contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads duplicate detection"));
+        assert!(route_docs.contains("duplicate_load_number"));
+        assert!(route_docs.contains("likely_duplicate_tender"));
     }
 
     #[test]
