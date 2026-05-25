@@ -14,6 +14,19 @@ const LOADS_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const LOADS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
+const NEW_LOAD_BROWSER_ROUTE: &str = "/loads/new";
+const NEW_LOAD_CREATE_ROUTE: &str = LOADS_DATA_ROUTE;
+const NEW_LOAD_FINAL_CREATE_CONTRACT: &str = "POST /api/loadboard/loads";
+const NEW_LOAD_IMPORT_VALIDATE_CONTRACT: &str = "POST /api/loadboard/loads/import/validate";
+const NEW_LOAD_TEMPLATE_LIST_CONTRACT: &str = "GET /api/loadboard/loads/templates";
+const NEW_LOAD_TEMPLATE_CREATE_CONTRACT: &str =
+    "POST /api/loadboard/loads/templates/:template_id/create-load";
+const NEW_LOAD_TENDER_LIST_CONTRACT: &str = "GET /api/loadboard/loads/tenders";
+const NEW_LOAD_TENDER_ACCEPT_CONTRACT: &str = "POST /api/loadboard/loads/tenders/:tender_id/accept";
+const NEW_LOAD_TENDER_REJECT_CONTRACT: &str = "POST /api/loadboard/loads/tenders/:tender_id/reject";
+const NEW_LOAD_CSRF_HEADER: &str = "x-sabertms-csrf: loads.v1";
+const NEW_LOAD_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const NEW_LOAD_WORKSPACE_CLASSES: &[&str] = &["new-load-workspace", "new-load-workspace-scroll"];
 #[allow(dead_code)]
 const LOAD_CUSTOMER_TENDERS_ROUTE: &str = "/api/loadboard/loads/tenders";
 #[allow(dead_code)]
@@ -1120,6 +1133,321 @@ struct LoadFeatureDegradationPolicy {
     unaffected_workflows: Vec<&'static str>,
     preserve_table: bool,
     preserve_inspector: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NewLoadSection {
+    id: &'static str,
+    label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NewLoadRouteContract {
+    browser_route: &'static str,
+    final_create_route: &'static str,
+    validation_route: &'static str,
+    template_list_route: &'static str,
+    template_create_route: &'static str,
+    tender_list_route: &'static str,
+    tender_accept_route: &'static str,
+    tender_reject_route: &'static str,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    stloads_publication_separate: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadStopDraft {
+    id: String,
+    stop_type: String,
+    location: String,
+    window_start: String,
+    window_end: String,
+    facility_timezone: String,
+    appointment_state: String,
+    facility_notes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadDraft {
+    load_number: String,
+    customer: String,
+    customer_contact: String,
+    billing_contact: String,
+    po_number: String,
+    bol_number: String,
+    pro_number: String,
+    pickup_number: String,
+    delivery_number: String,
+    custom_references: String,
+    origin: String,
+    destination: String,
+    pickup_window: String,
+    delivery_window: String,
+    facility_timezone: String,
+    appointment_state: String,
+    facility_notes: String,
+    additional_stops: Vec<NewLoadStopDraft>,
+    equipment_type: String,
+    weight: String,
+    temperature_range: String,
+    customer_rate: String,
+    carrier_cost: String,
+    carrier: String,
+    driver_contact: String,
+    required_documents: String,
+    internal_notes: String,
+}
+
+fn new_load_workspace_sections() -> Vec<NewLoadSection> {
+    vec![
+        NewLoadSection {
+            id: "identity",
+            label: "Identity",
+        },
+        NewLoadSection {
+            id: "customer",
+            label: "Customer",
+        },
+        NewLoadSection {
+            id: "lane",
+            label: "Lane",
+        },
+        NewLoadSection {
+            id: "stops",
+            label: "Stops",
+        },
+        NewLoadSection {
+            id: "equipment",
+            label: "Equipment",
+        },
+        NewLoadSection {
+            id: "financials",
+            label: "Financials",
+        },
+        NewLoadSection {
+            id: "carrier",
+            label: "Carrier",
+        },
+        NewLoadSection {
+            id: "documents",
+            label: "Documents",
+        },
+        NewLoadSection {
+            id: "notes",
+            label: "Notes",
+        },
+        NewLoadSection {
+            id: "review",
+            label: "Review",
+        },
+        NewLoadSection {
+            id: "submit",
+            label: "Submit",
+        },
+    ]
+}
+
+fn new_load_route_contract() -> NewLoadRouteContract {
+    NewLoadRouteContract {
+        browser_route: NEW_LOAD_BROWSER_ROUTE,
+        final_create_route: NEW_LOAD_FINAL_CREATE_CONTRACT,
+        validation_route: NEW_LOAD_IMPORT_VALIDATE_CONTRACT,
+        template_list_route: NEW_LOAD_TEMPLATE_LIST_CONTRACT,
+        template_create_route: NEW_LOAD_TEMPLATE_CREATE_CONTRACT,
+        tender_list_route: NEW_LOAD_TENDER_LIST_CONTRACT,
+        tender_accept_route: NEW_LOAD_TENDER_ACCEPT_CONTRACT,
+        tender_reject_route: NEW_LOAD_TENDER_REJECT_CONTRACT,
+        csrf_header: NEW_LOAD_CSRF_HEADER,
+        idempotency_header: NEW_LOAD_IDEMPOTENCY_HEADER,
+        stloads_publication_separate: true,
+    }
+}
+
+fn new_load_trimmed_value(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn new_load_custom_reference_values(value: &str) -> Vec<&str> {
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn new_load_has_reference(draft: &NewLoadDraft) -> bool {
+    [
+        draft.po_number.as_str(),
+        draft.bol_number.as_str(),
+        draft.pro_number.as_str(),
+        draft.pickup_number.as_str(),
+        draft.delivery_number.as_str(),
+    ]
+    .into_iter()
+    .any(|value| new_load_trimmed_value(value).is_some())
+        || !new_load_custom_reference_values(&draft.custom_references).is_empty()
+}
+
+fn new_load_identity_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+
+    if new_load_trimmed_value(&draft.load_number).is_none() {
+        errors.push("load_number_required");
+    }
+    if new_load_trimmed_value(&draft.customer).is_none() {
+        errors.push("customer_required");
+    }
+    if !new_load_has_reference(draft) {
+        errors.push("reference_required");
+    }
+
+    errors
+}
+
+fn new_load_identity_reference_payload(draft: &NewLoadDraft) -> Vec<(&'static str, String)> {
+    let mut payload = Vec::new();
+
+    for (key, value) in [
+        ("load_number", draft.load_number.as_str()),
+        ("customer", draft.customer.as_str()),
+        ("customer_contact", draft.customer_contact.as_str()),
+        ("billing_contact", draft.billing_contact.as_str()),
+        ("po_number", draft.po_number.as_str()),
+        ("bol_number", draft.bol_number.as_str()),
+        ("pro_number", draft.pro_number.as_str()),
+        ("pickup_number", draft.pickup_number.as_str()),
+        ("delivery_number", draft.delivery_number.as_str()),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            payload.push((key, value.to_string()));
+        }
+    }
+
+    payload.extend(
+        new_load_custom_reference_values(&draft.custom_references)
+            .into_iter()
+            .map(|value| ("custom_reference", value.to_string())),
+    );
+
+    payload
+}
+
+fn new_load_datetime_order_valid(start: &str, end: &str) -> bool {
+    let start = start.trim();
+    let end = end.trim();
+    start.is_empty() || end.is_empty() || start <= end
+}
+
+fn new_load_appointment_state_valid(value: &str) -> bool {
+    matches!(value.trim(), "" | "requested" | "confirmed")
+}
+
+fn new_load_lane_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+
+    if new_load_trimmed_value(&draft.origin).is_none() {
+        errors.push("origin_required");
+    }
+    if new_load_trimmed_value(&draft.destination).is_none() {
+        errors.push("destination_required");
+    }
+    if !new_load_datetime_order_valid(&draft.pickup_window, &draft.delivery_window) {
+        errors.push("pickup_after_delivery");
+    }
+    if !draft.facility_timezone.trim().is_empty()
+        && normalize_load_display_timezone(Some(&draft.facility_timezone)).is_none()
+    {
+        errors.push("invalid_timezone");
+    }
+    if !new_load_appointment_state_valid(&draft.appointment_state) {
+        errors.push("invalid_appointment_state");
+    }
+
+    for stop in &draft.additional_stops {
+        if new_load_trimmed_value(&stop.location).is_none() {
+            errors.push("stop_location_required");
+        }
+        if !new_load_datetime_order_valid(&stop.window_start, &stop.window_end) {
+            errors.push("stop_window_invalid");
+        }
+        if !stop.facility_timezone.trim().is_empty()
+            && normalize_load_display_timezone(Some(&stop.facility_timezone)).is_none()
+        {
+            errors.push("stop_timezone_invalid");
+        }
+        if !new_load_appointment_state_valid(&stop.appointment_state) {
+            errors.push("stop_appointment_state_invalid");
+        }
+    }
+
+    errors.sort_unstable();
+    errors.dedup();
+    errors
+}
+
+fn new_load_lane_stop_payload(draft: &NewLoadDraft) -> Vec<(String, String)> {
+    let mut payload = Vec::new();
+
+    for (key, value) in [
+        ("origin", draft.origin.as_str()),
+        ("destination", draft.destination.as_str()),
+        ("pickup_window", draft.pickup_window.as_str()),
+        ("delivery_window", draft.delivery_window.as_str()),
+        ("facility_timezone", draft.facility_timezone.as_str()),
+        ("appointment_state", draft.appointment_state.as_str()),
+        ("facility_notes", draft.facility_notes.as_str()),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            payload.push((key.to_string(), value.to_string()));
+        }
+    }
+
+    for stop in &draft.additional_stops {
+        let id = stop.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        for (suffix, value) in [
+            ("type", stop.stop_type.as_str()),
+            ("location", stop.location.as_str()),
+            ("window_start", stop.window_start.as_str()),
+            ("window_end", stop.window_end.as_str()),
+            ("facility_timezone", stop.facility_timezone.as_str()),
+            ("appointment_state", stop.appointment_state.as_str()),
+            ("facility_notes", stop.facility_notes.as_str()),
+        ] {
+            if let Some(value) = new_load_trimmed_value(value) {
+                payload.push((format!("stop:{id}:{suffix}"), value.to_string()));
+            }
+        }
+    }
+
+    payload
+}
+
+fn new_load_next_stop_id(stops: &[NewLoadStopDraft]) -> String {
+    let next = stops
+        .iter()
+        .filter_map(|stop| stop.id.strip_prefix("stop-")?.parse::<usize>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    format!("stop-{next}")
+}
+
+fn new_load_blank_stop(id: String) -> NewLoadStopDraft {
+    NewLoadStopDraft {
+        id,
+        stop_type: "stopoff".to_string(),
+        ..Default::default()
+    }
+}
+
+fn new_load_remove_stop(stops: &mut Vec<NewLoadStopDraft>, stop_id: &str) {
+    let stop_id = stop_id.trim();
+    stops.retain(|stop| stop.id != stop_id);
 }
 
 #[component]
@@ -8661,6 +8989,46 @@ fn load_sort_storage_key(user_email: Option<&str>) -> String {
     format!("sabertms-loads-sort-{user}")
 }
 
+fn new_load_draft_storage_key(user_email: Option<&str>) -> String {
+    format!("sabertms-new-load-draft-{}", load_storage_user(user_email))
+}
+
+fn encode_new_load_draft(draft: &NewLoadDraft) -> String {
+    serde_json::to_string(draft).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[allow(dead_code)]
+fn decode_new_load_draft(raw: &str) -> Option<NewLoadDraft> {
+    serde_json::from_str::<NewLoadDraft>(raw).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_new_load_draft(key: &str) -> Option<NewLoadDraft> {
+    web_sys::window()
+        .and_then(|window| window.session_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .and_then(|raw| decode_new_load_draft(&raw))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_new_load_draft(_key: &str) -> Option<NewLoadDraft> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_new_load_draft(key: &str, draft: &NewLoadDraft) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.session_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &encode_new_load_draft(draft));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_new_load_draft(_key: &str, draft: &NewLoadDraft) {
+    let _ = encode_new_load_draft(draft);
+}
+
 #[cfg(target_arch = "wasm32")]
 fn read_load_columns(key: &str) -> Option<String> {
     web_sys::window()
@@ -8747,6 +9115,329 @@ fn write_load_sort(_key: &str, sort: &str) {
 }
 
 #[component]
+pub fn NewLoadPage() -> impl IntoView {
+    let draft_key = create_rw_signal(new_load_draft_storage_key(None));
+    let draft =
+        create_rw_signal(read_new_load_draft(&draft_key.get_untracked()).unwrap_or_default());
+    let save_state = create_rw_signal("Draft held in this session".to_string());
+
+    spawn_local(async move {
+        let Ok(response) = Request::get(LOADS_SESSION_ROUTE).send().await else {
+            return;
+        };
+        if !response.ok() {
+            return;
+        }
+        let Ok(session) = response.json::<LoadsSessionResponse>().await else {
+            return;
+        };
+        let Some(user) = session.user else {
+            return;
+        };
+
+        let user_key = new_load_draft_storage_key(Some(&user.email));
+        if let Some(restored) = read_new_load_draft(&user_key) {
+            let _ = draft.try_set(restored);
+        } else {
+            write_new_load_draft(&user_key, &draft.get_untracked());
+        }
+        let _ = draft_key.try_set(user_key);
+    });
+
+    create_effect(move |_| {
+        write_new_load_draft(&draft_key.get(), &draft.get());
+        save_state.set("Draft held in this session".to_string());
+    });
+
+    let field_count = move || {
+        let draft = draft.get();
+        let primary_count = [
+            draft.load_number.as_str(),
+            draft.customer.as_str(),
+            draft.customer_contact.as_str(),
+            draft.billing_contact.as_str(),
+            draft.po_number.as_str(),
+            draft.bol_number.as_str(),
+            draft.pro_number.as_str(),
+            draft.pickup_number.as_str(),
+            draft.delivery_number.as_str(),
+            draft.custom_references.as_str(),
+            draft.origin.as_str(),
+            draft.destination.as_str(),
+            draft.pickup_window.as_str(),
+            draft.delivery_window.as_str(),
+            draft.facility_timezone.as_str(),
+            draft.appointment_state.as_str(),
+            draft.facility_notes.as_str(),
+            draft.equipment_type.as_str(),
+            draft.weight.as_str(),
+            draft.temperature_range.as_str(),
+            draft.customer_rate.as_str(),
+            draft.carrier_cost.as_str(),
+            draft.carrier.as_str(),
+            draft.driver_contact.as_str(),
+            draft.required_documents.as_str(),
+            draft.internal_notes.as_str(),
+        ]
+        .into_iter()
+        .filter(|value| !value.trim().is_empty())
+        .count();
+
+        primary_count
+            + draft
+                .additional_stops
+                .iter()
+                .map(|stop| {
+                    [
+                        stop.stop_type.as_str(),
+                        stop.location.as_str(),
+                        stop.window_start.as_str(),
+                        stop.window_end.as_str(),
+                        stop.facility_timezone.as_str(),
+                        stop.appointment_state.as_str(),
+                        stop.facility_notes.as_str(),
+                    ]
+                    .into_iter()
+                    .filter(|value| !value.trim().is_empty())
+                    .count()
+                })
+                .sum::<usize>()
+    };
+
+    view! {
+        <section class=NEW_LOAD_WORKSPACE_CLASSES.join(" ") aria-label="New Load">
+            <header class="new-load-header">
+                <div>
+                    <p>"LOADS"</p>
+                    <h1>"New Load"</h1>
+                </div>
+                <nav aria-label="New Load sections">
+                    {new_load_workspace_sections().into_iter().map(|section| {
+                        view! { <a href=format!("#new-load-{}", section.id)>{section.label}</a> }
+                    }).collect_view()}
+                </nav>
+            </header>
+
+            <form class="new-load-grid" aria-label="New Load workspace">
+                <div class="new-load-form-stack">
+                    <section id="new-load-identity" class="new-load-panel">
+                        <h2>"Identity"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Load number"<input type="text" autocomplete="off" prop:value=move || draft.get().load_number on:input=move |event| draft.update(|next| next.load_number = event_target_value(&event))/></label>
+                            <label>"PO"<input type="text" autocomplete="off" prop:value=move || draft.get().po_number on:input=move |event| draft.update(|next| next.po_number = event_target_value(&event))/></label>
+                            <label>"BOL"<input type="text" autocomplete="off" prop:value=move || draft.get().bol_number on:input=move |event| draft.update(|next| next.bol_number = event_target_value(&event))/></label>
+                            <label>"PRO"<input type="text" autocomplete="off" prop:value=move || draft.get().pro_number on:input=move |event| draft.update(|next| next.pro_number = event_target_value(&event))/></label>
+                            <label>"Pickup number"<input type="text" autocomplete="off" prop:value=move || draft.get().pickup_number on:input=move |event| draft.update(|next| next.pickup_number = event_target_value(&event))/></label>
+                            <label>"Delivery number"<input type="text" autocomplete="off" prop:value=move || draft.get().delivery_number on:input=move |event| draft.update(|next| next.delivery_number = event_target_value(&event))/></label>
+                        </div>
+                        <label>"Custom references"<textarea prop:value=move || draft.get().custom_references on:input=move |event| draft.update(|next| next.custom_references = event_target_value(&event))></textarea></label>
+                    </section>
+
+                    <section id="new-load-customer" class="new-load-panel">
+                        <h2>"Customer"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Customer"<input type="text" autocomplete="off" prop:value=move || draft.get().customer on:input=move |event| draft.update(|next| next.customer = event_target_value(&event))/></label>
+                            <label>"Customer contact"<input type="text" autocomplete="off" prop:value=move || draft.get().customer_contact on:input=move |event| draft.update(|next| next.customer_contact = event_target_value(&event))/></label>
+                            <label>"Billing contact"<input type="text" autocomplete="off" prop:value=move || draft.get().billing_contact on:input=move |event| draft.update(|next| next.billing_contact = event_target_value(&event))/></label>
+                        </div>
+                    </section>
+
+                    <section id="new-load-lane" class="new-load-panel">
+                        <h2>"Lane"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Origin"<input type="text" autocomplete="off" prop:value=move || draft.get().origin on:input=move |event| draft.update(|next| next.origin = event_target_value(&event))/></label>
+                            <label>"Destination"<input type="text" autocomplete="off" prop:value=move || draft.get().destination on:input=move |event| draft.update(|next| next.destination = event_target_value(&event))/></label>
+                            <label>"Pickup window"<input type="datetime-local" prop:value=move || draft.get().pickup_window on:input=move |event| draft.update(|next| next.pickup_window = event_target_value(&event))/></label>
+                            <label>"Delivery window"<input type="datetime-local" prop:value=move || draft.get().delivery_window on:input=move |event| draft.update(|next| next.delivery_window = event_target_value(&event))/></label>
+                            <label>"Facility timezone"<input type="text" autocomplete="off" prop:value=move || draft.get().facility_timezone on:input=move |event| draft.update(|next| next.facility_timezone = event_target_value(&event))/></label>
+                            <label>"Appointment state"<select prop:value=move || draft.get().appointment_state on:change=move |event| draft.update(|next| next.appointment_state = event_target_value(&event))>
+                                <option value=""></option>
+                                <option value="requested">"Requested"</option>
+                                <option value="confirmed">"Confirmed"</option>
+                            </select></label>
+                        </div>
+                        <label>"Facility notes"<textarea prop:value=move || draft.get().facility_notes on:input=move |event| draft.update(|next| next.facility_notes = event_target_value(&event))></textarea></label>
+                    </section>
+
+                    <section id="new-load-stops" class="new-load-panel">
+                        <h2>"Stops"</h2>
+                        <div class="new-load-mini-table" role="table" aria-label="Primary stops">
+                            <div role="row"><span role="columnheader">"Stop"</span><span role="columnheader">"Location"</span><span role="columnheader">"Window"</span></div>
+                            <div role="row"><span role="cell">"Pickup"</span><span role="cell">{move || draft.get().origin}</span><span role="cell">{move || draft.get().pickup_window}</span></div>
+                            <div role="row"><span role="cell">"Delivery"</span><span role="cell">{move || draft.get().destination}</span><span role="cell">{move || draft.get().delivery_window}</span></div>
+                        </div>
+                        <div class="new-load-stop-actions">
+                            <button type="button" on:click=move |_| {
+                                draft.update(|next| {
+                                    let id = new_load_next_stop_id(&next.additional_stops);
+                                    next.additional_stops.push(new_load_blank_stop(id));
+                                });
+                            }>"Add stop"</button>
+                        </div>
+                        <div class="new-load-stop-list" aria-label="Additional stops">
+                            {move || draft.get().additional_stops.into_iter().map(|stop| {
+                                let stop_id_for_type = stop.id.clone();
+                                let stop_id_for_location = stop.id.clone();
+                                let stop_id_for_start = stop.id.clone();
+                                let stop_id_for_end = stop.id.clone();
+                                let stop_id_for_timezone = stop.id.clone();
+                                let stop_id_for_state = stop.id.clone();
+                                let stop_id_for_notes = stop.id.clone();
+                                let stop_id_for_remove = stop.id.clone();
+
+                                view! {
+                                    <section class="new-load-stop-row" aria-label=format!("Additional stop {}", stop.id)>
+                                        <div class="new-load-stop-row-header">
+                                            <span>{stop.id.clone()}</span>
+                                            <button type="button" on:click=move |_| {
+                                                draft.update(|next| new_load_remove_stop(&mut next.additional_stops, &stop_id_for_remove));
+                                            }>"Remove"</button>
+                                        </div>
+                                        <div class="new-load-field-grid">
+                                            <label>"Type"<select prop:value=stop.stop_type.clone() on:change=move |event| {
+                                                let value = event_target_value(&event);
+                                                draft.update(|next| {
+                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_type) {
+                                                        row.stop_type = value;
+                                                    }
+                                                });
+                                            }>
+                                                <option value="stopoff">"Stop-off"</option>
+                                                <option value="pickup">"Pickup"</option>
+                                                <option value="delivery">"Delivery"</option>
+                                            </select></label>
+                                            <label>"Location"<input type="text" autocomplete="off" prop:value=stop.location.clone() on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                draft.update(|next| {
+                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_location) {
+                                                        row.location = value;
+                                                    }
+                                                });
+                                            }/></label>
+                                            <label>"Window start"<input type="datetime-local" prop:value=stop.window_start.clone() on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                draft.update(|next| {
+                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_start) {
+                                                        row.window_start = value;
+                                                    }
+                                                });
+                                            }/></label>
+                                            <label>"Window end"<input type="datetime-local" prop:value=stop.window_end.clone() on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                draft.update(|next| {
+                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_end) {
+                                                        row.window_end = value;
+                                                    }
+                                                });
+                                            }/></label>
+                                            <label>"Timezone"<input type="text" autocomplete="off" prop:value=stop.facility_timezone.clone() on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                draft.update(|next| {
+                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_timezone) {
+                                                        row.facility_timezone = value;
+                                                    }
+                                                });
+                                            }/></label>
+                                            <label>"Appointment"<select prop:value=stop.appointment_state.clone() on:change=move |event| {
+                                                let value = event_target_value(&event);
+                                                draft.update(|next| {
+                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_state) {
+                                                        row.appointment_state = value;
+                                                    }
+                                                });
+                                            }>
+                                                <option value=""></option>
+                                                <option value="requested">"Requested"</option>
+                                                <option value="confirmed">"Confirmed"</option>
+                                            </select></label>
+                                        </div>
+                                        <label>"Facility notes"<textarea prop:value=stop.facility_notes.clone() on:input=move |event| {
+                                            let value = event_target_value(&event);
+                                            draft.update(|next| {
+                                                if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_notes) {
+                                                    row.facility_notes = value;
+                                                }
+                                            });
+                                        }></textarea></label>
+                                    </section>
+                                }
+                            }).collect_view()}
+                        </div>
+                    </section>
+
+                    <section id="new-load-equipment" class="new-load-panel">
+                        <h2>"Equipment"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Equipment"<input type="text" autocomplete="off" prop:value=move || draft.get().equipment_type on:input=move |event| draft.update(|next| next.equipment_type = event_target_value(&event))/></label>
+                            <label>"Weight"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().weight on:input=move |event| draft.update(|next| next.weight = event_target_value(&event))/></label>
+                            <label>"Temperature"<input type="text" autocomplete="off" prop:value=move || draft.get().temperature_range on:input=move |event| draft.update(|next| next.temperature_range = event_target_value(&event))/></label>
+                        </div>
+                    </section>
+
+                    <section id="new-load-financials" class="new-load-panel">
+                        <h2>"Financials"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Customer rate"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().customer_rate on:input=move |event| draft.update(|next| next.customer_rate = event_target_value(&event))/></label>
+                            <label>"Carrier cost"<input type="text" inputmode="decimal" autocomplete="off" prop:value=move || draft.get().carrier_cost on:input=move |event| draft.update(|next| next.carrier_cost = event_target_value(&event))/></label>
+                        </div>
+                    </section>
+
+                    <section id="new-load-carrier" class="new-load-panel">
+                        <h2>"Carrier"</h2>
+                        <div class="new-load-field-grid">
+                            <label>"Carrier"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier on:input=move |event| draft.update(|next| next.carrier = event_target_value(&event))/></label>
+                            <label>"Driver contact"<input type="text" autocomplete="off" prop:value=move || draft.get().driver_contact on:input=move |event| draft.update(|next| next.driver_contact = event_target_value(&event))/></label>
+                        </div>
+                    </section>
+
+                    <section id="new-load-documents" class="new-load-panel">
+                        <h2>"Documents"</h2>
+                        <label>"Required documents"<textarea prop:value=move || draft.get().required_documents on:input=move |event| draft.update(|next| next.required_documents = event_target_value(&event))></textarea></label>
+                    </section>
+
+                    <section id="new-load-notes" class="new-load-panel">
+                        <h2>"Notes"</h2>
+                        <label>"Internal notes"<textarea prop:value=move || draft.get().internal_notes on:input=move |event| draft.update(|next| next.internal_notes = event_target_value(&event))></textarea></label>
+                    </section>
+                </div>
+
+                <aside class="new-load-review" aria-label="New Load review">
+                    <section id="new-load-review" class="new-load-panel">
+                        <h2>"Review"</h2>
+                        <dl>
+                            <div><dt>"Route"</dt><dd>{NEW_LOAD_BROWSER_ROUTE}</dd></div>
+                            <div><dt>"Create"</dt><dd>{NEW_LOAD_FINAL_CREATE_CONTRACT}</dd></div>
+                            <div><dt>"Validate"</dt><dd>{NEW_LOAD_IMPORT_VALIDATE_CONTRACT}</dd></div>
+                            <div><dt>"Templates"</dt><dd>{NEW_LOAD_TEMPLATE_CREATE_CONTRACT}</dd></div>
+                            <div><dt>"Tenders"</dt><dd>{NEW_LOAD_TENDER_ACCEPT_CONTRACT}</dd></div>
+                            <div><dt>"Identity"</dt><dd>{move || {
+                                let errors = new_load_identity_errors(&draft.get());
+                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                            }}</dd></div>
+                            <div><dt>"Lane"</dt><dd>{move || {
+                                let errors = new_load_lane_errors(&draft.get());
+                                if errors.is_empty() { "Ready".to_string() } else { errors.join(", ") }
+                            }}</dd></div>
+                            <div><dt>"Stops"</dt><dd>{move || draft.get().additional_stops.len()}</dd></div>
+                            <div><dt>"Refs"</dt><dd>{move || new_load_identity_reference_payload(&draft.get()).len()}</dd></div>
+                            <div><dt>"Fields"</dt><dd>{move || field_count()}</dd></div>
+                            <div><dt>"Draft"</dt><dd>{move || save_state.get()}</dd></div>
+                        </dl>
+                    </section>
+                    <section id="new-load-submit" class="new-load-panel">
+                        <h2>"Submit"</h2>
+                        <div class="new-load-actions">
+                            <a href="/loads">"Loads"</a>
+                            <button type="button" disabled>"Create"</button>
+                        </div>
+                    </section>
+                </aside>
+            </form>
+        </section>
+    }
+}
+
+#[component]
 pub fn LoadDetailPage() -> impl IntoView {
     let params = use_params_map();
     let load_id = create_memo(move |_| {
@@ -8803,6 +9494,204 @@ mod tests {
         assert_eq!(LOADS_DATA_ROUTE, "/api/loadboard/loads");
         assert!(LOADS_TABLE_CLASSES.contains(&"loads-table-scroll"));
         assert!(LOADS_TABLE_CLASSES.contains(&"dense-loads-table"));
+    }
+
+    #[test]
+    fn new_load_workspace_is_route_backed_scrollable_and_draft_scoped() {
+        assert_eq!(NEW_LOAD_BROWSER_ROUTE, "/loads/new");
+        assert_eq!(NEW_LOAD_CREATE_ROUTE, "/api/loadboard/loads");
+        assert_eq!(
+            new_load_draft_storage_key(Some(" Operator@SaberTechLogistics.com ")),
+            "sabertms-new-load-draft-operator@sabertechlogistics.com"
+        );
+        assert!(NEW_LOAD_WORKSPACE_CLASSES.contains(&"new-load-workspace-scroll"));
+
+        let sections: Vec<&str> = new_load_workspace_sections()
+            .into_iter()
+            .map(|section| section.label)
+            .collect();
+
+        assert_eq!(
+            sections,
+            vec![
+                "Identity",
+                "Customer",
+                "Lane",
+                "Stops",
+                "Equipment",
+                "Financials",
+                "Carrier",
+                "Documents",
+                "Notes",
+                "Review",
+                "Submit",
+            ]
+        );
+    }
+
+    #[test]
+    fn new_load_route_contract_covers_creation_validation_templates_and_tenders() {
+        let contract = new_load_route_contract();
+
+        assert_eq!(contract.browser_route, "/loads/new");
+        assert_eq!(contract.final_create_route, "POST /api/loadboard/loads");
+        assert_eq!(
+            contract.validation_route,
+            "POST /api/loadboard/loads/import/validate"
+        );
+        assert_eq!(
+            contract.template_list_route,
+            "GET /api/loadboard/loads/templates"
+        );
+        assert_eq!(
+            contract.template_create_route,
+            "POST /api/loadboard/loads/templates/:template_id/create-load"
+        );
+        assert_eq!(
+            contract.tender_list_route,
+            "GET /api/loadboard/loads/tenders"
+        );
+        assert_eq!(
+            contract.tender_accept_route,
+            "POST /api/loadboard/loads/tenders/:tender_id/accept"
+        );
+        assert_eq!(
+            contract.tender_reject_route,
+            "POST /api/loadboard/loads/tenders/:tender_id/reject"
+        );
+        assert!(contract.stloads_publication_separate);
+        assert_eq!(contract.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(contract.idempotency_header, "idempotency-key");
+    }
+
+    #[test]
+    fn new_load_identity_reference_contract_requires_load_customer_and_reference() {
+        let mut draft = NewLoadDraft {
+            load_number: " SBR-100 ".to_string(),
+            customer: " Saber Customer ".to_string(),
+            customer_contact: "ops@example.com".to_string(),
+            billing_contact: "billing@example.com".to_string(),
+            po_number: " PO-1 ".to_string(),
+            bol_number: " BOL-1 ".to_string(),
+            pro_number: " PRO-1 ".to_string(),
+            pickup_number: " PU-1 ".to_string(),
+            delivery_number: " DEL-1 ".to_string(),
+            custom_references: "REF-A\nREF-B".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(new_load_identity_errors(&draft), Vec::<&'static str>::new());
+        assert_eq!(
+            new_load_identity_reference_payload(&draft),
+            vec![
+                ("load_number", "SBR-100".to_string()),
+                ("customer", "Saber Customer".to_string()),
+                ("customer_contact", "ops@example.com".to_string()),
+                ("billing_contact", "billing@example.com".to_string()),
+                ("po_number", "PO-1".to_string()),
+                ("bol_number", "BOL-1".to_string()),
+                ("pro_number", "PRO-1".to_string()),
+                ("pickup_number", "PU-1".to_string()),
+                ("delivery_number", "DEL-1".to_string()),
+                ("custom_reference", "REF-A".to_string()),
+                ("custom_reference", "REF-B".to_string()),
+            ]
+        );
+
+        draft.load_number.clear();
+        assert!(new_load_identity_errors(&draft).contains(&"load_number_required"));
+        draft.load_number = "SBR-100".to_string();
+        draft.customer.clear();
+        assert!(new_load_identity_errors(&draft).contains(&"customer_required"));
+        draft.customer = "Saber Customer".to_string();
+        draft.po_number.clear();
+        draft.bol_number.clear();
+        draft.pro_number.clear();
+        draft.pickup_number.clear();
+        draft.delivery_number.clear();
+        draft.custom_references.clear();
+        assert!(new_load_identity_errors(&draft).contains(&"reference_required"));
+    }
+
+    #[test]
+    fn new_load_lane_stop_contract_validates_sequence_timezone_and_stable_stops() {
+        let mut draft = NewLoadDraft {
+            origin: " Dallas, TX ".to_string(),
+            destination: " Austin, TX ".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            facility_timezone: "America/Chicago".to_string(),
+            appointment_state: "confirmed".to_string(),
+            facility_notes: "Gate 4".to_string(),
+            additional_stops: vec![NewLoadStopDraft {
+                id: "stop-1".to_string(),
+                stop_type: "stopoff".to_string(),
+                location: "Waco, TX".to_string(),
+                window_start: "2026-05-25T10:00".to_string(),
+                window_end: "2026-05-25T11:00".to_string(),
+                facility_timezone: "America/Chicago".to_string(),
+                appointment_state: "requested".to_string(),
+                facility_notes: "Call ahead".to_string(),
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(new_load_lane_errors(&draft), Vec::<&'static str>::new());
+        assert_eq!(
+            new_load_lane_stop_payload(&draft),
+            vec![
+                ("origin".to_string(), "Dallas, TX".to_string()),
+                ("destination".to_string(), "Austin, TX".to_string()),
+                ("pickup_window".to_string(), "2026-05-25T08:00".to_string()),
+                (
+                    "delivery_window".to_string(),
+                    "2026-05-25T14:00".to_string()
+                ),
+                (
+                    "facility_timezone".to_string(),
+                    "America/Chicago".to_string()
+                ),
+                ("appointment_state".to_string(), "confirmed".to_string()),
+                ("facility_notes".to_string(), "Gate 4".to_string()),
+                ("stop:stop-1:type".to_string(), "stopoff".to_string()),
+                ("stop:stop-1:location".to_string(), "Waco, TX".to_string()),
+                (
+                    "stop:stop-1:window_start".to_string(),
+                    "2026-05-25T10:00".to_string()
+                ),
+                (
+                    "stop:stop-1:window_end".to_string(),
+                    "2026-05-25T11:00".to_string()
+                ),
+                (
+                    "stop:stop-1:facility_timezone".to_string(),
+                    "America/Chicago".to_string()
+                ),
+                (
+                    "stop:stop-1:appointment_state".to_string(),
+                    "requested".to_string()
+                ),
+                (
+                    "stop:stop-1:facility_notes".to_string(),
+                    "Call ahead".to_string()
+                ),
+            ]
+        );
+
+        assert_eq!(new_load_next_stop_id(&draft.additional_stops), "stop-2");
+        let mut stops = draft.additional_stops.clone();
+        new_load_remove_stop(&mut stops, "stop-1");
+        assert!(stops.is_empty());
+
+        draft.delivery_window = "2026-05-25T07:00".to_string();
+        assert!(new_load_lane_errors(&draft).contains(&"pickup_after_delivery"));
+        draft.delivery_window = "2026-05-25T14:00".to_string();
+        draft.facility_timezone = "Mars/Base".to_string();
+        assert!(new_load_lane_errors(&draft).contains(&"invalid_timezone"));
+        draft.facility_timezone = "America/Chicago".to_string();
+        draft.additional_stops[0].window_start = "2026-05-25T12:00".to_string();
+        draft.additional_stops[0].window_end = "2026-05-25T11:00".to_string();
+        assert!(new_load_lane_errors(&draft).contains(&"stop_window_invalid"));
     }
 
     #[test]

@@ -24,7 +24,9 @@ use crate::{
             DashboardSavedLayoutContract, DashboardSummary, DashboardTask,
             DashboardTrackingReadiness, DashboardWarning,
         },
-        permissions::{has_permission, SEARCH_LOADS, SEARCH_READ},
+        permissions::{
+            has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
+        },
     },
     config::DEFAULT_LOADBOARD_BASE_URL,
     middleware::rate_limit::RateLimitTier,
@@ -439,7 +441,24 @@ async fn dashboard_export_endpoint(
                 cursor: Some("0".to_string()),
             };
             match normalize_dashboard_tasks_query(export_query) {
-                Ok(spec) => dashboard_tasks_export_csv(db, company_name, &user, &spec).await,
+                Ok(spec) => {
+                    if let Some(task_type) = spec.task_type_pattern.as_deref() {
+                        if !dashboard_task_type_is_permitted(task_type, &user) {
+                            dashboard_export_audit(
+                                db,
+                                &user,
+                                &query,
+                                false,
+                                0,
+                                started,
+                                &correlation_id,
+                            )
+                            .await;
+                            return api_error(StatusCode::FORBIDDEN, "task_type_forbidden");
+                        }
+                    }
+                    dashboard_tasks_export_csv(db, company_name, &user, &spec).await
+                }
                 Err(code) => {
                     dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id)
                         .await;
@@ -505,6 +524,11 @@ async fn dashboard_tasks_endpoint(
         Ok(query) => query,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
+    if let Some(task_type) = query.task_type_pattern.as_deref() {
+        if !dashboard_task_type_is_permitted(task_type, &user) {
+            return api_error(StatusCode::FORBIDDEN, "task_type_forbidden");
+        }
+    }
 
     match dashboard_tasks(
         db,
@@ -1091,13 +1115,15 @@ struct DashboardExportQuery {
     escalation: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct DashboardBulkRequest {
     action: String,
     record_kind: String,
     record_ids: Vec<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
     #[serde(default)]
     assignee_email: Option<String>,
 }
@@ -1716,6 +1742,24 @@ async fn dashboard_bulk_endpoint(
                 record_kind,
                 &record_ids,
                 assignee_id,
+                skipped,
+            )
+            .await
+        }
+        "priority" => {
+            let Some(priority) = request
+                .priority
+                .as_deref()
+                .and_then(dashboard_task_priority_token)
+            else {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_task_priority");
+            };
+            dashboard_bulk_update_priority(
+                db,
+                company_name,
+                record_kind,
+                &record_ids,
+                priority,
                 skipped,
             )
             .await
@@ -2429,12 +2473,15 @@ fn validate_dashboard_assign_request(request: &DashboardAssignRequest) -> Result
 }
 
 fn validate_dashboard_status_request(request: &DashboardStatusRequest) -> Result<(), &'static str> {
-    if dashboard_action_record_kind(&request.record_kind).is_none() {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
         return Err("invalid_dashboard_record_kind");
-    }
+    };
     dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
     if request.status.trim().is_empty() {
         return Err("invalid_dashboard_action");
+    }
+    if record_kind == "task" && !dashboard_task_status_is_valid(&request.status) {
+        return Err("invalid_task_status");
     }
     Ok(())
 }
@@ -2455,14 +2502,16 @@ fn validate_dashboard_bulk_request(request: &DashboardBulkRequest) -> Result<(),
 
     match request.action.trim() {
         "status" => {
-            if request
+            let Some(status) = request
                 .status
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .is_none()
-            {
+            else {
                 return Err("invalid_dashboard_action");
+            };
+            if record_kind == "task" && !dashboard_task_status_is_valid(status) {
+                return Err("invalid_task_status");
             }
         }
         "assign" => {
@@ -2476,6 +2525,22 @@ fn validate_dashboard_bulk_request(request: &DashboardBulkRequest) -> Result<(),
                     .is_none()
             {
                 return Err("invalid_dashboard_assignee");
+            }
+        }
+        "priority" => {
+            if record_kind != "task" {
+                return Err("invalid_dashboard_action");
+            }
+            let Some(priority) = request
+                .priority
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                return Err("invalid_dashboard_action");
+            };
+            if dashboard_task_priority_token(priority).is_none() {
+                return Err("invalid_task_priority");
             }
         }
         _ => return Err("invalid_dashboard_action"),
@@ -2505,6 +2570,45 @@ fn dashboard_email_is_valid(value: &str) -> bool {
         && !domain.starts_with('.')
         && !domain.ends_with('.')
         && !domain.contains("..")
+}
+
+fn dashboard_task_lifecycle_statuses() -> Vec<&'static str> {
+    vec!["open", "in_progress", "blocked", "completed", "cancelled"]
+}
+
+fn dashboard_task_status_token(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "started" | "working" => "in_progress".to_string(),
+        "complete" | "done" | "closed" => "completed".to_string(),
+        "canceled" => "cancelled".to_string(),
+        value => value.to_string(),
+    }
+}
+
+fn dashboard_task_status_is_valid(value: &str) -> bool {
+    let token = dashboard_task_status_token(value);
+    dashboard_task_lifecycle_statuses().contains(&token.as_str())
+}
+
+fn dashboard_task_transition_allowed(from: &str, to: &str) -> bool {
+    let from = dashboard_task_status_token(from);
+    let to = dashboard_task_status_token(to);
+    if from == to {
+        return false;
+    }
+    if !dashboard_task_status_is_valid(&from) || !dashboard_task_status_is_valid(&to) {
+        return false;
+    }
+    match from.as_str() {
+        "open" => matches!(
+            to.as_str(),
+            "in_progress" | "blocked" | "completed" | "cancelled"
+        ),
+        "in_progress" => matches!(to.as_str(), "open" | "blocked" | "completed" | "cancelled"),
+        "blocked" => matches!(to.as_str(), "open" | "in_progress" | "cancelled"),
+        "completed" | "cancelled" => to == "open",
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -3129,6 +3233,7 @@ fn dashboard_bulk_audit_filters(
         "record_ids": request.record_ids,
         "record_count": request.record_ids.len(),
         "status": request.status,
+        "priority": request.priority,
         "assignee_email": request.assignee_email,
     })
 }
@@ -3499,6 +3604,7 @@ async fn dashboard_insert_task(
             id,
             title,
             status,
+            coalesce(nullif(task_type, ''), 'load_follow_up') as task_type,
             priority,
             null::text as owner,
             queue,
@@ -3655,6 +3761,28 @@ async fn dashboard_bulk_update_status(
                 .await?
             }
             "task" | "exception" => {
+                if record_kind == "task" {
+                    let current_status = sqlx::query_scalar::<_, String>(
+                        r#"
+                        select status
+                        from tasks
+                        where id = $2
+                          and company_name = $1
+                        "#,
+                    )
+                    .bind(company_name)
+                    .bind(record_id)
+                    .fetch_optional(db)
+                    .await?;
+                    let Some(current_status) = current_status else {
+                        failed += 1;
+                        continue;
+                    };
+                    if !dashboard_task_transition_allowed(&current_status, status) {
+                        failed += 1;
+                        continue;
+                    }
+                }
                 let entity_guard = if record_kind == "exception" {
                     " and entity_type in ('load', 'exception', 'health')"
                 } else {
@@ -3694,6 +3822,59 @@ async fn dashboard_bulk_update_status(
         skipped,
         succeeded,
         "Bulk status updated",
+    ))
+}
+
+async fn dashboard_bulk_update_priority(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_ids: &[Uuid],
+    priority: &str,
+    skipped: usize,
+) -> Result<DashboardBulkResponse, sqlx::Error> {
+    if record_kind != "task" {
+        return Ok(dashboard_bulk_response(
+            0,
+            record_ids.len(),
+            skipped,
+            0,
+            "Bulk priority rejected",
+        ));
+    }
+
+    let mut succeeded = 0;
+    let mut failed = 0;
+    for record_id in record_ids {
+        let updated = sqlx::query_scalar::<_, bool>(
+            r#"
+            update tasks
+            set priority = $3,
+                updated_at = now()
+            where id = $2
+              and company_name = $1
+            returning true
+            "#,
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .bind(priority)
+        .fetch_optional(db)
+        .await?;
+
+        if updated == Some(true) {
+            succeeded += 1;
+        } else {
+            failed += 1;
+        }
+    }
+
+    Ok(dashboard_bulk_response(
+        succeeded,
+        failed,
+        skipped,
+        succeeded,
+        "Bulk priority updated",
     ))
 }
 
@@ -3791,6 +3972,26 @@ async fn dashboard_update_record_status(
             }
         }
         "task" | "exception" => {
+            if record_kind == "task" {
+                let current_status = sqlx::query_scalar::<_, String>(
+                    r#"
+                    select status
+                    from tasks
+                    where id = $2
+                      and company_name = $1
+                    "#,
+                )
+                .bind(company_name)
+                .bind(record_id)
+                .fetch_optional(db)
+                .await?;
+                let Some(current_status) = current_status else {
+                    return Ok(None);
+                };
+                if !dashboard_task_transition_allowed(&current_status, status) {
+                    return Ok(None);
+                }
+            }
             let entity_guard = if record_kind == "exception" {
                 " and entity_type in ('load', 'exception', 'health')"
             } else {
@@ -5119,6 +5320,19 @@ async fn dashboard_tasks(
             tasks.id,
             tasks.title,
             tasks.status,
+            coalesce(nullif(tasks.task_type, ''), case
+                when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                when tasks.title ilike '%rate confirmation%' or tasks.title ilike '%rate con%' then 'rate_confirmation'
+                when tasks.title ilike '%claim%' or tasks.title ilike '%os&d%' or tasks.title ilike '%osd%' then 'claim_osd_follow_up'
+                when tasks.entity_type = 'document' or tasks.title ilike '%document%' then 'document_request'
+                when tasks.entity_type in ('accounting', 'invoice') or tasks.title ilike '%billing%' then 'billing_review'
+                when tasks.title ilike '%carrier%' then 'carrier_call'
+                when tasks.title ilike '%customer%' then 'customer_update'
+                when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                when tasks.entity_type = 'exception' or tasks.title ilike '%exception%' then 'exception_resolution'
+                when tasks.entity_type = 'health' or tasks.title ilike '%admin%' then 'internal_admin'
+                else 'load_follow_up'
+            end) as task_type,
             tasks.priority,
             users.email as owner,
             tasks.queue,
@@ -5227,7 +5441,19 @@ async fn dashboard_tasks(
                   and tasks.due_at < date_trunc('day', now()) + interval '7 days'
               )
           )
-          and ($12::text is null or tasks.entity_type ilike $12 escape '\')
+          and ($12::text is null or coalesce(nullif(tasks.task_type, ''), case
+                when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                when tasks.title ilike '%rate confirmation%' or tasks.title ilike '%rate con%' then 'rate_confirmation'
+                when tasks.title ilike '%claim%' or tasks.title ilike '%os&d%' or tasks.title ilike '%osd%' then 'claim_osd_follow_up'
+                when tasks.entity_type = 'document' or tasks.title ilike '%document%' then 'document_request'
+                when tasks.entity_type in ('accounting', 'invoice') or tasks.title ilike '%billing%' then 'billing_review'
+                when tasks.title ilike '%carrier%' then 'carrier_call'
+                when tasks.title ilike '%customer%' then 'customer_update'
+                when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                when tasks.entity_type = 'exception' or tasks.title ilike '%exception%' then 'exception_resolution'
+                when tasks.entity_type = 'health' or tasks.title ilike '%admin%' then 'internal_admin'
+                else 'load_follow_up'
+            end) = $12)
           and (
               $13::text is null
               or coalesce(tasks.source_record_ref, tasks.entity_id::text) ilike $13 escape '\'
@@ -5359,6 +5585,19 @@ async fn dashboard_task_record(
             tasks.id,
             tasks.title,
             tasks.status,
+            coalesce(nullif(tasks.task_type, ''), case
+                when tasks.source = 'stloads' or tasks.title ilike '%stloads%' then 'stloads_sync_issue'
+                when tasks.title ilike '%rate confirmation%' or tasks.title ilike '%rate con%' then 'rate_confirmation'
+                when tasks.title ilike '%claim%' or tasks.title ilike '%os&d%' or tasks.title ilike '%osd%' then 'claim_osd_follow_up'
+                when tasks.entity_type = 'document' or tasks.title ilike '%document%' then 'document_request'
+                when tasks.entity_type in ('accounting', 'invoice') or tasks.title ilike '%billing%' then 'billing_review'
+                when tasks.title ilike '%carrier%' then 'carrier_call'
+                when tasks.title ilike '%customer%' then 'customer_update'
+                when tasks.title ilike '%tracking%' or tasks.title ilike '%check call%' then 'tracking_check'
+                when tasks.entity_type = 'exception' or tasks.title ilike '%exception%' then 'exception_resolution'
+                when tasks.entity_type = 'health' or tasks.title ilike '%admin%' then 'internal_admin'
+                else 'load_follow_up'
+            end) as task_type,
             tasks.priority,
             users.email as owner,
             tasks.queue,
@@ -6648,10 +6887,10 @@ fn normalize_dashboard_tasks_query(
         status_pattern: like_filter(query.status.as_deref()),
         owner_pattern: like_filter(query.owner.as_deref()),
         view: normalize_task_saved_view(query.view.as_deref())?.to_string(),
-        priority_pattern: like_filter(query.priority.as_deref()),
+        priority_pattern: normalize_dashboard_task_priority_filter(query.priority.as_deref())?,
         queue_pattern: like_filter(query.queue.as_deref()),
         due_filter: normalize_task_due_filter(query.due.as_deref())?.map(str::to_string),
-        task_type_pattern: like_filter(query.r#type.as_deref()),
+        task_type_pattern: normalize_dashboard_task_type_filter(query.r#type.as_deref())?,
         source_pattern: like_filter(query.source.as_deref()),
         related_type_pattern: like_filter(query.related_type.as_deref()),
         related_pattern: like_filter(query.related.as_deref()),
@@ -6688,6 +6927,119 @@ fn normalize_task_saved_view(raw: Option<&str>) -> Result<&'static str, &'static
         }
         "stloads_issues" | "stloads-issues" => Ok("stloads_issues"),
         _ => Err("invalid_task_saved_view"),
+    }
+}
+
+fn dashboard_task_type_taxonomy_tokens() -> Vec<&'static str> {
+    vec![
+        "load_follow_up",
+        "carrier_call",
+        "customer_update",
+        "tracking_check",
+        "document_request",
+        "billing_review",
+        "rate_confirmation",
+        "stloads_sync_issue",
+        "exception_resolution",
+        "claim_osd_follow_up",
+        "internal_admin",
+    ]
+}
+
+fn normalize_dashboard_task_type_filter(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    dashboard_task_type_token(value)
+        .map(|token| Some(token.to_string()))
+        .ok_or("invalid_task_type")
+}
+
+fn dashboard_task_type_token(value: &str) -> Option<&'static str> {
+    let token = value
+        .trim()
+        .to_ascii_lowercase()
+        .replace("st loads", "stloads")
+        .replace("os&d", "osd")
+        .replace("o s d", "osd")
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+
+    match token.as_str() {
+        "load" | "load_followup" | "load_follow_up" | "follow_up" => Some("load_follow_up"),
+        "carrier" | "carrier_call" | "call_carrier" => Some("carrier_call"),
+        "customer" | "customer_update" | "customer_follow_up" => Some("customer_update"),
+        "tracking" | "tracking_check" | "check_call" | "carrier_check_call" => {
+            Some("tracking_check")
+        }
+        "document" | "document_request" | "documents" | "doc_request" => Some("document_request"),
+        "billing" | "billing_review" | "accounting" | "invoice" => Some("billing_review"),
+        "rate_confirmation" | "rate_confirm" | "ratecon" => Some("rate_confirmation"),
+        "stloads" | "stloads_issue" | "stloads_sync" | "stloads_sync_issue" => {
+            Some("stloads_sync_issue")
+        }
+        "exception" | "exception_resolution" | "resolve_exception" => Some("exception_resolution"),
+        "claim" | "osd" | "claim_osd" | "claim_osd_follow_up" | "osd_follow_up" => {
+            Some("claim_osd_follow_up")
+        }
+        "internal" | "internal_admin" | "admin" => Some("internal_admin"),
+        _ => None,
+    }
+}
+
+fn dashboard_task_type_is_permitted(task_type: &str, user: &AuthUser) -> bool {
+    if has_permission(user, "search.admin") {
+        return true;
+    }
+
+    match dashboard_task_type_token(task_type).unwrap_or("load_follow_up") {
+        "document_request" => has_permission(user, SEARCH_DOCUMENTS),
+        "billing_review" | "claim_osd_follow_up" => has_permission(user, SEARCH_ACCOUNTING),
+        "stloads_sync_issue" | "exception_resolution" | "rate_confirmation" => {
+            has_permission(user, SEARCH_LOADS)
+        }
+        "internal_admin" => false,
+        _ => has_permission(user, SEARCH_READ),
+    }
+}
+
+fn dashboard_task_priority_tokens() -> Vec<&'static str> {
+    vec!["critical", "high", "normal", "low"]
+}
+
+fn normalize_dashboard_task_priority_filter(
+    raw: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    dashboard_task_priority_token(value)
+        .map(|token| Some(token.to_string()))
+        .ok_or("invalid_task_priority")
+}
+
+fn dashboard_task_priority_token(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "critical" | "urgent" | "escalated" | "p0" => Some("critical"),
+        "high" | "p1" => Some("high"),
+        "normal" | "medium" | "standard" | "p2" => Some("normal"),
+        "low" | "deferred" | "p3" => Some("low"),
+        _ => None,
+    }
+}
+
+fn dashboard_task_priority_rank(value: &str) -> i32 {
+    match dashboard_task_priority_token(value).unwrap_or("normal") {
+        "critical" => 4,
+        "high" => 3,
+        "normal" => 2,
+        "low" => 1,
+        _ => 2,
     }
 }
 
@@ -6952,6 +7304,7 @@ struct DashboardTaskRow {
     id: Uuid,
     title: String,
     status: String,
+    task_type: Option<String>,
     priority: Option<String>,
     owner: Option<String>,
     queue: Option<String>,
@@ -6971,6 +7324,7 @@ impl From<DashboardTaskRow> for DashboardTask {
             id: id.clone(),
             title: row.title,
             status: row.status,
+            task_type: row.task_type,
             priority: row.priority,
             owner: row.owner,
             queue: row.queue,
@@ -7626,10 +7980,47 @@ mod tests {
                 record_kind: "load".to_string(),
                 record_ids: vec![],
                 status: Some("covered".to_string()),
+                priority: None,
                 assignee_email: None,
             })
             .unwrap_err(),
             "invalid_dashboard_bulk_selection"
+        );
+    }
+
+    #[test]
+    fn dashboard_task_lifecycle_state_machine_rejects_invalid_statuses_and_transitions() {
+        assert_eq!(
+            dashboard_task_lifecycle_statuses(),
+            vec!["open", "in_progress", "blocked", "completed", "cancelled"]
+        );
+        assert!(dashboard_task_status_is_valid("in-progress"));
+        assert!(dashboard_task_transition_allowed("open", "completed"));
+        assert!(dashboard_task_transition_allowed("completed", "open"));
+        assert!(!dashboard_task_transition_allowed("blocked", "completed"));
+        assert!(!dashboard_task_transition_allowed("completed", "cancelled"));
+        assert!(!dashboard_task_transition_allowed("open", "mystery"));
+
+        assert_eq!(
+            validate_dashboard_status_request(&DashboardStatusRequest {
+                record_kind: "task".to_string(),
+                record_id: Uuid::new_v4().to_string(),
+                status: "mystery".to_string(),
+            })
+            .unwrap_err(),
+            "invalid_task_status"
+        );
+        assert_eq!(
+            validate_dashboard_bulk_request(&DashboardBulkRequest {
+                action: "status".to_string(),
+                record_kind: "task".to_string(),
+                record_ids: vec![Uuid::new_v4().to_string()],
+                status: Some("mystery".to_string()),
+                priority: None,
+                assignee_email: None,
+            })
+            .unwrap_err(),
+            "invalid_task_status"
         );
     }
 
@@ -8877,6 +9268,130 @@ mod tests {
                 "missing task command backend contract {expected}"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_task_type_taxonomy_normalizes_filters_and_permission_gates() {
+        assert_eq!(
+            dashboard_task_type_taxonomy_tokens(),
+            vec![
+                "load_follow_up",
+                "carrier_call",
+                "customer_update",
+                "tracking_check",
+                "document_request",
+                "billing_review",
+                "rate_confirmation",
+                "stloads_sync_issue",
+                "exception_resolution",
+                "claim_osd_follow_up",
+                "internal_admin",
+            ]
+        );
+        assert_eq!(
+            normalize_dashboard_task_type_filter(Some("Load Follow-Up"))
+                .unwrap()
+                .as_deref(),
+            Some("load_follow_up")
+        );
+        assert_eq!(
+            normalize_dashboard_task_type_filter(Some("claim/OS&D follow-up"))
+                .unwrap()
+                .as_deref(),
+            Some("claim_osd_follow_up")
+        );
+        assert_eq!(
+            normalize_dashboard_task_type_filter(Some("unknown")).unwrap_err(),
+            "invalid_task_type"
+        );
+
+        let operator = user(vec!["search.read"]);
+        let documents = user(vec!["search.documents"]);
+        let accounting = user(vec!["search.accounting"]);
+        let loads = user(vec!["search.loads"]);
+        let admin = user(vec!["search.admin"]);
+
+        assert!(!dashboard_task_type_is_permitted(
+            "document_request",
+            &operator
+        ));
+        assert!(dashboard_task_type_is_permitted(
+            "document_request",
+            &documents
+        ));
+        assert!(dashboard_task_type_is_permitted(
+            "billing_review",
+            &accounting
+        ));
+        assert!(dashboard_task_type_is_permitted(
+            "stloads_sync_issue",
+            &loads
+        ));
+        assert!(!dashboard_task_type_is_permitted("internal_admin", &loads));
+        assert!(dashboard_task_type_is_permitted("internal_admin", &admin));
+    }
+
+    #[test]
+    fn dashboard_task_priority_rules_normalize_reject_sort_and_bulk_update() {
+        assert_eq!(
+            dashboard_task_priority_tokens(),
+            vec!["critical", "high", "normal", "low"]
+        );
+        assert_eq!(
+            normalize_dashboard_task_priority_filter(Some("urgent"))
+                .unwrap()
+                .as_deref(),
+            Some("critical")
+        );
+        assert_eq!(
+            normalize_dashboard_task_priority_filter(Some("medium"))
+                .unwrap()
+                .as_deref(),
+            Some("normal")
+        );
+        assert_eq!(
+            normalize_dashboard_task_priority_filter(Some("mystery")).unwrap_err(),
+            "invalid_task_priority"
+        );
+        assert!(dashboard_task_priority_rank("critical") > dashboard_task_priority_rank("high"));
+        assert!(dashboard_task_priority_rank("high") > dashboard_task_priority_rank("normal"));
+        assert!(dashboard_task_priority_rank("normal") > dashboard_task_priority_rank("low"));
+
+        let normalized = normalize_dashboard_tasks_query(DashboardTasksQuery {
+            priority: Some("P1".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(normalized.priority_pattern.as_deref(), Some("high"));
+
+        assert_eq!(
+            normalize_dashboard_tasks_query(DashboardTasksQuery {
+                priority: Some("DROP".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "invalid_task_priority"
+        );
+
+        assert!(validate_dashboard_bulk_request(&DashboardBulkRequest {
+            action: "priority".to_string(),
+            record_kind: "task".to_string(),
+            record_ids: vec![Uuid::new_v4().to_string()],
+            priority: Some("urgent".to_string()),
+            ..Default::default()
+        })
+        .is_ok());
+        assert_eq!(
+            validate_dashboard_bulk_request(&DashboardBulkRequest {
+                action: "priority".to_string(),
+                record_kind: "task".to_string(),
+                record_ids: vec![Uuid::new_v4().to_string()],
+                priority: Some("unknown".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "invalid_task_priority"
+        );
     }
 
     #[test]

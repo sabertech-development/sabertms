@@ -300,6 +300,7 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/search" view=search::SearchPage/>
                                 <Route path="/search-quality" view=search_quality::SearchQualityPage/>
                                 <Route path="/loads" view=loads::LoadsPage/>
+                                <Route path="/loads/new" view=loads::NewLoadPage/>
                                 <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
                                 <Route path="/tasks" view=tasks::TasksPage/>
                                 <Route path="/tasks/:task_id" view=tasks::TaskDetailPage/>
@@ -609,7 +610,7 @@ fn TopCommand() -> impl IntoView {
             </div>
             <div class="top-actions">
                 <button>"Refresh"</button>
-                <button class="primary-action">"New Load"</button>
+                <a class="primary-action" href="/loads/new">"New Load"</a>
             </div>
         </header>
     }

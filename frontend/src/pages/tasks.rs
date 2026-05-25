@@ -31,6 +31,12 @@ const TASK_TABLE_COLUMNS: &[TaskTableColumn] = &[
         permission: None,
     },
     TaskTableColumn {
+        id: "task_type",
+        label: "Type",
+        min_width_px: 170,
+        permission: None,
+    },
+    TaskTableColumn {
         id: "priority",
         label: "Priority",
         min_width_px: 120,
@@ -118,6 +124,8 @@ struct TaskListRecord {
     title: String,
     status: String,
     #[serde(default)]
+    task_type: Option<String>,
+    #[serde(default)]
     priority: Option<String>,
     owner: Option<String>,
     #[serde(default)]
@@ -141,6 +149,7 @@ struct TaskTableRow {
     id: String,
     title: String,
     status: String,
+    task_type_label: String,
     priority_label: String,
     owner_label: String,
     queue_label: String,
@@ -316,6 +325,7 @@ struct TaskDetail {
     entity_id: Option<String>,
     title: String,
     status: String,
+    task_type: String,
     assigned_user_id: Option<String>,
     due_at: Option<String>,
     created_at: String,
@@ -1239,6 +1249,7 @@ pub fn TaskDetailPage() -> impl IntoView {
                     error.get(),
                     detail.get().map(|record| vec![
                         ("Status".to_string(), record.status),
+                        ("Type".to_string(), task_type_label(&record.task_type)),
                         ("Entity".to_string(), record.entity_type),
                         ("Entity ID".to_string(), optional_value(record.entity_id)),
                         ("Assigned".to_string(), optional_value(record.assigned_user_id)),
@@ -1615,11 +1626,14 @@ fn move_task_selection(rows: &[TaskTableRow], selected_id: &str, delta: isize) -
 }
 
 fn selectable_task_row_class(row: &TaskTableRow, selected_id: &str) -> String {
-    if !selected_id.trim().is_empty() && row.id == selected_id {
-        "tasks-row tasks-row-selected".to_string()
-    } else {
-        "tasks-row".to_string()
+    let mut classes = vec!["tasks-row"];
+    if task_is_high_priority_unassigned(row) {
+        classes.push("tasks-row-priority-unassigned");
     }
+    if !selected_id.trim().is_empty() && row.id == selected_id {
+        classes.push("tasks-row-selected");
+    }
+    classes.join(" ")
 }
 
 fn open_task_inspector(filters: &mut TaskCommandFilters) {
@@ -1832,12 +1846,11 @@ fn task_action_buttons(
             "complete",
             "Complete",
             format!("PATCH /api/tasks/{task_id}/status"),
-            task_status_action_allowed(
+            task_lifecycle_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "completed",
                 "Requires task status permission",
-                &[("completed", "Task is already complete")],
             ),
             true,
             "task_action_audit",
@@ -1846,12 +1859,11 @@ fn task_action_buttons(
             "cancel",
             "Cancel",
             format!("PATCH /api/tasks/{task_id}/status"),
-            task_status_action_allowed(
+            task_lifecycle_action_allowed(
                 selected,
                 permissions,
-                "search.admin",
+                "cancelled",
                 "Requires task status permission",
-                &[("cancelled", "Task is already cancelled")],
             ),
             true,
             "task_action_audit",
@@ -2085,25 +2097,22 @@ fn task_selected_action_allowed(
     task_action_allowed(true, permissions, permission, denied_reason)
 }
 
-fn task_status_action_allowed(
+fn task_lifecycle_action_allowed(
     selected: Option<&TaskTableRow>,
     permissions: &[String],
-    permission: &str,
+    target_status: &str,
     denied_reason: &str,
-    blocked_statuses: &[(&str, &str)],
 ) -> Result<(), String> {
-    task_selected_action_allowed(selected, permissions, permission, denied_reason)?;
+    task_selected_action_allowed(selected, permissions, "search.admin", denied_reason)?;
     let Some(row) = selected else {
         return Err("Select a task first".to_string());
     };
-    let status = row.status.trim().to_ascii_lowercase();
-    if let Some((_, reason)) = blocked_statuses
-        .iter()
-        .find(|(blocked, _)| status == *blocked)
-    {
-        return Err((*reason).to_string());
+    let current = task_lifecycle_status_token(&row.status);
+    let target = task_lifecycle_status_token(target_status);
+    if task_lifecycle_transition_allowed(&current, &target) {
+        return Ok(());
     }
-    Ok(())
+    Err(task_lifecycle_disabled_reason(&current, &target))
 }
 
 fn task_reopen_action_allowed(
@@ -2119,10 +2128,61 @@ fn task_reopen_action_allowed(
     let Some(row) = selected else {
         return Err("Select a task first".to_string());
     };
-    match row.status.trim().to_ascii_lowercase().as_str() {
-        "completed" | "complete" | "cancelled" | "canceled" | "closed" => Ok(()),
-        _ => Err("Task is not closed".to_string()),
+    let current = task_lifecycle_status_token(&row.status);
+    if task_lifecycle_transition_allowed(&current, "open") {
+        Ok(())
+    } else {
+        Err(task_lifecycle_disabled_reason(&current, "open"))
     }
+}
+
+fn task_lifecycle_statuses() -> Vec<&'static str> {
+    vec!["open", "in_progress", "blocked", "completed", "cancelled"]
+}
+
+fn task_lifecycle_status_token(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "started" | "working" => "in_progress".to_string(),
+        "complete" | "done" | "closed" => "completed".to_string(),
+        "canceled" => "cancelled".to_string(),
+        value => value.to_string(),
+    }
+}
+
+fn task_lifecycle_transition_allowed(from: &str, to: &str) -> bool {
+    let from = task_lifecycle_status_token(from);
+    let to = task_lifecycle_status_token(to);
+    if from == to {
+        return false;
+    }
+    if !task_lifecycle_statuses().contains(&from.as_str())
+        || !task_lifecycle_statuses().contains(&to.as_str())
+    {
+        return false;
+    }
+    match from.as_str() {
+        "open" => matches!(
+            to.as_str(),
+            "in_progress" | "blocked" | "completed" | "cancelled"
+        ),
+        "in_progress" => matches!(to.as_str(), "open" | "blocked" | "completed" | "cancelled"),
+        "blocked" => matches!(to.as_str(), "open" | "in_progress" | "cancelled"),
+        "completed" | "cancelled" => to == "open",
+        _ => false,
+    }
+}
+
+fn task_lifecycle_disabled_reason(from: &str, to: &str) -> String {
+    match (from, to) {
+        ("completed", "completed") => "Task is already complete",
+        ("cancelled", "cancelled") => "Task is already cancelled",
+        ("completed", "cancelled") => "Cannot cancel a completed task",
+        ("cancelled", "completed") => "Reopen task before completing",
+        ("blocked", "completed") => "Resolve blocker before completing",
+        (_, "open") => "Task is not closed",
+        _ => "Status transition is not allowed",
+    }
+    .to_string()
 }
 
 fn task_action_allowed(
@@ -2152,11 +2212,12 @@ fn task_summary_items(row: &TaskTableRow, permissions: &[String]) -> Vec<(String
             "Priority".to_string(),
             task_summary_value(&row.priority_label),
         ),
+        ("Type".to_string(), task_summary_value(&row.task_type_label)),
         ("Owner".to_string(), task_summary_value(&row.owner_label)),
         ("Queue".to_string(), task_summary_value(&row.queue_label)),
         ("Due".to_string(), task_summary_value(&row.due_label)),
         (
-            "Type".to_string(),
+            "Rel Type".to_string(),
             task_summary_value(&row.related_type_label),
         ),
         ("Source".to_string(), task_summary_value(&row.source_label)),
@@ -2953,13 +3014,18 @@ fn task_rows_from_response(response: TaskListContract) -> Vec<TaskTableRow> {
 
 impl From<TaskListRecord> for TaskTableRow {
     fn from(record: TaskListRecord) -> Self {
+        let inferred_task_type = inferred_task_type_source(&record);
+        let task_type = record.task_type.as_deref().unwrap_or(&inferred_task_type);
         let related_record_kind = record.source_record_kind.unwrap_or_default();
         let related_record_id = record.source_record_id.unwrap_or_default();
         Self {
             id: record.id,
             title: record.title,
             status: record.status,
-            priority_label: optional_value(record.priority),
+            task_type_label: task_type_label(
+                normalize_task_type_token(task_type).unwrap_or("load_follow_up"),
+            ),
+            priority_label: task_priority_label(record.priority.as_deref()),
             owner_label: optional_value(record.owner),
             queue_label: optional_value(record.queue),
             due_label: record
@@ -3015,6 +3081,172 @@ fn task_related_kind_label(kind: &str) -> String {
         first.make_ascii_uppercase();
     }
     chars.into_iter().collect()
+}
+
+#[cfg(test)]
+fn task_type_taxonomy_tokens() -> Vec<&'static str> {
+    vec![
+        "load_follow_up",
+        "carrier_call",
+        "customer_update",
+        "tracking_check",
+        "document_request",
+        "billing_review",
+        "rate_confirmation",
+        "stloads_sync_issue",
+        "exception_resolution",
+        "claim_osd_follow_up",
+        "internal_admin",
+    ]
+}
+
+fn normalize_task_type_token(value: &str) -> Option<&'static str> {
+    let token = value
+        .trim()
+        .to_ascii_lowercase()
+        .replace("st loads", "stloads")
+        .replace("os&d", "osd")
+        .replace("o s d", "osd")
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+
+    match token.as_str() {
+        "load" | "load_followup" | "load_follow_up" | "follow_up" => Some("load_follow_up"),
+        "carrier" | "carrier_call" | "call_carrier" => Some("carrier_call"),
+        "customer" | "customer_update" | "customer_follow_up" => Some("customer_update"),
+        "tracking" | "tracking_check" | "check_call" | "carrier_check_call" => {
+            Some("tracking_check")
+        }
+        "document" | "document_request" | "documents" | "doc_request" => Some("document_request"),
+        "billing" | "billing_review" | "accounting" | "invoice" => Some("billing_review"),
+        "rate_confirmation" | "rate_confirm" | "ratecon" => Some("rate_confirmation"),
+        "stloads" | "stloads_issue" | "stloads_sync" | "stloads_sync_issue" => {
+            Some("stloads_sync_issue")
+        }
+        "exception" | "exception_resolution" | "resolve_exception" => Some("exception_resolution"),
+        "claim" | "osd" | "claim_osd" | "claim_osd_follow_up" | "osd_follow_up" => {
+            Some("claim_osd_follow_up")
+        }
+        "internal" | "internal_admin" | "admin" => Some("internal_admin"),
+        _ => None,
+    }
+}
+
+fn task_type_label(token: &str) -> String {
+    match normalize_task_type_token(token).unwrap_or("load_follow_up") {
+        "load_follow_up" => "Load follow-up",
+        "carrier_call" => "Carrier call",
+        "customer_update" => "Customer update",
+        "tracking_check" => "Tracking check",
+        "document_request" => "Document request",
+        "billing_review" => "Billing review",
+        "rate_confirmation" => "Rate confirmation",
+        "stloads_sync_issue" => "STLoads sync issue",
+        "exception_resolution" => "Exception resolution",
+        "claim_osd_follow_up" => "Claim/OS&D follow-up",
+        "internal_admin" => "Internal admin",
+        _ => "Load follow-up",
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+fn task_priority_tokens() -> Vec<&'static str> {
+    vec!["critical", "high", "normal", "low"]
+}
+
+fn normalize_task_priority_token(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "critical" | "urgent" | "escalated" | "p0" => Some("critical"),
+        "high" | "p1" => Some("high"),
+        "normal" | "medium" | "standard" | "p2" => Some("normal"),
+        "low" | "deferred" | "p3" => Some("low"),
+        _ => None,
+    }
+}
+
+fn task_priority_label(value: Option<&str>) -> String {
+    match value.and_then(normalize_task_priority_token) {
+        Some("critical") => "critical",
+        Some("high") => "high",
+        Some("normal") => "normal",
+        Some("low") => "low",
+        _ => "normal",
+    }
+    .to_string()
+}
+
+fn task_priority_rank(value: &str) -> u8 {
+    match normalize_task_priority_token(value).unwrap_or("normal") {
+        "critical" => 4,
+        "high" => 3,
+        "normal" => 2,
+        "low" => 1,
+        _ => 2,
+    }
+}
+
+fn task_is_high_priority_unassigned(row: &TaskTableRow) -> bool {
+    let owner = row.owner_label.trim();
+    task_priority_rank(&row.priority_label) >= task_priority_rank("high")
+        && (owner.is_empty() || matches!(owner, "-" | "Unassigned" | "Missing"))
+}
+
+#[cfg(test)]
+fn task_type_is_permitted(task_type: &str, permissions: &[String]) -> bool {
+    if has_task_permission(permissions, "search.admin") {
+        return true;
+    }
+
+    match normalize_task_type_token(task_type).unwrap_or("load_follow_up") {
+        "document_request" => has_task_permission(permissions, "search.documents"),
+        "billing_review" | "claim_osd_follow_up" => {
+            has_task_permission(permissions, "search.accounting")
+        }
+        "stloads_sync_issue" | "exception_resolution" | "rate_confirmation" => {
+            has_task_permission(permissions, "search.loads")
+        }
+        "internal_admin" => false,
+        _ => has_task_permission(permissions, "search.read"),
+    }
+}
+
+fn inferred_task_type_source(record: &TaskListRecord) -> String {
+    let source = record.source.as_deref().unwrap_or_default();
+    let kind = record.source_record_kind.as_deref().unwrap_or_default();
+    let title = record.title.as_str();
+    let combined = format!("{source} {kind} {title}");
+    let lower = combined.to_ascii_lowercase();
+
+    if lower.contains("stloads") {
+        "stloads_sync_issue"
+    } else if lower.contains("rate confirmation") || lower.contains("rate con") {
+        "rate_confirmation"
+    } else if lower.contains("claim") || lower.contains("os&d") || lower.contains("osd") {
+        "claim_osd_follow_up"
+    } else if kind.eq_ignore_ascii_case("document") || lower.contains("document") {
+        "document_request"
+    } else if matches!(kind.to_ascii_lowercase().as_str(), "invoice" | "accounting")
+        || lower.contains("billing")
+    {
+        "billing_review"
+    } else if lower.contains("carrier") {
+        "carrier_call"
+    } else if lower.contains("customer") {
+        "customer_update"
+    } else if lower.contains("tracking") || lower.contains("check call") {
+        "tracking_check"
+    } else if kind.eq_ignore_ascii_case("exception") || lower.contains("exception") {
+        "exception_resolution"
+    } else if kind.eq_ignore_ascii_case("health") || lower.contains("admin") {
+        "internal_admin"
+    } else {
+        "load_follow_up"
+    }
+    .to_string()
 }
 
 fn task_sla_label(value: &str) -> String {
@@ -3078,6 +3310,7 @@ fn task_table_cell(row: &TaskTableRow, column: &TaskTableColumn) -> View {
         "id" => view! { <td data-label="Task ID"><a href=row.route_target.clone()>{row.id.clone()}</a></td> }.into_view(),
         "title" => view! { <td data-label="Title">{row.title.clone()}</td> }.into_view(),
         "status" => view! { <td data-label="Status"><span class="tasks-status-chip">{row.status.clone()}</span></td> }.into_view(),
+        "task_type" => view! { <td data-label="Type">{row.task_type_label.clone()}</td> }.into_view(),
         "priority" => view! { <td data-label="Priority">{row.priority_label.clone()}</td> }.into_view(),
         "owner" => view! { <td data-label="Owner">{row.owner_label.clone()}</td> }.into_view(),
         "queue" => view! { <td data-label="Queue">{row.queue_label.clone()}</td> }.into_view(),
@@ -3739,8 +3972,8 @@ mod tests {
                 .map(|(label, _)| label.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "Task", "Title", "Status", "Priority", "Owner", "Queue", "Due", "Type", "Source",
-                "Related", "Creator", "Updated",
+                "Task", "Title", "Status", "Priority", "Type", "Owner", "Queue", "Due", "Rel Type",
+                "Source", "Related", "Creator", "Updated",
             ]
         );
         assert!(admin_items.iter().all(|(label, _)| label.len() <= 8));
@@ -4497,6 +4730,95 @@ mod tests {
     }
 
     #[test]
+    fn tasks_lifecycle_state_machine_defines_valid_statuses_and_transitions() {
+        assert_eq!(
+            task_lifecycle_statuses(),
+            vec!["open", "in_progress", "blocked", "completed", "cancelled"]
+        );
+
+        for (from, to, expected) in [
+            ("open", "in_progress", true),
+            ("open", "blocked", true),
+            ("open", "completed", true),
+            ("open", "cancelled", true),
+            ("in_progress", "blocked", true),
+            ("in_progress", "completed", true),
+            ("blocked", "open", true),
+            ("blocked", "completed", false),
+            ("completed", "open", true),
+            ("completed", "cancelled", false),
+            ("cancelled", "open", true),
+            ("cancelled", "completed", false),
+            ("open", "mystery", false),
+        ] {
+            assert_eq!(
+                task_lifecycle_transition_allowed(from, to),
+                expected,
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_lifecycle_next_actions_match_status_state_machine() {
+        for (status, expected_enabled, expected_disabled) in [
+            (
+                "open",
+                vec!["complete", "cancel"],
+                vec![("reopen", "Task is not closed")],
+            ),
+            (
+                "blocked",
+                vec!["cancel"],
+                vec![("complete", "Resolve blocker before completing")],
+            ),
+            (
+                "completed",
+                vec!["reopen"],
+                vec![
+                    ("complete", "Task is already complete"),
+                    ("cancel", "Cannot cancel a completed task"),
+                ],
+            ),
+            (
+                "cancelled",
+                vec!["reopen"],
+                vec![
+                    ("complete", "Reopen task before completing"),
+                    ("cancel", "Task is already cancelled"),
+                ],
+            ),
+        ] {
+            let mut row = test_task_table_row(&format!("task-{status}"));
+            row.status = status.to_string();
+            let actions = task_action_buttons(Some(&row), &task_all_action_permissions());
+
+            for id in expected_enabled {
+                assert!(
+                    actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .unwrap()
+                        .enabled,
+                    "{status} should enable {id}"
+                );
+            }
+            for (id, reason) in expected_disabled {
+                assert_eq!(
+                    actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .unwrap()
+                        .disabled_reason
+                        .as_deref(),
+                    Some(reason),
+                    "{status} should disable {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
         let source = include_str!("tasks.rs");
         let styles = include_str!("../../styles.css");
@@ -4578,6 +4900,7 @@ mod tests {
                 "Task ID",
                 "Title",
                 "Status",
+                "Type",
                 "Priority",
                 "Owner",
                 "Queue",
@@ -4599,8 +4922,8 @@ mod tests {
                 .map(|column| column.label)
                 .collect::<Vec<_>>(),
             vec![
-                "Task ID", "Title", "Status", "Priority", "Owner", "Queue", "Due", "Rel Type",
-                "Related", "Source", "Updated", "SLA"
+                "Task ID", "Title", "Status", "Type", "Priority", "Owner", "Queue", "Due",
+                "Rel Type", "Related", "Source", "Updated", "SLA"
             ]
         );
     }
@@ -4612,6 +4935,7 @@ mod tests {
                 id: "task-1001".to_string(),
                 title: "Resolve STLoads sync mismatch".to_string(),
                 status: "open".to_string(),
+                task_type: Some("stloads sync issue".to_string()),
                 priority: Some("high".to_string()),
                 owner: Some("ops@saber.example".to_string()),
                 queue: Some("STLoads exceptions".to_string()),
@@ -4635,6 +4959,7 @@ mod tests {
         assert_eq!(rows[0].id, "task-1001");
         assert_eq!(rows[0].title, "Resolve STLoads sync mismatch");
         assert_eq!(rows[0].owner_label, "ops@saber.example");
+        assert_eq!(rows[0].task_type_label, "STLoads sync issue");
         assert_eq!(rows[0].priority_label, "high");
         assert_eq!(rows[0].queue_label, "STLoads exceptions");
         assert_eq!(rows[0].due_label, "2026-05-24 14:00");
@@ -4647,6 +4972,95 @@ mod tests {
     }
 
     #[test]
+    fn tasks_type_taxonomy_normalizes_stable_operator_types_and_permissions() {
+        assert_eq!(
+            task_type_taxonomy_tokens(),
+            vec![
+                "load_follow_up",
+                "carrier_call",
+                "customer_update",
+                "tracking_check",
+                "document_request",
+                "billing_review",
+                "rate_confirmation",
+                "stloads_sync_issue",
+                "exception_resolution",
+                "claim_osd_follow_up",
+                "internal_admin",
+            ]
+        );
+        assert_eq!(
+            normalize_task_type_token("Carrier Call"),
+            Some("carrier_call")
+        );
+        assert_eq!(
+            normalize_task_type_token("claim/OS&D follow-up"),
+            Some("claim_osd_follow_up")
+        );
+        assert_eq!(
+            normalize_task_type_token("STLoads sync issue"),
+            Some("stloads_sync_issue")
+        );
+        assert_eq!(normalize_task_type_token("mystery"), None);
+        assert_eq!(task_type_label("rate_confirmation"), "Rate confirmation");
+        assert_eq!(task_type_label("stloads_sync_issue"), "STLoads sync issue");
+
+        assert!(task_type_is_permitted(
+            "document_request",
+            &["search.documents".to_string()]
+        ));
+        assert!(!task_type_is_permitted(
+            "document_request",
+            &["search.read".to_string()]
+        ));
+        assert!(task_type_is_permitted(
+            "billing_review",
+            &["search.accounting".to_string()]
+        ));
+        assert!(task_type_is_permitted(
+            "stloads_sync_issue",
+            &["search.loads".to_string()]
+        ));
+        assert!(!task_type_is_permitted(
+            "internal_admin",
+            &["search.read".to_string()]
+        ));
+        assert!(task_type_is_permitted(
+            "internal_admin",
+            &["search.admin".to_string()]
+        ));
+    }
+
+    #[test]
+    fn tasks_priority_rules_normalize_sort_and_surface_unassigned_work() {
+        assert_eq!(
+            task_priority_tokens(),
+            vec!["critical", "high", "normal", "low"]
+        );
+        assert_eq!(normalize_task_priority_token("urgent"), Some("critical"));
+        assert_eq!(normalize_task_priority_token("P1"), Some("high"));
+        assert_eq!(normalize_task_priority_token("medium"), Some("normal"));
+        assert_eq!(normalize_task_priority_token("unknown"), None);
+        assert!(task_priority_rank("critical") > task_priority_rank("high"));
+        assert!(task_priority_rank("high") > task_priority_rank("normal"));
+        assert!(task_priority_rank("normal") > task_priority_rank("low"));
+        assert_eq!(task_priority_label(Some("urgent")), "critical");
+        assert_eq!(task_priority_label(Some("mystery")), "normal");
+
+        let mut row = test_task_table_row("task-priority");
+        row.priority_label = "high".to_string();
+        row.owner_label = "-".to_string();
+        assert!(task_is_high_priority_unassigned(&row));
+        assert_eq!(
+            selectable_task_row_class(&row, "task-priority"),
+            "tasks-row tasks-row-priority-unassigned tasks-row-selected"
+        );
+
+        row.owner_label = "ops@saber.example".to_string();
+        assert!(!task_is_high_priority_unassigned(&row));
+    }
+
+    #[test]
     fn tasks_table_shell_css_keeps_sticky_horizontal_table() {
         let styles = include_str!("../../styles.css");
 
@@ -4655,6 +5069,7 @@ mod tests {
         assert!(styles.contains("min-width: 1840px"));
         assert!(styles.contains(".dense-tasks-table thead th"));
         assert!(styles.contains("position: sticky"));
+        assert!(styles.contains(".tasks-row-priority-unassigned"));
     }
 
     fn test_task_table_row(id: &str) -> TaskTableRow {
@@ -4662,6 +5077,7 @@ mod tests {
             id: id.to_string(),
             title: "Resolve STLoads exception".to_string(),
             status: "open".to_string(),
+            task_type_label: "STLoads sync issue".to_string(),
             priority_label: "high".to_string(),
             owner_label: "ops@saber.example".to_string(),
             queue_label: "STLoads".to_string(),

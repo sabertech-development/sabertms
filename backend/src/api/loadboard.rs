@@ -16255,6 +16255,130 @@ mod tests {
     }
 
     #[test]
+    fn loads_ready_done_standards_define_completion_gates_and_route_docs() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let done_docs = include_str!("../../../docs/loads-ready-done-standards.md");
+
+        for expected in [
+            "Loads ready and done standards",
+            "definition of done",
+            "tests for changed behavior",
+            "apiroutes.md updates",
+            "no placeholder",
+            "auth, permission, tenant isolation",
+            "smoke-check evidence",
+            "accepted UX behavior",
+            "desktop and tablet",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "GET /api/loadboard/loads/:id/documents",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(expected) || done_docs.contains(expected),
+                "missing Loads ready/done standard text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_production_blockers_define_stop_conditions_and_resolution_rules() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let blocker_docs = include_str!("../../../docs/loads-production-blockers.md");
+
+        for expected in [
+            "Loads production blockers",
+            "failed tests",
+            "missing routes",
+            "broken auth",
+            "cross-company leak",
+            "failed STLoads sync",
+            "unverified migrations",
+            "missing rollback path",
+            "failed Code Engine smoke checks",
+            "release documentation",
+            "explicit resolution before deploy",
+            "blocker owner",
+            "risk label",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(expected) || blocker_docs.contains(expected),
+                "missing Loads production blocker text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_manual_qa_credential_policy_blocks_secret_leaks_and_names_smoke_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let credential_docs = include_str!("../../../docs/loads-manual-qa-credential-policy.md");
+
+        for expected in [
+            "Loads manual QA credential policy",
+            "credentials are never stored in the repo",
+            "screenshots",
+            "logs",
+            "fixtures",
+            "release notes",
+            "environment variables",
+            "secret manager",
+            "Rotate any credential accidentally exposed",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/:id",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(expected) || credential_docs.contains(expected),
+                "missing Loads manual QA credential policy text {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_production_signoff_checklist_names_required_approvals_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let signoff_docs = include_str!("../../../docs/loads-production-signoff-checklist.md");
+
+        for expected in [
+            "Loads production signoff checklist",
+            "engineering signoff",
+            "ops signoff",
+            "dispatcher signoff",
+            "business signoff",
+            "tests",
+            "migrations",
+            "route contracts",
+            "tenant isolation",
+            "rollback",
+            "Code Engine",
+            "secrets",
+            "monitoring",
+            "smoke tests",
+            "workflow correctness",
+            "release documentation",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "PATCH /api/loadboard/loads/:id/status",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(expected) || signoff_docs.contains(expected),
+                "missing Loads production signoff text {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_api_contract_envelopes_are_versioned_and_backward_compatible() {
         let list = load_list_response_with_section_errors(Vec::new(), 25, 0, None, Vec::new());
         let list_value = serde_json::to_value(list).unwrap();

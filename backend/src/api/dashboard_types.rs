@@ -137,6 +137,8 @@ pub struct DashboardTask {
     pub title: String,
     pub status: String,
     #[serde(default)]
+    pub task_type: Option<String>,
+    #[serde(default)]
     pub priority: Option<String>,
     pub owner: Option<String>,
     #[serde(default)]
