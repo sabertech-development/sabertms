@@ -190,6 +190,12 @@ const LOAD_COLUMNS: &[LoadColumn] = &[
         required: false,
     },
     LoadColumn {
+        id: "equipment",
+        label: "Equip",
+        permission: None,
+        required: false,
+    },
+    LoadColumn {
         id: "driver",
         label: "Driver",
         permission: None,
@@ -423,6 +429,14 @@ struct LoadRecord {
     #[serde(default)]
     driver_contact: Option<String>,
     #[serde(default)]
+    customer_contact: Option<String>,
+    #[serde(default)]
+    carrier_contact: Option<String>,
+    #[serde(default)]
+    after_hours_contact: Option<String>,
+    #[serde(default)]
+    contact_history: Option<String>,
+    #[serde(default)]
     rate: Option<String>,
     #[serde(default)]
     margin: Option<String>,
@@ -438,6 +452,24 @@ struct LoadRecord {
     appointment_state: Option<String>,
     #[serde(default)]
     appointment_timezone: Option<String>,
+    #[serde(default)]
+    equipment_requirements: Option<String>,
+    #[serde(default)]
+    carrier_eligible: Option<bool>,
+    #[serde(default)]
+    carrier_eligibility_reason: Option<String>,
+    #[serde(default)]
+    hazmat_required: Option<bool>,
+    #[serde(default)]
+    hazmat_compliance_state: Option<String>,
+    #[serde(default)]
+    hazmat_un_number: Option<String>,
+    #[serde(default)]
+    hazmat_class: Option<String>,
+    #[serde(default)]
+    hazmat_emergency_contact: Option<String>,
+    #[serde(default)]
+    hazmat_override_reason: Option<String>,
     #[serde(default)]
     references: Option<String>,
     #[serde(default)]
@@ -2074,6 +2106,7 @@ fn load_inspector_section_titles() -> Vec<&'static str> {
         "Exceptions",
         "Appointments",
         "Stops",
+        "Contacts",
         "Carrier",
         "Rate Confirmation",
         "Tracking",
@@ -2120,6 +2153,7 @@ fn load_inspector_view(
                 {load_inspector_section("Exceptions", load_exception_items(load, permissions))}
                 {load_inspector_section("Appointments", load_appointment_items(load, permissions))}
                 {load_inspector_section("Stops", load_stop_items(load))}
+                {load_inspector_section("Contacts", load_contact_items(load, permissions))}
                 {load_inspector_section("Carrier", load_carrier_items(load, permissions))}
                 {load_inspector_section("Rate Confirmation", load_rate_confirmation_items(load, permissions))}
                 {load_inspector_section("Tracking", load_tracking_items(load))}
@@ -2372,6 +2406,10 @@ fn load_bulk_actions(
         delivery_at: None,
         carrier: None,
         driver_contact: None,
+        customer_contact: None,
+        carrier_contact: None,
+        after_hours_contact: None,
+        contact_history: None,
         rate: None,
         margin: None,
         accessorials: None,
@@ -2380,6 +2418,15 @@ fn load_bulk_actions(
         exception_severity: None,
         appointment_state: None,
         appointment_timezone: None,
+        equipment_requirements: None,
+        carrier_eligible: None,
+        carrier_eligibility_reason: None,
+        hazmat_required: None,
+        hazmat_compliance_state: None,
+        hazmat_un_number: None,
+        hazmat_class: None,
+        hazmat_emergency_contact: None,
+        hazmat_override_reason: None,
         references: None,
         documents: None,
         tracking: None,
@@ -2497,11 +2544,12 @@ fn load_mutation_disabled_reason(load: &LoadRecord, permissions: &[String]) -> S
         "Not permitted".to_string()
     } else if is_terminal_load_status(&load.status) {
         "Closed load".to_string()
-    } else if load_can_transition_to(load, "dispatched")
-        && load_lifecycle_required_field_blockers(load, "dispatched")
-            .contains(&"Carrier compliance")
-    {
-        "Carrier compliance".to_string()
+    } else if load_can_transition_to(load, "dispatched") {
+        load_lifecycle_required_field_blockers(load, "dispatched")
+            .into_iter()
+            .next()
+            .unwrap_or("")
+            .to_string()
     } else {
         String::new()
     }
@@ -2682,6 +2730,26 @@ fn load_lifecycle_required_field_blockers(
     ) && load_carrier_compliance_blocks_dispatch(load)
     {
         blockers.push("Carrier compliance");
+    }
+
+    if matches!(
+        target.as_deref(),
+        Some("dispatched" | "in_transit" | "delivered" | "closed")
+    ) && load_hazmat_compliance_blocks_lifecycle(load)
+    {
+        blockers.push("Hazmat compliance");
+    }
+
+    if target.as_deref() == Some("dispatched")
+        && load
+            .equipment_requirements
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_some()
+        && load.carrier_eligible != Some(true)
+    {
+        blockers.push("Equipment mismatch");
     }
 
     if target.as_deref() == Some("closed")
@@ -3157,6 +3225,11 @@ fn load_summary_items_at(
             format!("{} | {} | {}", eta.label, eta.reason, eta.route_target),
         ),
         (
+            "Equip".to_string(),
+            required_text(load.equipment_requirements.as_deref()),
+        ),
+        ("Hazmat".to_string(), load_hazmat_summary_state(load)),
+        (
             "Refs".to_string(),
             required_text(load.references.as_deref()),
         ),
@@ -3401,6 +3474,42 @@ fn stop_type_label(stop_type: &str) -> &'static str {
     }
 }
 
+fn load_contact_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
+    let customer_contact = load
+        .customer_contact
+        .clone()
+        .unwrap_or_else(|| required_text(load.customer.as_deref()));
+    let carrier_contact = load
+        .carrier_contact
+        .clone()
+        .or_else(|| {
+            load_primary_carrier_assignment(load).and_then(|assignment| assignment.contact.clone())
+        })
+        .or_else(|| load.driver_contact.clone())
+        .unwrap_or_else(empty_cell);
+
+    let mut items = vec![
+        ("Customer".to_string(), customer_contact),
+        ("Carrier".to_string(), carrier_contact),
+        (
+            "After hours".to_string(),
+            load.after_hours_contact.clone().unwrap_or_else(empty_cell),
+        ),
+        (
+            "History".to_string(),
+            load.contact_history.clone().unwrap_or_else(empty_cell),
+        ),
+    ];
+
+    let action = if has_load_permission(permissions, "search.loads") {
+        format!("/loads/{}/contacts", urlencoding::encode(&load.id))
+    } else {
+        "Not permitted".to_string()
+    };
+    items.push(("Action".to_string(), action));
+    items
+}
+
 fn load_carrier_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
     let assignment = load_primary_carrier_assignment(load);
     let mut items = vec![
@@ -3414,8 +3523,9 @@ fn load_carrier_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String,
         ),
         (
             "Contact".to_string(),
-            assignment
-                .and_then(|assignment| assignment.contact.clone())
+            load.carrier_contact
+                .clone()
+                .or_else(|| assignment.and_then(|assignment| assignment.contact.clone()))
                 .or_else(|| load.driver_contact.clone())
                 .unwrap_or_else(empty_cell),
         ),
@@ -3626,6 +3736,52 @@ fn load_carrier_compliance_blocks_dispatch(load: &LoadRecord) -> bool {
             assignment.safety_state.as_deref(),
             &["unsatisfactory", "out of service", "blocked", "fail"],
         )
+}
+
+fn load_hazmat_compliance_blocks_lifecycle(load: &LoadRecord) -> bool {
+    if load.hazmat_required != Some(true) {
+        return false;
+    }
+    if nonempty_owned(load.hazmat_override_reason.as_deref()).is_some() {
+        return false;
+    }
+
+    !load_hazmat_compliance_complete(load) || load_hazmat_missing_documents(load)
+}
+
+fn load_hazmat_summary_state(load: &LoadRecord) -> String {
+    if load.hazmat_required != Some(true) {
+        return "-".to_string();
+    }
+    if let Some(reason) = nonempty_owned(load.hazmat_override_reason.as_deref()) {
+        return format!("Override: {reason}");
+    }
+    if let Some(state) = nonempty_owned(load.hazmat_compliance_state.as_deref()) {
+        if !text_has_any(Some(&state), &["ready", "clear", "complete", "approved"]) {
+            return format!("Blocked: {state}");
+        }
+    }
+    if load_hazmat_compliance_complete(load) && !load_hazmat_missing_documents(load) {
+        return "Ready".to_string();
+    }
+    "Blocked".to_string()
+}
+
+fn load_hazmat_compliance_complete(load: &LoadRecord) -> bool {
+    [
+        load.hazmat_un_number.as_deref(),
+        load.hazmat_class.as_deref(),
+        load.hazmat_emergency_contact.as_deref(),
+    ]
+    .into_iter()
+    .all(|value| value.map(str::trim).is_some_and(|value| !value.is_empty()))
+}
+
+fn load_hazmat_missing_documents(load: &LoadRecord) -> bool {
+    let received = load_received_documents(load);
+    !received
+        .iter()
+        .any(|label| label.to_ascii_lowercase().contains("hazmat"))
 }
 
 fn load_carrier_compliance_override_state(load: &LoadRecord, permissions: &[String]) -> String {
@@ -4530,6 +4686,10 @@ fn load_required_documents(load: &LoadRecord) -> Vec<String> {
         for label in ["BOL", "POD", "Rate confirmation"] {
             push_unique(&mut required, label.to_string());
         }
+    }
+
+    if load.hazmat_required == Some(true) {
+        push_unique(&mut required, "Hazmat certification".to_string());
     }
 
     required
@@ -7308,6 +7468,7 @@ fn load_cell(load: &LoadRecord, column: LoadColumn, user_display_timezone: Optio
             user_display_timezone,
         )),
         "carrier" => text_cell(&load.carrier.as_deref().unwrap_or("-")),
+        "equipment" => text_cell(&load.equipment_requirements.as_deref().unwrap_or("-")),
         "driver" => text_cell(&load.driver_contact.as_deref().unwrap_or("-")),
         "references" => text_cell(&load.references.as_deref().unwrap_or("-")),
         "rate" => text_cell(&load.rate.as_deref().unwrap_or("-")),
@@ -7615,6 +7776,7 @@ mod tests {
                 "Pickup",
                 "Delivery",
                 "Carrier",
+                "Equip",
                 "Driver",
                 "Refs",
                 "Docs",
@@ -8648,6 +8810,7 @@ mod tests {
                 "Exceptions",
                 "Appointments",
                 "Stops",
+                "Contacts",
                 "Carrier",
                 "Rate Confirmation",
                 "Tracking",
@@ -9358,6 +9521,7 @@ mod tests {
                 "Exceptions",
                 "Appointments",
                 "Stops",
+                "Contacts",
                 "Carrier",
                 "Rate Confirmation",
                 "Tracking",
@@ -9401,8 +9565,8 @@ mod tests {
                 .map(|(label, _)| label.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "Load", "Status", "Cust", "Orig", "Dest", "Pickup", "Delivery", "ETA", "Refs",
-                "Owner", "Updated",
+                "Load", "Status", "Cust", "Orig", "Dest", "Pickup", "Delivery", "ETA", "Equip",
+                "Hazmat", "Refs", "Owner", "Updated",
             ]
         );
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
@@ -9735,6 +9899,105 @@ mod tests {
             load_carrier_compliance_override_state(&load, &permissions),
             "Override: Ops approved alternate evidence | /loads/load-1/events?category=assignment"
         );
+    }
+
+    #[test]
+    fn load_equipment_requirements_surface_and_gate_dispatch() {
+        let permissions = vec!["search.loads".to_string()];
+        let mut load = test_load_record();
+        load.status = "Covered".to_string();
+        load.carrier = Some("Blue Line".to_string());
+        load.equipment_requirements = Some("53 ft reefer | Hazmat | Team | 42000 lbs".to_string());
+        load.carrier_eligible = Some(false);
+        load.carrier_eligibility_reason = Some("Equipment mismatch".to_string());
+
+        let summary = load_summary_items(&load, &permissions, None);
+        assert!(summary.iter().any(|(label, value)| {
+            label == "Equip" && value.contains("53 ft reefer") && value.contains("Hazmat")
+        }));
+        assert_eq!(
+            load_lifecycle_required_field_blockers(&load, "dispatched"),
+            vec!["Equipment mismatch"]
+        );
+        assert!(load_action_buttons(&load, &permissions)
+            .iter()
+            .any(|action| {
+                action.label == "Update status"
+                    && !action.enabled
+                    && action.disabled_reason == "Equipment mismatch"
+            }));
+
+        load.carrier_eligible = Some(true);
+        load.carrier_eligibility_reason = None;
+        assert!(load_lifecycle_required_field_blockers(&load, "dispatched").is_empty());
+    }
+
+    #[test]
+    fn load_hazmat_compliance_surfaces_documents_and_blocks_dispatch_until_ready_or_overridden() {
+        let permissions = vec!["search.loads".to_string()];
+        let mut load = test_load_record();
+        load.status = "Covered".to_string();
+        load.carrier = Some("Blue Line".to_string());
+        load.hazmat_required = Some(true);
+        load.hazmat_class = Some("3".to_string());
+        load.hazmat_emergency_contact = Some("CHEMTREC".to_string());
+
+        let required = load_required_documents(&load);
+        assert!(required.contains(&"Hazmat certification".to_string()));
+        assert_eq!(
+            load_lifecycle_required_field_blockers(&load, "dispatched"),
+            vec!["Hazmat compliance"]
+        );
+
+        let summary = load_summary_items(&load, &permissions, None);
+        assert!(summary
+            .iter()
+            .any(|(label, value)| label == "Hazmat" && value == "Blocked"));
+
+        load.hazmat_un_number = Some("UN1203".to_string());
+        load.document_records = vec![LoadDocumentRecord {
+            id: Some("doc-1".to_string()),
+            kind: Some("hazmat_certification".to_string()),
+            label: Some("Hazmat certification".to_string()),
+            state: Some("received".to_string()),
+            route_target: None,
+            blocker: None,
+        }];
+        assert!(load_lifecycle_required_field_blockers(&load, "dispatched").is_empty());
+
+        load.document_records.clear();
+        load.hazmat_override_reason = Some("Safety manager approved carrier packet".to_string());
+        assert!(load_lifecycle_required_field_blockers(&load, "dispatched").is_empty());
+    }
+
+    #[test]
+    fn load_contact_selection_surfaces_customer_carrier_after_hours_and_history() {
+        let permissions = vec!["search.loads".to_string()];
+        let mut load = test_load_record();
+        load.customer_contact = Some("Jane Customer | jane@shipper.test".to_string());
+        load.carrier_contact = Some("Dispatch | dispatch@carrier.test".to_string());
+        load.after_hours_contact = Some("Night desk | 800-555-0100".to_string());
+        load.contact_history = Some("Ops updated contacts | after hours confirmed".to_string());
+
+        let contacts = load_contact_items(&load, &permissions);
+        assert!(contacts
+            .iter()
+            .any(|(label, value)| label == "Customer" && value.contains("Jane Customer")));
+        assert!(contacts
+            .iter()
+            .any(|(label, value)| label == "Carrier" && value.contains("Dispatch")));
+        assert!(contacts
+            .iter()
+            .any(|(label, value)| label == "After hours" && value.contains("Night desk")));
+        assert!(contacts
+            .iter()
+            .any(|(label, value)| label == "History" && value.contains("after hours confirmed")));
+        assert!(contacts
+            .iter()
+            .any(|(label, value)| { label == "Action" && value == "/loads/load-1/contacts" }));
+
+        let sections = load_inspector_section_titles();
+        assert!(sections.contains(&"Contacts"));
     }
 
     #[test]
@@ -11407,6 +11670,10 @@ mod tests {
             delivery_at: Some("2026-05-25T12:00:00Z".to_string()),
             carrier: Some("Blue Line Transport".to_string()),
             driver_contact: Some("driver".to_string()),
+            customer_contact: None,
+            carrier_contact: None,
+            after_hours_contact: None,
+            contact_history: None,
             references: Some("PO PO-1".to_string()),
             rate: Some("$1,800".to_string()),
             margin: Some("$350".to_string()),
@@ -11416,6 +11683,15 @@ mod tests {
             exception_severity: None,
             appointment_state: None,
             appointment_timezone: None,
+            equipment_requirements: None,
+            carrier_eligible: None,
+            carrier_eligibility_reason: None,
+            hazmat_required: None,
+            hazmat_compliance_state: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_emergency_contact: None,
+            hazmat_override_reason: None,
             documents: Some("Ready".to_string()),
             tracking: Some("Current".to_string()),
             stloads_state: Some("Internal".to_string()),

@@ -211,6 +211,12 @@ struct TaskFilterChip {
     value: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskInspectorSection {
+    title: String,
+    items: Vec<(String, String)>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct TaskDetail {
@@ -831,109 +837,141 @@ pub fn TasksPage() -> impl IntoView {
                     }
                 }
                 }}
-                <div class="grid-header">
-                    <div>
-                        <p class="eyebrow">"Live queue"</p>
-                        <h2>"Task Table"</h2>
-                    </div>
-                </div>
+                <div class="tasks-workspace-grid">
+                    <div class="tasks-table-panel">
+                        <div class="grid-header">
+                            <div>
+                                <p class="eyebrow">"Live queue"</p>
+                                <h2>"Task Table"</h2>
+                            </div>
+                        </div>
 
-                {move || {
-                    if let Some(message) = error.get() {
-                        view! { <div class="search-alert" role="alert">{message}</div> }.into_view()
-                    } else {
-                        view! {}.into_view()
-                    }
-                }}
+                        {move || {
+                            if let Some(message) = error.get() {
+                                view! { <div class="search-alert" role="alert">{message}</div> }.into_view()
+                            } else {
+                                view! {}.into_view()
+                            }
+                        }}
 
-                <div
-                    class="tasks-table-scroll dense-tasks-table"
-                    tabindex="0"
-                    aria-label="Tasks table"
-                >
-                    <table>
-                        <thead>
-                            <tr>
-                                {move || visible_task_table_columns(&permissions.get()).into_iter().map(|column| {
-                                    let style = format!("min-width: {}px", column.min_width_px);
-                                    view! { <th style=style>{column.label}</th> }
-                                }).collect_view()}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {{
-                            let select_navigate = navigate.clone();
-                            move || task_table_body(
-                                rows.get(),
-                                loading.get(),
-                                visible_task_table_columns(&permissions.get()),
-                                selected_task_id.get(),
-                                {
-                                    let navigate = select_navigate.clone();
-                                    Rc::new(move |task_id: String| {
-                                        let mut next = command_filters.get_untracked();
-                                        next.selected_id = task_id.clone();
-                                        selected_task_id.set(Some(task_id));
+                        <div
+                            class="tasks-table-scroll dense-tasks-table"
+                            tabindex="0"
+                            aria-label="Tasks table"
+                        >
+                            <table>
+                                <thead>
+                                    <tr>
+                                        {move || visible_task_table_columns(&permissions.get()).into_iter().map(|column| {
+                                            let style = format!("min-width: {}px", column.min_width_px);
+                                            view! { <th style=style>{column.label}</th> }
+                                        }).collect_view()}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {{
+                                    let select_navigate = navigate.clone();
+                                    move || task_table_body(
+                                        rows.get(),
+                                        loading.get(),
+                                        visible_task_table_columns(&permissions.get()),
+                                        selected_task_id.get(),
+                                        {
+                                            let navigate = select_navigate.clone();
+                                            Rc::new(move |task_id: String| {
+                                                let mut next = command_filters.get_untracked();
+                                                next.selected_id = task_id.clone();
+                                                selected_task_id.set(Some(task_id));
+                                                command_filters.set(next.clone());
+                                                navigate(&tasks_search_url(&next), Default::default());
+                                            })
+                                        },
+                                    )
+                                    }}
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="tasks-pagination-footer" aria-label="Tasks pagination">
+                            <button
+                                type="button"
+                                disabled=move || loading.get() || task_current_cursor(&command_filters.get()) == 0
+                                on:click={
+                                    let navigate = navigate.clone();
+                                    move |_| {
+                                        let next = task_previous_page_filters(&command_filters.get_untracked());
                                         command_filters.set(next.clone());
                                         navigate(&tasks_search_url(&next), Default::default());
-                                    })
-                                },
-                            )
-                            }}
-                        </tbody>
-                    </table>
-                </div>
-                <div class="tasks-pagination-footer" aria-label="Tasks pagination">
-                    <button
-                        type="button"
-                        disabled=move || loading.get() || task_current_cursor(&command_filters.get()) == 0
-                        on:click={
-                            let navigate = navigate.clone();
-                            move |_| {
-                                let next = task_previous_page_filters(&command_filters.get_untracked());
-                                command_filters.set(next.clone());
-                                navigate(&tasks_search_url(&next), Default::default());
-                            }
-                        }
-                    >
-                        "Previous"
-                    </button>
-                    <select
-                        aria-label="Task page size"
-                        disabled=move || loading.get()
-                        prop:value=move || task_page_limit(&command_filters.get())
-                        on:change={
-                            let navigate = navigate.clone();
-                            move |event| {
-                                let mut next = command_filters.get_untracked();
-                                next.limit = event_target_value(&event);
-                                reset_task_cursor(&mut next);
-                                command_filters.set(next.clone());
-                                navigate(&tasks_search_url(&next), Default::default());
-                            }
-                        }
-                    >
-                        <option value="25">"25"</option>
-                        <option value="50">"50"</option>
-                        <option value="100">"100"</option>
-                    </select>
-                    <span>{move || task_page_label(&command_filters.get(), next_cursor.get().as_deref())}</span>
-                    <button
-                        type="button"
-                        disabled=move || loading.get() || next_cursor.get().is_none()
-                        on:click={
-                            let navigate = navigate.clone();
-                            move |_| {
-                                if let Some(cursor) = next_cursor.get_untracked() {
-                                    let next = task_next_page_filters(&command_filters.get_untracked(), &cursor);
-                                    command_filters.set(next.clone());
-                                    navigate(&tasks_search_url(&next), Default::default());
+                                    }
                                 }
-                            }
-                        }
-                    >
-                        "Next"
-                    </button>
+                            >
+                                "Previous"
+                            </button>
+                            <select
+                                aria-label="Task page size"
+                                disabled=move || loading.get()
+                                prop:value=move || task_page_limit(&command_filters.get())
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    move |event| {
+                                        let mut next = command_filters.get_untracked();
+                                        next.limit = event_target_value(&event);
+                                        reset_task_cursor(&mut next);
+                                        command_filters.set(next.clone());
+                                        navigate(&tasks_search_url(&next), Default::default());
+                                    }
+                                }
+                            >
+                                <option value="25">"25"</option>
+                                <option value="50">"50"</option>
+                                <option value="100">"100"</option>
+                            </select>
+                            <span>{move || task_page_label(&command_filters.get(), next_cursor.get().as_deref())}</span>
+                            <button
+                                type="button"
+                                disabled=move || loading.get() || next_cursor.get().is_none()
+                                on:click={
+                                    let navigate = navigate.clone();
+                                    move |_| {
+                                        if let Some(cursor) = next_cursor.get_untracked() {
+                                            let next = task_next_page_filters(&command_filters.get_untracked(), &cursor);
+                                            command_filters.set(next.clone());
+                                            navigate(&tasks_search_url(&next), Default::default());
+                                        }
+                                    }
+                                }
+                            >
+                                "Next"
+                            </button>
+                        </div>
+                    </div>
+                    {{
+                    let close_navigate = navigate.clone();
+                    move || {
+                        let filters = command_filters.get();
+                        let current_rows = rows.get();
+                        let selected_row = if task_inspector_is_open(&filters) {
+                            selected_task_id
+                                .get()
+                                .as_deref()
+                                .and_then(|id| selected_task_row(&current_rows, id))
+                                .cloned()
+                        } else {
+                            None
+                        };
+                        let close_navigate = close_navigate.clone();
+                        task_inspector_drawer(
+                            selected_row,
+                            task_inspector_is_open(&filters),
+                            permissions.get(),
+                            Rc::new(move || {
+                                let mut next = command_filters.get_untracked();
+                                close_task_inspector(&mut next);
+                                command_filters.set(next.clone());
+                                close_navigate(&tasks_search_url(&next), Default::default());
+                            }),
+                        )
+                    }
+                    }}
                 </div>
             </section>
         </section>
@@ -1408,6 +1446,93 @@ fn task_inspector_is_open(filters: &TaskCommandFilters) -> bool {
     filters.inspector == "open" && !filters.selected_id.trim().is_empty()
 }
 
+fn selected_task_row<'a>(rows: &'a [TaskTableRow], selected_id: &str) -> Option<&'a TaskTableRow> {
+    rows.iter().find(|row| row.id == selected_id.trim())
+}
+
+fn task_inspector_title(row: Option<&TaskTableRow>) -> String {
+    row.map(|row| row.title.clone())
+        .unwrap_or_else(|| "No selection".to_string())
+}
+
+fn task_inspector_state_label(row: Option<&TaskTableRow>) -> String {
+    row.map(|row| task_related_kind_label(&row.status))
+        .unwrap_or_else(|| "No task selected".to_string())
+}
+
+fn task_inspector_sections(
+    row: Option<&TaskTableRow>,
+    permissions: &[String],
+) -> Vec<TaskInspectorSection> {
+    let Some(row) = row else {
+        return vec![TaskInspectorSection {
+            title: "Summary".to_string(),
+            items: vec![("State".to_string(), "No selection".to_string())],
+        }];
+    };
+
+    let mut summary = vec![
+        ("Task".to_string(), row.id.clone()),
+        ("Status".to_string(), row.status.clone()),
+        ("Priority".to_string(), row.priority_label.clone()),
+        ("Owner".to_string(), row.owner_label.clone()),
+        ("Queue".to_string(), row.queue_label.clone()),
+        ("Due".to_string(), row.due_label.clone()),
+        ("Type".to_string(), row.related_type_label.clone()),
+        ("Source".to_string(), row.source_label.clone()),
+        ("Updated".to_string(), row.updated_label.clone()),
+    ];
+    if has_task_permission(permissions, "search.admin") {
+        summary.push(("Created By".to_string(), row.created_by_label.clone()));
+    }
+
+    vec![
+        TaskInspectorSection {
+            title: "Summary".to_string(),
+            items: summary,
+        },
+        TaskInspectorSection {
+            title: "Related".to_string(),
+            items: vec![
+                ("Type".to_string(), row.related_type_label.clone()),
+                ("Record".to_string(), row.related_label.clone()),
+                ("Route".to_string(), row.route_target.clone()),
+            ],
+        },
+        TaskInspectorSection {
+            title: "Comments".to_string(),
+            items: vec![("State".to_string(), "No comments".to_string())],
+        },
+        TaskInspectorSection {
+            title: "Activity".to_string(),
+            items: vec![("State".to_string(), "No activity".to_string())],
+        },
+        TaskInspectorSection {
+            title: "Links".to_string(),
+            items: vec![("State".to_string(), "No documents or messages".to_string())],
+        },
+        TaskInspectorSection {
+            title: "Assignment".to_string(),
+            items: vec![
+                ("Owner".to_string(), row.owner_label.clone()),
+                ("Queue".to_string(), row.queue_label.clone()),
+                ("History".to_string(), "No history".to_string()),
+            ],
+        },
+        TaskInspectorSection {
+            title: "SLA".to_string(),
+            items: vec![
+                ("State".to_string(), row.sla_label.clone()),
+                ("Escalation".to_string(), "None".to_string()),
+            ],
+        },
+        TaskInspectorSection {
+            title: "Actions".to_string(),
+            items: vec![("Open".to_string(), row.route_target.clone())],
+        },
+    ]
+}
+
 fn should_handle_task_shortcut(key: &str, editing: bool) -> bool {
     match key {
         "Escape" => true,
@@ -1773,6 +1898,61 @@ fn task_table_cell(row: &TaskTableRow, column: &TaskTableColumn) -> View {
         "sla" => view! { <td data-label="SLA">{row.sla_label.clone()}</td> }.into_view(),
         _ => view! {}.into_view(),
     }
+}
+
+fn task_inspector_drawer(
+    row: Option<TaskTableRow>,
+    is_open: bool,
+    permissions: Vec<String>,
+    close_inspector: Rc<dyn Fn()>,
+) -> View {
+    let row_ref = row.as_ref();
+    let title = task_inspector_title(row_ref);
+    let state = task_inspector_state_label(row_ref);
+    let sections = task_inspector_sections(row_ref, &permissions);
+    let class = if is_open && row_ref.is_some() {
+        "tasks-inspector-drawer inspector-open"
+    } else {
+        "tasks-inspector-drawer inspector-empty"
+    };
+
+    view! {
+        <aside class=class aria-label="Task inspector">
+            <div class="tasks-inspector-shell">
+                <header class="tasks-inspector-header">
+                    <div>
+                        <p class="eyebrow">"Inspector"</p>
+                        <h2>{title}</h2>
+                        <span>{state}</span>
+                    </div>
+                    <button
+                        type="button"
+                        aria-label="Close task inspector"
+                        disabled=!is_open
+                        on:click=move |_| close_inspector()
+                    >
+                        "Close"
+                    </button>
+                </header>
+                <div class="tasks-inspector-body">
+                    {sections.into_iter().map(|section| view! {
+                        <section class="tasks-inspector-section">
+                            <h3>{section.title}</h3>
+                            <dl>
+                                {section.items.into_iter().map(|(label, value)| view! {
+                                    <div>
+                                        <dt>{label}</dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                }).collect_view()}
+                            </dl>
+                        </section>
+                    }).collect_view()}
+                </div>
+            </div>
+        </aside>
+    }
+    .into_view()
 }
 
 fn detail_panel(
@@ -2279,6 +2459,101 @@ mod tests {
                 "missing task keyboard contract {expected}"
             );
         }
+    }
+
+    #[test]
+    fn tasks_inspector_drawer_uses_selected_backend_row_without_placeholder_records() {
+        let rows = vec![
+            test_task_table_row("task-1001"),
+            test_task_table_row("task-2002"),
+        ];
+        let selected = selected_task_row(&rows, "task-1001");
+        let missing = selected_task_row(&rows, "task-missing");
+
+        assert_eq!(selected.map(|row| row.id.as_str()), Some("task-1001"));
+        assert!(missing.is_none());
+        assert_eq!(task_inspector_title(selected), "Resolve STLoads exception");
+        assert_eq!(task_inspector_title(None), "No selection");
+        assert_eq!(task_inspector_state_label(selected), "Open");
+        assert_eq!(task_inspector_state_label(None), "No task selected");
+    }
+
+    #[test]
+    fn tasks_inspector_drawer_sections_are_complete_and_terse() {
+        let row = test_task_table_row("task-1001");
+        let sections = task_inspector_sections(Some(&row), &["search.admin".to_string()]);
+
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| section.title.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Summary",
+                "Related",
+                "Comments",
+                "Activity",
+                "Links",
+                "Assignment",
+                "SLA",
+                "Actions"
+            ]
+        );
+        assert!(sections
+            .iter()
+            .find(|section| section.title == "Summary")
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, value)| label == "Task" && value == "task-1001"));
+        assert!(sections
+            .iter()
+            .find(|section| section.title == "Related")
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, value)| label == "Record" && value == "Load LD-1001"));
+        assert!(sections
+            .iter()
+            .find(|section| section.title == "Actions")
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, value)| label == "Open" && value == "/tasks/task-1001"));
+        assert_eq!(
+            task_inspector_sections(None, &[])
+                .iter()
+                .flat_map(|section| section.items.iter())
+                .map(|(label, value)| (label.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("State", "No selection")]
+        );
+    }
+
+    #[test]
+    fn tasks_inspector_drawer_visual_contract_is_scrollable_responsive_and_route_owned() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+
+        for expected in [
+            "tasks-workspace-grid",
+            "tasks-inspector-drawer",
+            "tasks-inspector-body",
+            "tasks-inspector-section",
+            "task_inspector_sections",
+            "selected_task_row",
+            "task_inspector_title",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task inspector frontend contract {expected}"
+            );
+        }
+        assert!(styles.contains(".tasks-workspace-grid"));
+        assert!(styles.contains(".tasks-inspector-drawer"));
+        assert!(styles.contains(".tasks-inspector-body"));
+        assert!(styles.contains("overflow-y: auto"));
+        assert!(styles.contains("@media (max-width: 900px)"));
     }
 
     #[test]

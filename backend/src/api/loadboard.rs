@@ -155,6 +155,7 @@ pub fn loadboard_routes() -> Router<AppState> {
             "/loads/:id/alerts/:alert_kind/acknowledgements",
             post(acknowledge_load_alert),
         )
+        .route("/loads/:id/contacts", patch(update_load_contacts))
         .route(
             "/loads/:id/documents",
             get(get_load_documents).post(attach_load_document),
@@ -162,6 +163,10 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route(
             "/loads/:id/documents/:document_id",
             patch(replace_load_document).delete(remove_load_document),
+        )
+        .route(
+            "/loads/:id/carrier-compliance/override",
+            post(override_load_carrier_compliance),
         )
         .route("/loads/:id", get(get_load))
         .route("/loads/:id/status", patch(update_load_status))
@@ -182,6 +187,10 @@ pub struct LoadRecord {
     pub delivery_at: Option<DateTime<Utc>>,
     pub carrier: Option<String>,
     pub driver_contact: Option<String>,
+    pub customer_contact: Option<String>,
+    pub carrier_contact: Option<String>,
+    pub after_hours_contact: Option<String>,
+    pub contact_history: Option<String>,
     pub rate: Option<String>,
     pub margin: Option<String>,
     pub accessorials: Option<String>,
@@ -190,6 +199,15 @@ pub struct LoadRecord {
     pub exception_severity: Option<String>,
     pub appointment_state: Option<String>,
     pub appointment_timezone: Option<String>,
+    pub equipment_requirements: Option<String>,
+    pub carrier_eligible: Option<bool>,
+    pub carrier_eligibility_reason: Option<String>,
+    pub hazmat_required: Option<bool>,
+    pub hazmat_compliance_state: Option<String>,
+    pub hazmat_un_number: Option<String>,
+    pub hazmat_class: Option<String>,
+    pub hazmat_emergency_contact: Option<String>,
+    pub hazmat_override_reason: Option<String>,
     pub references: Option<String>,
     pub documents: Option<String>,
     pub tracking: Option<String>,
@@ -628,11 +646,41 @@ pub struct CreateLoadRequest {
     pub customer_id: Option<Uuid>,
     pub origin_location_id: Option<Uuid>,
     pub destination_location_id: Option<Uuid>,
+    pub equipment_type: Option<String>,
+    pub hazmat_required: Option<bool>,
+    pub hazmat_un_number: Option<String>,
+    pub hazmat_class: Option<String>,
+    pub hazmat_packing_group: Option<String>,
+    pub hazmat_emergency_contact: Option<String>,
+    pub team_required: Option<bool>,
+    pub temperature_min: Option<i32>,
+    pub temperature_max: Option<i32>,
+    pub length_ft: Option<i32>,
+    pub weight_lbs: Option<i32>,
+    pub special_requirements: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateLoadStatusRequest {
     pub status: String,
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateLoadContactsRequest {
+    pub customer_contact_id: Option<Uuid>,
+    pub customer_contact: Option<String>,
+    pub carrier_contact_id: Option<Uuid>,
+    pub carrier_contact: Option<String>,
+    pub driver_contact: Option<String>,
+    pub after_hours_contact: Option<String>,
+    pub contact_history_note: Option<String>,
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadComplianceOverrideRequest {
+    pub reason: String,
     pub expected_updated_at: Option<String>,
 }
 
@@ -937,6 +985,13 @@ struct LoadLifecycleReadiness {
     received_document_types: Vec<String>,
     rate_confirmation_required_before_dispatch: bool,
     rate_confirmation_accepted: bool,
+    equipment_requirements: Option<String>,
+    carrier_eligible: Option<bool>,
+    hazmat_required: bool,
+    hazmat_un_number: Option<String>,
+    hazmat_class: Option<String>,
+    hazmat_emergency_contact: Option<String>,
+    hazmat_override_reason: Option<String>,
 }
 
 async fn search_loadboard(
@@ -1237,6 +1292,10 @@ async fn list_loads(
             schedule_event.delivery_at,
             carrier_event.carrier,
             driver_contact.driver_contact,
+            contact_event.customer_contact,
+            contact_event.carrier_contact,
+            contact_event.after_hours_contact,
+            contact_event.contact_history,
             financial_event.rate,
             financial_event.margin,
             accessorial_event.accessorials,
@@ -1245,6 +1304,15 @@ async fn list_loads(
             exception_event.exception_severity,
             appointment_event.appointment_state,
             appointment_event.appointment_timezone,
+            equipment_event.equipment_requirements,
+            equipment_event.carrier_eligible,
+            equipment_event.carrier_eligibility_reason,
+            hazmat_event.hazmat_required,
+            hazmat_event.hazmat_compliance_state,
+            hazmat_event.hazmat_un_number,
+            hazmat_event.hazmat_class,
+            hazmat_event.hazmat_emergency_contact,
+            hazmat_override.hazmat_override_reason,
             reference_event.references,
             (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
             (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
@@ -1320,6 +1388,26 @@ async fn list_loads(
         ) driver_contact on true
         left join lateral (
             select
+                nullif(coalesce(load_events.event_data->>'customer_contact', load_events.event_data->>'customer_contact_name'), '') as customer_contact,
+                nullif(coalesce(load_events.event_data->>'carrier_contact', load_events.event_data->>'carrier_contact_name'), '') as carrier_contact,
+                nullif(coalesce(load_events.event_data->>'after_hours_contact', load_events.event_data->>'after_hours'), '') as after_hours_contact,
+                nullif(coalesce(load_events.event_data->>'contact_history', load_events.event_data->>'contact_history_note'), '') as contact_history
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type = 'load_contacts_updated'
+                  or load_events.event_data ? 'customer_contact'
+                  or load_events.event_data ? 'customer_contact_name'
+                  or load_events.event_data ? 'carrier_contact'
+                  or load_events.event_data ? 'carrier_contact_name'
+                  or load_events.event_data ? 'after_hours_contact'
+                  or load_events.event_data ? 'after_hours'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) contact_event on true
+        left join lateral (
+            select
                 nullif(coalesce(
                     load_events.event_data->>'rate',
                     load_events.event_data->>'revenue',
@@ -1393,6 +1481,123 @@ async fn list_loads(
             where load_appointments.load_id = loads.id
               and load_appointments.company_name = loads.company_name
         ) appointment_event on true
+        left join lateral (
+            select
+                requirements.equipment_requirements,
+                case
+                    when requirements.equipment_requirements is null then null::bool
+                    when carrier_equipment.carrier_equipment is null then false
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then false
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then false
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then false
+                    else true
+                end as carrier_eligible,
+                case
+                    when requirements.equipment_requirements is null then null::text
+                    when carrier_equipment.carrier_equipment is null then 'Missing carrier equipment'
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then 'Equipment mismatch'
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then 'Hazmat equipment required'
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then 'Team equipment required'
+                    else null::text
+                end as carrier_eligibility_reason
+            from (
+                select
+                    nullif(coalesce(
+                        load_events.event_data->>'equipment_type',
+                        load_events.event_data->>'equipment'
+                    ), '') as equipment_type,
+                    lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                    lower(coalesce(load_events.event_data->>'team_required', 'false')) in ('true', '1', 'yes') as team_required,
+                    nullif(concat_ws(' | ',
+                        nullif(coalesce(
+                            load_events.event_data->>'equipment_requirements',
+                            load_events.event_data->>'equipment_type',
+                            load_events.event_data->>'equipment'
+                        ), ''),
+                        case when lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') then 'Hazmat' end,
+                        case when lower(coalesce(load_events.event_data->>'team_required', 'false')) in ('true', '1', 'yes') then 'Team' end,
+                        case when load_events.event_data ? 'temperature_min' or load_events.event_data ? 'temperature_max'
+                            then 'Temp ' || coalesce(load_events.event_data->>'temperature_min', '-') || ' to ' || coalesce(load_events.event_data->>'temperature_max', '-') || ' F' end,
+                        case when load_events.event_data ? 'length_ft' then (load_events.event_data->>'length_ft') || ' ft' end,
+                        case when load_events.event_data ? 'weight_lbs' then (load_events.event_data->>'weight_lbs') || ' lbs' end,
+                        nullif(load_events.event_data->>'special_requirements', '')
+                    ), '') as equipment_requirements
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'equipment_requirements'
+                      or load_events.event_data ? 'equipment_type'
+                      or load_events.event_data ? 'equipment'
+                      or load_events.event_data ? 'hazmat_required'
+                      or load_events.event_data ? 'team_required'
+                      or load_events.event_data ? 'temperature_min'
+                      or load_events.event_data ? 'temperature_max'
+                      or load_events.event_data ? 'length_ft'
+                      or load_events.event_data ? 'weight_lbs'
+                      or load_events.event_data ? 'special_requirements'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) requirements
+            left join lateral (
+                select nullif(coalesce(
+                    load_events.event_data->>'carrier_equipment',
+                    load_events.event_data->>'assigned_equipment',
+                    load_events.event_data->>'trailer_equipment'
+                ), '') as carrier_equipment
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_equipment'
+                      or load_events.event_data ? 'assigned_equipment'
+                      or load_events.event_data ? 'trailer_equipment'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_equipment on true
+        ) equipment_event on true
+        left join lateral (
+            select
+                lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                nullif(load_events.event_data->>'hazmat_compliance_state', '') as hazmat_compliance_state,
+                nullif(coalesce(load_events.event_data->>'hazmat_un_number', load_events.event_data->>'un_number'), '') as hazmat_un_number,
+                nullif(coalesce(load_events.event_data->>'hazmat_class', load_events.event_data->>'hazard_class'), '') as hazmat_class,
+                nullif(coalesce(load_events.event_data->>'hazmat_emergency_contact', load_events.event_data->>'emergency_contact'), '') as hazmat_emergency_contact
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'hazmat_required'
+                  or load_events.event_data ? 'hazmat_compliance_state'
+                  or load_events.event_data ? 'hazmat_un_number'
+                  or load_events.event_data ? 'un_number'
+                  or load_events.event_data ? 'hazmat_class'
+                  or load_events.event_data ? 'hazard_class'
+                  or load_events.event_data ? 'hazmat_emergency_contact'
+                  or load_events.event_data ? 'emergency_contact'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'reason', '') as hazmat_override_reason
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_type = 'hazmat_compliance_override'
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_override on true
         left join lateral (
             select count(*)::text || ' docs' as documents
             from documents
@@ -1506,6 +1711,9 @@ async fn list_loads(
               or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
               or carrier_event.carrier ilike '%' || $2 || '%'
               or driver_contact.driver_contact ilike '%' || $2 || '%'
+              or contact_event.customer_contact ilike '%' || $2 || '%'
+              or contact_event.carrier_contact ilike '%' || $2 || '%'
+              or contact_event.after_hours_contact ilike '%' || $2 || '%'
               or reference_event.reference_search ilike '%' || $2 || '%'
               or loadboard_event.stloads_state ilike '%' || $2 || '%'
           )
@@ -1709,6 +1917,10 @@ async fn export_loads(
             schedule_event.delivery_at,
             carrier_event.carrier,
             driver_contact.driver_contact,
+            contact_event.customer_contact,
+            contact_event.carrier_contact,
+            contact_event.after_hours_contact,
+            contact_event.contact_history,
             financial_event.rate,
             financial_event.margin,
             accessorial_event.accessorials,
@@ -1717,6 +1929,15 @@ async fn export_loads(
             exception_event.exception_severity,
             appointment_event.appointment_state,
             appointment_event.appointment_timezone,
+            equipment_event.equipment_requirements,
+            equipment_event.carrier_eligible,
+            equipment_event.carrier_eligibility_reason,
+            hazmat_event.hazmat_required,
+            hazmat_event.hazmat_compliance_state,
+            hazmat_event.hazmat_un_number,
+            hazmat_event.hazmat_class,
+            hazmat_event.hazmat_emergency_contact,
+            hazmat_override.hazmat_override_reason,
             reference_event.references,
             (case when nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_rate_sort,
             (case when nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(financial_event.margin, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end) as load_margin_sort,
@@ -1792,6 +2013,26 @@ async fn export_loads(
         ) driver_contact on true
         left join lateral (
             select
+                nullif(coalesce(load_events.event_data->>'customer_contact', load_events.event_data->>'customer_contact_name'), '') as customer_contact,
+                nullif(coalesce(load_events.event_data->>'carrier_contact', load_events.event_data->>'carrier_contact_name'), '') as carrier_contact,
+                nullif(coalesce(load_events.event_data->>'after_hours_contact', load_events.event_data->>'after_hours'), '') as after_hours_contact,
+                nullif(coalesce(load_events.event_data->>'contact_history', load_events.event_data->>'contact_history_note'), '') as contact_history
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type = 'load_contacts_updated'
+                  or load_events.event_data ? 'customer_contact'
+                  or load_events.event_data ? 'customer_contact_name'
+                  or load_events.event_data ? 'carrier_contact'
+                  or load_events.event_data ? 'carrier_contact_name'
+                  or load_events.event_data ? 'after_hours_contact'
+                  or load_events.event_data ? 'after_hours'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) contact_event on true
+        left join lateral (
+            select
                 nullif(coalesce(
                     load_events.event_data->>'rate',
                     load_events.event_data->>'revenue',
@@ -1865,6 +2106,111 @@ async fn export_loads(
             where load_appointments.load_id = loads.id
               and load_appointments.company_name = loads.company_name
         ) appointment_event on true
+        left join lateral (
+            select
+                requirements.equipment_requirements,
+                case
+                    when requirements.equipment_requirements is null then null::bool
+                    when carrier_equipment.carrier_equipment is null then false
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then false
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then false
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then false
+                    else true
+                end as carrier_eligible,
+                case
+                    when requirements.equipment_requirements is null then null::text
+                    when carrier_equipment.carrier_equipment is null then 'Missing carrier equipment'
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then 'Equipment mismatch'
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then 'Hazmat equipment required'
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then 'Team equipment required'
+                    else null::text
+                end as carrier_eligibility_reason
+            from (
+                select
+                    nullif(coalesce(load_events.event_data->>'equipment_type', load_events.event_data->>'equipment'), '') as equipment_type,
+                    lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                    lower(coalesce(load_events.event_data->>'team_required', 'false')) in ('true', '1', 'yes') as team_required,
+                    nullif(coalesce(
+                        load_events.event_data->>'equipment_requirements',
+                        load_events.event_data->>'equipment_type',
+                        load_events.event_data->>'equipment'
+                    ), '') as equipment_requirements
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'equipment_requirements'
+                      or load_events.event_data ? 'equipment_type'
+                      or load_events.event_data ? 'equipment'
+                      or load_events.event_data ? 'hazmat_required'
+                      or load_events.event_data ? 'team_required'
+                      or load_events.event_data ? 'temperature_min'
+                      or load_events.event_data ? 'temperature_max'
+                      or load_events.event_data ? 'length_ft'
+                      or load_events.event_data ? 'weight_lbs'
+                      or load_events.event_data ? 'special_requirements'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) requirements
+            left join lateral (
+                select nullif(coalesce(
+                    load_events.event_data->>'carrier_equipment',
+                    load_events.event_data->>'assigned_equipment',
+                    load_events.event_data->>'trailer_equipment'
+                ), '') as carrier_equipment
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_equipment'
+                      or load_events.event_data ? 'assigned_equipment'
+                      or load_events.event_data ? 'trailer_equipment'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_equipment on true
+        ) equipment_event on true
+        left join lateral (
+            select
+                lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                nullif(load_events.event_data->>'hazmat_compliance_state', '') as hazmat_compliance_state,
+                nullif(coalesce(load_events.event_data->>'hazmat_un_number', load_events.event_data->>'un_number'), '') as hazmat_un_number,
+                nullif(coalesce(load_events.event_data->>'hazmat_class', load_events.event_data->>'hazard_class'), '') as hazmat_class,
+                nullif(coalesce(load_events.event_data->>'hazmat_emergency_contact', load_events.event_data->>'emergency_contact'), '') as hazmat_emergency_contact
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'hazmat_required'
+                  or load_events.event_data ? 'hazmat_compliance_state'
+                  or load_events.event_data ? 'hazmat_un_number'
+                  or load_events.event_data ? 'un_number'
+                  or load_events.event_data ? 'hazmat_class'
+                  or load_events.event_data ? 'hazard_class'
+                  or load_events.event_data ? 'hazmat_emergency_contact'
+                  or load_events.event_data ? 'emergency_contact'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'reason', '') as hazmat_override_reason
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_type = 'hazmat_compliance_override'
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_override on true
         left join lateral (
             select count(*)::text || ' docs' as documents
             from documents
@@ -1978,6 +2324,9 @@ async fn export_loads(
               or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
               or carrier_event.carrier ilike '%' || $2 || '%'
               or driver_contact.driver_contact ilike '%' || $2 || '%'
+              or contact_event.customer_contact ilike '%' || $2 || '%'
+              or contact_event.carrier_contact ilike '%' || $2 || '%'
+              or contact_event.after_hours_contact ilike '%' || $2 || '%'
               or reference_event.reference_search ilike '%' || $2 || '%'
               or loadboard_event.stloads_state ilike '%' || $2 || '%'
           )
@@ -5229,10 +5578,27 @@ async fn get_load(
                destination_location_id, null::text as destination,
                null::timestamptz as pickup_at, null::timestamptz as delivery_at,
                null::text as carrier, null::text as driver_contact,
+               null::text as customer_contact,
+               null::text as carrier_contact,
+               null::text as after_hours_contact,
+               null::text as contact_history,
+               contact_event.customer_contact,
+               contact_event.carrier_contact,
+               contact_event.after_hours_contact,
+               contact_event.contact_history,
                null::text as rate, null::text as margin,
                accessorial_event.accessorials, accessorial_event.accessorial_state,
                exception_event.exception_state, exception_event.exception_severity,
                appointment_event.appointment_state, appointment_event.appointment_timezone,
+               equipment_event.equipment_requirements,
+               equipment_event.carrier_eligible,
+               equipment_event.carrier_eligibility_reason,
+               hazmat_event.hazmat_required,
+               hazmat_event.hazmat_compliance_state,
+               hazmat_event.hazmat_un_number,
+               hazmat_event.hazmat_class,
+               hazmat_event.hazmat_emergency_contact,
+               hazmat_override.hazmat_override_reason,
                reference_event.references, null::text as documents,
                null::text as tracking, null::text as stloads_state, null::text as owner,
                created_at, updated_at
@@ -5291,6 +5657,131 @@ async fn get_load(
         ) appointment_event on true
         left join lateral (
             select
+                nullif(coalesce(load_events.event_data->>'customer_contact', load_events.event_data->>'customer_contact_name'), '') as customer_contact,
+                nullif(coalesce(load_events.event_data->>'carrier_contact', load_events.event_data->>'carrier_contact_name'), '') as carrier_contact,
+                nullif(coalesce(load_events.event_data->>'after_hours_contact', load_events.event_data->>'after_hours'), '') as after_hours_contact,
+                nullif(coalesce(load_events.event_data->>'contact_history', load_events.event_data->>'contact_history_note'), '') as contact_history
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type = 'load_contacts_updated'
+                  or load_events.event_data ? 'customer_contact'
+                  or load_events.event_data ? 'customer_contact_name'
+                  or load_events.event_data ? 'carrier_contact'
+                  or load_events.event_data ? 'carrier_contact_name'
+                  or load_events.event_data ? 'after_hours_contact'
+                  or load_events.event_data ? 'after_hours'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) contact_event on true
+        left join lateral (
+            select
+                requirements.equipment_requirements,
+                case
+                    when requirements.equipment_requirements is null then null::bool
+                    when carrier_equipment.carrier_equipment is null then false
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then false
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then false
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then false
+                    else true
+                end as carrier_eligible,
+                case
+                    when requirements.equipment_requirements is null then null::text
+                    when carrier_equipment.carrier_equipment is null then 'Missing carrier equipment'
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then 'Equipment mismatch'
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then 'Hazmat equipment required'
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then 'Team equipment required'
+                    else null::text
+                end as carrier_eligibility_reason
+            from (
+                select
+                    nullif(coalesce(load_events.event_data->>'equipment_type', load_events.event_data->>'equipment'), '') as equipment_type,
+                    lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                    lower(coalesce(load_events.event_data->>'team_required', 'false')) in ('true', '1', 'yes') as team_required,
+                    nullif(coalesce(
+                        load_events.event_data->>'equipment_requirements',
+                        load_events.event_data->>'equipment_type',
+                        load_events.event_data->>'equipment'
+                    ), '') as equipment_requirements
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'equipment_requirements'
+                      or load_events.event_data ? 'equipment_type'
+                      or load_events.event_data ? 'equipment'
+                      or load_events.event_data ? 'hazmat_required'
+                      or load_events.event_data ? 'team_required'
+                      or load_events.event_data ? 'temperature_min'
+                      or load_events.event_data ? 'temperature_max'
+                      or load_events.event_data ? 'length_ft'
+                      or load_events.event_data ? 'weight_lbs'
+                      or load_events.event_data ? 'special_requirements'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) requirements
+            left join lateral (
+                select nullif(coalesce(
+                    load_events.event_data->>'carrier_equipment',
+                    load_events.event_data->>'assigned_equipment',
+                    load_events.event_data->>'trailer_equipment'
+                ), '') as carrier_equipment
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_equipment'
+                      or load_events.event_data ? 'assigned_equipment'
+                      or load_events.event_data ? 'trailer_equipment'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_equipment on true
+        ) equipment_event on true
+        left join lateral (
+            select
+                lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                nullif(load_events.event_data->>'hazmat_compliance_state', '') as hazmat_compliance_state,
+                nullif(coalesce(load_events.event_data->>'hazmat_un_number', load_events.event_data->>'un_number'), '') as hazmat_un_number,
+                nullif(coalesce(load_events.event_data->>'hazmat_class', load_events.event_data->>'hazard_class'), '') as hazmat_class,
+                nullif(coalesce(load_events.event_data->>'hazmat_emergency_contact', load_events.event_data->>'emergency_contact'), '') as hazmat_emergency_contact
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'hazmat_required'
+                  or load_events.event_data ? 'hazmat_compliance_state'
+                  or load_events.event_data ? 'hazmat_un_number'
+                  or load_events.event_data ? 'un_number'
+                  or load_events.event_data ? 'hazmat_class'
+                  or load_events.event_data ? 'hazard_class'
+                  or load_events.event_data ? 'hazmat_emergency_contact'
+                  or load_events.event_data ? 'emergency_contact'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'reason', '') as hazmat_override_reason
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_type = 'hazmat_compliance_override'
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_override on true
+        left join lateral (
+            select
                 nullif(string_agg(reference_label || ' ' || reference_value, ' | '), '') as references,
                 nullif(string_agg(reference_value, ' '), '') as reference_search
             from (
@@ -5335,6 +5826,354 @@ async fn get_load(
         Ok(None) => api_error(StatusCode::NOT_FOUND, "load_not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
+}
+
+async fn override_load_carrier_compliance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadComplianceOverrideRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/:id/carrier-compliance/override",
+    ) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let reason = match clean_load_label(&request.reason, "invalid_load_override_reason") {
+        Ok(reason) => reason,
+        Err(response) => return response,
+    };
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+
+    let current_updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        r#"
+        select updated_at
+        from loads
+        where id = $1 and company_name = $2
+        for update
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(updated_at)) => updated_at,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+
+    if !load_mutation_is_current(request.expected_updated_at.as_deref(), current_updated_at) {
+        return load_concurrency_conflict();
+    }
+
+    let updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        r#"
+        update loads
+        set updated_at = now()
+        where id = $1 and company_name = $2
+        returning updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(updated_at) => updated_at,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_update_failed"),
+    };
+
+    let event_data = load_mutation_audit_data(
+        company_name,
+        "POST /api/loadboard/loads/:id/carrier-compliance/override",
+        "hazmat_compliance_override",
+        correlation_id_from_headers(&headers).as_deref(),
+        serde_json::json!({
+            "updated_at": current_updated_at
+        }),
+        serde_json::json!({
+            "reason": reason,
+            "updated_at": updated_at
+        }),
+    );
+
+    if insert_load_event(
+        &mut tx,
+        id,
+        "hazmat_compliance_override",
+        user.id,
+        event_data,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_compliance_override_event_failed",
+        );
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/loads/:id/carrier-compliance/override",
+            "hazmat_compliance_override",
+            Some(id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "after": {
+                    "reason": reason
+                }
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_compliance_override_audit_failed",
+        );
+    }
+
+    Json(serde_json::json!({
+        "load_id": id,
+        "state": "override_recorded",
+        "route": "/api/loadboard/loads/:id/carrier-compliance/override",
+        "updated_at": updated_at
+    }))
+    .into_response()
+}
+
+async fn update_load_contacts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<UpdateLoadContactsRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(&user, "PATCH /api/loadboard/loads/:id/contacts")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let customer_contact = match clean_optional_load_contact(request.customer_contact.as_deref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let carrier_contact = match clean_optional_load_contact(request.carrier_contact.as_deref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let driver_contact = match clean_optional_load_contact(request.driver_contact.as_deref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let after_hours_contact =
+        match clean_optional_load_contact(request.after_hours_contact.as_deref()) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+    let contact_history_note =
+        match clean_optional_load_contact(request.contact_history_note.as_deref()) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+
+    if customer_contact.is_none()
+        && carrier_contact.is_none()
+        && driver_contact.is_none()
+        && after_hours_contact.is_none()
+        && request.customer_contact_id.is_none()
+        && request.carrier_contact_id.is_none()
+    {
+        return api_error(StatusCode::BAD_REQUEST, "missing_load_contact_selection");
+    }
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+
+    let current_updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        r#"
+        select updated_at
+        from loads
+        where id = $1 and company_name = $2
+        for update
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(updated_at)) => updated_at,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+
+    if !load_mutation_is_current(request.expected_updated_at.as_deref(), current_updated_at) {
+        return load_concurrency_conflict();
+    }
+
+    let updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        r#"
+        update loads
+        set updated_at = now()
+        where id = $1 and company_name = $2
+        returning updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(updated_at) => updated_at,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_update_failed"),
+    };
+
+    if insert_load_event(
+        &mut tx,
+        id,
+        "load_contacts_updated",
+        user.id,
+        load_mutation_audit_data(
+            company_name,
+            "PATCH /api/loadboard/loads/:id/contacts",
+            "load_contacts_updated",
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!({
+                "updated_at": current_updated_at
+            }),
+            serde_json::json!({
+                "customer_contact_id": request.customer_contact_id,
+                "customer_contact": customer_contact,
+                "carrier_contact_id": request.carrier_contact_id,
+                "carrier_contact": carrier_contact,
+                "driver_contact": driver_contact,
+                "after_hours_contact": after_hours_contact,
+                "contact_history_note": contact_history_note,
+                "updated_at": updated_at
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_contacts_event_failed",
+        );
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "PATCH /api/loadboard/loads/:id/contacts",
+            "load_contacts_updated",
+            Some(id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "after": {
+                    "customer_contact_id": request.customer_contact_id,
+                    "carrier_contact_id": request.carrier_contact_id,
+                    "has_after_hours_contact": after_hours_contact.is_some()
+                }
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_contacts_audit_failed",
+        );
+    }
+
+    Json(serde_json::json!({
+        "load_id": id,
+        "state": "contacts_updated",
+        "route": "/api/loadboard/loads/:id/contacts",
+        "updated_at": updated_at
+    }))
+    .into_response()
 }
 
 async fn create_load(
@@ -5385,10 +6224,11 @@ async fn create_load(
         }
     }
 
-    let requested_status = request.status.unwrap_or_else(|| "entered".to_string());
-    let Some(status) = normalize_load_status(&requested_status) else {
+    let requested_status = request.status.as_deref().unwrap_or("entered");
+    let Some(status) = normalize_load_status(requested_status) else {
         return api_error(StatusCode::BAD_REQUEST, "invalid_load_status");
     };
+    let equipment_requirements = load_equipment_requirements_from_create(&request);
     let load_id = Uuid::new_v4();
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
@@ -5406,10 +6246,23 @@ async fn create_load(
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
                   null::text as carrier, null::text as driver_contact,
+                  null::text as customer_contact,
+                  null::text as carrier_contact,
+                  null::text as after_hours_contact,
+                  null::text as contact_history,
                   null::text as rate, null::text as margin,
                   null::text as accessorials, null::text as accessorial_state,
                   null::text as exception_state, null::text as exception_severity,
                   null::text as appointment_state, null::text as appointment_timezone,
+                  $8::text as equipment_requirements,
+                  null::bool as carrier_eligible,
+                  null::text as carrier_eligibility_reason,
+                  $9::bool as hazmat_required,
+                  null::text as hazmat_compliance_state,
+                  $10::text as hazmat_un_number,
+                  $11::text as hazmat_class,
+                  $12::text as hazmat_emergency_contact,
+                  null::text as hazmat_override_reason,
                   null::text as references, null::text as documents,
                   null::text as tracking, null::text as stloads_state, null::text as owner,
                   created_at, updated_at
@@ -5422,6 +6275,11 @@ async fn create_load(
     .bind(request.customer_id)
     .bind(request.origin_location_id)
     .bind(request.destination_location_id)
+    .bind(equipment_requirements.as_deref())
+    .bind(request.hazmat_required.unwrap_or(false))
+    .bind(request.hazmat_un_number.as_deref())
+    .bind(request.hazmat_class.as_deref())
+    .bind(request.hazmat_emergency_contact.as_deref())
     .fetch_one(&mut *tx)
     .await
     {
@@ -5445,7 +6303,21 @@ async fn create_load(
                 "status": load.status,
                 "customer_id": load.customer_id,
                 "origin_location_id": load.origin_location_id,
-                "destination_location_id": load.destination_location_id
+                "destination_location_id": load.destination_location_id,
+                "equipment_type": request.equipment_type.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "hazmat_required": request.hazmat_required.unwrap_or(false),
+                "hazmat_un_number": request.hazmat_un_number.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "hazmat_class": request.hazmat_class.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "hazmat_packing_group": request.hazmat_packing_group.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "hazmat_emergency_contact": request.hazmat_emergency_contact.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "hazmat_compliance_state": load_hazmat_compliance_state_from_create(&request),
+                "team_required": request.team_required.unwrap_or(false),
+                "temperature_min": request.temperature_min,
+                "temperature_max": request.temperature_max,
+                "length_ft": request.length_ft,
+                "weight_lbs": request.weight_lbs,
+                "special_requirements": request.special_requirements.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                "equipment_requirements": equipment_requirements
             }),
         ),
     )
@@ -5489,6 +6361,97 @@ async fn create_load(
     }
 
     (StatusCode::CREATED, Json(load)).into_response()
+}
+
+fn load_equipment_requirements_from_create(request: &CreateLoadRequest) -> Option<String> {
+    load_equipment_requirement_label(
+        request.equipment_type.as_deref(),
+        request.hazmat_required.unwrap_or(false),
+        request.team_required.unwrap_or(false),
+        request.temperature_min,
+        request.temperature_max,
+        request.length_ft,
+        request.weight_lbs,
+        request.special_requirements.as_deref(),
+    )
+}
+
+fn load_hazmat_compliance_state_from_create(request: &CreateLoadRequest) -> &'static str {
+    if !request.hazmat_required.unwrap_or(false) {
+        return "not_required";
+    }
+
+    let has_un_number = request
+        .hazmat_un_number
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    let has_class = request
+        .hazmat_class
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    let has_contact = request
+        .hazmat_emergency_contact
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+
+    if has_un_number && has_class && has_contact {
+        "ready"
+    } else {
+        "incomplete"
+    }
+}
+
+fn load_equipment_requirement_label(
+    equipment_type: Option<&str>,
+    hazmat_required: bool,
+    team_required: bool,
+    temperature_min: Option<i32>,
+    temperature_max: Option<i32>,
+    length_ft: Option<i32>,
+    weight_lbs: Option<i32>,
+    special_requirements: Option<&str>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(value) = equipment_type
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(value.to_string());
+    }
+    if hazmat_required {
+        parts.push("Hazmat".to_string());
+    }
+    if team_required {
+        parts.push("Team".to_string());
+    }
+    if temperature_min.is_some() || temperature_max.is_some() {
+        parts.push(format!(
+            "Temp {} to {} F",
+            temperature_min
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            temperature_max
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string())
+        ));
+    }
+    if let Some(value) = length_ft {
+        parts.push(format!("{value} ft"));
+    }
+    if let Some(value) = weight_lbs {
+        parts.push(format!("{value} lbs"));
+    }
+    if let Some(value) = special_requirements
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(value.to_string());
+    }
+
+    (!parts.is_empty()).then(|| parts.join(" | "))
 }
 
 async fn load_number_exists_for_company(
@@ -5572,10 +6535,27 @@ async fn update_load_status(
             schedule_event.delivery_at,
             carrier_event.carrier,
             coalesce(document_state.received_document_count, 0)::bigint as received_document_count,
-            coalesce(required_document_state.required_document_types, array['bol', 'pod', 'rate_confirmation']::text[]) as required_document_types,
+            array(
+                select distinct required_doc
+                from unnest(
+                    coalesce(required_document_state.required_document_types, array['bol', 'pod', 'rate_confirmation']::text[])
+                    || case when coalesce(hazmat_event.hazmat_required, false)
+                        and hazmat_override.hazmat_override_reason is null
+                        then array['hazmat_certification']::text[]
+                        else array[]::text[]
+                    end
+                ) as required_doc
+            ) as required_document_types,
             coalesce(document_state.received_document_types, array[]::text[]) as received_document_types,
             coalesce(rate_confirmation_state.required_before_dispatch, false) as rate_confirmation_required_before_dispatch,
-            coalesce(rate_confirmation_state.accepted, false) as rate_confirmation_accepted
+            coalesce(rate_confirmation_state.accepted, false) as rate_confirmation_accepted,
+            equipment_event.equipment_requirements,
+            equipment_event.carrier_eligible,
+            coalesce(hazmat_event.hazmat_required, false) as hazmat_required,
+            hazmat_event.hazmat_un_number,
+            hazmat_event.hazmat_class,
+            hazmat_event.hazmat_emergency_contact,
+            hazmat_override.hazmat_override_reason
         from loads
         left join lateral (
             select
@@ -5691,10 +6671,23 @@ async fn update_load_status(
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
                   null::text as carrier, null::text as driver_contact,
+                  null::text as customer_contact,
+                  null::text as carrier_contact,
+                  null::text as after_hours_contact,
+                  null::text as contact_history,
                   null::text as rate, null::text as margin,
                   null::text as accessorials, null::text as accessorial_state,
                   null::text as exception_state, null::text as exception_severity,
                   null::text as appointment_state, null::text as appointment_timezone,
+                  null::text as equipment_requirements,
+                  null::bool as carrier_eligible,
+                  null::text as carrier_eligibility_reason,
+                  null::bool as hazmat_required,
+                  null::text as hazmat_compliance_state,
+                  null::text as hazmat_un_number,
+                  null::text as hazmat_class,
+                  null::text as hazmat_emergency_contact,
+                  null::text as hazmat_override_reason,
                   null::text as references, null::text as documents,
                   null::text as tracking, null::text as stloads_state, null::text as owner,
                   created_at, updated_at
@@ -5975,6 +6968,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "PATCH /api/loadboard/loads/:id/contacts",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/:id/accessorials",
             action: "update_accounting",
             permission: LOADS_ACCOUNTING,
@@ -6054,6 +7053,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "PATCH /api/loadboard/loads/:id/status",
+            action: "override",
+            permission: LOADS_OVERRIDE,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/carrier-compliance/override",
             action: "override",
             permission: LOADS_OVERRIDE,
             legacy_permissions: &["search.admin"],
@@ -7257,10 +8262,27 @@ async fn load_lifecycle_readiness_for_pool(
             schedule_event.delivery_at,
             carrier_event.carrier,
             coalesce(document_state.received_document_count, 0)::bigint as received_document_count,
-            coalesce(required_document_state.required_document_types, array['bol', 'pod', 'rate_confirmation']::text[]) as required_document_types,
+            array(
+                select distinct required_doc
+                from unnest(
+                    coalesce(required_document_state.required_document_types, array['bol', 'pod', 'rate_confirmation']::text[])
+                    || case when coalesce(hazmat_event.hazmat_required, false)
+                        and hazmat_override.hazmat_override_reason is null
+                        then array['hazmat_certification']::text[]
+                        else array[]::text[]
+                    end
+                ) as required_doc
+            ) as required_document_types,
             coalesce(document_state.received_document_types, array[]::text[]) as received_document_types,
             coalesce(rate_confirmation_state.required_before_dispatch, false) as rate_confirmation_required_before_dispatch,
-            coalesce(rate_confirmation_state.accepted, false) as rate_confirmation_accepted
+            coalesce(rate_confirmation_state.accepted, false) as rate_confirmation_accepted,
+            equipment_event.equipment_requirements,
+            equipment_event.carrier_eligible,
+            coalesce(hazmat_event.hazmat_required, false) as hazmat_required,
+            hazmat_event.hazmat_un_number,
+            hazmat_event.hazmat_class,
+            hazmat_event.hazmat_emergency_contact,
+            hazmat_override.hazmat_override_reason
         from loads
         left join lateral (
             select
@@ -7339,6 +8361,95 @@ async fn load_lifecycle_readiness_for_pool(
                   or load_events.event_data ? 'require_acceptance_before_dispatch'
               )
         ) rate_confirmation_state on true
+        left join lateral (
+            select
+                lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                nullif(coalesce(load_events.event_data->>'hazmat_un_number', load_events.event_data->>'un_number'), '') as hazmat_un_number,
+                nullif(coalesce(load_events.event_data->>'hazmat_class', load_events.event_data->>'hazard_class'), '') as hazmat_class,
+                nullif(coalesce(load_events.event_data->>'hazmat_emergency_contact', load_events.event_data->>'emergency_contact'), '') as hazmat_emergency_contact
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_data ? 'hazmat_required'
+                  or load_events.event_data ? 'hazmat_un_number'
+                  or load_events.event_data ? 'un_number'
+                  or load_events.event_data ? 'hazmat_class'
+                  or load_events.event_data ? 'hazard_class'
+                  or load_events.event_data ? 'hazmat_emergency_contact'
+                  or load_events.event_data ? 'emergency_contact'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_event on true
+        left join lateral (
+            select nullif(load_events.event_data->>'reason', '') as hazmat_override_reason
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_type = 'hazmat_compliance_override'
+            order by load_events.created_at desc
+            limit 1
+        ) hazmat_override on true
+        left join lateral (
+            select
+                requirements.equipment_requirements,
+                case
+                    when requirements.equipment_requirements is null then null::bool
+                    when carrier_equipment.carrier_equipment is null then false
+                    when requirements.equipment_type is not null
+                         and carrier_equipment.carrier_equipment not ilike '%' || requirements.equipment_type || '%'
+                    then false
+                    when requirements.hazmat_required
+                         and carrier_equipment.carrier_equipment not ilike '%hazmat%'
+                    then false
+                    when requirements.team_required
+                         and carrier_equipment.carrier_equipment not ilike '%team%'
+                    then false
+                    else true
+                end as carrier_eligible
+            from (
+                select
+                    nullif(coalesce(load_events.event_data->>'equipment_type', load_events.event_data->>'equipment'), '') as equipment_type,
+                    lower(coalesce(load_events.event_data->>'hazmat_required', 'false')) in ('true', '1', 'yes') as hazmat_required,
+                    lower(coalesce(load_events.event_data->>'team_required', 'false')) in ('true', '1', 'yes') as team_required,
+                    nullif(coalesce(
+                        load_events.event_data->>'equipment_requirements',
+                        load_events.event_data->>'equipment_type',
+                        load_events.event_data->>'equipment'
+                    ), '') as equipment_requirements
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'equipment_requirements'
+                      or load_events.event_data ? 'equipment_type'
+                      or load_events.event_data ? 'equipment'
+                      or load_events.event_data ? 'hazmat_required'
+                      or load_events.event_data ? 'team_required'
+                      or load_events.event_data ? 'temperature_min'
+                      or load_events.event_data ? 'temperature_max'
+                      or load_events.event_data ? 'length_ft'
+                      or load_events.event_data ? 'weight_lbs'
+                      or load_events.event_data ? 'special_requirements'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) requirements
+            left join lateral (
+                select nullif(coalesce(
+                    load_events.event_data->>'carrier_equipment',
+                    load_events.event_data->>'assigned_equipment',
+                    load_events.event_data->>'trailer_equipment'
+                ), '') as carrier_equipment
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_equipment'
+                      or load_events.event_data ? 'assigned_equipment'
+                      or load_events.event_data ? 'trailer_equipment'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_equipment on true
+        ) equipment_event on true
         where loads.id = $2 and loads.company_name = $1
         "#,
     )
@@ -8496,6 +9607,16 @@ fn clean_load_label(value: &str, error: &'static str) -> Result<String, Response
     Ok(value.to_string())
 }
 
+fn clean_optional_load_contact(value: Option<&str>) -> Result<Option<String>, Response> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 180 || load_audit_text_is_sensitive(value) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_load_contact"));
+    }
+    Ok(Some(value.to_string()))
+}
+
 fn normalize_document_types<T>(types: T) -> Vec<String>
 where
     T: IntoIterator,
@@ -8525,6 +9646,11 @@ fn normalize_document_kind(kind: &str) -> String {
         }
         "invoice" => "invoice".to_string(),
         "lumper" | "lumper_receipt" => "lumper_receipt".to_string(),
+        "hazmat"
+        | "hazmat_certificate"
+        | "hazmat_certification"
+        | "hazmat_document"
+        | "hazmat_packet" => "hazmat_certification".to_string(),
         value => value.to_string(),
     }
 }
@@ -8538,6 +9664,7 @@ fn validate_load_document_type(document_type: &str) -> Result<String, Response> 
             | "rate_confirmation"
             | "invoice"
             | "lumper_receipt"
+            | "hazmat_certification"
             | "tender"
             | "carrier_packet"
             | "claim"
@@ -8591,6 +9718,7 @@ fn document_kind_label(kind: &str) -> String {
         "rate_confirmation" => "Rate confirmation".to_string(),
         "invoice" => "Invoice".to_string(),
         "lumper_receipt" => "Lumper receipt".to_string(),
+        "hazmat_certification" => "Hazmat certification".to_string(),
         value => value
             .split('_')
             .filter(|part| !part.is_empty())
@@ -8738,6 +9866,32 @@ fn load_required_field_errors(readiness: &LoadLifecycleReadiness, next: &str) ->
         errors.push("missing_rate_confirmation_acceptance");
     }
 
+    if next == "dispatched"
+        && readiness
+            .equipment_requirements
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_some()
+        && readiness.carrier_eligible != Some(true)
+    {
+        errors.push("carrier_equipment_ineligible");
+    }
+
+    if matches!(
+        next.as_str(),
+        "dispatched" | "in_transit" | "delivered" | "closed"
+    ) && readiness.hazmat_required
+        && !load_has_hazmat_override(readiness)
+    {
+        if !hazmat_compliance_is_complete(readiness) {
+            errors.push("missing_hazmat_compliance");
+        }
+        if !hazmat_documents_are_received(readiness) {
+            errors.push("missing_hazmat_documents");
+        }
+    }
+
     if next == "closed" && !required_documents_are_received(readiness) {
         errors.push("missing_required_documents");
     }
@@ -8750,6 +9904,34 @@ fn required_documents_are_received(readiness: &LoadLifecycleReadiness) -> bool {
     let received = normalize_document_types(&readiness.received_document_types);
 
     !required.is_empty() && required.iter().all(|kind| received.contains(kind))
+}
+
+fn load_has_hazmat_override(readiness: &LoadLifecycleReadiness) -> bool {
+    readiness
+        .hazmat_override_reason
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|reason| !reason.is_empty())
+}
+
+fn hazmat_compliance_is_complete(readiness: &LoadLifecycleReadiness) -> bool {
+    [
+        readiness.hazmat_un_number.as_deref(),
+        readiness.hazmat_class.as_deref(),
+        readiness.hazmat_emergency_contact.as_deref(),
+    ]
+    .into_iter()
+    .all(|value| value.map(str::trim).is_some_and(|value| !value.is_empty()))
+}
+
+fn hazmat_documents_are_received(readiness: &LoadLifecycleReadiness) -> bool {
+    let received = normalize_document_types(&readiness.received_document_types);
+    received.iter().any(|kind| {
+        matches!(
+            kind.as_str(),
+            "hazmat" | "hazmat_certification" | "hazmat_document" | "hazmat_packet"
+        )
+    })
 }
 
 fn should_query_loads(query: &LoadListQuery) -> bool {
@@ -8904,7 +10086,30 @@ fn loads_csv(loads: &[LoadRecord]) -> String {
                 csv_optional_datetime(load.pickup_at),
                 csv_optional_datetime(load.delivery_at),
                 csv_optional(load.carrier.as_deref()),
+                csv_optional(load.equipment_requirements.as_deref()),
+                csv_optional(load.hazmat_required.map(|required| {
+                    if required {
+                        "required"
+                    } else {
+                        "not_required"
+                    }
+                })),
+                csv_optional(load.hazmat_compliance_state.as_deref()),
+                csv_optional(load.hazmat_un_number.as_deref()),
+                csv_optional(load.hazmat_class.as_deref()),
+                csv_optional(load.hazmat_emergency_contact.as_deref()),
+                csv_optional(load.carrier_eligible.map(|eligible| {
+                    if eligible {
+                        "eligible"
+                    } else {
+                        "ineligible"
+                    }
+                })),
+                csv_optional(load.carrier_eligibility_reason.as_deref()),
                 csv_optional(load.driver_contact.as_deref()),
+                csv_optional(load.customer_contact.as_deref()),
+                csv_optional(load.carrier_contact.as_deref()),
+                csv_optional(load.after_hours_contact.as_deref()),
                 csv_optional(load.rate.as_deref()),
                 csv_optional(load.margin.as_deref()),
                 csv_optional(load.references.as_deref()),
@@ -8921,7 +10126,7 @@ fn loads_csv(loads: &[LoadRecord]) -> String {
     rows.join("\n")
 }
 
-fn loads_export_headers() -> [&'static str; 17] {
+fn loads_export_headers() -> [&'static str; 28] {
     [
         "Load",
         "Status",
@@ -8931,7 +10136,18 @@ fn loads_export_headers() -> [&'static str; 17] {
         "Pickup",
         "Delivery",
         "Carrier",
+        "Equipment",
+        "Hazmat",
+        "Hazmat State",
+        "Hazmat UN",
+        "Hazmat Class",
+        "Hazmat Emergency",
+        "Carrier Eligible",
+        "Eligibility Reason",
         "Driver",
+        "Customer Contact",
+        "Carrier Contact",
+        "After Hours Contact",
         "Rate",
         "Margin",
         "Refs",
@@ -10565,6 +11781,13 @@ mod tests {
                 ],
                 rate_confirmation_required_before_dispatch: false,
                 rate_confirmation_accepted: true,
+                equipment_requirements: None,
+                carrier_eligible: None,
+                hazmat_required: false,
+                hazmat_un_number: None,
+                hazmat_class: None,
+                hazmat_emergency_contact: None,
+                hazmat_override_reason: None,
             }
         }
     }
@@ -10592,6 +11815,18 @@ mod tests {
             customer_id: None,
             origin_location_id: None,
             destination_location_id: None,
+            equipment_type: None,
+            hazmat_required: None,
+            hazmat_un_number: None,
+            hazmat_class: None,
+            hazmat_packing_group: None,
+            hazmat_emergency_contact: None,
+            team_required: None,
+            temperature_min: None,
+            temperature_max: None,
+            length_ft: None,
+            weight_lbs: None,
+            special_requirements: None,
         };
 
         assert_eq!(
@@ -10800,6 +12035,10 @@ mod tests {
                 delivery_at: None,
                 carrier: None,
                 driver_contact: None,
+                customer_contact: None,
+                carrier_contact: None,
+                after_hours_contact: None,
+                contact_history: None,
                 rate: None,
                 margin: None,
                 accessorials: None,
@@ -10808,6 +12047,15 @@ mod tests {
                 exception_severity: None,
                 appointment_state: None,
                 appointment_timezone: None,
+                equipment_requirements: None,
+                carrier_eligible: None,
+                carrier_eligibility_reason: None,
+                hazmat_required: None,
+                hazmat_compliance_state: None,
+                hazmat_un_number: None,
+                hazmat_class: None,
+                hazmat_emergency_contact: None,
+                hazmat_override_reason: None,
                 references: None,
                 documents: Some("missing pod".to_string()),
                 tracking: Some("stale eta".to_string()),
@@ -10830,6 +12078,10 @@ mod tests {
                 delivery_at: None,
                 carrier: None,
                 driver_contact: None,
+                customer_contact: None,
+                carrier_contact: None,
+                after_hours_contact: None,
+                contact_history: None,
                 rate: None,
                 margin: None,
                 accessorials: None,
@@ -10838,6 +12090,15 @@ mod tests {
                 exception_severity: None,
                 appointment_state: None,
                 appointment_timezone: None,
+                equipment_requirements: None,
+                carrier_eligible: None,
+                carrier_eligibility_reason: None,
+                hazmat_required: None,
+                hazmat_compliance_state: None,
+                hazmat_un_number: None,
+                hazmat_class: None,
+                hazmat_emergency_contact: None,
+                hazmat_override_reason: None,
                 references: None,
                 documents: Some("ready".to_string()),
                 tracking: Some("current".to_string()),
@@ -11420,6 +12681,85 @@ mod tests {
 
         readiness.rate_confirmation_accepted = true;
         assert!(load_required_field_errors(&readiness, "dispatched").is_empty());
+    }
+
+    #[test]
+    fn load_equipment_requirements_are_api_visible_and_dispatch_gated() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "equipment_requirements",
+            "carrier_eligible",
+            "carrier_eligibility_reason",
+            "equipment_type",
+            "hazmat_required",
+            "team_required",
+            "temperature_min",
+            "temperature_max",
+            "length_ft",
+            "weight_lbs",
+            "special_requirements",
+            "missing_equipment_requirements",
+            "carrier_equipment_ineligible",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing load equipment requirement contract {contract}"
+            );
+        }
+
+        let mut readiness = LoadLifecycleReadiness::ready_for_close("covered");
+        readiness.equipment_requirements = Some("53 ft reefer | temp -10 to 34 F".to_string());
+        assert_eq!(
+            load_required_field_errors(&readiness, "dispatched"),
+            vec!["carrier_equipment_ineligible"]
+        );
+
+        readiness.carrier_eligible = Some(false);
+        assert_eq!(
+            load_required_field_errors(&readiness, "dispatched"),
+            vec!["carrier_equipment_ineligible"]
+        );
+
+        readiness.carrier_eligible = Some(true);
+        assert!(load_required_field_errors(&readiness, "dispatched").is_empty());
+    }
+
+    #[test]
+    fn load_contact_selection_is_route_owned_event_backed_and_visible() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/:id/contacts\"",
+            "patch(update_load_contacts)",
+            "struct UpdateLoadContactsRequest",
+            "customer_contact",
+            "carrier_contact",
+            "after_hours_contact",
+            "load_contacts_updated",
+            "PATCH /api/loadboard/loads/:id/contacts",
+            "loads_require_csrf(&headers)",
+            "load_require_permission(&user, \"PATCH /api/loadboard/loads/:id/contacts\")",
+            "write_search_audit",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing contact selection contract {contract}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Loads contact selection",
+            "PATCH /api/loadboard/loads/:id/contacts",
+            "customer_contact",
+            "carrier_contact",
+            "after_hours_contact",
+            "load_contacts_updated",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing contact route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -12090,6 +13430,48 @@ mod tests {
 
         readiness.received_document_types.push("pod".to_string());
         assert!(load_required_field_errors(&readiness, "closed").is_empty());
+    }
+
+    #[test]
+    fn hazmat_loads_require_compliance_documents_and_permissioned_override() {
+        let mut readiness = LoadLifecycleReadiness::ready_for_close("covered");
+        readiness.hazmat_required = true;
+        readiness.hazmat_un_number = None;
+        readiness.hazmat_class = Some("3".to_string());
+        readiness.hazmat_emergency_contact = Some("CHEMTREC".to_string());
+        readiness.hazmat_override_reason = None;
+        readiness.required_document_types =
+            vec!["bol".to_string(), "hazmat_certification".to_string()];
+        readiness.received_document_types = vec!["bol".to_string()];
+
+        assert_eq!(
+            load_required_field_errors(&readiness, "dispatched"),
+            vec!["missing_hazmat_compliance", "missing_hazmat_documents"]
+        );
+
+        readiness.hazmat_un_number = Some("UN1203".to_string());
+        readiness.hazmat_class = Some("3".to_string());
+        readiness.hazmat_emergency_contact = Some("CHEMTREC 800-424-9300".to_string());
+        readiness
+            .received_document_types
+            .push("hazmat_certification".to_string());
+        assert!(load_required_field_errors(&readiness, "dispatched").is_empty());
+
+        readiness.received_document_types.clear();
+        readiness.hazmat_override_reason =
+            Some("Safety manager approved carrier packet".to_string());
+        assert!(load_required_field_errors(&readiness, "dispatched").is_empty());
+
+        let source = include_str!("loadboard.rs");
+        assert!(source.contains("POST /api/loadboard/loads/:id/carrier-compliance/override"));
+        assert!(source.contains("loads_require_csrf(&headers)"));
+        assert!(source.contains("LOADS_OVERRIDE"));
+        assert!(source.contains("hazmat_compliance_override"));
+        assert!(source.contains("write_search_audit"));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads hazmat compliance"));
+        assert!(route_docs.contains("hazmat_certification"));
     }
 
     #[test]
@@ -12782,7 +14164,25 @@ mod tests {
         }
 
         let headers = loads_export_headers();
-        assert_eq!(headers.len(), 17);
+        assert_eq!(headers.len(), 28);
+        for expected in [
+            "Equipment",
+            "Hazmat",
+            "Hazmat State",
+            "Hazmat UN",
+            "Hazmat Class",
+            "Hazmat Emergency",
+            "Carrier Eligible",
+            "Eligibility Reason",
+            "Customer Contact",
+            "Carrier Contact",
+            "After Hours Contact",
+        ] {
+            assert!(
+                headers.contains(&expected),
+                "missing load export header {expected}"
+            );
+        }
         for restricted in [
             "Customer ID",
             "Origin Location ID",
