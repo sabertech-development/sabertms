@@ -31,6 +31,13 @@ Run behavior:
 - Writes `load_reconciliation_retry_scheduled` events when `retry_failed` is true and a failure is retryable.
 - Keeps reconciliation evidence in `load_events` so the load audit timeline remains the operational source of record.
 
+STLoads mismatch behavior:
+
+- Compares Saber load board state from `loads.stloads_state` with the latest STLoads state from local handoff and webhook events.
+- Normalizes equivalent STLoads states before comparison, including published/accepted to `posted`, carrier booked/booked/assigned to `covered`, completed to `closed`, removed to `withdrawn`, and sync failed/error/rejected to `failed`.
+- Writes `stloads_state_mismatch` when Saber load board state differs from the latest STLoads state.
+- Uses `/load-boards/stloads/{load_id}` as the operator route target for mismatch review.
+
 Failure listing:
 
 `GET /api/loadboard/loads/reconciliation/failures` returns recent company-scoped reconciliation failures from `load_events`.

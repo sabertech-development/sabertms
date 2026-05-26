@@ -2462,6 +2462,69 @@ GET   /api/loadboard/stloads/events
 
 The Loads tab currently uses the loadboard route family for load-owned reads/writes, the dashboard action route family for shared operator actions already implemented there, and browser routes for workflow destinations that do not yet have a dedicated Loads backend API. Backend work should keep `GET /api/loadboard/loads` as the list/read model, move load-owned mutations into `/api/loadboard/loads/*` as they are implemented, keep STLoads handoff calls under `/api/loadboard/stloads/*`, and document every new route here before production deployment. STLoads sync-error actions use `:id` as the source `load_events.id` for the failed STLoads event, not the load id. Retry, resolve, and dismiss require authentication, company scope, `loads.stloads` or legacy `search.loads`, `x-sabertms-csrf: loads.v1`, `idempotency-key`, STLoads rate limits, audit logging, and append-only load events. Retry records `stloads_sync_error_retry_requested` and queues a `stloads_push_queued` fact only when the source error is retryable; validation, missing-data, rejected, invalid, permission, or credential failures return `stloads_sync_error_not_retryable` and require operator correction first. Resolve and dismiss record `stloads_sync_error_resolved` or `stloads_sync_error_dismissed`. Responses use plain operator messages and do not expose raw provider payloads.
 
+Load Boards canonical route inventory:
+
+Browser routes:
+
+```text
+/load-boards
+/load-boards/publish-queue
+/load-boards/stloads
+/load-boards/stloads/:load_id
+/load-boards/sync-errors
+/load-boards/webhooks
+```
+
+Backend read routes:
+
+```text
+GET /api/auth/session
+GET /api/loadboard/loads
+GET /api/loadboard/loads/:id
+GET /api/loadboard/loads/:id/events?category=stloads
+GET /api/loadboard/stloads/events
+GET /api/loadboard/stloads/errors
+GET /api/loadboard/stloads/health
+GET /api/loadboard/stloads/handoffs
+GET /api/loadboard/stloads/handoffs/:id
+GET /api/loadboard/loads/export
+```
+
+Backend mutation routes:
+
+```text
+POST /api/loadboard/stloads/push?load_id={load_id}
+POST /api/loadboard/stloads/queue?load_id={load_id}
+POST /api/loadboard/stloads/withdraw?load_id={load_id}
+POST /api/loadboard/stloads/close?load_id={load_id}
+POST /api/loadboard/stloads/requeue?load_id={load_id}
+POST /api/loadboard/stloads/errors/:id/retry
+POST /api/loadboard/stloads/errors/:id/resolve
+POST /api/loadboard/stloads/errors/:id/dismiss
+POST /api/loadboard/loads/bulk
+POST /api/loadboard/stloads/webhooks/status
+```
+
+All Load Boards routes are authenticated unless explicitly marked webhook ingress, company scoped where a company-owned row is read or mutated, and must preserve the boundary that STLoads remains the load board of record. Saber TMS records local handoff intent, audit facts, retries, resolution, dismissal, and operator workflow state; it must not directly mutate STLoads database tables or expose raw provider payloads.
+
+Load Boards STLoads source-of-record boundary:
+
+STLoads remains the load board of record for marketplace posting, booked/posted/withdrawn/closed provider state, and remote load board identity. Saber TMS must not directly mutate STLoads database tables. Saber-owned Load Boards routes record local operator intent, audit facts, retry requests, resolution/dismissal decisions, and webhook-derived read state in Saber tables such as `load_events` and `search_audit_log`.
+
+Outbound routes `POST /api/loadboard/stloads/push?load_id={load_id}`, `POST /api/loadboard/stloads/queue?load_id={load_id}`, `POST /api/loadboard/stloads/withdraw?load_id={load_id}`, `POST /api/loadboard/stloads/close?load_id={load_id}`, `POST /api/loadboard/stloads/requeue?load_id={load_id}`, `POST /api/loadboard/stloads/errors/:id/retry`, `POST /api/loadboard/stloads/errors/:id/resolve`, and `POST /api/loadboard/stloads/errors/:id/dismiss` append local handoff or exception events before external processing. Those local facts include `loadboard_source_id=stloads`, queued status, operation, route, company, actor, and correlation id. They must not write directly to STLoads tables and must not expose raw provider payloads, credentials, tokens, cookies, authorization headers, SQL errors, or stack traces.
+
+Inbound route `POST /api/loadboard/stloads/webhooks/status` records provider status updates as local webhook and audit facts, deduplicates or stale-checks where applicable, and updates Saber-owned read state without making Saber the source of truth for STLoads marketplace records.
+
+Load Boards inbound STLoads webhook propagation:
+
+`POST /api/loadboard/stloads/webhooks/status` updates Saber-owned load board state after an accepted STLoads event. Applied webhooks set the load `stloads_state`, last webhook timestamp, remote STLoads id when supplied, and last webhook event id. Covered, dispatched, in-transit, delivered, and closed statuses also update the local carrier assignment state to assigned when applicable. Failed and rate-limited statuses keep linked `stloads_sync_issue` tasks open; posted, covered, dispatched, in-transit, delivered, closed, and withdrawn statuses complete linked STLoads issue tasks when they are tied to the same load. Webhook event data includes notification readiness so `GET /api/loadboard/loads/notifications` can surface STLoads failures and status updates, and every applied, stale, or duplicate webhook remains visible in the audit trail through `GET /api/loadboard/stloads/events`, `GET /api/loadboard/loads/:id/events?category=stloads`, and task views such as `GET /api/tasks?source=stloads`.
+
+Load Boards STLoads handoff lifecycle:
+
+Outbound STLoads work is append-only from Saber. `POST /api/loadboard/stloads/push?load_id={load_id}` and `POST /api/loadboard/stloads/queue?load_id={load_id}` write `stloads_push_queued`; `POST /api/loadboard/stloads/withdraw?load_id={load_id}` writes `stloads_withdraw_queued`; `POST /api/loadboard/stloads/close?load_id={load_id}` writes `stloads_close_queued`; `POST /api/loadboard/stloads/requeue?load_id={load_id}` writes `stloads_requeue_requested`; and `POST /api/loadboard/stloads/errors/:id/retry` writes `stloads_sync_error_retry_requested` plus a new `stloads_push_queued` fact when the source error is retryable. These local handoff facts are written before external STLoads processing and before the route returns accepted work, so retries and support review start from a durable Saber record.
+
+STLoads response handling is recorded after STLoads responds through `POST /api/loadboard/stloads/webhooks/status` and the sync-error route family. A successful or completed provider state is recorded as a completion event through `stloads_webhook_status_received` with normalized statuses such as `posted`, `covered`, `delivered`, or `closed`. A rejected, failed, rate-limited, stale, duplicate, or retryable provider result is recorded as a failure event or held response fact through `stloads_webhook_status_received`, `stloads_webhook_duplicate`, `stloads_webhook_stale`, `stloads_sync_error_resolved`, or `stloads_sync_error_dismissed` as applicable. Operators review those response facts through `GET /api/loadboard/stloads/events` and `GET /api/loadboard/stloads/errors`.
+
 Implemented STLoads sync-error action routes: `POST /api/loadboard/stloads/errors/:id/retry`, `POST /api/loadboard/stloads/errors/:id/resolve`, and `POST /api/loadboard/stloads/errors/:id/dismiss`.
 
 Implemented STLoads webhook event feed route: `GET /api/loadboard/stloads/events`. Supported query parameters are `load_id`, `q`, `status`, `result`, `remote_record_id`, `sort`, `limit={1..200}`, and `cursor={0..5000}`. Supported sort values are `received_desc`, `received_asc`, `status_asc`, `status_desc`, `result_asc`, `result_desc`, `load_asc`, and `load_desc`. The route is company scoped through the authenticated user's company, uses `loads.stloads` or legacy `search.loads` permission, returns `next_cursor` for cursor pagination, and writes sanitized read audit filters. Response fields include `id`, `load_id`, `load_number`, `event_type`, plain-English `status`, processing `result`, operator-safe `message`, `remote_record_id`, `actor_email`, and `received_at`. The Load Boards browser tab uses this route for the Webhook Events view and does not display raw webhook payloads, provider response bodies, SQL errors, tokens, credentials, or stack traces.
@@ -2536,6 +2599,10 @@ GET  /api/loadboard/loads/reconciliation/failures?load_id={load_id}&scope={stloa
 ```
 
 `POST /api/loadboard/loads/reconciliation/run` runs company-scoped reconciliation for Saber load workflow state against STLoads handoff/webhook state, accounting readiness against invoice state, and document readiness against received load documents. The request accepts optional `load_id`, `scopes`, and `retry_failed`; omitted or invalid scopes default to `stloads`, `accounting`, and `documents`. The run writes `load_reconciliation_failed` events for mismatches and `load_reconciliation_retry_scheduled` events when `retry_failed=true` and the failure is retryable. `GET /api/loadboard/loads/reconciliation/failures` returns recent reconciliation failure records from `load_events`. Both routes require authentication and `loads.admin` or compatible admin permission; the run route requires `x-sabertms-csrf: loads.v1`, uses the Loads bulk rate-limit bucket, and records retry behavior without mutating STLoads directly. Details are documented in `docs/loads-reconciliation-jobs.md`.
+
+Load Boards STLoads state mismatch reconciliation:
+
+The `stloads` reconciliation scope compares Saber load board state stored on `loads.stloads_state` with the latest STLoads state recorded from handoff and webhook events. It normalizes equivalent states before comparison, including published/accepted to `posted`, carrier booked/booked/assigned to `covered`, picked up to `in_transit`, completed to `closed`, removed to `withdrawn`, and sync-failed/error/rejected to `failed`. When Saber load board state and the latest STLoads state differ, `POST /api/loadboard/loads/reconciliation/run` writes a `load_reconciliation_failed` event with code `stloads_state_mismatch`, message `Saber load board state differs from the latest STLoads state`, and route target `/load-boards/stloads/{load_id}`. Operators read those mismatches through `GET /api/loadboard/loads/reconciliation/failures`.
 
 Loads archive and closed handling:
 

@@ -2698,6 +2698,7 @@ async fn receive_stloads_status_webhook(
         previous.occurred_at,
     );
 
+    let normalized_status = normalize_stloads_webhook_status(&request.status);
     let event_data = stloads_webhook_audit_data(
         &matched.company_name,
         &request,
@@ -2705,10 +2706,44 @@ async fn receive_stloads_status_webhook(
         correlation_id_from_headers(&headers).as_deref(),
     );
 
-    if insert_stloads_webhook_event(db, matched.load_id, decision.event_type(), event_data)
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_webhook_audit_failed",
+            )
+        }
+    };
+
+    if insert_stloads_webhook_event(&mut tx, matched.load_id, decision.event_type(), event_data)
         .await
         .is_err()
     {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_webhook_audit_failed",
+        );
+    }
+
+    if decision == StloadsWebhookDecision::Apply
+        && apply_stloads_webhook_saber_state(
+            &mut tx,
+            &matched.company_name,
+            matched.load_id,
+            normalized_status,
+            &request,
+        )
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_webhook_state_update_failed",
+        );
+    }
+
+    if tx.commit().await.is_err() {
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "stloads_webhook_audit_failed",
@@ -2725,7 +2760,7 @@ async fn receive_stloads_status_webhook(
             contract_version: loads_contract_version_string(),
             load_id: matched.load_id,
             event_id,
-            status: normalize_stloads_webhook_status(&request.status).to_string(),
+            status: normalized_status.to_string(),
             decision: decision.as_str(),
         }),
     )
@@ -12084,6 +12119,7 @@ async fn load_number_exists_for_company(
 struct LoadReconciliationLoadRow {
     id: Uuid,
     status: String,
+    stloads_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -12195,7 +12231,7 @@ async fn load_reconciliation_load_rows(
 ) -> Result<Vec<LoadReconciliationLoadRow>, sqlx::Error> {
     sqlx::query_as::<_, LoadReconciliationLoadRow>(
         r#"
-        select id, status
+        select id, status, stloads_state
         from loads
         where company_name = $1
           and ($2::uuid is null or id = $2)
@@ -12228,9 +12264,11 @@ async fn load_stloads_reconciliation_failure(
     db: &sqlx::PgPool,
     load: &LoadReconciliationLoadRow,
 ) -> Result<Option<LoadReconciliationFailure>, sqlx::Error> {
-    let state = sqlx::query_scalar::<_, Option<String>>(
+    let remote_state = sqlx::query_scalar::<_, Option<String>>(
         r#"
         select nullif(coalesce(
+            load_events.event_data->>'normalized_status',
+            load_events.event_data->>'stloads_state',
             load_events.event_data->>'push_status',
             load_events.event_data->>'loadboard_status',
             load_events.event_data->>'status'
@@ -12251,9 +12289,11 @@ async fn load_stloads_reconciliation_failure(
     .fetch_optional(db)
     .await?
     .flatten()
-    .map(|value| value.to_ascii_lowercase());
+    .and_then(|value| normalize_stloads_reconciliation_state(Some(&value)));
 
-    if state
+    let saber_state = normalize_stloads_reconciliation_state(load.stloads_state.as_deref());
+
+    if remote_state
         .as_deref()
         .is_some_and(|value| matches!(value, "failed" | "error" | "rejected" | "stale"))
     {
@@ -12267,7 +12307,23 @@ async fn load_stloads_reconciliation_failure(
         )));
     }
 
-    if load_status_requires_stloads_state(&load.status) && state.is_none() {
+    if let (Some(local), Some(remote)) = (saber_state.as_deref(), remote_state.as_deref()) {
+        if local != remote {
+            return Ok(Some(load_reconciliation_failure(
+                load.id,
+                "stloads",
+                "stloads_state_mismatch",
+                "Saber load board state differs from the latest STLoads state",
+                true,
+                format!("/load-boards/stloads/{}", load.id),
+            )));
+        }
+    }
+
+    if load_status_requires_stloads_state(&load.status)
+        && saber_state.is_none()
+        && remote_state.is_none()
+    {
         return Ok(Some(load_reconciliation_failure(
             load.id,
             "stloads",
@@ -12401,6 +12457,25 @@ fn load_status_requires_stloads_state(status: &str) -> bool {
         status.trim().to_ascii_lowercase().as_str(),
         "covered" | "dispatched" | "in_transit" | "delivered"
     )
+}
+
+fn normalize_stloads_reconciliation_state(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let normalized = match value.as_str() {
+        "accepted" | "active" | "published" | "posted" => "posted",
+        "carrier_booked" | "booked" | "covered" | "assigned" => "covered",
+        "driver_dispatched" | "dispatched" => "dispatched",
+        "intransit" | "in_transit" | "picked_up" | "pickup_complete" => "in_transit",
+        "delivery_complete" | "delivered" => "delivered",
+        "completed" | "closed" => "closed",
+        "removed" | "withdrawn" => "withdrawn",
+        "queued" | "pending" | "posting" | "waiting" | "waiting_for_stloads" => "queued",
+        "rate_limit" | "rate_limited" => "rate_limited",
+        "sync_failed" | "failed" | "error" | "rejected" | "stale" => "failed",
+        "" | "unknown" => return None,
+        _ => value.as_str(),
+    };
+    Some(normalized.to_string())
 }
 
 fn load_status_requires_invoice_readiness(status: &str) -> bool {
@@ -13746,7 +13821,7 @@ fn stloads_webhook_previous_state_from_event(
 }
 
 async fn insert_stloads_webhook_event(
-    db: &sqlx::PgPool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     load_id: Uuid,
     event_type: &str,
     event_data: serde_json::Value,
@@ -13761,8 +13836,63 @@ async fn insert_stloads_webhook_event(
     .bind(load_id)
     .bind(event_type)
     .bind(event_data)
-    .execute(db)
+    .execute(&mut **tx)
     .await?;
+
+    Ok(())
+}
+
+async fn apply_stloads_webhook_saber_state(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    load_id: Uuid,
+    normalized_status: &str,
+    request: &StloadsStatusWebhookRequest,
+) -> Result<(), sqlx::Error> {
+    let remote_load_id = stloads_webhook_remote_id(request);
+    sqlx::query(
+        r#"
+        update loads
+        set stloads_state = $1,
+            stloads_last_webhook_at = coalesce($2, now()),
+            stloads_remote_load_id = coalesce($3, stloads_remote_load_id),
+            stloads_last_event_id = $4,
+            carrier_assignment_state = coalesce($5, carrier_assignment_state),
+            updated_at = now()
+        where id = $6
+          and company_name = $7
+        "#,
+    )
+    .bind(normalized_status)
+    .bind(request.occurred_at)
+    .bind(remote_load_id.as_deref())
+    .bind(stloads_webhook_event_id(request).as_deref())
+    .bind(stloads_webhook_carrier_assignment_state(normalized_status))
+    .bind(load_id)
+    .bind(company_name)
+    .execute(&mut **tx)
+    .await?;
+
+    if let Some(task_status) = stloads_webhook_task_status(normalized_status) {
+        sqlx::query(
+            r#"
+            update tasks
+            set status = $1,
+                updated_at = now()
+            where company_name = $2
+              and entity_type = 'load'
+              and entity_id = $3
+              and task_type = 'stloads_sync_issue'
+              and source in ('stloads', 'loadboard_workflow')
+              and status not in ('cancelled', 'canceled', 'archived')
+            "#,
+        )
+        .bind(task_status)
+        .bind(company_name)
+        .bind(load_id)
+        .execute(&mut **tx)
+        .await?;
+    }
 
     Ok(())
 }
@@ -13800,6 +13930,29 @@ fn normalize_stloads_webhook_status(status: &str) -> &'static str {
         "rejected" | "failed" | "error" | "sync_failed" => "failed",
         "rate_limited" | "rate_limit" => "rate_limited",
         _ => "unknown",
+    }
+}
+
+fn stloads_webhook_carrier_assignment_state(status: &str) -> Option<&'static str> {
+    match status {
+        "covered" | "dispatched" | "in_transit" | "delivered" | "closed" => Some("assigned"),
+        _ => None,
+    }
+}
+
+fn stloads_webhook_task_status(status: &str) -> Option<&'static str> {
+    match status {
+        "failed" | "rate_limited" => Some("open"),
+        "posted" | "covered" | "dispatched" | "in_transit" | "delivered" | "closed"
+        | "withdrawn" => Some("completed"),
+        _ => None,
+    }
+}
+
+fn stloads_webhook_notification_kind(status: &str) -> &'static str {
+    match status {
+        "failed" | "rate_limited" => "stloads_failure",
+        _ => "stloads_status_update",
     }
 }
 
@@ -13859,6 +14012,11 @@ fn stloads_webhook_audit_data(
         "remote_load_id": remote_load_id,
         "status": request.status,
         "normalized_status": normalize_stloads_webhook_status(&request.status),
+        "stloads_state": normalize_stloads_webhook_status(&request.status),
+        "carrier_assignment_state": stloads_webhook_carrier_assignment_state(normalize_stloads_webhook_status(&request.status)),
+        "task_state": stloads_webhook_task_status(normalize_stloads_webhook_status(&request.status)),
+        "notification_state": "ready",
+        "notification_kind": stloads_webhook_notification_kind(normalize_stloads_webhook_status(&request.status)),
         "occurred_at": request.occurred_at.map(|value| value.to_rfc3339()),
         "sequence": request.sequence,
         "reason": reason,
@@ -25719,6 +25877,54 @@ mod tests {
     }
 
     #[test]
+    fn load_boards_reconciliation_detects_saber_stloads_state_mismatches() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Load Boards STLoads state mismatch reconciliation",
+            "Saber load board state",
+            "latest STLoads state",
+            "stloads_state_mismatch",
+            "POST /api/loadboard/loads/reconciliation/run",
+            "GET /api/loadboard/loads/reconciliation/failures",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads mismatch reconciliation docs {required}"
+            );
+        }
+
+        for required in [
+            "normalize_stloads_reconciliation_state(",
+            "stloads_state_mismatch",
+            "Saber load board state differs from the latest STLoads state",
+            "load.stloads_state.as_deref()",
+            "load_events.event_data->>'normalized_status'",
+            "load_events.event_data->>'stloads_state'",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing STLoads mismatch reconciliation source {required}"
+            );
+        }
+
+        assert_eq!(
+            normalize_stloads_reconciliation_state(Some("published")).as_deref(),
+            Some("posted")
+        );
+        assert_eq!(
+            normalize_stloads_reconciliation_state(Some("carrier booked")).as_deref(),
+            Some("covered")
+        );
+        assert_eq!(
+            normalize_stloads_reconciliation_state(Some("sync-failed")).as_deref(),
+            Some("failed")
+        );
+        assert_eq!(normalize_stloads_reconciliation_state(Some("unknown")), None);
+    }
+
+    #[test]
     fn load_reconciliation_routes_are_mounted_permissioned_and_documented() {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -26900,6 +27106,295 @@ mod tests {
                 "missing Load Boards audit route doc {required}"
             );
         }
+    }
+
+    #[test]
+    fn load_boards_canonical_route_inventory_is_documented() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Load Boards canonical route inventory",
+            "Browser routes:",
+            "/load-boards",
+            "/load-boards/publish-queue",
+            "/load-boards/stloads",
+            "/load-boards/stloads/:load_id",
+            "/load-boards/sync-errors",
+            "/load-boards/webhooks",
+            "Backend read routes:",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/:id",
+            "GET /api/loadboard/loads/:id/events?category=stloads",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/loads/export",
+            "Backend mutation routes:",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/loads/bulk",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards route inventory entry {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_source_of_record_boundary_is_documented_and_enforced() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Load Boards STLoads source-of-record boundary",
+            "STLoads remains the load board of record",
+            "Saber TMS must not directly mutate STLoads database tables",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "load_events",
+            "search_audit_log",
+            "loadboard_source_id=stloads",
+            "raw provider payloads",
+            "credentials",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads source-of-record route doc {required}"
+            );
+        }
+
+        for (function_name, event_insert) in [
+            ("async fn enqueue_stloads_load", "insert_load_event_for_pool("),
+            (
+                "async fn mutate_stloads_load_action",
+                "insert_load_event_for_pool(",
+            ),
+            ("async fn mutate_stloads_sync_error", "insert_load_event("),
+            (
+                "async fn receive_stloads_status_webhook",
+                "insert_stloads_webhook_event(",
+            ),
+        ] {
+            let section = source
+                .split(function_name)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{function_name} missing"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            assert!(
+                section.contains(event_insert),
+                "{function_name} should append a local load event"
+            );
+        }
+
+        for event_type in [
+            "stloads_push_queued",
+            "stloads_withdraw_queued",
+            "stloads_close_queued",
+            "stloads_requeue_requested",
+            "stloads_sync_error_retry_requested",
+            "stloads_sync_error_resolved",
+            "stloads_sync_error_dismissed",
+            "stloads_webhook_status_received",
+        ] {
+            assert!(
+                source.contains(event_type),
+                "Load Boards source boundary should record local event {event_type}"
+            );
+        }
+
+        assert!(
+            source.contains("\"loadboard_source_id\": \"stloads\""),
+            "STLoads handoff facts should carry the local source id"
+        );
+
+        let lower_source = source.to_ascii_lowercase();
+        for forbidden in [
+            ["insert into ", "stloads"].concat(),
+            ["update ", "stloads"].concat(),
+            ["delete from ", "stloads"].concat(),
+            ["stloads", "_loads"].concat(),
+            ["stloads", "_board"].concat(),
+            ["stloads", ".remote"].concat(),
+        ] {
+            assert!(
+                !lower_source.contains(&forbidden),
+                "Load Boards code must not directly mutate or target STLoads-owned tables: {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_handoff_lifecycle_records_intent_then_response_facts() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Load Boards STLoads handoff lifecycle",
+            "before external STLoads processing",
+            "completion event",
+            "failure event",
+            "stloads_push_queued",
+            "stloads_withdraw_queued",
+            "stloads_close_queued",
+            "stloads_requeue_requested",
+            "stloads_sync_error_retry_requested",
+            "stloads_webhook_status_received",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads handoff lifecycle route doc {required}"
+            );
+        }
+
+        for (function_name, insert_call, response_marker) in [
+            (
+                "async fn enqueue_stloads_load",
+                "insert_load_event_for_pool(",
+                "StloadsPushResponse",
+            ),
+            (
+                "async fn mutate_stloads_load_action",
+                "insert_load_event_for_pool(",
+                "StloadsLoadActionResponse",
+            ),
+            (
+                "async fn mutate_stloads_sync_error",
+                "insert_load_event(",
+                "stloads_sync_error_action_response",
+            ),
+        ] {
+            let section = source
+                .split(function_name)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{function_name} missing"));
+            let section = section
+                .split("\nasync fn ")
+                .next()
+                .expect("function body section");
+            let insert_at = section
+                .find(insert_call)
+                .unwrap_or_else(|| panic!("{function_name} should write a handoff event"));
+            let response_at = section
+                .find(response_marker)
+                .unwrap_or_else(|| panic!("{function_name} should return a route response"));
+            assert!(
+                insert_at < response_at,
+                "{function_name} should record local handoff intent before returning accepted work"
+            );
+        }
+
+        let webhook_section = source
+            .split("async fn receive_stloads_status_webhook")
+            .nth(1)
+            .expect("receive_stloads_status_webhook missing")
+            .split("\nasync fn ")
+            .next()
+            .expect("webhook function body section");
+        assert!(
+            webhook_section.contains("stloads_webhook_audit_data(")
+                && webhook_section.contains("insert_stloads_webhook_event("),
+            "webhook response handling should persist local response facts"
+        );
+
+        assert_eq!(normalize_stloads_webhook_status("completed"), "closed");
+        assert_eq!(normalize_stloads_webhook_status("posted"), "posted");
+        assert_eq!(normalize_stloads_webhook_status("sync_failed"), "failed");
+        assert_eq!(normalize_stloads_webhook_status("rate_limit"), "rate_limited");
+    }
+
+    #[test]
+    fn load_boards_inbound_stloads_webhooks_update_saber_owned_state() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0053_loadboard_webhook_state_columns.sql");
+
+        for required in [
+            "Load Boards inbound STLoads webhook propagation",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "load board state",
+            "carrier assignment state",
+            "task state",
+            "notification readiness",
+            "audit trail",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/notifications",
+            "GET /api/tasks?source=stloads",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing inbound webhook propagation route doc {required}"
+            );
+        }
+
+        for expected in [
+            "stloads_state",
+            "carrier_assignment_state",
+            "stloads_last_webhook_at",
+            "stloads_remote_load_id",
+            "stloads_last_event_id",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing webhook state migration column {expected}"
+            );
+        }
+
+        for expected in [
+            "apply_stloads_webhook_saber_state(",
+            "stloads_webhook_carrier_assignment_state(",
+            "stloads_webhook_task_status(",
+            "stloads_webhook_notification_kind(",
+            "update loads",
+            "update tasks",
+            "notification_state",
+            "task_state",
+            "carrier_assignment_state",
+            "stloads_webhook_status_received",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing inbound webhook state propagation source {expected}"
+            );
+        }
+
+        assert_eq!(stloads_webhook_carrier_assignment_state("covered"), Some("assigned"));
+        assert_eq!(stloads_webhook_carrier_assignment_state("posted"), None);
+        assert_eq!(stloads_webhook_task_status("failed"), Some("open"));
+        assert_eq!(stloads_webhook_task_status("rate_limited"), Some("open"));
+        assert_eq!(stloads_webhook_task_status("closed"), Some("completed"));
+        assert_eq!(
+            stloads_webhook_notification_kind("failed"),
+            "stloads_failure"
+        );
+        assert_eq!(
+            stloads_webhook_notification_kind("covered"),
+            "stloads_status_update"
+        );
     }
 
     #[test]
