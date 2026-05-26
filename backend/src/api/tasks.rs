@@ -13755,7 +13755,7 @@ mod tests {
             .expect("production task source");
         let docs = include_str!("../../../docs/tasks-assignment-rules.md");
         let route_docs = include_str!("../../../apiroutes.md");
-        let migration = include_str!("../../migrations/0036_task_assignment_rules.sql");
+        let migration = include_str!("../../migrations/0044_task_assignment_rules.sql");
 
         assert_eq!(task_queue_token("unassigned"), Some("unassigned"));
 

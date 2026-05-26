@@ -803,7 +803,7 @@ Rule create route:            POST /api/tasks/assignment-rules
 Rule update route:            PATCH /api/tasks/assignment-rules/:id
 Rule delete route:            DELETE /api/tasks/assignment-rules/:id
 Task create route:            POST /api/tasks
-Rule migration:               backend/migrations/0036_task_assignment_rules.sql
+Rule migration:               backend/migrations/0044_task_assignment_rules.sql
 Rule document:                docs/tasks-assignment-rules.md
 ```
 
