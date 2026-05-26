@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map};
@@ -10,6 +11,12 @@ const STLOADS_WEBHOOK_EVENTS_ROUTE: &str = "/api/loadboard/stloads/events?limit=
 const LOAD_BOARDS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOAD_BOARD_CREATE_TASK_ROUTE: &str = "/api/dashboard/actions/create-task";
 const LOAD_BOARD_BULK_EXPORT_MAX_ROWS: usize = 100;
+const LOAD_BOARD_QUEUE_DEPTH_WARNING_THRESHOLD: usize = 10;
+const LOAD_BOARD_QUEUE_DEPTH_CRITICAL_THRESHOLD: usize = 25;
+const LOAD_BOARD_LATENCY_WARNING_MINUTES: i64 = 30;
+const LOAD_BOARD_LATENCY_CRITICAL_MINUTES: i64 = 60;
+const LOAD_BOARD_FRESHNESS_STALE_MINUTES: i64 = 60;
+const LOAD_BOARD_FRESHNESS_CRITICAL_MINUTES: i64 = 120;
 
 fn load_board_loads_page_route(cursor: Option<usize>) -> String {
     let mut route = LOAD_BOARDS_ROUTE.to_string();
@@ -41,6 +48,8 @@ struct LoadBoardSessionResponse {
 #[derive(Clone, Debug, Default, Deserialize)]
 struct LoadBoardSessionUser {
     #[serde(default)]
+    company_name: Option<String>,
+    #[serde(default)]
     permissions: Vec<String>,
 }
 
@@ -53,6 +62,8 @@ struct StloadsWebhookEventsResponse {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct StloadsWebhookEvent {
     id: String,
+    #[serde(default)]
+    company_name: Option<String>,
     load_id: String,
     load_number: String,
     status: String,
@@ -71,6 +82,8 @@ struct LoadEventsResponse {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct LoadBoardEvent {
     id: String,
+    #[serde(default)]
+    company_name: Option<String>,
     event_type: String,
     category: String,
     actor_email: Option<String>,
@@ -81,6 +94,8 @@ struct LoadBoardEvent {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct LoadBoardLoad {
     id: String,
+    #[serde(default)]
+    company_name: Option<String>,
     load_number: String,
     status: String,
     customer: Option<String>,
@@ -301,27 +316,64 @@ pub fn LoadBoardsPage() -> impl IntoView {
     let selected_webhook_event_ids = create_rw_signal(Vec::<String>::new());
     let bulk_retrying = create_rw_signal(false);
     let refresh_tick = create_rw_signal(0usize);
+    let session_checked = create_rw_signal(false);
+    let read_denied = create_rw_signal(false);
+    let session_company = create_rw_signal(None::<String>);
     let auth_navigate = navigate.clone();
+    let session_auth_navigate = navigate.clone();
 
     create_effect(move |_| {
+        let session_auth_navigate = session_auth_navigate.clone();
         spawn_local(async move {
             if let Ok(response) = Request::get(LOAD_BOARDS_SESSION_ROUTE).send().await {
                 if response.ok() {
-                    if let Ok(session) = response.json::<LoadBoardSessionResponse>().await {
-                        if let Some(user) = session.user {
-                            permissions.set(user.permissions);
+                    match response.json::<LoadBoardSessionResponse>().await {
+                        Ok(session) => {
+                            if let Some(user) = session.user {
+                                session_company.set(user.company_name.clone());
+                                let user_permissions = user.permissions;
+                                read_denied
+                                    .set(!load_board_can_read_board_state(&user_permissions));
+                                permissions.set(user_permissions);
+                                session_checked.set(true);
+                            } else {
+                                read_denied.set(true);
+                                session_checked.set(true);
+                            }
+                        }
+                        Err(_) => {
+                            read_denied.set(true);
+                            session_checked.set(true);
                         }
                     }
+                } else if response.status() == 401 || response.status() == 403 {
+                    session_auth_navigate("/login", Default::default());
+                } else {
+                    read_denied.set(true);
+                    session_checked.set(true);
                 }
+            } else {
+                read_denied.set(true);
+                session_checked.set(true);
             }
         });
     });
 
     create_effect(move |_| {
+        if !session_checked.get() {
+            return;
+        }
         refresh_tick.get();
-        loading.set(true);
+        if read_denied.get() {
+            loading.set(false);
+            error.set(Some("Not permitted".to_string()));
+            return;
+        }
+        let has_existing_loads = !loads.get_untracked().is_empty();
+        loading.set(!has_existing_loads);
         error.set(None);
         let auth_navigate = auth_navigate.clone();
+        let company_name = session_company.get_untracked();
         spawn_local(async move {
             match Request::get(&load_board_loads_page_route(None))
                 .send()
@@ -329,7 +381,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
             {
                 Ok(response) if response.ok() => {
                     match response.json::<LoadBoardListResponse>().await {
-                        Ok(payload) => {
+                        Ok(mut payload) => {
+                            payload.loads = load_board_filter_loads_for_company(
+                                payload.loads,
+                                company_name.as_deref(),
+                            );
                             selected_id.update(|current| {
                                 if current.as_ref().is_some_and(|id| {
                                     payload.loads.iter().any(|load| &load.id == id)
@@ -342,17 +398,19 @@ pub fn LoadBoardsPage() -> impl IntoView {
                             loads.set(payload.loads);
                             selected_load_ids.set(Vec::new());
                         }
-                        Err(_) => error.set(Some("Load board records unavailable".to_string())),
+                        Err(_) => {
+                            error.set(Some(load_board_refresh_error_message(has_existing_loads)))
+                        }
                     }
                 }
                 Ok(response) => {
                     if response.status() == 401 || response.status() == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some("Load board records unavailable".to_string()));
+                        error.set(Some(load_board_refresh_error_message(has_existing_loads)));
                     }
                 }
-                Err(_) => error.set(Some("Load board records unavailable".to_string())),
+                Err(_) => error.set(Some(load_board_refresh_error_message(has_existing_loads))),
             }
             loading.set(false);
         });
@@ -360,6 +418,9 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
     let selected_events_auth_navigate = navigate.clone();
     create_effect(move |_| {
+        if !session_checked.get() || read_denied.get() {
+            return;
+        }
         let selected = selected_id.get();
         selected_events.set(Vec::new());
         selected_events_error.set(None);
@@ -367,12 +428,16 @@ pub fn LoadBoardsPage() -> impl IntoView {
             return;
         };
         let selected_events_auth_navigate = selected_events_auth_navigate.clone();
+        let company_name = session_company.get_untracked();
         spawn_local(async move {
             let route = format!("/api/loadboard/loads/{load_id}/events?category=stloads");
             match Request::get(&route).send().await {
                 Ok(response) if response.ok() => {
                     match response.json::<LoadEventsResponse>().await {
-                        Ok(payload) => selected_events.set(payload.events),
+                        Ok(payload) => selected_events.set(load_board_filter_events_for_company(
+                            payload.events,
+                            company_name.as_deref(),
+                        )),
                         Err(_) => {
                             selected_events_error.set(Some("Event history unavailable".to_string()))
                         }
@@ -392,10 +457,19 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
     let webhook_auth_navigate = navigate.clone();
     create_effect(move |_| {
+        if !session_checked.get() {
+            return;
+        }
         refresh_tick.get();
+        if read_denied.get() {
+            webhook_loading.set(false);
+            webhook_error.set(Some("Not permitted".to_string()));
+            return;
+        }
         webhook_loading.set(true);
         webhook_error.set(None);
         let webhook_auth_navigate = webhook_auth_navigate.clone();
+        let company_name = session_company.get_untracked();
         spawn_local(async move {
             match Request::get(&load_board_webhook_events_page_route(None))
                 .send()
@@ -403,7 +477,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
             {
                 Ok(response) if response.ok() => {
                     match response.json::<StloadsWebhookEventsResponse>().await {
-                        Ok(payload) => {
+                        Ok(mut payload) => {
+                            payload.events = load_board_filter_webhook_events_for_company(
+                                payload.events,
+                                company_name.as_deref(),
+                            );
                             webhook_next_cursor.set(payload.next_cursor);
                             webhook_events.set(payload.events);
                             selected_webhook_event_ids.set(Vec::new());
@@ -489,7 +567,23 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 }).collect_view()}
             </section>
 
-            {move || error.get().map(|message| view! { <div class="loadboards-alert">{message}</div> })}
+            {move || load_board_degraded_state(
+                loads.get().len(),
+                error.get(),
+                webhook_error.get(),
+            ).map(|state| view! {
+                <div class=state.alert_class>
+                    <strong>{state.label}</strong>
+                    <span>{state.message}</span>
+                </div>
+            })}
+            {move || {
+                if load_board_degraded_state(loads.get().len(), error.get(), webhook_error.get()).is_some() {
+                    None
+                } else {
+                    error.get().map(|message| view! { <div class="loadboards-alert">{message}</div> })
+                }
+            }}
 
             <section class="loadboards-layout">
                 <section class="loadboards-panel">
@@ -556,6 +650,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 visible_webhook_events.get(),
                                 selected_webhook_event_ids,
                                 bulk_retrying,
+                                permissions.get(),
                                 action_message,
                                 refresh_tick,
                             )}
@@ -572,6 +667,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 webhook_loading_more,
                                 webhook_next_cursor,
                                 webhook_events,
+                                session_company,
                             )}
                         }.into_view()
                     } else {
@@ -598,7 +694,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 action_message,
                                 refresh_tick,
                             )}
-                            <div class="loadboards-table-scroll">
+                            <div class=move || load_board_table_shell_class(
+                                loads.get().len(),
+                                error.get(),
+                                webhook_error.get(),
+                            )>
                                 <table class="loadboards-table">
                                     <thead>
                                         <tr>
@@ -633,6 +733,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 loading_more,
                                 next_cursor,
                                 loads,
+                                session_company,
                             )}
                         }.into_view()
                     }}
@@ -722,6 +823,7 @@ fn load_board_rows(
             let can_select =
                 load_board_can_push_to_stloads(&load, &permissions)
                     || load_board_can_withdraw_from_stloads(&load, &permissions);
+            let rate_label = rate_visibility_label_for_permissions(load.rate.as_deref(), &permissions);
             let checkbox_checked_id = load.id.clone();
             let checkbox_change_id = load.id.clone();
             view! {
@@ -751,7 +853,7 @@ fn load_board_rows(
                     <td>{load_board_schedule(&load)}</td>
                     <td>{display_value(load.equipment_requirements.as_deref())}</td>
                     <td>{display_value(load.carrier.as_deref())}</td>
-                    <td>{rate_visibility_label(load.rate.as_deref())}</td>
+                    <td>{rate_label}</td>
                     <td>{load_board_action_state(&load)}</td>
                     <td>{display_value(load.owner.as_deref())}</td>
                     <td>{load_board_result_message(&load)}</td>
@@ -767,6 +869,7 @@ fn load_board_load_more_controls(
     loading_more: RwSignal<bool>,
     next_cursor: RwSignal<Option<usize>>,
     loads: RwSignal<Vec<LoadBoardLoad>>,
+    session_company: RwSignal<Option<String>>,
 ) -> View {
     view! {
         <div class="loadboards-pagination">
@@ -777,12 +880,17 @@ fn load_board_load_more_controls(
                     let Some(cursor) = next_cursor.get_untracked() else {
                         return;
                     };
+                    let company_name = session_company.get_untracked();
                     loading_more.set(true);
                     spawn_local(async move {
                         match Request::get(&load_board_loads_page_route(Some(cursor))).send().await {
                             Ok(response) if response.ok() => {
                                 match response.json::<LoadBoardListResponse>().await {
-                                    Ok(payload) => {
+                                    Ok(mut payload) => {
+                                        payload.loads = load_board_filter_loads_for_company(
+                                            payload.loads,
+                                            company_name.as_deref(),
+                                        );
                                         next_cursor.set(payload.next_cursor);
                                         loads.update(|current| {
                                             *current = merge_load_board_pages(
@@ -1234,18 +1342,26 @@ fn load_board_bulk_retry_controls(
     rows: Vec<StloadsWebhookEvent>,
     selected_ids: RwSignal<Vec<String>>,
     retrying: RwSignal<bool>,
+    permissions: Vec<String>,
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
 ) -> View {
     let rows_for_click = rows.clone();
     let rows_for_summary = rows.clone();
     let rows_for_disabled = rows;
+    let permissions_for_click = permissions.clone();
+    let permissions_for_summary = permissions.clone();
+    let permissions_for_disabled = permissions;
     view! {
         <div class="loadboards-bulk-bar">
             <div>
                 <strong>"Bulk retry"</strong>
                 <span>{move || {
-                    let review = load_board_bulk_retry_review(&rows_for_summary, &selected_ids.get());
+                    let review = load_board_bulk_retry_review(
+                        &rows_for_summary,
+                        &selected_ids.get(),
+                        &permissions_for_summary,
+                    );
                     format!(
                         "{} selected, {} retryable, {} skipped",
                         review.selected,
@@ -1258,12 +1374,20 @@ fn load_board_bulk_retry_controls(
                 type="button"
                 disabled=move || {
                     retrying.get()
-                        || load_board_bulk_retry_review(&rows_for_disabled, &selected_ids.get())
+                        || load_board_bulk_retry_review(
+                            &rows_for_disabled,
+                            &selected_ids.get(),
+                            &permissions_for_disabled,
+                        )
                             .retryable
                             .is_empty()
                 }
                 on:click=move |_| {
-                    let review = load_board_bulk_retry_review(&rows_for_click, &selected_ids.get_untracked());
+                    let review = load_board_bulk_retry_review(
+                        &rows_for_click,
+                        &selected_ids.get_untracked(),
+                        &permissions_for_click,
+                    );
                     if retrying.get_untracked() || review.retryable.is_empty() {
                         action_message.set(Some("No retryable failures selected".to_string()));
                         return;
@@ -1352,6 +1476,7 @@ fn load_board_webhook_load_more_controls(
     loading_more: RwSignal<bool>,
     next_cursor: RwSignal<Option<usize>>,
     webhook_events: RwSignal<Vec<StloadsWebhookEvent>>,
+    session_company: RwSignal<Option<String>>,
 ) -> View {
     view! {
         <div class="loadboards-pagination">
@@ -1362,12 +1487,17 @@ fn load_board_webhook_load_more_controls(
                     let Some(cursor) = next_cursor.get_untracked() else {
                         return;
                     };
+                    let company_name = session_company.get_untracked();
                     loading_more.set(true);
                     spawn_local(async move {
                         match Request::get(&load_board_webhook_events_page_route(Some(cursor))).send().await {
                             Ok(response) if response.ok() => {
                                 match response.json::<StloadsWebhookEventsResponse>().await {
-                                    Ok(payload) => {
+                                    Ok(mut payload) => {
+                                        payload.events = load_board_filter_webhook_events_for_company(
+                                            payload.events,
+                                            company_name.as_deref(),
+                                        );
                                         next_cursor.set(payload.next_cursor);
                                         webhook_events.update(|current| {
                                             *current = merge_load_board_webhook_event_pages(
@@ -1433,11 +1563,16 @@ fn load_board_webhook_event_rows(
 
     rows.into_iter()
         .map(|event| {
-            let can_retry = load_board_webhook_event_can_retry(&event);
+            let can_retry = load_board_webhook_event_retry_allowed(&event, &permissions);
             let task_enabled = load_board_can_create_follow_up_task(&permissions);
             let retry_event = event.clone();
             let task_event = event.clone();
             let task_permissions = permissions.clone();
+            let event_status = load_board_webhook_status_label(&event.status);
+            let event_result = load_board_webhook_result_label(&event.result);
+            let event_message = load_board_operator_message_label(
+                &financial_text_visibility_label_for_permissions(&event.message, &permissions),
+            );
             let checkbox_checked_id = event.id.clone();
             let checkbox_change_id = event.id.clone();
             view! {
@@ -1457,8 +1592,8 @@ fn load_board_webhook_event_rows(
                         />
                     </td>
                     <td>{compact_timestamp(&event.received_at)}</td>
-                    <td><span class=load_board_webhook_status_class(&event.status)>{event.status.clone()}</span></td>
-                    <td>{event.result.clone()}</td>
+                    <td><span class=load_board_webhook_status_class(&event_status)>{event_status}</span></td>
+                    <td>{event_result}</td>
                     <td><a href=format!("/loads/{}", event.load_id.clone())>{event.load_number.clone()}</a></td>
                     <td>{load_board_remote_record_link(event.remote_record_id.as_deref())}</td>
                     <td>{load_board_webhook_follow_up_task_button(
@@ -1499,7 +1634,7 @@ fn load_board_webhook_event_rows(
                             }
                         >{load_board_webhook_retry_state(&event)}</button>
                     </td>
-                    <td>{event.message.clone()}</td>
+                    <td>{event_message}</td>
                 </tr>
             }
         })
@@ -1572,11 +1707,13 @@ fn load_board_inspector(
                 <div><dt>"Delivery"</dt><dd>{load.delivery_at.as_deref().map(compact_timestamp).unwrap_or_else(empty_cell)}</dd></div>
                 <div><dt>"Equipment"</dt><dd>{display_value(load.equipment_requirements.as_deref())}</dd></div>
                 <div><dt>"Carrier"</dt><dd>{display_value(load.carrier.as_deref())}</dd></div>
-                <div><dt>"Rate"</dt><dd>{rate_visibility_label(load.rate.as_deref())}</dd></div>
+                <div><dt>"Rate"</dt><dd>{rate_visibility_label_for_permissions(load.rate.as_deref(), &permissions)}</dd></div>
                 <div><dt>"Documents"</dt><dd>{readiness_label(load.documents.as_deref())}</dd></div>
                 <div><dt>"Tracking"</dt><dd>{readiness_label(load.tracking.as_deref())}</dd></div>
-                <div><dt>"Margin"</dt><dd>{margin_label(load.margin.as_deref())}</dd></div>
+                <div><dt>"Margin"</dt><dd>{margin_visibility_label_for_permissions(load.margin.as_deref(), &permissions)}</dd></div>
                 <div><dt>"Owner"</dt><dd>{display_value(load.owner.as_deref())}</dd></div>
+                <div><dt>"Credentials"</dt><dd>{load_board_credential_state_label(&load)}</dd></div>
+                <div><dt>"Freshness"</dt><dd>{load_board_freshness_label(&load)}</dd></div>
                 <div><dt>"Next"</dt><dd>{next_action}</dd></div>
                 <div><dt>"Readiness"</dt><dd>{publish_readiness_summary(&load)}</dd></div>
                 <div><dt>"Sync Error"</dt><dd>{sync_error_reason(&load)}</dd></div>
@@ -2017,7 +2154,7 @@ fn load_board_action_enabled(
     load: &LoadBoardLoad,
     permissions: &[String],
 ) -> bool {
-    load_board_has_stloads_permission(permissions)
+    load_board_has_action_permission(action, permissions)
         && matches!(
             load_board_action_disabled_reason(action, load, permissions).as_str(),
             "Ready"
@@ -2029,7 +2166,7 @@ fn load_board_action_disabled_reason(
     load: &LoadBoardLoad,
     permissions: &[String],
 ) -> String {
-    if !load_board_has_stloads_permission(permissions) {
+    if !load_board_has_action_permission(action, permissions) {
         return "Not permitted".to_string();
     }
     let state = normalized_board_state(load.stloads_state.as_deref(), &load.status);
@@ -2070,8 +2207,79 @@ fn load_board_has_stloads_permission(permissions: &[String]) -> bool {
         permissions,
         &[
             "loads.stloads",
+            "loads.write",
             "loads.admin",
             "search.loads",
+            "search.admin",
+        ],
+    )
+}
+
+fn load_board_can_read_board_state(permissions: &[String]) -> bool {
+    load_board_has_permission(
+        permissions,
+        &[
+            "loads.read",
+            "loads.stloads",
+            "loads.write",
+            "loads.push",
+            "loads.withdraw",
+            "loads.close",
+            "loads.retry",
+            "loads.requeue",
+            "loads.export",
+            "loads.admin",
+            "search.read",
+            "search.loads",
+            "search.admin",
+        ],
+    )
+}
+
+fn load_board_has_action_permission(
+    action: LoadBoardOperatorAction,
+    permissions: &[String],
+) -> bool {
+    if load_board_has_stloads_permission(permissions) {
+        return true;
+    }
+    let allowed: &[&str] = match action {
+        LoadBoardOperatorAction::Push => &["loads.push", "loads.admin", "search.admin"],
+        LoadBoardOperatorAction::Withdraw => &["loads.withdraw", "loads.admin", "search.admin"],
+        LoadBoardOperatorAction::Close => &["loads.close", "loads.admin", "search.admin"],
+        LoadBoardOperatorAction::Requeue => &[
+            "loads.retry",
+            "loads.requeue",
+            "loads.admin",
+            "search.admin",
+        ],
+    };
+    load_board_has_permission(permissions, allowed)
+}
+
+fn load_board_can_retry_failed_sync(permissions: &[String]) -> bool {
+    load_board_has_permission(
+        permissions,
+        &[
+            "loads.retry",
+            "loads.requeue",
+            "loads.stloads",
+            "loads.write",
+            "loads.admin",
+            "search.loads",
+            "search.admin",
+        ],
+    )
+}
+
+fn load_board_can_view_financial_fields(permissions: &[String]) -> bool {
+    load_board_has_permission(
+        permissions,
+        &[
+            "loads.financials",
+            "loads.rate",
+            "loads.admin",
+            "search.accounting",
             "search.admin",
         ],
     )
@@ -2097,7 +2305,7 @@ fn load_board_has_permission(permissions: &[String], allowed: &[&str]) -> bool {
 }
 
 fn load_board_push_disabled_reason(load: &LoadBoardLoad, permissions: &[String]) -> String {
-    if !load_board_has_stloads_permission(permissions) {
+    if !load_board_has_action_permission(LoadBoardOperatorAction::Push, permissions) {
         return "Not permitted".to_string();
     }
     let issues = publish_readiness_issues(load);
@@ -2331,6 +2539,62 @@ fn load_board_export_selected_ids(rows: &[LoadBoardLoad]) -> String {
         .join(",")
 }
 
+fn load_board_filter_loads_for_company(
+    loads: Vec<LoadBoardLoad>,
+    session_company: Option<&str>,
+) -> Vec<LoadBoardLoad> {
+    loads
+        .into_iter()
+        .filter(|load| {
+            load_board_record_is_in_session_company(load.company_name.as_deref(), session_company)
+        })
+        .collect()
+}
+
+fn load_board_filter_webhook_events_for_company(
+    events: Vec<StloadsWebhookEvent>,
+    session_company: Option<&str>,
+) -> Vec<StloadsWebhookEvent> {
+    events
+        .into_iter()
+        .filter(|event| {
+            load_board_record_is_in_session_company(event.company_name.as_deref(), session_company)
+        })
+        .collect()
+}
+
+fn load_board_filter_events_for_company(
+    events: Vec<LoadBoardEvent>,
+    session_company: Option<&str>,
+) -> Vec<LoadBoardEvent> {
+    events
+        .into_iter()
+        .filter(|event| {
+            load_board_record_is_in_session_company(event.company_name.as_deref(), session_company)
+        })
+        .collect()
+}
+
+fn load_board_record_is_in_session_company(
+    record_company: Option<&str>,
+    session_company: Option<&str>,
+) -> bool {
+    let Some(record_company) = load_board_normalized_company(record_company) else {
+        return true;
+    };
+    let Some(session_company) = load_board_normalized_company(session_company) else {
+        return false;
+    };
+    record_company == session_company
+}
+
+fn load_board_normalized_company(company: Option<&str>) -> Option<String> {
+    company
+        .map(str::trim)
+        .filter(|company| !company.is_empty())
+        .map(|company| company.to_ascii_lowercase())
+}
+
 fn load_board_export_sort(filters: &LoadBoardFilters) -> String {
     match filters.sort.trim() {
         "updated_asc" => "updated_asc".to_string(),
@@ -2434,10 +2698,15 @@ fn load_board_last_response(events: &[LoadBoardEvent]) -> String {
 }
 
 fn load_board_can_view_technical_details(permissions: &[String]) -> bool {
-    permissions
-        .iter()
-        .map(|permission| permission.trim())
-        .any(|permission| matches!(permission, "loads.admin" | "search.admin"))
+    load_board_has_permission(
+        permissions,
+        &[
+            "loads.admin",
+            "search.admin",
+            "support.admin",
+            "support.loadboards",
+        ],
+    )
 }
 
 fn load_board_technical_detail_panel(events: &[LoadBoardEvent]) -> View {
@@ -2532,12 +2801,7 @@ fn load_board_redacted_metadata_value(value: &str) -> String {
 }
 
 fn load_board_event_label(event: &LoadBoardEvent) -> String {
-    let event_type = event.event_type.replace('_', " ");
-    let mut chars = event_type.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-        None => "Event".to_string(),
-    }
+    load_board_operator_code_label(&event.event_type)
 }
 
 fn load_board_event_result(event: &LoadBoardEvent) -> String {
@@ -2549,7 +2813,7 @@ fn load_board_event_result(event: &LoadBoardEvent) -> String {
         .and_then(|value| value.as_str())
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(|value| value.replace('_', " "))
+        .map(load_board_operator_code_label)
         .unwrap_or_else(|| "Recorded".to_string())
 }
 
@@ -2567,7 +2831,51 @@ struct LoadBoardHealthIndicator {
     class_name: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardDegradedState {
+    label: &'static str,
+    message: &'static str,
+    alert_class: &'static str,
+    table_class: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardCredentialHealth {
+    label: &'static str,
+    summary: &'static str,
+    action: &'static str,
+    class_name: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardQueueDepthHealth {
+    label: &'static str,
+    value: String,
+    class_name: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardLatencyHealth {
+    label: &'static str,
+    value: String,
+    class_name: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardFreshnessHealth {
+    label: &'static str,
+    value: String,
+    class_name: &'static str,
+}
+
 fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
+    let freshness = load_board_freshness_health_at(&loads, Utc::now());
+    let freshness_class = match freshness.label {
+        "Refresh required" => "loadboards-metric loadboards-metric-risk",
+        "Stale" => "loadboards-metric loadboards-metric-attention",
+        _ => "loadboards-metric",
+    };
+
     vec![
         LoadBoardMetric {
             label: "Posted",
@@ -2642,6 +2950,11 @@ fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
             value: load_board_last_success(&loads),
             class_name: "loadboards-metric",
         },
+        LoadBoardMetric {
+            label: "Freshness",
+            value: freshness.value,
+            class_name: freshness_class,
+        },
     ]
 }
 
@@ -2713,26 +3026,23 @@ fn load_board_operational_health_indicators(
         },
         LoadBoardHealthIndicator {
             label: "Queue depth",
-            value: loads
-                .iter()
-                .filter(|load| board_state_is(load, "queued"))
-                .count()
-                .to_string(),
-            class_name: "loadboards-health",
+            value: load_board_queue_depth_health(loads).value,
+            class_name: load_board_queue_depth_health(loads).class_name,
         },
         LoadBoardHealthIndicator {
             label: "Push latency",
-            value: load_board_average_push_latency(loads),
-            class_name: "loadboards-health",
+            value: load_board_latency_health(loads, webhook_events).value,
+            class_name: load_board_latency_health(loads, webhook_events).class_name,
+        },
+        LoadBoardHealthIndicator {
+            label: "Freshness",
+            value: load_board_freshness_health_at(loads, Utc::now()).value,
+            class_name: load_board_freshness_health_at(loads, Utc::now()).class_name,
         },
         LoadBoardHealthIndicator {
             label: "Credentials",
-            value: load_board_credentials_validity(loads),
-            class_name: if loads.iter().any(load_board_has_credential_issue) {
-                "loadboards-health loadboards-health-risk"
-            } else {
-                "loadboards-health"
-            },
+            value: load_board_credential_health(loads).label.to_string(),
+            class_name: load_board_credential_health(loads).class_name,
         },
         LoadBoardHealthIndicator {
             label: "Database sync",
@@ -2773,37 +3083,255 @@ fn load_board_failed_event_count(
     load_failures + webhook_failures
 }
 
-fn load_board_average_push_latency(loads: &[LoadBoardLoad]) -> String {
-    if loads.iter().any(|load| {
-        ["queued", "posted", "booked"]
-            .iter()
-            .any(|state| board_state_is(load, state))
-    }) {
-        "Pending metric".to_string()
+fn load_board_latency_health(
+    loads: &[LoadBoardLoad],
+    webhook_events: &[StloadsWebhookEvent],
+) -> LoadBoardLatencyHealth {
+    let Some(oldest_queued) = loads
+        .iter()
+        .filter(|load| board_state_is(load, "queued"))
+        .filter_map(|load| parse_load_board_timestamp(&load.updated_at))
+        .min()
+    else {
+        return LoadBoardLatencyHealth {
+            label: "Latency clear",
+            value: "-".to_string(),
+            class_name: "loadboards-health",
+        };
+    };
+
+    let Some(latest_webhook) = webhook_events
+        .iter()
+        .filter_map(|event| parse_load_board_timestamp(&event.received_at))
+        .max()
+    else {
+        return LoadBoardLatencyHealth {
+            label: "Latency pending",
+            value: "Pending metric".to_string(),
+            class_name: "loadboards-health loadboards-health-warning",
+        };
+    };
+
+    let latency_minutes = (latest_webhook - oldest_queued).num_minutes().max(0);
+    if latency_minutes >= LOAD_BOARD_LATENCY_CRITICAL_MINUTES {
+        LoadBoardLatencyHealth {
+            label: "Latency critical",
+            value: format!("{latency_minutes}m"),
+            class_name: "loadboards-health loadboards-health-risk",
+        }
+    } else if latency_minutes >= LOAD_BOARD_LATENCY_WARNING_MINUTES {
+        LoadBoardLatencyHealth {
+            label: "Latency warning",
+            value: format!("{latency_minutes}m"),
+            class_name: "loadboards-health loadboards-health-warning",
+        }
     } else {
-        "-".to_string()
+        LoadBoardLatencyHealth {
+            label: "Latency normal",
+            value: format!("{latency_minutes}m"),
+            class_name: "loadboards-health",
+        }
     }
 }
 
-fn load_board_credentials_validity(loads: &[LoadBoardLoad]) -> String {
-    if loads.iter().any(load_board_has_credential_issue) {
-        "Needs review".to_string()
-    } else if loads.is_empty() {
-        "Unknown".to_string()
+fn load_board_freshness_health_at(
+    loads: &[LoadBoardLoad],
+    now: DateTime<Utc>,
+) -> LoadBoardFreshnessHealth {
+    let Some(latest_update) = loads
+        .iter()
+        .filter_map(|load| parse_load_board_timestamp(&load.updated_at))
+        .max()
+    else {
+        return LoadBoardFreshnessHealth {
+            label: "Unknown",
+            value: "-".to_string(),
+            class_name: "loadboards-health",
+        };
+    };
+
+    let age_minutes = (now - latest_update).num_minutes().max(0);
+    if age_minutes >= LOAD_BOARD_FRESHNESS_CRITICAL_MINUTES {
+        LoadBoardFreshnessHealth {
+            label: "Refresh required",
+            value: format!("{age_minutes}m stale"),
+            class_name: "loadboards-health loadboards-health-risk",
+        }
+    } else if age_minutes >= LOAD_BOARD_FRESHNESS_STALE_MINUTES {
+        LoadBoardFreshnessHealth {
+            label: "Stale",
+            value: format!("{age_minutes}m stale"),
+            class_name: "loadboards-health loadboards-health-warning",
+        }
     } else {
-        "Valid".to_string()
+        LoadBoardFreshnessHealth {
+            label: "Fresh",
+            value: "Fresh".to_string(),
+            class_name: "loadboards-health",
+        }
+    }
+}
+
+fn load_board_freshness_label(load: &LoadBoardLoad) -> String {
+    load_board_freshness_label_at(load, Utc::now())
+}
+
+fn load_board_freshness_label_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> String {
+    let Some(updated_at) = parse_load_board_timestamp(&load.updated_at) else {
+        return "Unknown".to_string();
+    };
+    let age_minutes = (now - updated_at).num_minutes().max(0);
+
+    if age_minutes >= LOAD_BOARD_FRESHNESS_CRITICAL_MINUTES {
+        format!("Refresh required {age_minutes}m")
+    } else if age_minutes >= LOAD_BOARD_FRESHNESS_STALE_MINUTES {
+        format!("Stale {age_minutes}m")
+    } else {
+        "Fresh".to_string()
+    }
+}
+
+fn parse_load_board_timestamp(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|timestamp| timestamp.with_timezone(&Utc))
+        .ok()
+}
+
+fn load_board_queue_depth_health(loads: &[LoadBoardLoad]) -> LoadBoardQueueDepthHealth {
+    let queued = loads
+        .iter()
+        .filter(|load| board_state_is(load, "queued"))
+        .count();
+
+    if queued >= LOAD_BOARD_QUEUE_DEPTH_CRITICAL_THRESHOLD {
+        LoadBoardQueueDepthHealth {
+            label: "Queue critical",
+            value: format!("{queued} queued"),
+            class_name: "loadboards-health loadboards-health-risk",
+        }
+    } else if queued >= LOAD_BOARD_QUEUE_DEPTH_WARNING_THRESHOLD {
+        LoadBoardQueueDepthHealth {
+            label: "Queue building",
+            value: format!("{queued} queued"),
+            class_name: "loadboards-health loadboards-health-warning",
+        }
+    } else {
+        LoadBoardQueueDepthHealth {
+            label: "Queue normal",
+            value: format!("{queued} queued"),
+            class_name: "loadboards-health",
+        }
     }
 }
 
 fn load_board_has_credential_issue(load: &LoadBoardLoad) -> bool {
-    load.stloads_state
+    !matches!(load_board_credential_state_label(load), "Valid" | "Unknown")
+}
+
+fn load_board_credential_health(loads: &[LoadBoardLoad]) -> LoadBoardCredentialHealth {
+    let label = loads
+        .iter()
+        .map(load_board_credential_state_label)
+        .find(|label| *label == "Permission denied")
+        .or_else(|| {
+            loads
+                .iter()
+                .map(load_board_credential_state_label)
+                .find(|label| *label == "Expired")
+        })
+        .or_else(|| {
+            loads
+                .iter()
+                .map(load_board_credential_state_label)
+                .find(|label| *label == "Invalid")
+        })
+        .or_else(|| {
+            loads
+                .iter()
+                .map(load_board_credential_state_label)
+                .find(|label| *label == "Missing")
+        })
+        .unwrap_or(if loads.is_empty() { "Unknown" } else { "Valid" });
+
+    match label {
+        "Permission denied" => LoadBoardCredentialHealth {
+            label,
+            summary: "STLoads access denied",
+            action: "Ask an admin to update STLoads access",
+            class_name: "loadboards-health loadboards-health-risk",
+        },
+        "Expired" => LoadBoardCredentialHealth {
+            label,
+            summary: "STLoads credentials expired",
+            action: "Refresh STLoads credentials",
+            class_name: "loadboards-health loadboards-health-risk",
+        },
+        "Invalid" => LoadBoardCredentialHealth {
+            label,
+            summary: "STLoads credentials invalid",
+            action: "Replace STLoads credentials",
+            class_name: "loadboards-health loadboards-health-risk",
+        },
+        "Missing" => LoadBoardCredentialHealth {
+            label,
+            summary: "STLoads credentials missing",
+            action: "Add STLoads credentials",
+            class_name: "loadboards-health loadboards-health-risk",
+        },
+        "Unknown" => LoadBoardCredentialHealth {
+            label,
+            summary: "No STLoads credential signal",
+            action: "Check after first handoff",
+            class_name: "loadboards-health",
+        },
+        _ => LoadBoardCredentialHealth {
+            label: "Valid",
+            summary: "STLoads credentials ready",
+            action: "No credential action needed",
+            class_name: "loadboards-health",
+        },
+    }
+}
+
+fn load_board_credential_state_label(load: &LoadBoardLoad) -> &'static str {
+    let state = load
+        .stloads_state
         .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("credential")
-        || sync_error_reason(load)
-            .to_ascii_lowercase()
-            .contains("credential")
+        .unwrap_or(&load.status)
+        .to_ascii_lowercase();
+
+    if state.contains("permission")
+        || state.contains("forbidden")
+        || state.contains("denied")
+        || state.contains("scope")
+    {
+        "Permission denied"
+    } else if state.contains("expired") || state.contains("expire") {
+        "Expired"
+    } else if state.contains("invalid")
+        || state.contains("auth_failed")
+        || state.contains("unauthorized")
+        || state.contains("bad_token")
+    {
+        "Invalid"
+    } else if state.contains("credential")
+        || state.contains("token")
+        || state.contains("secret")
+        || state.contains("api_key")
+    {
+        if state.contains("missing")
+            || state.contains("not_configured")
+            || state.contains("required")
+        {
+            "Missing"
+        } else {
+            "Invalid"
+        }
+    } else if state.trim().is_empty() {
+        "Unknown"
+    } else {
+        "Valid"
+    }
 }
 
 fn load_board_database_sync_health(load_error: Option<&str>) -> String {
@@ -2820,6 +3348,54 @@ fn load_board_health_class(healthy: bool) -> &'static str {
     } else {
         "loadboards-health loadboards-health-risk"
     }
+}
+
+fn load_board_refresh_error_message(has_existing_loads: bool) -> String {
+    if has_existing_loads {
+        "Refresh failed".to_string()
+    } else {
+        "Load board records unavailable".to_string()
+    }
+}
+
+fn load_board_degraded_state(
+    existing_rows: usize,
+    load_error: Option<String>,
+    webhook_error: Option<String>,
+) -> Option<LoadBoardDegradedState> {
+    if existing_rows == 0 {
+        return None;
+    }
+
+    if webhook_error.is_some() {
+        return Some(LoadBoardDegradedState {
+            label: "STLoads unavailable",
+            message: "Showing last Saber TMS board state.",
+            alert_class: "loadboards-alert loadboards-alert-stale",
+            table_class: "loadboards-table-scroll loadboards-table-stale",
+        });
+    }
+
+    if load_error.is_some() {
+        return Some(LoadBoardDegradedState {
+            label: "Refresh failed",
+            message: "Showing last loaded board state.",
+            alert_class: "loadboards-alert loadboards-alert-stale",
+            table_class: "loadboards-table-scroll loadboards-table-stale",
+        });
+    }
+
+    None
+}
+
+fn load_board_table_shell_class(
+    existing_rows: usize,
+    load_error: Option<String>,
+    webhook_error: Option<String>,
+) -> &'static str {
+    load_board_degraded_state(existing_rows, load_error, webhook_error)
+        .map(|state| state.table_class)
+        .unwrap_or("loadboards-table-scroll")
 }
 
 fn board_state_is(load: &LoadBoardLoad, expected: &str) -> bool {
@@ -2860,6 +3436,111 @@ fn load_board_status_label(load: &LoadBoardLoad) -> &'static str {
         "closed" => "Closed",
         _ if load_board_needs_action(load) => "Needs review",
         _ => "Ready to post",
+    }
+}
+
+fn load_board_operator_code_label(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return "-".to_string();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("stloads_push_queued") || lower == "queued" || lower.contains("push queued") {
+        "Waiting for STLoads".to_string()
+    } else if lower.contains("stloads_webhook_status_received") {
+        "Status update".to_string()
+    } else if lower.contains("stloads_webhook_rate_received") {
+        "Rate response".to_string()
+    } else if lower.contains("stloads_webhook_document_received") {
+        "Document update".to_string()
+    } else if lower.contains("stloads_sync_error_retry_requested") {
+        "Retry requested".to_string()
+    } else if lower.contains("stloads_sync_error_resolved") {
+        "Sync issue resolved".to_string()
+    } else if lower.contains("stloads_sync_error_dismissed") {
+        "Sync issue dismissed".to_string()
+    } else if lower.contains("stloads_push_failed") {
+        "Push failed".to_string()
+    } else if lower.contains("loadboard_source_id") {
+        "Board record".to_string()
+    } else if lower.contains("sync_error_id") {
+        "Sync issue".to_string()
+    } else if lower.contains("webhook_event_type") {
+        "Webhook event".to_string()
+    } else if lower.contains("validation_failed") {
+        "Validation failed".to_string()
+    } else if lower.contains("provider_rejected") || lower.contains("provider rejected") {
+        "STLoads rejected the handoff".to_string()
+    } else if lower.contains("credential") {
+        "STLoads credentials invalid".to_string()
+    } else if lower.contains("timeout") || lower.contains("connection") {
+        "STLoads connection failed".to_string()
+    } else {
+        load_board_humanize_code(trimmed)
+    }
+}
+
+fn load_board_humanize_code(value: &str) -> String {
+    if value.contains(' ') && !value.contains('_') {
+        return value.to_string();
+    }
+
+    let words = value
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .map(|word| word.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+
+    if words.is_empty() {
+        return "-".to_string();
+    }
+
+    let mut label = words.join(" ");
+    if let Some(first) = label.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    label
+}
+
+fn load_board_operator_message_label(value: &str) -> String {
+    value
+        .replace("stloads_push_queued", "Waiting for STLoads")
+        .replace("loadboard_source_id", "Board record")
+        .replace("sync_error_id", "Sync issue")
+        .replace("webhook_event_type", "Webhook event")
+        .replace("validation_failed", "Validation failed")
+}
+
+fn load_board_webhook_status_label(status: &str) -> String {
+    let lower = status.trim().to_ascii_lowercase();
+    if lower.contains("book") {
+        "Booked".to_string()
+    } else if lower.contains("cancel") {
+        "Cancelled".to_string()
+    } else if lower.contains("close") {
+        "Closed".to_string()
+    } else if lower.contains("rate") {
+        "Rate response".to_string()
+    } else if lower.contains("document") {
+        "Document update".to_string()
+    } else if lower.contains("carrier") && lower.contains("message") {
+        "Carrier message".to_string()
+    } else if lower.contains("webhook") || lower.contains("status") || lower.contains("received") {
+        "Status update".to_string()
+    } else {
+        load_board_operator_code_label(status)
+    }
+}
+
+fn load_board_webhook_result_label(result: &str) -> String {
+    let lower = result.trim().to_ascii_lowercase();
+    if lower.contains("processed") || lower.contains("success") || lower.contains("accepted") {
+        "Processed".to_string()
+    } else if lower.contains("needs review") || lower.contains("held") || lower.contains("retry") {
+        "Needs review".to_string()
+    } else {
+        load_board_operator_code_label(result)
     }
 }
 
@@ -2999,6 +3680,7 @@ fn load_board_matches_search(load: &LoadBoardLoad, query: &str) -> bool {
         load.owner.as_deref().unwrap_or_default(),
         load.carrier.as_deref().unwrap_or_default(),
         load.stloads_state.as_deref().unwrap_or_default(),
+        &load_board_operator_code_label(load.stloads_state.as_deref().unwrap_or_default()),
         load_board_status_label(load),
         sync_error_reason(load),
     ]
@@ -3017,8 +3699,11 @@ fn load_board_webhook_event_matches_search(event: &StloadsWebhookEvent, query: &
         event.load_id.as_str(),
         event.load_number.as_str(),
         event.status.as_str(),
+        &load_board_webhook_status_label(&event.status),
         event.result.as_str(),
+        &load_board_webhook_result_label(&event.result),
         event.message.as_str(),
+        &load_board_operator_message_label(&event.message),
         event.remote_record_id.as_deref().unwrap_or_default(),
         event.actor_email.as_deref().unwrap_or_default(),
     ]
@@ -3240,8 +3925,16 @@ fn sync_error_reason(load: &LoadBoardLoad) -> &'static str {
         "STLoads rejected the handoff"
     } else if state.contains("duplicate") {
         "Possible duplicate posting"
-    } else if state.contains("credential") || state.contains("auth") {
-        "Connection credentials need review"
+    } else if matches!(
+        load_board_credential_state_label(load),
+        "Missing" | "Invalid" | "Expired" | "Permission denied"
+    ) {
+        match load_board_credential_state_label(load) {
+            "Missing" => "STLoads credentials are missing",
+            "Expired" => "STLoads credentials expired",
+            "Permission denied" => "STLoads access denied",
+            _ => "STLoads credentials invalid",
+        }
     } else if state.contains("timeout")
         || state.contains("network")
         || state.contains("unavailable")
@@ -3265,7 +3958,9 @@ fn sync_error_retry_state(load: &LoadBoardLoad) -> &'static str {
 
     if !load_board_has_sync_error(load) {
         "Not needed"
-    } else if state.contains("credential") || state.contains("auth") || state.contains("validation")
+    } else if load_board_has_credential_issue(load)
+        || state.contains("auth")
+        || state.contains("validation")
     {
         "Fix required first"
     } else {
@@ -3291,10 +3986,10 @@ fn publish_readiness_issues(load: &LoadBoardLoad) -> Vec<&'static str> {
         issues.push("Complete lane");
     }
     if load.rate.as_deref().is_none_or_blank() {
-        issues.push("Add rate");
+        issues.push("Needs rate");
     }
     if load.equipment_requirements.as_deref().is_none_or_blank() {
-        issues.push("Add equipment");
+        issues.push("Missing equipment");
     }
     if load.customer_contact.as_deref().is_none_or_blank()
         && load.carrier_contact.as_deref().is_none_or_blank()
@@ -3376,14 +4071,22 @@ fn load_board_webhook_event_can_retry(event: &StloadsWebhookEvent) -> bool {
         || event.message.to_ascii_lowercase().contains("retry")
 }
 
+fn load_board_webhook_event_retry_allowed(
+    event: &StloadsWebhookEvent,
+    permissions: &[String],
+) -> bool {
+    load_board_can_retry_failed_sync(permissions) && load_board_webhook_event_can_retry(event)
+}
+
 fn load_board_bulk_retry_review(
     events: &[StloadsWebhookEvent],
     selected_ids: &[String],
+    permissions: &[String],
 ) -> LoadBoardBulkRetryReview {
     let retryable = selected_ids
         .iter()
         .filter_map(|id| events.iter().find(|event| &event.id == id))
-        .filter(|event| load_board_webhook_event_can_retry(event))
+        .filter(|event| load_board_webhook_event_retry_allowed(event, permissions))
         .cloned()
         .collect::<Vec<_>>();
     LoadBoardBulkRetryReview {
@@ -3520,12 +4223,46 @@ fn rate_visibility_label(rate: Option<&str>) -> String {
         .unwrap_or_else(|| "Needs rate".to_string())
 }
 
+fn rate_visibility_label_for_permissions(rate: Option<&str>, permissions: &[String]) -> String {
+    if !load_board_can_view_financial_fields(permissions) {
+        return "Restricted".to_string();
+    }
+    rate_visibility_label(rate)
+}
+
 fn margin_label(margin: Option<&str>) -> String {
     margin
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|_| "Ready".to_string())
         .unwrap_or_else(|| "Not posted".to_string())
+}
+
+fn margin_visibility_label_for_permissions(margin: Option<&str>, permissions: &[String]) -> String {
+    if !load_board_can_view_financial_fields(permissions) {
+        return "Restricted".to_string();
+    }
+    margin_label(margin)
+}
+
+fn financial_text_visibility_label_for_permissions(value: &str, permissions: &[String]) -> String {
+    if !load_board_can_view_financial_fields(permissions)
+        && load_board_text_has_financial_value(value)
+    {
+        return "Financial detail restricted".to_string();
+    }
+    value.to_string()
+}
+
+fn load_board_text_has_financial_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let mentions_financial_context = [
+        "$", " rate", "rate ", "margin", "revenue", "profit", " cost", "cost ", "pay ", " payout",
+        "invoice",
+    ]
+    .iter()
+    .any(|token| lower.contains(token));
+    mentions_financial_context && value.chars().any(|ch| ch.is_ascii_digit())
 }
 
 fn readiness_label(value: Option<&str>) -> String {
@@ -3547,6 +4284,7 @@ mod tests {
     fn load_with_state(stloads_state: Option<&str>) -> LoadBoardLoad {
         LoadBoardLoad {
             id: "load-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_number: "SBR-1".to_string(),
             status: "entered".to_string(),
             customer: Some("Acme".to_string()),
@@ -3585,6 +4323,86 @@ mod tests {
     }
 
     #[test]
+    fn load_board_machine_codes_are_mapped_to_operator_copy() {
+        assert_eq!(
+            load_board_operator_code_label("stloads_push_queued"),
+            "Waiting for STLoads"
+        );
+        assert_eq!(
+            load_board_operator_code_label("loadboard_source_id"),
+            "Board record"
+        );
+        assert_eq!(
+            load_board_operator_code_label("sync_error_id"),
+            "Sync issue"
+        );
+        assert_eq!(
+            load_board_operator_code_label("webhook_event_type"),
+            "Webhook event"
+        );
+        assert_eq!(
+            load_board_operator_code_label("validation_failed"),
+            "Validation failed"
+        );
+        assert_eq!(
+            load_board_operator_message_label("validation_failed sync_error_id"),
+            "Validation failed Sync issue"
+        );
+        assert_eq!(
+            load_board_event_label(&LoadBoardEvent {
+                id: "event-1".to_string(),
+                company_name: Some("Saber Logistics".to_string()),
+                event_type: "stloads_webhook_status_received".to_string(),
+                category: "stloads".to_string(),
+                actor_email: None,
+                event_data: serde_json::json!({}),
+                backend_timestamp: "2026-05-25T10:00:00Z".to_string(),
+            }),
+            "Status update"
+        );
+    }
+
+    #[test]
+    fn operator_status_copy_covers_required_load_board_language() {
+        let ready = load_with_state(None);
+        let mut missing = load_with_state(None);
+        missing.rate = None;
+        missing.equipment_requirements = None;
+
+        let copy = vec![
+            load_board_status_label(&ready).to_string(),
+            load_board_status_label(&load_with_state(Some("posted"))).to_string(),
+            load_board_status_label(&load_with_state(Some("queued"))).to_string(),
+            rate_visibility_label(None),
+            publish_readiness_issues(&missing).join(", "),
+            load_board_status_label(&load_with_state(Some("failed"))).to_string(),
+            load_board_next_action(&load_with_state(Some("failed"))).to_string(),
+            load_board_status_label(&load_with_state(Some("booked"))).to_string(),
+            load_board_status_label(&load_with_state(Some("withdrawn"))).to_string(),
+            load_board_status_label(&load_with_state(Some("closed"))).to_string(),
+        ]
+        .join(" | ");
+
+        for expected in [
+            "Ready to post",
+            "Posted",
+            "Waiting for STLoads",
+            "Needs rate",
+            "Missing equipment",
+            "Push failed",
+            "Retry available",
+            "Booked on STLoads",
+            "Withdrawn",
+            "Closed",
+        ] {
+            assert!(
+                copy.contains(expected),
+                "missing required operator copy: {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn load_board_metrics_count_operator_states() {
         let metrics = load_board_metrics(vec![
             load_with_state(Some("posted")),
@@ -3612,6 +4430,7 @@ mod tests {
         let events = vec![
             StloadsWebhookEvent {
                 id: "event-1".to_string(),
+                company_name: Some("Saber Logistics".to_string()),
                 load_id: "load-1".to_string(),
                 load_number: "SAB-1".to_string(),
                 status: "Status update".to_string(),
@@ -3623,6 +4442,7 @@ mod tests {
             },
             StloadsWebhookEvent {
                 id: "event-2".to_string(),
+                company_name: Some("Saber Logistics".to_string()),
                 load_id: "load-2".to_string(),
                 load_number: "SAB-2".to_string(),
                 status: "Status update".to_string(),
@@ -3648,9 +4468,9 @@ mod tests {
             "2026-05-25 12:55"
         );
         assert_eq!(health_value(&indicators, "Failed events"), "3");
-        assert_eq!(health_value(&indicators, "Queue depth"), "1");
-        assert_eq!(health_value(&indicators, "Push latency"), "Pending metric");
-        assert_eq!(health_value(&indicators, "Credentials"), "Needs review");
+        assert_eq!(health_value(&indicators, "Queue depth"), "1 queued");
+        assert_eq!(health_value(&indicators, "Push latency"), "10m");
+        assert_eq!(health_value(&indicators, "Credentials"), "Invalid");
         assert_eq!(health_value(&indicators, "Database sync"), "Healthy");
     }
 
@@ -3668,6 +4488,180 @@ mod tests {
         assert_eq!(health_value(&indicators, "Last webhook"), "-");
         assert_eq!(health_value(&indicators, "Credentials"), "Unknown");
         assert_eq!(health_value(&indicators, "Database sync"), "Unavailable");
+    }
+
+    #[test]
+    fn credential_health_distinguishes_missing_invalid_expired_and_denied_states() {
+        let missing = load_with_state(Some("stloads_credentials_missing"));
+        let invalid = load_with_state(Some("invalid_token"));
+        let expired = load_with_state(Some("credential_expired"));
+        let denied = load_with_state(Some("permission_denied"));
+        let valid = load_with_state(Some("posted"));
+
+        assert_eq!(load_board_credential_health(&[missing]).label, "Missing");
+        assert_eq!(load_board_credential_health(&[invalid]).label, "Invalid");
+        assert_eq!(load_board_credential_health(&[expired]).label, "Expired");
+        assert_eq!(
+            load_board_credential_health(&[denied]).label,
+            "Permission denied"
+        );
+        assert_eq!(load_board_credential_health(&[valid]).label, "Valid");
+        assert_eq!(load_board_credential_health(&[]).label, "Unknown");
+
+        let credential = load_board_credential_health(&[
+            load_with_state(Some("posted")),
+            load_with_state(Some("permission_denied")),
+        ]);
+        assert_eq!(credential.summary, "STLoads access denied");
+        assert_eq!(credential.action, "Ask an admin to update STLoads access");
+        assert_eq!(
+            load_board_credential_state_label(&load_with_state(Some("auth_failed"))),
+            "Invalid"
+        );
+    }
+
+    #[test]
+    fn queue_depth_health_warns_when_configured_thresholds_are_exceeded() {
+        let normal = (0..4)
+            .map(|index| {
+                let mut load = load_with_state(Some("queued"));
+                load.id = format!("queued-normal-{index}");
+                load
+            })
+            .collect::<Vec<_>>();
+        let warning = (0..LOAD_BOARD_QUEUE_DEPTH_WARNING_THRESHOLD)
+            .map(|index| {
+                let mut load = load_with_state(Some("queued"));
+                load.id = format!("queued-warning-{index}");
+                load
+            })
+            .collect::<Vec<_>>();
+        let critical = (0..LOAD_BOARD_QUEUE_DEPTH_CRITICAL_THRESHOLD)
+            .map(|index| {
+                let mut load = load_with_state(Some("queued"));
+                load.id = format!("queued-critical-{index}");
+                load
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(load_board_queue_depth_health(&normal).value, "4 queued");
+        assert_eq!(load_board_queue_depth_health(&normal).label, "Queue normal");
+        assert_eq!(load_board_queue_depth_health(&warning).value, "10 queued");
+        assert_eq!(
+            load_board_queue_depth_health(&warning).label,
+            "Queue building"
+        );
+        assert_eq!(
+            load_board_queue_depth_health(&critical).label,
+            "Queue critical"
+        );
+        assert_eq!(
+            load_board_queue_depth_health(&critical).class_name,
+            "loadboards-health loadboards-health-risk"
+        );
+    }
+
+    #[test]
+    fn latency_health_warns_when_push_or_webhook_processing_exceeds_thresholds() {
+        let mut queued = load_with_state(Some("queued"));
+        queued.updated_at = "2026-05-25T10:00:00Z".to_string();
+        let warning_event = StloadsWebhookEvent {
+            id: "event-warning".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Status update".to_string(),
+            result: "Processed".to_string(),
+            message: "Posted".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T10:45:00Z".to_string(),
+        };
+        let critical_event = StloadsWebhookEvent {
+            received_at: "2026-05-25T11:15:00Z".to_string(),
+            ..warning_event.clone()
+        };
+
+        let warning = load_board_latency_health(&[queued.clone()], &[warning_event]);
+        assert_eq!(warning.value, "45m");
+        assert_eq!(warning.label, "Latency warning");
+        assert_eq!(
+            warning.class_name,
+            "loadboards-health loadboards-health-warning"
+        );
+
+        let critical = load_board_latency_health(&[queued], &[critical_event]);
+        assert_eq!(critical.value, "75m");
+        assert_eq!(critical.label, "Latency critical");
+        assert_eq!(
+            critical.class_name,
+            "loadboards-health loadboards-health-risk"
+        );
+
+        assert_eq!(load_board_latency_health(&[], &[]).value, "-");
+        assert_eq!(
+            load_board_latency_health(&[load_with_state(Some("queued"))], &[]).value,
+            "Pending metric"
+        );
+    }
+
+    #[test]
+    fn freshness_health_marks_board_state_stale_after_configured_window() {
+        let now = DateTime::parse_from_rfc3339("2026-05-25T12:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut fresh = load_with_state(Some("posted"));
+        fresh.updated_at = "2026-05-25T12:00:00Z".to_string();
+        let mut stale = load_with_state(Some("posted"));
+        stale.updated_at = "2026-05-25T11:15:00Z".to_string();
+        let mut critical = load_with_state(Some("posted"));
+        critical.updated_at = "2026-05-25T10:00:00Z".to_string();
+
+        assert_eq!(
+            load_board_freshness_health_at(&[fresh.clone()], now).label,
+            "Fresh"
+        );
+        assert_eq!(
+            load_board_freshness_health_at(&[stale.clone()], now).label,
+            "Stale"
+        );
+        assert_eq!(
+            load_board_freshness_health_at(&[critical.clone()], now).label,
+            "Refresh required"
+        );
+        assert_eq!(
+            load_board_freshness_health_at(&[critical], now).class_name,
+            "loadboards-health loadboards-health-risk"
+        );
+        assert_eq!(load_board_freshness_label_at(&fresh, now), "Fresh");
+        assert_eq!(load_board_freshness_label_at(&stale, now), "Stale 75m");
+    }
+
+    #[test]
+    fn load_board_degraded_state_marks_existing_rows_stale_when_stloads_is_unreachable() {
+        let degraded =
+            load_board_degraded_state(3, None, Some("Webhook events unavailable".to_string()))
+                .expect("existing rows should stay visible in degraded state");
+
+        assert_eq!(degraded.label, "STLoads unavailable");
+        assert_eq!(degraded.message, "Showing last Saber TMS board state.");
+        assert_eq!(
+            degraded.table_class,
+            "loadboards-table-scroll loadboards-table-stale"
+        );
+        assert_eq!(
+            load_board_table_shell_class(3, None, Some("Webhook events unavailable".to_string())),
+            "loadboards-table-scroll loadboards-table-stale"
+        );
+        assert_eq!(load_board_refresh_error_message(true), "Refresh failed");
+        assert_eq!(
+            load_board_refresh_error_message(false),
+            "Load board records unavailable"
+        );
+        assert!(
+            load_board_degraded_state(0, None, Some("Webhook events unavailable".to_string()))
+                .is_none()
+        );
     }
 
     #[test]
@@ -3700,8 +4694,8 @@ mod tests {
 
         assert!(issues.contains(&"Add customer"));
         assert!(issues.contains(&"Complete lane"));
-        assert!(issues.contains(&"Add rate"));
-        assert!(issues.contains(&"Add equipment"));
+        assert!(issues.contains(&"Needs rate"));
+        assert!(issues.contains(&"Missing equipment"));
         assert!(issues.contains(&"Add contact"));
         assert!(issues.contains(&"Review documents"));
     }
@@ -3715,7 +4709,7 @@ mod tests {
         assert_eq!(sync_error_reason(&rejected), "STLoads rejected the handoff");
         assert_eq!(
             sync_error_reason(&credential),
-            "Connection credentials need review"
+            "STLoads credentials invalid"
         );
         assert_eq!(sync_error_reason(&timeout), "STLoads connection failed");
         assert_eq!(sync_error_retry_state(&credential), "Fix required first");
@@ -3726,6 +4720,7 @@ mod tests {
     fn webhook_events_view_uses_plain_english_event_states() {
         let event = StloadsWebhookEvent {
             id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "load-1".to_string(),
             load_number: "SAB-1".to_string(),
             status: "Carrier message".to_string(),
@@ -3752,6 +4747,7 @@ mod tests {
     fn webhook_events_view_marks_reviewable_failures() {
         let event = StloadsWebhookEvent {
             id: "event-2".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "load-2".to_string(),
             load_number: "SAB-2".to_string(),
             status: "Status update".to_string(),
@@ -3771,6 +4767,7 @@ mod tests {
         let events = vec![
             LoadBoardEvent {
                 id: "event-1".to_string(),
+                company_name: Some("Saber Logistics".to_string()),
                 event_type: "stloads_push_queued".to_string(),
                 category: "stloads".to_string(),
                 actor_email: Some("ops@saber.test".to_string()),
@@ -3779,6 +4776,7 @@ mod tests {
             },
             LoadBoardEvent {
                 id: "event-2".to_string(),
+                company_name: Some("Saber Logistics".to_string()),
                 event_type: "stloads_webhook_status_received".to_string(),
                 category: "stloads".to_string(),
                 actor_email: None,
@@ -3797,11 +4795,11 @@ mod tests {
         );
         assert_eq!(
             load_board_last_request(&events),
-            "Stloads push queued at 2026-05-25 10:00"
+            "Waiting for STLoads at 2026-05-25 10:00"
         );
         assert_eq!(
             load_board_last_response(&events),
-            "booked at 2026-05-25 10:05"
+            "Booked at 2026-05-25 10:05"
         );
     }
 
@@ -3809,6 +4807,7 @@ mod tests {
     fn technical_detail_panel_is_admin_only_and_redacts_metadata() {
         let events = vec![LoadBoardEvent {
             id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             event_type: "stloads_webhook_status_received".to_string(),
             category: "stloads".to_string(),
             actor_email: None,
@@ -3825,6 +4824,9 @@ mod tests {
 
         assert!(load_board_can_view_technical_details(&vec![
             "loads.admin".to_string()
+        ]));
+        assert!(load_board_can_view_technical_details(&vec![
+            "support.admin".to_string()
         ]));
         assert!(!load_board_can_view_technical_details(&vec![
             "loads.stloads".to_string()
@@ -3868,6 +4870,199 @@ mod tests {
         assert_eq!(
             load_board_push_disabled_reason(&posted, &vec!["loads.stloads".to_string()]),
             "Already posted"
+        );
+    }
+
+    #[test]
+    fn permission_gates_cover_board_read_mutations_retries_export_and_financial_fields() {
+        let ready = load_with_state(None);
+        let posted = load_with_state(Some("posted"));
+        let failed = load_with_state(Some("failed"));
+        let read_only = vec!["loads.read".to_string()];
+        let push_only = vec!["loads.push".to_string()];
+        let stloads = vec!["loads.stloads".to_string()];
+        let finance = vec!["loads.financials".to_string()];
+        let export = vec!["loads.export".to_string()];
+        let admin = vec!["loads.admin".to_string()];
+        let retryable_event = StloadsWebhookEvent {
+            id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Retry available".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        assert!(load_board_can_read_board_state(&read_only));
+        assert!(load_board_can_read_board_state(&push_only));
+        assert!(load_board_can_read_board_state(&admin));
+        assert!(!load_board_can_push_to_stloads(&ready, &read_only));
+        assert!(load_board_can_push_to_stloads(&ready, &stloads));
+        assert!(load_board_action_enabled(
+            LoadBoardOperatorAction::Withdraw,
+            &posted,
+            &stloads
+        ));
+        assert!(load_board_action_enabled(
+            LoadBoardOperatorAction::Close,
+            &posted,
+            &stloads
+        ));
+        assert!(load_board_action_enabled(
+            LoadBoardOperatorAction::Requeue,
+            &failed,
+            &stloads
+        ));
+        assert!(!load_board_webhook_event_retry_allowed(
+            &retryable_event,
+            &read_only
+        ));
+        assert!(load_board_webhook_event_retry_allowed(
+            &retryable_event,
+            &stloads
+        ));
+        assert!(!load_board_has_export_permission(&read_only));
+        assert!(load_board_has_export_permission(&export));
+        assert_eq!(
+            rate_visibility_label_for_permissions(Some("1800"), &read_only),
+            "Restricted"
+        );
+        assert_eq!(
+            rate_visibility_label_for_permissions(Some("1800"), &finance),
+            "Rate set"
+        );
+        assert_eq!(
+            margin_visibility_label_for_permissions(Some("240"), &read_only),
+            "Restricted"
+        );
+        assert_eq!(
+            margin_visibility_label_for_permissions(Some("240"), &finance),
+            "Ready"
+        );
+    }
+
+    #[test]
+    fn financial_message_text_is_restricted_without_financial_permission() {
+        let read_only = vec!["loads.read".to_string()];
+        let finance = vec!["loads.financials".to_string()];
+
+        assert_eq!(
+            financial_text_visibility_label_for_permissions(
+                "Carrier offered rate $1,850 with margin 12%",
+                &read_only
+            ),
+            "Financial detail restricted"
+        );
+        assert_eq!(
+            financial_text_visibility_label_for_permissions(
+                "Carrier offered rate $1,850 with margin 12%",
+                &finance
+            ),
+            "Carrier offered rate $1,850 with margin 12%"
+        );
+        assert_eq!(
+            financial_text_visibility_label_for_permissions("Carrier message received", &read_only),
+            "Carrier message received"
+        );
+    }
+
+    #[test]
+    fn company_scope_filters_rows_events_actions_and_export_inputs() {
+        let mut own_load = load_with_state(None);
+        own_load.id = "own-load".to_string();
+        own_load.company_name = Some("Saber Logistics".to_string());
+        let mut other_load = load_with_state(None);
+        other_load.id = "other-load".to_string();
+        other_load.company_name = Some("Other Company".to_string());
+        let legacy_load = LoadBoardLoad {
+            id: "legacy-load".to_string(),
+            company_name: None,
+            ..load_with_state(Some("posted"))
+        };
+
+        let scoped_loads = load_board_filter_loads_for_company(
+            vec![own_load.clone(), other_load.clone(), legacy_load.clone()],
+            Some(" saber logistics "),
+        );
+
+        assert_eq!(
+            scoped_loads
+                .iter()
+                .map(|load| load.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["own-load", "legacy-load"]
+        );
+        let queue_review = load_board_bulk_queue_review(
+            &scoped_loads,
+            &["other-load".to_string(), "own-load".to_string()],
+            &["loads.stloads".to_string()],
+        );
+        assert_eq!(
+            queue_review
+                .queueable
+                .iter()
+                .map(|load| load.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["own-load"]
+        );
+        assert!(!load_board_bulk_export(
+            &scoped_loads,
+            &LoadBoardFilters::default(),
+            LoadBoardView::All,
+            &["loads.export".to_string()],
+        )
+        .url
+        .contains("other-load"));
+
+        let own_event = StloadsWebhookEvent {
+            id: "own-event".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "own-load".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Retry available".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        let other_event = StloadsWebhookEvent {
+            id: "other-event".to_string(),
+            company_name: Some("Other Company".to_string()),
+            ..own_event.clone()
+        };
+        assert_eq!(
+            load_board_filter_webhook_events_for_company(
+                vec![own_event.clone(), other_event],
+                Some("Saber Logistics"),
+            ),
+            vec![own_event]
+        );
+
+        let own_timeline_event = LoadBoardEvent {
+            id: "own-timeline".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            event_type: "stloads_push_queued".to_string(),
+            category: "stloads".to_string(),
+            actor_email: None,
+            event_data: serde_json::json!({"push_status": "queued"}),
+            backend_timestamp: "2026-05-25T10:00:00Z".to_string(),
+        };
+        let other_timeline_event = LoadBoardEvent {
+            id: "other-timeline".to_string(),
+            company_name: Some("Other Company".to_string()),
+            ..own_timeline_event.clone()
+        };
+        assert_eq!(
+            load_board_filter_events_for_company(
+                vec![own_timeline_event.clone(), other_timeline_event],
+                Some("Saber Logistics"),
+            ),
+            vec![own_timeline_event]
         );
     }
 
@@ -4110,6 +5305,7 @@ mod tests {
     fn follow_up_task_reason_covers_carrier_response_missing_data_and_unresolved_sync() {
         let carrier_event = StloadsWebhookEvent {
             id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "00000000-0000-0000-0000-000000000202".to_string(),
             load_number: "SBR-2".to_string(),
             status: "Carrier message".to_string(),
@@ -4310,6 +5506,7 @@ mod tests {
     fn search_matches_stloads_webhook_record_id_operator_and_failure_message() {
         let event = StloadsWebhookEvent {
             id: "event-100".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "load-100".to_string(),
             load_number: "SBR-100".to_string(),
             status: "Status update".to_string(),
@@ -4409,6 +5606,7 @@ mod tests {
 
         let first_event = StloadsWebhookEvent {
             id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "load-1".to_string(),
             load_number: "SBR-001".to_string(),
             status: "Status update".to_string(),
@@ -4432,6 +5630,7 @@ mod tests {
     fn bulk_retry_review_validates_selected_retryable_events_and_counts_skips() {
         let retryable = StloadsWebhookEvent {
             id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "load-1".to_string(),
             load_number: "SBR-001".to_string(),
             status: "Status update".to_string(),
@@ -4455,6 +5654,7 @@ mod tests {
                 "event-2".to_string(),
                 "missing".to_string(),
             ],
+            &["loads.stloads".to_string()],
         );
 
         assert_eq!(review.selected, 3);
@@ -4471,6 +5671,7 @@ mod tests {
     fn bulk_retry_routes_are_existing_per_record_retry_routes_with_idempotency() {
         let event = StloadsWebhookEvent {
             id: "event-300".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
             load_id: "load-300".to_string(),
             load_number: "SBR-300".to_string(),
             status: "Status update".to_string(),

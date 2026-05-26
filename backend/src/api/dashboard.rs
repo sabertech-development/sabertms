@@ -10284,8 +10284,8 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_task_business_hours_sla_calendar_handles_weekends_holidays_timezone_and_recalculation()
-    {
+    fn dashboard_task_business_hours_sla_calendar_handles_weekends_holidays_timezone_and_recalculation(
+    ) {
         let route_docs = include_str!("../../../apiroutes.md");
         let calendar_docs = include_str!("../../../docs/tasks-business-hours-sla-calendars.md");
         let company_calendar = DashboardTaskBusinessHoursCalendar {
@@ -10317,7 +10317,11 @@ mod tests {
         assert_eq!(
             dashboard_task_due_state_with_business_calendar(
                 "open",
-                Some(DateTime::parse_from_rfc3339("2026-05-26T15:30:00Z").unwrap().with_timezone(&Utc)),
+                Some(
+                    DateTime::parse_from_rfc3339("2026-05-26T15:30:00Z")
+                        .unwrap()
+                        .with_timezone(&Utc)
+                ),
                 tuesday_morning,
                 &company_calendar,
             ),
@@ -10326,7 +10330,11 @@ mod tests {
         assert_eq!(
             dashboard_task_due_state_with_business_calendar(
                 "open",
-                Some(DateTime::parse_from_rfc3339("2026-05-23T15:00:00Z").unwrap().with_timezone(&Utc)),
+                Some(
+                    DateTime::parse_from_rfc3339("2026-05-23T15:00:00Z")
+                        .unwrap()
+                        .with_timezone(&Utc)
+                ),
                 friday_near_close,
                 &company_calendar,
             ),
@@ -10336,7 +10344,11 @@ mod tests {
         assert_eq!(
             dashboard_task_due_state_with_business_calendar(
                 "open",
-                Some(DateTime::parse_from_rfc3339("2026-05-22T20:00:00Z").unwrap().with_timezone(&Utc)),
+                Some(
+                    DateTime::parse_from_rfc3339("2026-05-22T20:00:00Z")
+                        .unwrap()
+                        .with_timezone(&Utc)
+                ),
                 friday_near_close,
                 &company_calendar,
             ),
@@ -10346,7 +10358,11 @@ mod tests {
         assert_eq!(
             dashboard_task_due_state_with_business_calendar(
                 "open",
-                Some(DateTime::parse_from_rfc3339("2026-05-26T15:30:00Z").unwrap().with_timezone(&Utc)),
+                Some(
+                    DateTime::parse_from_rfc3339("2026-05-26T15:30:00Z")
+                        .unwrap()
+                        .with_timezone(&Utc)
+                ),
                 tuesday_morning,
                 &customer_calendar,
             ),
@@ -10362,7 +10378,12 @@ mod tests {
             "customer:00000000-0000-0000-0000-00000000002a:tz:-300:hours:8-16:weekend:6,7:holidays:2026-05-25:v9"
         );
         assert_eq!(
-            dashboard_task_due_state_with_business_calendar("completed", None, tuesday_morning, &company_calendar),
+            dashboard_task_due_state_with_business_calendar(
+                "completed",
+                None,
+                tuesday_morning,
+                &company_calendar
+            ),
             "closed"
         );
 

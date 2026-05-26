@@ -4,7 +4,7 @@
 
 Tasks retention policy applies to task records, task comments, activity events, task attachments, exports, task notifications, and audit rows used by the Saber TMS task workflow.
 
-Align retention with company and compliance requirements. A legal hold, customer hold, tax hold, billing hold, insurance hold, security hold, or regulatory retention hold overrides the standard cleanup windows. Held task data must not be deleted, anonymized, or detached from related records until the hold is released and audited.
+Align retention with company and compliance requirements, including company and regulatory requirements. A legal hold, customer hold, tax hold, billing hold, insurance hold, security hold, or regulatory retention hold overrides the standard cleanup windows. Held task data must not be deleted, anonymized, or detached from related records until the hold is released and audited.
 
 STLoads remains the loadboard of record. Task retention governs Saber TMS workflow rows and does not publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
 

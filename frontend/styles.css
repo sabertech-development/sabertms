@@ -90,12 +90,31 @@
   border-color: #714047;
 }
 
+.loadboards-health-warning {
+  border-color: #7a6131;
+}
+
 .loadboards-alert {
   border: 1px solid #70454a;
   background: #1c1115;
   color: #ffb4a8;
   padding: 10px 12px;
   font-weight: 800;
+}
+
+.loadboards-alert-stale {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-color: #315c86;
+  background: #0d1d2c;
+  color: #d7e8ff;
+}
+
+.loadboards-alert-stale strong {
+  color: #ffffff;
+  font-size: 0.78rem;
+  text-transform: uppercase;
 }
 
 .loadboards-layout {
@@ -385,6 +404,11 @@
 
 .loadboards-table-scroll {
   overflow-x: auto;
+}
+
+.loadboards-table-stale {
+  border: 1px solid #315c86;
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.16);
 }
 
 .loadboards-table {

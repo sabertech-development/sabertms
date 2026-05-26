@@ -10,6 +10,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 const EDI_TENDER_TABLE_ROUTE: &str = "/api/loadboard/loads/tenders";
+const EDI_TENDER_EXPORT_ROUTE: &str = "/api/loadboard/loads/tenders/export";
+const EDI_TENDER_TASK_CREATE_ROUTE: &str = "/api/dashboard/actions/create-task";
 const EDI_SESSION_ROUTE: &str = "/api/auth/session";
 const EDI_TENDER_ACCEPT_ROUTE_CONTRACT: &str =
     "POST /api/loadboard/loads/tenders/:tender_id/accept";
@@ -34,7 +36,7 @@ const EDI_WORKSPACE_SCOPE: &str = "workspace";
 #[cfg(test)]
 const EDI_COMMAND_CONTROLS: &[EdiCommandControl] = &[
     EdiCommandControl::filter("q", "Search"),
-    EdiCommandControl::filter("status", "Status"),
+    EdiCommandControl::filter("lifecycle", "Status"),
     EdiCommandControl::filter("customer", "Customer"),
     EdiCommandControl::filter("partner", "Partner"),
     EdiCommandControl::filter("date_range", "Date"),
@@ -205,6 +207,40 @@ struct EdiCommandPermissions {
     can_create_task: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderExportAction {
+    route: String,
+    disabled_reason: Option<&'static str>,
+    columns: Vec<&'static str>,
+    redacted_fields: Vec<&'static str>,
+    audit_required: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct EdiTenderTaskCreationPayload {
+    title: String,
+    source_record_kind: String,
+    source_record_id: String,
+    source_condition: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderInternalNoteRecord {
+    id: String,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    visibility: Option<String>,
+    #[serde(default)]
+    restricted: bool,
+    #[serde(default)]
+    delete_route: Option<String>,
+}
+
 impl EdiTenderTableColumn {
     const fn open(id: &'static str, label: &'static str, min_width_px: u16) -> Self {
         Self {
@@ -247,6 +283,8 @@ struct EdiTenderRecord {
     id: String,
     source: String,
     customer: String,
+    #[serde(default)]
+    inbound_receipt: Option<EdiTenderInboundReceiptRecord>,
     #[serde(default)]
     trading_partner: Option<String>,
     #[serde(default)]
@@ -368,11 +406,49 @@ struct EdiTenderRecord {
     #[serde(default)]
     validation_state: Option<String>,
     #[serde(default)]
+    validation_route: Option<String>,
+    #[serde(default)]
+    validation_audit_state: Option<String>,
+    #[serde(default)]
+    validation_checks: Vec<EdiTenderValidationCheckRecord>,
+    #[serde(default)]
     validation_errors: Vec<EdiTenderValidationIssueRecord>,
     #[serde(default)]
     edi_api_state: Option<String>,
     #[serde(default)]
+    response_retry_route: Option<String>,
+    #[serde(default)]
+    response_retry_state: Option<String>,
+    #[serde(default)]
+    response_retry_rate_limit_state: Option<String>,
+    #[serde(default)]
+    response_retry_last_failure: Option<String>,
+    #[serde(default)]
+    task_creation_route: Option<String>,
+    #[serde(default)]
+    active_task_route: Option<String>,
+    #[serde(default)]
+    active_task_condition: Option<String>,
+    #[serde(default)]
+    task_creation_audit_state: Option<String>,
+    #[serde(default)]
+    internal_notes: Vec<EdiTenderInternalNoteRecord>,
+    #[serde(default)]
+    internal_note_create_route: Option<String>,
+    #[serde(default)]
+    internal_note_audit_state: Option<String>,
+    #[serde(default)]
     parser_version: Option<String>,
+    #[serde(default)]
+    parse_result: Option<String>,
+    #[serde(default)]
+    parse_route: Option<String>,
+    #[serde(default)]
+    parse_failure_route: Option<String>,
+    #[serde(default)]
+    parse_failure_destination: Option<String>,
+    #[serde(default)]
+    parse_audit_state: Option<String>,
     #[serde(default)]
     control_numbers: Vec<String>,
     #[serde(default)]
@@ -416,6 +492,113 @@ struct EdiTenderRecord {
     updated_at: String,
     #[serde(default)]
     route_target: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct EdiTenderInboundReceiptRecord {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    partner: Option<String>,
+    #[serde(default)]
+    control_number: Option<String>,
+    #[serde(default)]
+    payload_hash: Option<String>,
+    #[serde(default)]
+    received_at: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    malformed: bool,
+    #[serde(default)]
+    malformed_reason: Option<String>,
+    #[serde(default)]
+    retention_policy: Option<String>,
+    #[serde(default)]
+    raw_payload_stored: bool,
+    #[serde(default)]
+    audit_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderInboundReceipt {
+    source: String,
+    partner: String,
+    control_number: String,
+    payload_hash: String,
+    received_at: String,
+    correlation_id: String,
+    malformed: bool,
+    malformed_reason: String,
+    retention_policy: String,
+    raw_payload_stored: bool,
+    audit_route: String,
+}
+
+impl EdiTenderInboundReceipt {
+    fn from_record(record: Option<EdiTenderInboundReceiptRecord>, fallback_source: &str) -> Self {
+        let record = record.unwrap_or_default();
+        Self {
+            source: record
+                .source
+                .as_deref()
+                .map(uppercase_token)
+                .unwrap_or_else(|| display_summary_value(fallback_source)),
+            partner: record
+                .partner
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            control_number: record
+                .control_number
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_hash: record
+                .payload_hash
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            received_at: record
+                .received_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            correlation_id: record
+                .correlation_id
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            malformed: record.malformed,
+            malformed_reason: record
+                .malformed_reason
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            retention_policy: record
+                .retention_policy
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            raw_payload_stored: record.raw_payload_stored,
+            audit_route: record
+                .audit_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+        }
+    }
+
+    fn has_metadata(&self) -> bool {
+        self.partner != "-"
+            || self.control_number != "-"
+            || self.payload_hash != "-"
+            || self.received_at != "-"
+            || self.correlation_id != "-"
+            || self.retention_policy != "-"
+            || self.audit_route != "-"
+            || self.malformed
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -469,6 +652,8 @@ struct EdiTenderParsedFieldRecord {
     #[serde(default)]
     segment: Option<String>,
     #[serde(default)]
+    raw_path: Option<String>,
+    #[serde(default)]
     validation_errors: Vec<String>,
 }
 
@@ -477,7 +662,53 @@ struct EdiTenderParsedField {
     field: String,
     value: String,
     segment: String,
+    raw_path: String,
     validation_errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderInternalNote {
+    note_id: String,
+    author: String,
+    created_at: String,
+    body: String,
+    visibility: String,
+    restricted: bool,
+    delete_route: String,
+}
+
+impl EdiTenderInternalNote {
+    fn from_record(record: EdiTenderInternalNoteRecord) -> Self {
+        Self {
+            note_id: display_text(&record.id),
+            author: record
+                .author
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            created_at: record
+                .created_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            body: record
+                .body
+                .as_deref()
+                .map(edi_redact_internal_note_body)
+                .unwrap_or_else(empty_value),
+            visibility: record
+                .visibility
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(|| "Internal".to_string()),
+            restricted: record.restricted,
+            delete_route: record
+                .delete_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+        }
+    }
 }
 
 impl EdiTenderParsedField {
@@ -494,12 +725,51 @@ impl EdiTenderParsedField {
                 .as_deref()
                 .map(display_text)
                 .unwrap_or_else(empty_value),
+            raw_path: record
+                .raw_path
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
             validation_errors: record
                 .validation_errors
                 .iter()
                 .map(|value| display_text(value))
                 .filter(|value| value != "-")
                 .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderValidationCheckRecord {
+    category: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderValidationCheck {
+    category: String,
+    state: String,
+    detail: String,
+}
+
+impl EdiTenderValidationCheck {
+    fn from_record(record: EdiTenderValidationCheckRecord) -> Self {
+        Self {
+            category: title_case_token(&record.category),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
         }
     }
 }
@@ -1068,9 +1338,66 @@ struct EdiTenderValidationResolutionAction {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderFailedResponseRetryAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    retry_state: String,
+    rate_limit_state: String,
+    last_failure: String,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_failure: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderTaskCreationAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    condition: String,
+    active_task_route: String,
+    audit_state: String,
+    payload: EdiTenderTaskCreationPayload,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_duplicate: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderInternalNoteCreateAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    safe_body: String,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_delete: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct EdiTenderRow {
     tender_id: String,
     customer: String,
+    inbound_receipt: EdiTenderInboundReceipt,
     partner: String,
     partner_account: String,
     partner_contact: String,
@@ -1135,9 +1462,28 @@ struct EdiTenderRow {
     duplicate_candidates: Vec<EdiTenderDuplicateCandidate>,
     duplicate_resolution_route: String,
     validation: String,
+    validation_route: String,
+    validation_audit_state: String,
+    validation_checks: Vec<EdiTenderValidationCheck>,
     validation_errors: Vec<EdiTenderValidationIssue>,
     edi_api: String,
+    response_retry_route: String,
+    response_retry_state: String,
+    response_retry_rate_limit_state: String,
+    response_retry_last_failure: String,
+    task_creation_route: String,
+    active_task_route: String,
+    active_task_condition: String,
+    task_creation_audit_state: String,
+    internal_notes: Vec<EdiTenderInternalNote>,
+    internal_note_create_route: String,
+    internal_note_audit_state: String,
     parser_version: String,
+    parse_result: String,
+    parse_route: String,
+    parse_failure_route: String,
+    parse_failure_destination: String,
+    parse_audit_state: String,
     control_numbers: Vec<String>,
     parsed_payload_fields: Vec<EdiTenderParsedField>,
     raw_payload: String,
@@ -1180,6 +1526,7 @@ impl EdiTenderRow {
         Self {
             tender_id: record.id.clone(),
             customer: display_text(&record.customer),
+            inbound_receipt: EdiTenderInboundReceipt::from_record(record.inbound_receipt, &source),
             partner: record
                 .trading_partner
                 .as_deref()
@@ -1472,6 +1819,21 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(title_case_token)
                 .unwrap_or_else(|| "Valid".to_string()),
+            validation_route: record
+                .validation_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            validation_audit_state: record
+                .validation_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            validation_checks: record
+                .validation_checks
+                .into_iter()
+                .map(EdiTenderValidationCheck::from_record)
+                .collect(),
             validation_errors: record
                 .validation_errors
                 .into_iter()
@@ -1482,10 +1844,92 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(title_case_token)
                 .unwrap_or_else(|| source.clone()),
+            response_retry_route: record
+                .response_retry_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            response_retry_state: record
+                .response_retry_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_retry_rate_limit_state: record
+                .response_retry_rate_limit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_retry_last_failure: record
+                .response_retry_last_failure
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            task_creation_route: record
+                .task_creation_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(|| EDI_TENDER_TASK_CREATE_ROUTE.to_string()),
+            active_task_route: record
+                .active_task_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            active_task_condition: record
+                .active_task_condition
+                .as_deref()
+                .map(normalize_edi_condition_token)
+                .unwrap_or_else(empty_value),
+            task_creation_audit_state: record
+                .task_creation_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            internal_notes: record
+                .internal_notes
+                .into_iter()
+                .map(EdiTenderInternalNote::from_record)
+                .collect(),
+            internal_note_create_route: record
+                .internal_note_create_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(|| edi_internal_note_default_route(&record.id)),
+            internal_note_audit_state: record
+                .internal_note_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
             parser_version: record
                 .parser_version
                 .as_deref()
                 .map(display_text)
+                .unwrap_or_else(empty_value),
+            parse_result: record
+                .parse_result
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(|| {
+                    display_summary_value(&record.edi_api_state.clone().unwrap_or_default())
+                }),
+            parse_route: record
+                .parse_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            parse_failure_route: record
+                .parse_failure_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            parse_failure_destination: record
+                .parse_failure_destination
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            parse_audit_state: record
+                .parse_audit_state
+                .as_deref()
+                .map(title_case_token)
                 .unwrap_or_else(empty_value),
             control_numbers: record
                 .control_numbers
@@ -1923,7 +2367,39 @@ pub fn EdiPage() -> impl IntoView {
                                 let action_permissions = edi_command_permissions(&permissions.get());
                                 view! {
                                     <button type="button" on:click=move |_| refresh_token.update(|token| *token += 1)>"Refresh"</button>
-                                    <button type="button" disabled=!action_permissions.can_export>"Export"</button>
+                                    <a
+                                        href=move || {
+                                            edi_tender_export_action(
+                                                &command_filters.get(),
+                                                &permissions.get(),
+                                                visible_tenders.get().len(),
+                                            ).route
+                                        }
+                                        class:disabled-action=move || {
+                                            edi_tender_export_action(
+                                                &command_filters.get(),
+                                                &permissions.get(),
+                                                visible_tenders.get().len(),
+                                            ).disabled_reason.is_some()
+                                        }
+                                        aria-disabled=move || {
+                                            edi_tender_export_action(
+                                                &command_filters.get(),
+                                                &permissions.get(),
+                                                visible_tenders.get().len(),
+                                            ).disabled_reason.is_some().to_string()
+                                        }
+                                        aria-label="Export EDI tenders"
+                                        title=move || {
+                                            edi_tender_export_action(
+                                                &command_filters.get(),
+                                                &permissions.get(),
+                                                visible_tenders.get().len(),
+                                            ).disabled_reason.unwrap_or("Export")
+                                        }
+                                    >
+                                        "Export"
+                                    </a>
                                     <button type="button" disabled=!action_permissions.can_create_task>"Task"</button>
                                 }
                             }}
@@ -2309,9 +2785,20 @@ pub fn EdiPage() -> impl IntoView {
                                                                 let validation_issue_code = action.validation_issue_code.clone();
                                                                 let validation_field = action.validation_field.clone();
                                                                 let validation_reason = action.validation_reason.clone();
+                                                                let requires_response_retry = action.requires_response_retry;
+                                                                let requires_task_creation = action.requires_task_creation;
+                                                                let task_title = action.task_title.clone();
+                                                                let task_condition = action.task_condition.clone();
+                                                                let requires_internal_note_create =
+                                                                    action.requires_internal_note_create;
                                                                 spawn_local(async move {
                                                                     let mut idempotency_key = idempotency_key;
                                                                     let mut payload = serde_json::json!({});
+                                                                    let csrf_value = if requires_task_creation {
+                                                                        "dashboard.v1"
+                                                                    } else {
+                                                                        "loads.v1"
+                                                                    };
                                                                     if requires_reason {
                                                                         let Some(reason) = edi_prompt_tender_reject_reason_code() else {
                                                                             return;
@@ -2439,9 +2926,40 @@ pub fn EdiPage() -> impl IntoView {
                                                                             "reason": validation_reason,
                                                                             "preserve_original_payload": true,
                                                                         });
+                                                                    } else if requires_response_retry {
+                                                                        payload = serde_json::json!({
+                                                                            "source": "edi_tender",
+                                                                            "tender_id": tender_id,
+                                                                        });
+                                                                    } else if requires_task_creation {
+                                                                        payload = serde_json::json!({
+                                                                            "title": task_title,
+                                                                            "source_record_kind": "edi_tender",
+                                                                            "source_record_id": tender_id,
+                                                                            "source_condition": task_condition,
+                                                                        });
+                                                                    } else if requires_internal_note_create {
+                                                                        let Some(body) = edi_prompt_internal_note_body() else {
+                                                                            return;
+                                                                        };
+                                                                        let safe_body = edi_internal_note_safe_body(&body);
+                                                                        if safe_body == "-" {
+                                                                            return;
+                                                                        }
+                                                                        idempotency_key =
+                                                                            edi_internal_note_idempotency_key_parts(
+                                                                                &tender_id,
+                                                                                &safe_body,
+                                                                            );
+                                                                        payload = serde_json::json!({
+                                                                            "source": "edi_tender",
+                                                                            "tender_id": tender_id,
+                                                                            "body": safe_body,
+                                                                            "visibility": "internal",
+                                                                        });
                                                                     }
                                                                     let request = Request::post(&route)
-                                                                        .header("x-sabertms-csrf", "loads.v1")
+                                                                        .header("x-sabertms-csrf", csrf_value)
                                                                         .header("idempotency-key", &idempotency_key)
                                                                                 .json(&payload);
                                                                             if let Ok(request) = request {
@@ -2661,6 +3179,194 @@ fn edi_text_has_any(value: &str, needles: &[&str]) -> bool {
 }
 
 #[cfg(test)]
+fn edi_tender_lifecycle_state_tokens() -> Vec<&'static str> {
+    vec![
+        "received",
+        "parsed",
+        "validation_failed",
+        "pending_review",
+        "pricing_required",
+        "capacity_required",
+        "auto_accept_eligible",
+        "accepted",
+        "rejected",
+        "response_sent",
+        "response_failed",
+        "acknowledged",
+        "canceled",
+        "updated",
+        "duplicate",
+        "closed",
+    ]
+}
+
+fn edi_tender_lifecycle_token(value: &str) -> Option<&'static str> {
+    let normalized = normalize_edi_field_token(value);
+    match normalized.as_str() {
+        "received" | "new" => Some("received"),
+        "parsed" => Some("parsed"),
+        "validation_failed" | "validation_failure" | "invalid" => Some("validation_failed"),
+        "pending_review" | "pending" | "review" => Some("pending_review"),
+        "pricing_required" | "needs_pricing" | "pricing_review" => Some("pricing_required"),
+        "capacity_required" | "needs_capacity" | "capacity_review" => Some("capacity_required"),
+        "auto_accept_eligible" | "auto_accept" => Some("auto_accept_eligible"),
+        "accepted" => Some("accepted"),
+        "rejected" => Some("rejected"),
+        "response_sent" | "sent" => Some("response_sent"),
+        "response_failed" | "failed_response" => Some("response_failed"),
+        "acknowledged" | "acknowledged_by_partner" => Some("acknowledged"),
+        "canceled" | "cancelled" => Some("canceled"),
+        "updated" | "revised" => Some("updated"),
+        "duplicate" => Some("duplicate"),
+        "closed" => Some("closed"),
+        _ => None,
+    }
+}
+
+fn edi_tender_lifecycle_transition_allowed(current: &str, next: &str) -> bool {
+    let Some(current) = edi_tender_lifecycle_token(current) else {
+        return false;
+    };
+    let Some(next) = edi_tender_lifecycle_token(next) else {
+        return false;
+    };
+
+    match current {
+        "received" => matches!(
+            next,
+            "parsed"
+                | "validation_failed"
+                | "pending_review"
+                | "accepted"
+                | "rejected"
+                | "duplicate"
+                | "canceled"
+        ),
+        "parsed" => matches!(
+            next,
+            "pending_review"
+                | "pricing_required"
+                | "capacity_required"
+                | "auto_accept_eligible"
+                | "validation_failed"
+                | "duplicate"
+                | "updated"
+                | "canceled"
+        ),
+        "validation_failed" => matches!(next, "pending_review" | "updated" | "rejected" | "closed"),
+        "pending_review" => matches!(
+            next,
+            "validation_failed"
+                | "pricing_required"
+                | "capacity_required"
+                | "auto_accept_eligible"
+                | "accepted"
+                | "rejected"
+                | "duplicate"
+                | "updated"
+                | "canceled"
+                | "closed"
+        ),
+        "pricing_required" => matches!(
+            next,
+            "pending_review" | "accepted" | "rejected" | "updated" | "closed"
+        ),
+        "capacity_required" => matches!(
+            next,
+            "pending_review" | "accepted" | "rejected" | "updated" | "closed"
+        ),
+        "auto_accept_eligible" => {
+            matches!(next, "accepted" | "pending_review" | "rejected" | "updated")
+        }
+        "accepted" => matches!(
+            next,
+            "response_sent" | "response_failed" | "updated" | "canceled" | "closed"
+        ),
+        "rejected" => matches!(
+            next,
+            "response_sent" | "response_failed" | "updated" | "closed"
+        ),
+        "response_sent" => matches!(
+            next,
+            "acknowledged" | "response_failed" | "updated" | "closed"
+        ),
+        "response_failed" => matches!(next, "response_sent" | "rejected" | "updated" | "closed"),
+        "acknowledged" => matches!(next, "updated" | "closed"),
+        "canceled" => matches!(next, "closed"),
+        "updated" => matches!(
+            next,
+            "pending_review" | "accepted" | "rejected" | "response_sent" | "canceled" | "closed"
+        ),
+        "duplicate" => matches!(next, "pending_review" | "closed"),
+        "closed" => false,
+        _ => false,
+    }
+}
+
+fn edi_tender_legal_next_action_labels(status: &str) -> Vec<&'static str> {
+    let Some(current) = edi_tender_lifecycle_token(status) else {
+        return Vec::new();
+    };
+
+    match current {
+        "received" => vec![
+            "Parse",
+            "Fail Validation",
+            "Review",
+            "Accept",
+            "Reject",
+            "Mark Duplicate",
+            "Cancel",
+        ],
+        "parsed" => vec![
+            "Review",
+            "Price Review",
+            "Capacity Review",
+            "Auto Accept",
+            "Fail Validation",
+            "Mark Duplicate",
+            "Update",
+            "Cancel",
+        ],
+        "validation_failed" => vec!["Review", "Update", "Reject", "Close"],
+        "pending_review" => vec![
+            "Validate",
+            "Price Review",
+            "Capacity Review",
+            "Accept",
+            "Reject",
+            "Mark Duplicate",
+            "Close",
+        ],
+        "pricing_required" => vec!["Review", "Accept", "Reject", "Update", "Close"],
+        "capacity_required" => vec!["Review", "Accept", "Reject", "Update", "Close"],
+        "auto_accept_eligible" => vec!["Accept", "Review", "Reject", "Update"],
+        "accepted" => vec!["Respond", "Close"],
+        "rejected" => vec!["Respond", "Close"],
+        "response_sent" => vec!["Acknowledge", "Retry Response", "Close"],
+        "response_failed" => vec!["Retry Response", "Reject", "Close"],
+        "acknowledged" => vec!["Close"],
+        "canceled" => vec!["Close"],
+        "updated" => vec!["Review", "Accept", "Reject", "Respond", "Cancel", "Close"],
+        "duplicate" => vec!["Review", "Close"],
+        "closed" => Vec::new(),
+        _ => Vec::new(),
+    }
+}
+
+fn edi_tender_action_row_is_lifecycle_legal(row: &EdiInspectorRow, status: &str) -> bool {
+    if row.action.is_none() {
+        return true;
+    }
+
+    match row.label.as_str() {
+        "Accept" => edi_tender_lifecycle_transition_allowed(status, "accepted"),
+        "Reject" => edi_tender_lifecycle_transition_allowed(status, "rejected"),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
 fn edi_command_bar_controls() -> &'static [EdiCommandControl] {
     EDI_COMMAND_CONTROLS
 }
@@ -2669,9 +3375,7 @@ fn edi_command_permissions(permissions: &[String]) -> EdiCommandPermissions {
     EdiCommandPermissions {
         can_export: edi_has_permission(permissions, "loads.export")
             || edi_has_permission(permissions, "search.export"),
-        can_create_task: edi_has_permission(permissions, "loads.read")
-            || edi_has_permission(permissions, "search.read")
-            || edi_has_permission(permissions, "loads.create"),
+        can_create_task: edi_can_create_tender_task(permissions),
     }
 }
 
@@ -2725,6 +3429,99 @@ fn edi_tender_data_route(filters: &EdiCommandFilters) -> String {
     let cursor = normalize_edi_page_cursor(&filters.cursor).to_string();
     let sort = normalize_edi_sort_token(&filters.sort);
     format!("{EDI_TENDER_TABLE_ROUTE}?sort={sort}&limit={limit}&cursor={cursor}")
+}
+
+fn edi_tender_export_action(
+    filters: &EdiCommandFilters,
+    permissions: &[String],
+    row_count: usize,
+) -> EdiTenderExportAction {
+    let disabled_reason = if !edi_command_permissions(permissions).can_export {
+        Some("Export requires permission")
+    } else if row_count == 0 {
+        Some("No tender rows to export")
+    } else {
+        None
+    };
+
+    EdiTenderExportAction {
+        route: edi_tender_export_url(filters),
+        disabled_reason,
+        columns: edi_tender_export_columns(permissions),
+        redacted_fields: edi_tender_export_redacted_fields(),
+        audit_required: true,
+    }
+}
+
+fn edi_tender_export_url(filters: &EdiCommandFilters) -> String {
+    let mut params = edi_tender_filter_params(filters);
+    push_edi_param(
+        &mut params,
+        "sort",
+        &normalize_edi_sort_token(&filters.sort),
+    );
+    format!("{EDI_TENDER_EXPORT_ROUTE}?{}", params.join("&"))
+}
+
+fn edi_tender_filter_params(filters: &EdiCommandFilters) -> Vec<String> {
+    let pairs = [
+        ("q", filters.query.as_str()),
+        ("status", filters.status.as_str()),
+        ("customer", filters.customer.as_str()),
+        ("partner", filters.partner.as_str()),
+        ("owner", filters.owner.as_str()),
+        ("date_range", filters.date_range.as_str()),
+        ("deadline", filters.deadline.as_str()),
+        ("pickup_window", filters.pickup_window.as_str()),
+        ("delivery_window", filters.delivery_window.as_str()),
+        ("lane", filters.lane.as_str()),
+        ("mode", filters.mode.as_str()),
+        ("equipment", filters.equipment.as_str()),
+        ("commodity", filters.commodity.as_str()),
+        ("pricing_state", filters.pricing_state.as_str()),
+        ("capacity_state", filters.capacity_state.as_str()),
+        ("duplicate_state", filters.duplicate_state.as_str()),
+        ("validation_state", filters.validation_state.as_str()),
+        ("edi_api_state", filters.edi_api_state.as_str()),
+        ("exception", filters.exception.as_str()),
+    ];
+    let mut params = Vec::new();
+    for (key, value) in pairs {
+        push_edi_param(&mut params, key, value);
+    }
+    params
+}
+
+fn push_edi_param(params: &mut Vec<String>, key: &str, value: &str) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    params.push(format!(
+        "{}={}",
+        urlencoding::encode(key),
+        urlencoding::encode(value)
+    ));
+}
+
+fn edi_tender_export_columns(permissions: &[String]) -> Vec<&'static str> {
+    edi_visible_table_columns(permissions)
+        .into_iter()
+        .map(|column| column.id)
+        .collect()
+}
+
+fn edi_tender_export_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "raw_payload",
+        "payload",
+        "partner_contact",
+        "contact_email",
+        "contact_phone",
+        "rate_details",
+        "margin_details",
+        "financial_details",
+    ]
 }
 
 fn normalize_edi_page_limit(value: &str) -> usize {
@@ -2809,6 +3606,11 @@ struct EdiInspectorAction {
     validation_issue_code: String,
     validation_field: String,
     validation_reason: String,
+    requires_response_retry: bool,
+    requires_task_creation: bool,
+    task_title: String,
+    task_condition: String,
+    requires_internal_note_create: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2952,6 +3754,10 @@ fn edi_tender_inspector_sections(
         EdiInspectorSection {
             title: "Response History",
             rows: edi_response_history_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Internal Notes",
+            rows: edi_internal_note_rows(row, permissions),
         },
         EdiInspectorSection {
             title: "Audit Trail",
@@ -3190,10 +3996,30 @@ fn edi_payload_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspec
         &display_summary_value(&row.edi_api),
     )];
 
+    rows.extend(edi_inbound_receipt_rows(&row.inbound_receipt));
+
     if edi_can_view_parsed_payload(permissions) {
         rows.push(EdiInspectorRow::text(
             "Parser",
             &display_summary_value(&row.parser_version),
+        ));
+        rows.push(EdiInspectorRow::text(
+            "Parse Result",
+            &display_summary_value(&row.parse_result),
+        ));
+        if row.parse_route.trim().is_empty() || row.parse_route.trim() == "-" {
+            rows.push(EdiInspectorRow::text("Parse Route", "Missing"));
+        } else {
+            rows.push(EdiInspectorRow::link(
+                "Parse Route",
+                "Open",
+                &row.parse_route,
+            ));
+        }
+        rows.push(edi_parse_failure_route_row(row));
+        rows.push(EdiInspectorRow::text(
+            "Parse Audit",
+            &display_summary_value(&row.parse_audit_state),
         ));
         rows.push(EdiInspectorRow::text(
             "Controls",
@@ -3245,6 +4071,75 @@ fn edi_payload_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspec
     rows
 }
 
+fn edi_inbound_receipt_rows(receipt: &EdiTenderInboundReceipt) -> Vec<EdiInspectorRow> {
+    if !receipt.has_metadata() {
+        return Vec::new();
+    }
+
+    let mut rows = vec![
+        EdiInspectorRow::text("Inbound Source", &display_summary_value(&receipt.source)),
+        EdiInspectorRow::text("Inbound Partner", &display_summary_value(&receipt.partner)),
+        EdiInspectorRow::text(
+            "Inbound Control",
+            &display_summary_value(&receipt.control_number),
+        ),
+        EdiInspectorRow::text(
+            "Payload Hash",
+            &display_summary_value(&receipt.payload_hash),
+        ),
+        EdiInspectorRow::text("Received", &display_summary_value(&receipt.received_at)),
+        EdiInspectorRow::text(
+            "Correlation",
+            &display_summary_value(&receipt.correlation_id),
+        ),
+        EdiInspectorRow::text("Malformed", if receipt.malformed { "Yes" } else { "No" }),
+    ];
+
+    if receipt.malformed {
+        rows.push(EdiInspectorRow::text(
+            "Malformed Reason",
+            &display_summary_value(&edi_redact_audit_detail(&receipt.malformed_reason)),
+        ));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Retention",
+        &display_summary_value(&receipt.retention_policy),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Stored",
+        if receipt.raw_payload_stored {
+            "Yes"
+        } else {
+            "No"
+        },
+    ));
+
+    if receipt.audit_route.trim().is_empty() || receipt.audit_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Receipt Audit", "Missing"));
+    } else {
+        rows.push(EdiInspectorRow::link(
+            "Receipt Audit",
+            "Recorded",
+            &receipt.audit_route,
+        ));
+    }
+
+    rows
+}
+
+fn edi_parse_failure_route_row(row: &EdiTenderRow) -> EdiInspectorRow {
+    let destination = display_summary_value(&row.parse_failure_destination);
+    if row.parse_failure_route.trim().is_empty()
+        || row.parse_failure_route.trim() == "-"
+        || !edi_text_has_any(&row.parse_result, &["fail", "error", "malformed"])
+    {
+        EdiInspectorRow::text("Failure Route", &destination)
+    } else {
+        EdiInspectorRow::link("Failure Route", &destination, &row.parse_failure_route)
+    }
+}
+
 fn edi_can_view_parsed_payload(permissions: &[String]) -> bool {
     edi_has_permission(permissions, "loads.read") || edi_has_permission(permissions, "search.read")
 }
@@ -3261,6 +4156,9 @@ fn edi_parsed_field_row(field: &EdiTenderParsedField) -> EdiInspectorRow {
     let mut value = display_summary_value(&field.value);
     if field.segment.trim() != "-" {
         value = format!("{} [{}]", value, field.segment);
+    }
+    if field.raw_path.trim() != "-" {
+        value = format!("{} raw {}", value, field.raw_path);
     }
     if !field.validation_errors.is_empty() {
         value = format!("{} Error: {}", value, field.validation_errors.join(", "));
@@ -3287,6 +4185,23 @@ fn edi_validation_error_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<
         EdiInspectorRow::text("Response", &edi_validation_response_state(row)),
     ];
 
+    if row.validation_route.trim().is_empty() || row.validation_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Validate Route", "Missing"));
+    } else if edi_can_correct_validation_errors(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Validate Route",
+            "Open",
+            &row.validation_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Validate Route", "Restricted"));
+    }
+    rows.push(EdiInspectorRow::text(
+        "Validate Audit",
+        &display_summary_value(&row.validation_audit_state),
+    ));
+    rows.extend(row.validation_checks.iter().map(edi_validation_check_row));
+
     if row.validation_errors.is_empty() {
         rows.push(EdiInspectorRow::text("Errors", "None"));
         return rows;
@@ -3309,6 +4224,22 @@ fn edi_validation_error_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<
     }
 
     rows
+}
+
+fn edi_validation_check_row(check: &EdiTenderValidationCheck) -> EdiInspectorRow {
+    let detail = display_summary_value(&check.detail);
+    let value = if detail == "-" {
+        display_summary_value(&check.state)
+    } else {
+        format!("{} / {}", display_summary_value(&check.state), detail)
+    };
+
+    EdiInspectorRow {
+        label: display_summary_value(&check.category),
+        value,
+        href: None,
+        action: None,
+    }
 }
 
 fn edi_related_load_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
@@ -3398,6 +4329,114 @@ fn edi_response_history_event_row(
         href: None,
         action: None,
     }
+}
+
+fn edi_internal_note_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    let can_view = edi_can_view_internal_notes(permissions);
+    let can_admin = edi_can_admin_internal_notes(permissions);
+    let create_action = edi_internal_note_create_action(row, permissions, "operator_prompt");
+    let mut rows = Vec::new();
+
+    if !can_view {
+        rows.push(EdiInspectorRow::text("Notes", "Restricted"));
+    } else {
+        let visible_notes = row
+            .internal_notes
+            .iter()
+            .filter(|note| !note.restricted || can_admin)
+            .collect::<Vec<_>>();
+        if visible_notes.is_empty() {
+            rows.push(EdiInspectorRow::text("Notes", "None"));
+        } else {
+            for note in visible_notes {
+                rows.push(EdiInspectorRow {
+                    label: format!("Note {}", note.note_id),
+                    value: edi_internal_note_summary(note),
+                    href: None,
+                    action: None,
+                });
+                if can_admin
+                    && !note.delete_route.trim().is_empty()
+                    && note.delete_route.trim() != "-"
+                {
+                    rows.push(EdiInspectorRow {
+                        label: format!("Delete {}", note.note_id),
+                        value: note.delete_route.clone(),
+                        href: None,
+                        action: None,
+                    });
+                }
+            }
+        }
+    }
+
+    rows.push(EdiInspectorRow::action(
+        "Create Note",
+        "Add",
+        EdiInspectorAction {
+            enabled: create_action.enabled,
+            route: create_action.route.clone(),
+            idempotency_key: create_action.idempotency_key.clone(),
+            tender_id: row.tender_id.clone(),
+            deadline_token: edi_idempotency_token(&row.status),
+            requires_reason: false,
+            requires_change_request: false,
+            requires_hold: false,
+            requires_owner_assignment: false,
+            requires_pricing_review: false,
+            requires_capacity_review: false,
+            requires_create_load: false,
+            requires_link_existing_load: false,
+            link_load_id: String::new(),
+            requires_mark_duplicate: false,
+            duplicate_target_id: String::new(),
+            duplicate_reason: String::new(),
+            requires_validation_resolution: false,
+            validation_issue_code: String::new(),
+            validation_field: String::new(),
+            validation_reason: String::new(),
+            requires_response_retry: false,
+            requires_task_creation: false,
+            task_title: String::new(),
+            task_condition: String::new(),
+            requires_internal_note_create: true,
+        },
+    ));
+    rows.push(EdiInspectorRow::text("Note State", create_action.state));
+    rows.push(EdiInspectorRow::text(
+        "Note Route",
+        &format!("{} / {}", create_action.method, create_action.route),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Note Audit State",
+        &display_summary_value(&row.internal_note_audit_state),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Note Guard",
+        &if create_action.blockers.is_empty() {
+            "Body required".to_string()
+        } else {
+            create_action.blockers.join(", ")
+        },
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Note Audit",
+        &format!(
+            "{} / {} / {}",
+            create_action.audit_attempt, create_action.audit_success, create_action.audit_delete
+        ),
+    ));
+    rows
+}
+
+fn edi_internal_note_summary(note: &EdiTenderInternalNote) -> String {
+    format!(
+        "{} / {} / {} / {}",
+        display_summary_value(&note.created_at),
+        display_summary_value(&note.author),
+        display_summary_value(&note.visibility),
+        display_summary_value(&edi_redact_internal_note_body(&note.body))
+    )
 }
 
 fn edi_audit_trail_rows(row: &EdiTenderRow) -> Vec<EdiInspectorRow> {
@@ -3490,6 +4529,12 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
     } else {
         validation_resolution.blockers.join(", ")
     };
+    let response_retry = edi_failed_response_retry_action(row, permissions);
+    let response_retry_guard = if response_retry.blockers.is_empty() {
+        "None".to_string()
+    } else {
+        response_retry.blockers.join(", ")
+    };
     let hold = edi_hold_tender_action(row, permissions, "operator_prompt", &row.owner);
     let hold_guard = if hold.blockers.is_empty() {
         "Reason and owner required".to_string()
@@ -3526,8 +4571,21 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
     } else {
         create_load.blockers.join(", ")
     };
+    let task_creation = edi_tender_task_creation_action(row, permissions);
+    let task_creation_guard = if task_creation.blockers.is_empty() {
+        "None".to_string()
+    } else {
+        task_creation.blockers.join(", ")
+    };
 
-    vec![
+    let lifecycle_actions = edi_tender_legal_next_action_labels(&row.status);
+    let lifecycle_actions = if lifecycle_actions.is_empty() {
+        "None".to_string()
+    } else {
+        lifecycle_actions.join(", ")
+    };
+
+    let rows = vec![
         EdiInspectorRow::action(
             accept.label,
             "Accept",
@@ -3553,6 +4611,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Accept State", accept.state),
@@ -3595,6 +4658,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Reject State", reject.state),
@@ -3613,6 +4681,8 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 reject.audit_attempt, reject.audit_success, reject.audit_failure
             ),
         ),
+        EdiInspectorRow::text("Lifecycle State", &row.status),
+        EdiInspectorRow::text("Lifecycle Next", &lifecycle_actions),
         EdiInspectorRow::action(
             request_change.label,
             "Request",
@@ -3638,6 +4708,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Change State", request_change.state),
@@ -3683,6 +4758,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Duplicate State", mark_duplicate.state),
@@ -3730,6 +4810,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: validation_resolution.issue_code.clone(),
                 validation_field: validation_resolution.field.clone(),
                 validation_reason: validation_resolution.reason.clone(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Validation Resolution", validation_resolution.state),
@@ -3747,7 +4832,10 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
             "Validation Original",
             validation_resolution.original_payload_policy,
         ),
-        EdiInspectorRow::text("Validation Accept", validation_resolution.accept_eligibility),
+        EdiInspectorRow::text(
+            "Validation Accept",
+            validation_resolution.accept_eligibility,
+        ),
         EdiInspectorRow::text("Validation Key", &validation_resolution.idempotency_key),
         EdiInspectorRow::text("Validation Guard", &validation_resolution_guard),
         EdiInspectorRow::text(
@@ -3757,6 +4845,57 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_resolution.audit_attempt,
                 validation_resolution.audit_success,
                 validation_resolution.audit_failure
+            ),
+        ),
+        EdiInspectorRow::action(
+            response_retry.label,
+            "Retry",
+            EdiInspectorAction {
+                enabled: response_retry.enabled,
+                route: response_retry.route.clone(),
+                idempotency_key: response_retry.idempotency_key.clone(),
+                tender_id: row.tender_id.clone(),
+                deadline_token: edi_idempotency_token(&row.edi_api),
+                requires_reason: false,
+                requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
+                requires_create_load: false,
+                requires_link_existing_load: false,
+                link_load_id: String::new(),
+                requires_mark_duplicate: false,
+                duplicate_target_id: String::new(),
+                duplicate_reason: String::new(),
+                requires_validation_resolution: false,
+                validation_issue_code: String::new(),
+                validation_field: String::new(),
+                validation_reason: String::new(),
+                requires_response_retry: true,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
+            },
+        ),
+        EdiInspectorRow::text("Retry Response State", response_retry.state),
+        EdiInspectorRow::text(
+            "Retry Route",
+            &format!("{} / {}", response_retry.method, response_retry.route),
+        ),
+        EdiInspectorRow::text("Retry State", &response_retry.retry_state),
+        EdiInspectorRow::text("Retry Rate Limit", &response_retry.rate_limit_state),
+        EdiInspectorRow::text("Retry Last Failure", &response_retry.last_failure),
+        EdiInspectorRow::text("Retry Key", &response_retry.idempotency_key),
+        EdiInspectorRow::text("Retry Guard", &response_retry_guard),
+        EdiInspectorRow::text(
+            "Retry Audit",
+            &format!(
+                "{} / {} / {}",
+                response_retry.audit_attempt,
+                response_retry.audit_success,
+                response_retry.audit_failure
             ),
         ),
         EdiInspectorRow::action(
@@ -3784,6 +4923,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Hold State", hold.state),
@@ -3825,6 +4969,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Owner State", assign_owner.state),
@@ -3872,6 +5021,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Pricing State", pricing_review.state),
@@ -3919,6 +5073,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Capacity Review State", capacity_review.state),
@@ -3967,6 +5126,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Link Load State", link_load.state),
@@ -4011,6 +5175,11 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             },
         ),
         EdiInspectorRow::text("Create Load State", create_load.state),
@@ -4030,8 +5199,60 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 create_load.audit_attempt, create_load.audit_success, create_load.audit_failure
             ),
         ),
-        EdiInspectorRow::text("Task", "Use existing task workflow"),
-    ]
+        EdiInspectorRow::action(
+            task_creation.label,
+            "Task",
+            EdiInspectorAction {
+                enabled: task_creation.enabled,
+                route: task_creation.route.clone(),
+                idempotency_key: task_creation.idempotency_key.clone(),
+                tender_id: row.tender_id.clone(),
+                deadline_token: edi_idempotency_token(&row.status),
+                requires_reason: false,
+                requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
+                requires_create_load: false,
+                requires_link_existing_load: false,
+                link_load_id: String::new(),
+                requires_mark_duplicate: false,
+                duplicate_target_id: String::new(),
+                duplicate_reason: String::new(),
+                requires_validation_resolution: false,
+                validation_issue_code: String::new(),
+                validation_field: String::new(),
+                validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: true,
+                task_title: task_creation.payload.title.clone(),
+                task_condition: task_creation.condition.clone(),
+                requires_internal_note_create: false,
+            },
+        ),
+        EdiInspectorRow::text("Task State", task_creation.state),
+        EdiInspectorRow::text(
+            "Task Route",
+            &format!("{} / {}", task_creation.method, task_creation.route),
+        ),
+        EdiInspectorRow::text("Task Condition", &task_creation.condition),
+        EdiInspectorRow::text("Task Active", &task_creation.active_task_route),
+        EdiInspectorRow::text("Task Guard", &task_creation_guard),
+        EdiInspectorRow::text(
+            "Task Audit",
+            &format!(
+                "{} / {} / {}",
+                task_creation.audit_attempt,
+                task_creation.audit_success,
+                task_creation.audit_duplicate
+            ),
+        ),
+    ];
+
+    rows.into_iter()
+        .filter(|action_row| edi_tender_action_row_is_lifecycle_legal(action_row, &row.status))
+        .collect()
 }
 
 fn edi_accept_tender_action(row: &EdiTenderRow, permissions: &[String]) -> EdiTenderAcceptAction {
@@ -4044,8 +5265,8 @@ fn edi_accept_tender_action(row: &EdiTenderRow, permissions: &[String]) -> EdiTe
     if !edi_accept_deadline_valid(&row.response_deadline) {
         blockers.push("deadline");
     }
-    if !edi_accept_status_valid(&row.status) {
-        blockers.push("status");
+    if !edi_tender_lifecycle_transition_allowed(&row.status, "accepted") {
+        blockers.push("lifecycle");
     }
     if !edi_accept_clear_state(&row.conflict, &["clear", "none", "-"]) {
         blockers.push("duplicate");
@@ -4105,8 +5326,8 @@ fn edi_reject_tender_action(
     if !edi_accept_deadline_valid(&row.response_deadline) {
         blockers.push("deadline");
     }
-    if !edi_accept_status_valid(&row.status) {
-        blockers.push("status");
+    if !edi_tender_lifecycle_transition_allowed(&row.status, "rejected") {
+        blockers.push("lifecycle");
     }
     if row.related_load.trim() != "-" && !row.related_load.trim().is_empty() {
         blockers.push("related_load");
@@ -4488,7 +5709,8 @@ fn edi_link_existing_load_action(
     if !can_link {
         blockers.push("permission");
     }
-    if row.link_existing_load_route.trim().is_empty() || row.link_existing_load_route.trim() == "-" {
+    if row.link_existing_load_route.trim().is_empty() || row.link_existing_load_route.trim() == "-"
+    {
         blockers.push("route");
     }
     if row.link_existing_load_candidate.trim().is_empty()
@@ -4679,6 +5901,169 @@ fn edi_validation_resolution_action(
     }
 }
 
+fn edi_failed_response_retry_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> EdiTenderFailedResponseRetryAction {
+    let mut blockers = Vec::new();
+    let can_retry = edi_can_retry_failed_response(permissions);
+
+    if !can_retry {
+        blockers.push("permission");
+    }
+    if row.response_retry_route.trim().is_empty() || row.response_retry_route.trim() == "-" {
+        blockers.push("route");
+    }
+    if !edi_failed_response_retry_state_valid(&row.edi_api) {
+        blockers.push("response");
+    }
+    if !edi_accept_validation_valid(row) {
+        blockers.push("validation");
+    }
+    if edi_response_retry_rate_limited(&row.response_retry_rate_limit_state) {
+        blockers.push("rate_limit");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_retry {
+        "Restricted"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+
+    EdiTenderFailedResponseRetryAction {
+        label: "Retry Response",
+        state,
+        enabled,
+        method: "POST",
+        route: display_summary_value(&row.response_retry_route),
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: edi_failed_response_retry_idempotency_key(row),
+        retry_state: display_summary_value(&row.response_retry_state),
+        rate_limit_state: display_summary_value(&row.response_retry_rate_limit_state),
+        last_failure: edi_redact_audit_detail(&row.response_retry_last_failure),
+        audit_attempt: "customer_tender_response_retry_attempt",
+        audit_success: "customer_tender_response_retry_queued",
+        audit_failure: "customer_tender_response_retry_failed",
+        blockers,
+    }
+}
+
+fn edi_tender_task_creation_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> EdiTenderTaskCreationAction {
+    let mut blockers = Vec::new();
+    let condition = edi_tender_task_condition(row).unwrap_or_else(|| "none".to_string());
+    let can_create_task = edi_can_create_tender_task(permissions);
+
+    if !can_create_task {
+        blockers.push("permission");
+    }
+    if condition == "none" {
+        blockers.push("condition");
+    }
+    if row.task_creation_route.trim().is_empty() || row.task_creation_route.trim() == "-" {
+        blockers.push("route");
+    }
+    if edi_tender_has_active_task_for_condition(row, &condition) {
+        blockers.push("active_task");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_create_task {
+        "Restricted"
+    } else if blockers.iter().any(|blocker| *blocker == "active_task") {
+        "Duplicate"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+    let route =
+        if row.task_creation_route.trim().is_empty() || row.task_creation_route.trim() == "-" {
+            EDI_TENDER_TASK_CREATE_ROUTE.to_string()
+        } else {
+            display_summary_value(&row.task_creation_route)
+        };
+    let payload = edi_tender_task_creation_payload(row, &condition);
+
+    EdiTenderTaskCreationAction {
+        label: "Create Task",
+        state,
+        enabled,
+        method: "POST",
+        route,
+        csrf_header: "x-sabertms-csrf: dashboard.v1",
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: edi_tender_task_creation_idempotency_key(row, &condition),
+        condition,
+        active_task_route: display_summary_value(&row.active_task_route),
+        audit_state: display_summary_value(&row.task_creation_audit_state),
+        payload,
+        audit_attempt: "edi_tender_task_create_attempt",
+        audit_success: "edi_tender_task_created",
+        audit_duplicate: "edi_tender_task_duplicate_prevented",
+        blockers,
+    }
+}
+
+fn edi_internal_note_create_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    body: &str,
+) -> EdiTenderInternalNoteCreateAction {
+    let safe_body = edi_internal_note_safe_body(body);
+    let mut blockers = Vec::new();
+    let can_create = edi_can_create_internal_note(permissions);
+
+    if !can_create {
+        blockers.push("permission");
+    }
+    if safe_body == "-" {
+        blockers.push("body");
+    }
+    if row.internal_note_create_route.trim().is_empty()
+        || row.internal_note_create_route.trim() == "-"
+    {
+        blockers.push("route");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_create {
+        "Restricted"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+
+    EdiTenderInternalNoteCreateAction {
+        label: "Add Note",
+        state,
+        enabled,
+        method: "POST",
+        route: display_summary_value(&row.internal_note_create_route),
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: edi_internal_note_idempotency_key_parts(&row.tender_id, &safe_body),
+        safe_body,
+        audit_attempt: "edi_tender_note_create_attempt",
+        audit_success: "edi_tender_note_created",
+        audit_delete: "edi_tender_note_deleted",
+        blockers,
+    }
+}
+
 fn edi_create_load_from_tender_action(
     row: &EdiTenderRow,
     permissions: &[String],
@@ -4748,6 +6133,34 @@ fn edi_can_assign_tender_owner(permissions: &[String]) -> bool {
 
 fn edi_can_link_existing_load(permissions: &[String]) -> bool {
     edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions)
+}
+
+fn edi_can_retry_failed_response(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "edi.retry")
+}
+
+fn edi_can_create_tender_task(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "tasks.create")
+        || edi_has_permission(permissions, "tasks.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_can_view_internal_notes(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.notes")
+        || edi_has_permission(permissions, "edi.notes")
+        || edi_has_permission(permissions, "loads.update")
+}
+
+fn edi_can_create_internal_note(permissions: &[String]) -> bool {
+    edi_can_view_internal_notes(permissions)
+}
+
+fn edi_can_admin_internal_notes(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_has_permission(permissions, "edi.notes.admin")
 }
 
 fn edi_can_reject_tender(permissions: &[String]) -> bool {
@@ -5007,6 +6420,157 @@ fn edi_validation_resolution_idempotency_key(
     )
 }
 
+fn edi_failed_response_retry_idempotency_key(row: &EdiTenderRow) -> String {
+    format!(
+        "edi-tender:{}:retry-response:{}:{}",
+        row.tender_id.trim(),
+        edi_create_load_token(&row.edi_api),
+        edi_create_load_token(&row.response_retry_state)
+    )
+}
+
+fn edi_tender_task_condition(row: &EdiTenderRow) -> Option<String> {
+    [
+        (
+            "pricing_required",
+            edi_text_has_any(&row.pricing, &["needs", "required", "review"]),
+        ),
+        (
+            "capacity_required",
+            edi_text_has_any(&row.capacity, &["needs", "required", "review"]),
+        ),
+        (
+            "expiring_soon",
+            edi_text_has_any(&row.time_remaining, &["m", "h"])
+                && !edi_text_has_any(&row.time_remaining, &["expired"]),
+        ),
+        (
+            "validation_failed",
+            edi_text_has_any(&row.validation, &["failed", "invalid", "error"]),
+        ),
+        (
+            "duplicate_conflict",
+            !edi_text_has_any(&row.conflict, &["clear", "none", "-"]),
+        ),
+        (
+            "failed_response",
+            edi_text_has_any(&row.edi_api, &["failed", "error", "response failed"]),
+        ),
+        (
+            "partner_rejection",
+            edi_text_has_any(&row.edi_api, &["partner rejected", "rejected response"]),
+        ),
+        (
+            "cancellation_review",
+            edi_text_has_any(&row.status, &["cancel", "cancellation"]),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(condition, active)| active.then(|| condition.to_string()))
+}
+
+fn edi_tender_task_creation_payload(
+    row: &EdiTenderRow,
+    condition: &str,
+) -> EdiTenderTaskCreationPayload {
+    EdiTenderTaskCreationPayload {
+        title: format!(
+            "EDI tender {}: {}",
+            row.tender_id.trim(),
+            edi_tender_task_condition_label(condition)
+        ),
+        source_record_kind: "edi_tender".to_string(),
+        source_record_id: row.tender_id.trim().to_string(),
+        source_condition: condition.to_string(),
+    }
+}
+
+fn edi_tender_task_condition_label(condition: &str) -> &'static str {
+    match condition {
+        "pricing_required" => "Pricing required",
+        "capacity_required" => "Capacity required",
+        "expiring_soon" => "Expiring soon",
+        "validation_failed" => "Validation failed",
+        "duplicate_conflict" => "Duplicate conflict",
+        "failed_response" => "Failed response",
+        "partner_rejection" => "Partner rejection",
+        "cancellation_review" => "Cancellation review",
+        _ => "Review required",
+    }
+}
+
+fn edi_tender_has_active_task_for_condition(row: &EdiTenderRow, condition: &str) -> bool {
+    let active_route = row.active_task_route.trim();
+    if active_route.is_empty() || active_route == "-" {
+        return false;
+    }
+    normalize_edi_condition_token(&row.active_task_condition) == condition
+}
+
+fn edi_tender_task_creation_idempotency_key(row: &EdiTenderRow, condition: &str) -> String {
+    format!(
+        "edi-tender:{}:create-task:{}",
+        row.tender_id.trim(),
+        edi_create_load_token(condition)
+    )
+}
+
+fn edi_internal_note_safe_body(body: &str) -> String {
+    let redacted = edi_redact_internal_note_body(&body.replace(['\r', '\n'], " "));
+    if redacted.trim().is_empty() || redacted.trim() == "-" {
+        "-".to_string()
+    } else {
+        redacted.chars().take(500).collect()
+    }
+}
+
+fn edi_redact_internal_note_body(body: &str) -> String {
+    let redacted = edi_redact_audit_detail(body);
+    redacted
+        .split_whitespace()
+        .map(|part| {
+            if part.starts_with("[redacted]=") {
+                "[redacted]=[redacted]".to_string()
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn edi_internal_note_idempotency_key_parts(tender_id: &str, body: &str) -> String {
+    format!(
+        "edi-tender:{}:add-note:{}",
+        tender_id.trim(),
+        edi_create_load_token(body)
+    )
+}
+
+fn edi_internal_note_default_route(tender_id: &str) -> String {
+    format!(
+        "/api/loadboard/loads/tenders/{}/notes",
+        urlencoding::encode(tender_id.trim())
+    )
+}
+
+fn edi_failed_response_retry_state_valid(value: &str) -> bool {
+    edi_text_has_any(value, &["failed", "error", "rejected"])
+}
+
+fn edi_response_retry_rate_limited(value: &str) -> bool {
+    edi_text_has_any(
+        value,
+        &[
+            "rate limited",
+            "limited",
+            "cooldown",
+            "blocked",
+            "throttled",
+        ],
+    )
+}
+
 fn edi_link_existing_load_compatible(value: &str) -> bool {
     edi_text_has_any(value, &["compatible", "validated", "match"])
         && !edi_text_has_any(value, &["incompatible", "mismatch", "blocked"])
@@ -5201,6 +6765,16 @@ fn edi_prompt_tender_capacity_review_reason() -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn edi_prompt_internal_note_body() -> Option<String> {
+    web_sys::window().and_then(|window| window.prompt_with_message("Internal note").ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_internal_note_body() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
 fn edi_prompt_tender_reject_reason_code() -> Option<String> {
     web_sys::window().and_then(|window| {
         window
@@ -5229,7 +6803,13 @@ fn edi_idempotency_token(value: &str) -> String {
     let token = value
         .trim()
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .trim_matches('-')
         .to_string();
@@ -6280,6 +7860,15 @@ fn display_text(value: &str) -> String {
     }
 }
 
+fn normalize_edi_condition_token(value: &str) -> String {
+    let token = value.trim().to_ascii_lowercase().replace('-', "_");
+    token
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 fn empty_value() -> String {
     "-".to_string()
 }
@@ -6415,6 +8004,21 @@ mod tests {
             id: "tender-123".to_string(),
             source: "edi".to_string(),
             customer: "Acme Foods".to_string(),
+            inbound_receipt: Some(EdiTenderInboundReceiptRecord {
+                source: Some("edi".to_string()),
+                partner: Some("Acme AS2".to_string()),
+                control_number: Some("ISA000000088".to_string()),
+                payload_hash: Some("sha256:payload-42".to_string()),
+                received_at: Some("2026-05-25T12:05:00Z".to_string()),
+                correlation_id: Some("corr-inbound-1".to_string()),
+                malformed: false,
+                malformed_reason: None,
+                retention_policy: Some("90 days".to_string()),
+                raw_payload_stored: true,
+                audit_route: Some(
+                    "/api/loadboard/loads/tenders/tender-123/inbound-receipt/audit".to_string(),
+                ),
+            }),
             trading_partner: Some("Acme 204".to_string()),
             partner_account: Some("ACME-204".to_string()),
             partner_contact: Some("edi@acme.example".to_string()),
@@ -6507,6 +8111,13 @@ mod tests {
                 "/edi?tender=tender-123&action=resolve_duplicate".to_string(),
             ),
             validation_state: Some("valid".to_string()),
+            validation_route: Some("/api/loadboard/loads/tenders/tender-123/validate".to_string()),
+            validation_audit_state: Some("recorded".to_string()),
+            validation_checks: vec![EdiTenderValidationCheckRecord {
+                category: "required".to_string(),
+                state: Some("passed".to_string()),
+                detail: Some("Required tender fields present".to_string()),
+            }],
             validation_errors: vec![EdiTenderValidationIssueRecord {
                 code: "invalid_equipment".to_string(),
                 field: Some("equipment".to_string()),
@@ -6516,7 +8127,39 @@ mod tests {
                 correction_route: Some("/edi?tender=tender-123&field=equipment".to_string()),
             }],
             edi_api_state: Some("parsed".to_string()),
+            response_retry_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/responses/retry".to_string(),
+            ),
+            response_retry_state: Some("ready".to_string()),
+            response_retry_rate_limit_state: Some("available".to_string()),
+            response_retry_last_failure: Some("HTTP 503 TOKEN=abc".to_string()),
+            task_creation_route: Some("/api/dashboard/actions/create-task".to_string()),
+            active_task_route: None,
+            active_task_condition: None,
+            task_creation_audit_state: Some("Ready".to_string()),
+            internal_notes: vec![EdiTenderInternalNoteRecord {
+                id: "note-1".to_string(),
+                author: Some("ops@sabertms.com".to_string()),
+                created_at: Some("2026-05-25T12:55:00Z".to_string()),
+                body: Some("Review TOKEN=abc before accept".to_string()),
+                visibility: Some("internal".to_string()),
+                restricted: false,
+                delete_route: Some(
+                    "/api/loadboard/loads/tenders/tender-123/notes/note-1".to_string(),
+                ),
+            }],
+            internal_note_create_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/notes".to_string(),
+            ),
+            internal_note_audit_state: Some("recorded".to_string()),
             parser_version: Some("x12-204-v3".to_string()),
+            parse_result: Some("parsed".to_string()),
+            parse_route: Some("/api/loadboard/loads/tenders/tender-123/parse".to_string()),
+            parse_failure_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/dead-letter".to_string(),
+            ),
+            parse_failure_destination: Some("validation".to_string()),
+            parse_audit_state: Some("recorded".to_string()),
             control_numbers: vec![
                 "ISA-88".to_string(),
                 "GS-44".to_string(),
@@ -6526,6 +8169,7 @@ mod tests {
                 field: "customer".to_string(),
                 value: Some("Acme Foods".to_string()),
                 segment: Some("N1*BT".to_string()),
+                raw_path: Some("N1[BT].name".to_string()),
                 validation_errors: Vec::new(),
             }],
             raw_payload: Some("ISA*00*SECRET~B2**LOAD-42~".to_string()),
@@ -6577,6 +8221,23 @@ mod tests {
 
         assert_eq!(row.tender_id, "tender-123");
         assert_eq!(row.customer, "Acme Foods");
+        assert_eq!(
+            row.inbound_receipt,
+            EdiTenderInboundReceipt {
+                source: "EDI".to_string(),
+                partner: "Acme AS2".to_string(),
+                control_number: "ISA000000088".to_string(),
+                payload_hash: "sha256:payload-42".to_string(),
+                received_at: "2026-05-25 12:05".to_string(),
+                correlation_id: "corr-inbound-1".to_string(),
+                malformed: false,
+                malformed_reason: "-".to_string(),
+                retention_policy: "90 days".to_string(),
+                raw_payload_stored: true,
+                audit_route: "/api/loadboard/loads/tenders/tender-123/inbound-receipt/audit"
+                    .to_string(),
+            }
+        );
         assert_eq!(row.partner, "Acme 204");
         assert_eq!(row.partner_account, "ACME-204");
         assert_eq!(row.partner_contact, "edi@acme.example");
@@ -6694,6 +8355,19 @@ mod tests {
             "/edi?tender=tender-123&action=resolve_duplicate"
         );
         assert_eq!(
+            row.validation_route,
+            "/api/loadboard/loads/tenders/tender-123/validate"
+        );
+        assert_eq!(row.validation_audit_state, "Recorded");
+        assert_eq!(
+            row.validation_checks,
+            vec![EdiTenderValidationCheck {
+                category: "Required".to_string(),
+                state: "Passed".to_string(),
+                detail: "Required tender fields present".to_string(),
+            }]
+        );
+        assert_eq!(
             row.validation_errors,
             vec![EdiTenderValidationIssue {
                 code: "invalid_equipment".to_string(),
@@ -6705,7 +8379,25 @@ mod tests {
             }]
         );
         assert_eq!(row.edi_api, "Parsed");
+        assert_eq!(
+            row.response_retry_route,
+            "/api/loadboard/loads/tenders/tender-123/responses/retry"
+        );
+        assert_eq!(row.response_retry_state, "Ready");
+        assert_eq!(row.response_retry_rate_limit_state, "Available");
+        assert_eq!(row.response_retry_last_failure, "HTTP 503 [redacted]=abc");
         assert_eq!(row.parser_version, "x12-204-v3");
+        assert_eq!(row.parse_result, "Parsed");
+        assert_eq!(
+            row.parse_route,
+            "/api/loadboard/loads/tenders/tender-123/parse"
+        );
+        assert_eq!(
+            row.parse_failure_route,
+            "/api/loadboard/loads/tenders/tender-123/dead-letter"
+        );
+        assert_eq!(row.parse_failure_destination, "Validation");
+        assert_eq!(row.parse_audit_state, "Recorded");
         assert_eq!(
             row.control_numbers,
             vec![
@@ -6720,6 +8412,7 @@ mod tests {
                 field: "customer".to_string(),
                 value: "Acme Foods".to_string(),
                 segment: "N1*BT".to_string(),
+                raw_path: "N1[BT].name".to_string(),
                 validation_errors: Vec::new(),
             }]
         );
@@ -6906,7 +8599,7 @@ mod tests {
             controls,
             vec![
                 "q",
-                "status",
+                "lifecycle",
                 "customer",
                 "partner",
                 "date_range",
@@ -6967,14 +8660,66 @@ mod tests {
     fn edi_tender_command_actions_are_permission_gated() {
         let no_export = edi_command_permissions(&["loads.read".to_string()]);
         assert!(!no_export.can_export);
-        assert!(no_export.can_create_task);
+        assert!(!no_export.can_create_task);
 
         let export = edi_command_permissions(&["loads.export".to_string()]);
         assert!(export.can_export);
 
+        let task_create = edi_command_permissions(&["tasks.create".to_string()]);
+        assert!(task_create.can_create_task);
+
         let admin = edi_command_permissions(&["search.admin".to_string()]);
         assert!(admin.can_export);
         assert!(admin.can_create_task);
+    }
+
+    #[test]
+    fn edi_tender_export_action_uses_filtered_sorted_route_columns_redaction_and_audit() {
+        let filters = EdiCommandFilters {
+            query: "STLoads 204".to_string(),
+            status: "pending_review".to_string(),
+            customer: "Acme Foods".to_string(),
+            partner: "Partner A".to_string(),
+            owner: "ops@sabertms.com".to_string(),
+            lane: "Dallas Atlanta".to_string(),
+            pricing_state: "needs_pricing".to_string(),
+            sort: "deadline_asc".to_string(),
+            limit: "25".to_string(),
+            cursor: "50".to_string(),
+            ..Default::default()
+        };
+
+        let no_export = edi_tender_export_action(&filters, &["loads.read".to_string()], 4);
+        assert_eq!(
+            no_export.disabled_reason,
+            Some("Export requires permission")
+        );
+
+        let empty = edi_tender_export_action(&filters, &["loads.export".to_string()], 0);
+        assert_eq!(empty.disabled_reason, Some("No tender rows to export"));
+
+        let action = edi_tender_export_action(&filters, &["loads.export".to_string()], 4);
+        assert_eq!(
+            action.route,
+            "/api/loadboard/loads/tenders/export?q=STLoads%20204&status=pending_review&customer=Acme%20Foods&partner=Partner%20A&owner=ops%40sabertms.com&lane=Dallas%20Atlanta&pricing_state=needs_pricing&sort=deadline_asc"
+        );
+        assert!(action.audit_required);
+        assert_eq!(action.disabled_reason, None);
+        assert!(action.columns.contains(&"tender_id"));
+        assert!(action.columns.contains(&"pricing"));
+        assert!(!action.columns.contains(&"rate"));
+        assert!(!action.columns.contains(&"margin"));
+        assert!(action.redacted_fields.contains(&"raw_payload"));
+        assert!(action.redacted_fields.contains(&"partner_contact"));
+        assert!(action.redacted_fields.contains(&"financial_details"));
+
+        let accounting = edi_tender_export_action(
+            &filters,
+            &["loads.export".to_string(), "loads.accounting".to_string()],
+            4,
+        );
+        assert!(accounting.columns.contains(&"rate"));
+        assert!(accounting.columns.contains(&"margin"));
     }
 
     #[test]
@@ -7570,6 +9315,7 @@ mod tests {
                 "Validation",
                 "Related Load",
                 "Response History",
+                "Internal Notes",
                 "Audit Trail",
                 "Actions",
             ]
@@ -7980,12 +9726,14 @@ mod tests {
                     field: "customer".to_string(),
                     value: "Saber Foods".to_string(),
                     segment: "N1*BT".to_string(),
+                    raw_path: "-".to_string(),
                     validation_errors: Vec::new(),
                 },
                 EdiTenderParsedField {
                     field: "pickup_at".to_string(),
                     value: "2026-05-99".to_string(),
                     segment: "G62*37".to_string(),
+                    raw_path: "-".to_string(),
                     validation_errors: vec!["Invalid date".to_string()],
                 },
             ],
@@ -7996,12 +9744,16 @@ mod tests {
 
         assert_eq!(
             rows.iter()
-                .take(6)
+                .take(10)
                 .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
                 .collect::<Vec<_>>(),
             vec![
                 ("Parsed", "Parsed", None),
                 ("Parser", "x12-204-v3", None),
+                ("Parse Result", "-", None),
+                ("Parse Route", "Missing", None),
+                ("Failure Route", "-", None),
+                ("Parse Audit", "-", None),
                 ("Controls", "ISA000000088, GS44, ST204", None),
                 ("Reference", "PO-11 BOL-22", None),
                 ("customer", "Saber Foods [N1*BT]", None),
@@ -8019,6 +9771,7 @@ mod tests {
                 field: "customer".to_string(),
                 value: "Saber Foods".to_string(),
                 segment: "N1*BT".to_string(),
+                raw_path: "-".to_string(),
                 validation_errors: Vec::new(),
             }],
             ..test_edi_row()
@@ -8034,9 +9787,173 @@ mod tests {
     }
 
     #[test]
+    fn edi_parse_workflow_rows_show_result_mapping_routes_and_failure_destination() {
+        let row = EdiTenderRow {
+            tender_id: "T-913".to_string(),
+            parser_version: "x12-204-v4".to_string(),
+            parse_result: "Parsed".to_string(),
+            parse_route: "/api/loadboard/loads/tenders/T-913/parse".to_string(),
+            parse_failure_route: "/api/loadboard/loads/tenders/T-913/dead-letter".to_string(),
+            parse_failure_destination: "Validation".to_string(),
+            parse_audit_state: "Recorded".to_string(),
+            control_numbers: vec!["ISA000000088".to_string(), "ST204".to_string()],
+            parsed_payload_fields: vec![EdiTenderParsedField {
+                field: "pickup_at".to_string(),
+                value: "2026-05-25 14:00".to_string(),
+                segment: "G62*37".to_string(),
+                raw_path: "G62[0].date".to_string(),
+                validation_errors: Vec::new(),
+            }],
+            ..test_edi_row()
+        };
+
+        let rows = edi_payload_rows(&row, &["loads.read".to_string()]);
+
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Parse Result", "Parsed")));
+        assert!(rows.iter().any(|row| {
+            row.label == "Parse Route"
+                && row.value == "Open"
+                && row.href.as_deref() == Some("/api/loadboard/loads/tenders/T-913/parse")
+        }));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Failure Route", "Validation")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Parse Audit", "Recorded")));
+        assert!(rows.iter().any(|row| {
+            row.label == "pickup_at" && row.value == "2026-05-25 14:00 [G62*37] raw G62[0].date"
+        }));
+
+        let failed = EdiTenderRow {
+            parse_result: "Failed".to_string(),
+            parse_failure_destination: "Dead Letter".to_string(),
+            ..row.clone()
+        };
+        let failed_rows = edi_payload_rows(&failed, &["loads.read".to_string()]);
+        assert!(failed_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Parse Result", "Failed")));
+        assert!(failed_rows.iter().any(|row| {
+            row.label == "Failure Route"
+                && row.value == "Dead Letter"
+                && row.href.as_deref() == Some("/api/loadboard/loads/tenders/T-913/dead-letter")
+        }));
+
+        let restricted_rows = edi_payload_rows(&row, &[]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Fields", "Restricted")));
+        assert!(restricted_rows
+            .iter()
+            .all(|row| !row.value.contains("G62[0].date")));
+    }
+
+    #[test]
+    fn edi_inbound_receipt_rows_show_metadata_malformed_state_retention_and_audit() {
+        let row = EdiTenderRow {
+            tender_id: "T-912".to_string(),
+            inbound_receipt: EdiTenderInboundReceipt {
+                source: "EDI".to_string(),
+                partner: "Acme AS2".to_string(),
+                control_number: "ISA000000088".to_string(),
+                payload_hash: "sha256:abc123".to_string(),
+                received_at: "2026-05-25 12:05".to_string(),
+                correlation_id: "corr-in-1".to_string(),
+                malformed: false,
+                malformed_reason: "-".to_string(),
+                retention_policy: "90 days".to_string(),
+                raw_payload_stored: true,
+                audit_route: "/api/loadboard/loads/tenders/T-912/inbound-receipt/audit".to_string(),
+            },
+            raw_payload: "ISA*00*SECRET*12*PARTNER~ST*204*0001~".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_payload_rows(&row, &["loads.raw_payload".to_string()]);
+
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Inbound Source", "EDI")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Inbound Partner", "Acme AS2")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Inbound Control", "ISA000000088")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Payload Hash", "sha256:abc123")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Received", "2026-05-25 12:05")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Correlation", "corr-in-1")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Malformed", "No")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Retention", "90 days")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Stored", "Yes")));
+        assert!(rows.iter().any(|row| {
+            row.label == "Receipt Audit"
+                && row.value == "Recorded"
+                && row.href.as_deref()
+                    == Some("/api/loadboard/loads/tenders/T-912/inbound-receipt/audit")
+        }));
+        assert!(rows
+            .iter()
+            .any(|row| { row.label == "Raw" && row.value.contains("[redacted]") }));
+
+        let malformed = EdiTenderRow {
+            inbound_receipt: EdiTenderInboundReceipt {
+                malformed: true,
+                malformed_reason: "Missing ST segment TOKEN=abc".to_string(),
+                ..row.inbound_receipt.clone()
+            },
+            ..row
+        };
+        let malformed_rows = edi_payload_rows(&malformed, &[]);
+        assert!(malformed_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Malformed", "Yes")));
+        assert!(malformed_rows.iter().any(|row| {
+            row.label == "Malformed Reason" && row.value == "Missing ST segment [redacted]=abc"
+        }));
+        assert!(malformed_rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Raw", "Restricted")));
+    }
+
+    #[test]
     fn edi_validation_error_rows_show_operator_safe_errors_and_blocking_state() {
         let row = EdiTenderRow {
             validation: "Validation Failed".to_string(),
+            validation_route: "/api/loadboard/loads/tenders/T-914/validate".to_string(),
+            validation_audit_state: "Recorded".to_string(),
+            validation_checks: vec![
+                EdiTenderValidationCheck {
+                    category: "Required".to_string(),
+                    state: "Failed".to_string(),
+                    detail: "Missing equipment".to_string(),
+                },
+                EdiTenderValidationCheck {
+                    category: "Customer".to_string(),
+                    state: "Mapped".to_string(),
+                    detail: "ACME -> Acme Foods".to_string(),
+                },
+                EdiTenderValidationCheck {
+                    category: "Duplicate".to_string(),
+                    state: "Conflict".to_string(),
+                    detail: "Same BOL".to_string(),
+                },
+            ],
             validation_errors: vec![
                 EdiTenderValidationIssue {
                     code: "missing_required_field".to_string(),
@@ -8068,31 +9985,52 @@ mod tests {
 
         let rows = edi_validation_error_rows(&row, &["loads.update".to_string()]);
 
-        assert_eq!(
-            rows.iter()
-                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("State", "Validation Failed", None),
-                ("Response", "Blocked", None),
-                (
-                    "Missing Required Field",
-                    "equipment [N7] Equipment is required",
-                    Some("/edi?tender=T-500&field=equipment")
-                ),
-                (
-                    "Invalid Date",
-                    "pickup_at [G62*37] Pickup date is invalid",
-                    Some("/edi?tender=T-500&field=pickup_at")
-                ),
-                (
-                    "Payload Parse Error",
-                    "payload [L11] Payload segment could not be parsed",
-                    None
-                ),
-            ]
-        );
+        assert!(rows.iter().any(|row| {
+            row.label == "Validate Route"
+                && row.value == "Open"
+                && row.href.as_deref() == Some("/api/loadboard/loads/tenders/T-914/validate")
+        }));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Validate Audit", "Recorded")));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Required", "Failed / Missing equipment")));
+        assert!(rows.iter().any(|row| {
+            row == &EdiInspectorRow::text("Customer", "Mapped / ACME -> Acme Foods")
+        }));
+        assert!(rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Duplicate", "Conflict / Same BOL")));
+        assert!(rows.iter().any(|row| {
+            row.label == "Missing Required Field"
+                && row.value == "equipment [N7] Equipment is required"
+                && row.href.as_deref() == Some("/edi?tender=T-500&field=equipment")
+        }));
+        assert!(rows.iter().any(|row| {
+            row.label == "Invalid Date"
+                && row.value == "pickup_at [G62*37] Pickup date is invalid"
+                && row.href.as_deref() == Some("/edi?tender=T-500&field=pickup_at")
+        }));
+        assert!(rows.iter().any(|row| {
+            row.label == "Payload Parse Error"
+                && row.value == "payload [L11] Payload segment could not be parsed"
+                && row.href.is_none()
+        }));
         assert!(rows.iter().all(|row| !row.value.contains("SELECT")));
+
+        let accept = edi_accept_tender_action(&row, &["loads.create".to_string()]);
+        assert!(accept.blockers.contains(&"validation"));
+
+        let retry = EdiTenderRow {
+            edi_api: "Response Failed".to_string(),
+            response_retry_route: "/api/loadboard/loads/tenders/T-914/responses/retry".to_string(),
+            response_retry_state: "Ready".to_string(),
+            response_retry_rate_limit_state: "Available".to_string(),
+            ..row
+        };
+        let retry_action = edi_failed_response_retry_action(&retry, &["loads.update".to_string()]);
+        assert!(retry_action.blockers.contains(&"validation"));
     }
 
     #[test]
@@ -8119,6 +10057,8 @@ mod tests {
             vec![
                 ("State", "Validation Failed", None),
                 ("Response", "Blocked", None),
+                ("Validate Route", "Missing", None),
+                ("Validate Audit", "-", None),
                 (
                     "Duplicate Reference",
                     "references [L11] Reference already exists",
@@ -8140,7 +10080,8 @@ mod tests {
                 message: "Pickup date is invalid".to_string(),
                 segment: "G62*37".to_string(),
                 blocking: true,
-                correction_route: "/api/loadboard/loads/tenders/T-910/validation/pickup_at".to_string(),
+                correction_route: "/api/loadboard/loads/tenders/T-910/validation/pickup_at"
+                    .to_string(),
             }],
             ..test_edi_row()
         };
@@ -8168,16 +10109,16 @@ mod tests {
         assert_eq!(action.issue_code, "invalid_date");
         assert_eq!(action.field, "pickup_at");
         assert_eq!(action.reason, "corrected carrier tender date");
-        assert_eq!(action.original_payload_policy, "Preserve original payload values");
+        assert_eq!(
+            action.original_payload_policy,
+            "Preserve original payload values"
+        );
         assert_eq!(action.accept_eligibility, "Recalculate after resolution");
         assert_eq!(
             action.audit_attempt,
             "customer_tender_validation_resolve_attempt"
         );
-        assert_eq!(
-            action.audit_success,
-            "customer_tender_validation_resolved"
-        );
+        assert_eq!(action.audit_success, "customer_tender_validation_resolved");
         assert_eq!(
             action.audit_failure,
             "customer_tender_validation_resolve_failed"
@@ -8408,6 +10349,293 @@ mod tests {
     }
 
     #[test]
+    fn edi_internal_notes_rows_redact_restrict_create_and_audit() {
+        let row = EdiTenderRow {
+            tender_id: "T-910".to_string(),
+            internal_note_create_route: "/api/loadboard/loads/tenders/T-910/notes".to_string(),
+            internal_notes: vec![
+                EdiTenderInternalNote {
+                    note_id: "note-1".to_string(),
+                    author: "ops@sabertms.com".to_string(),
+                    created_at: "2026-05-25 12:10".to_string(),
+                    body: "Call customer TOKEN=secret before accept".to_string(),
+                    visibility: "internal".to_string(),
+                    restricted: false,
+                    delete_route: "/api/loadboard/loads/tenders/T-910/notes/note-1".to_string(),
+                },
+                EdiTenderInternalNote {
+                    note_id: "note-2".to_string(),
+                    author: "legal@sabertms.com".to_string(),
+                    created_at: "2026-05-25 12:20".to_string(),
+                    body: "Legal hold PASSWORD=secret".to_string(),
+                    visibility: "restricted".to_string(),
+                    restricted: true,
+                    delete_route: "/api/loadboard/loads/tenders/T-910/notes/note-2".to_string(),
+                },
+            ],
+            internal_note_audit_state: "Recorded".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_internal_note_rows(&row, &["loads.notes".to_string()]);
+        assert!(rows.iter().any(|row| {
+            row.label == "Note note-1"
+                && row
+                    .value
+                    .contains("Call customer [redacted]=[redacted] before accept")
+        }));
+        assert!(!rows.iter().any(|row| row.value.contains("Legal hold")));
+        assert!(rows.iter().any(|row| row.label == "Create Note"));
+        assert!(rows.iter().any(|row| row.label == "Note Audit"));
+
+        let admin_rows = edi_internal_note_rows(&row, &["loads.admin".to_string()]);
+        assert!(admin_rows.iter().any(|row| {
+            row.label == "Delete note-2"
+                && row.value == "/api/loadboard/loads/tenders/T-910/notes/note-2"
+                && row.href.is_none()
+        }));
+
+        let action = edi_internal_note_create_action(
+            &row,
+            &["loads.notes".to_string()],
+            "Dispatch TOKEN=secret\ncall before response",
+        );
+        assert_eq!(action.label, "Add Note");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.route, "/api/loadboard/loads/tenders/T-910/notes");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-910:add-note:dispatch-redactedredacted-call-before-response"
+        );
+        assert_eq!(
+            action.safe_body,
+            "Dispatch [redacted]=[redacted] call before response"
+        );
+        assert_eq!(action.audit_attempt, "edi_tender_note_create_attempt");
+        assert_eq!(action.audit_success, "edi_tender_note_created");
+        assert_eq!(action.audit_delete, "edi_tender_note_deleted");
+        assert!(action.blockers.is_empty());
+
+        let restricted = edi_internal_note_create_action(&row, &["loads.read".to_string()], "note");
+        assert!(!restricted.enabled);
+        assert_eq!(restricted.state, "Restricted");
+        assert_eq!(restricted.blockers, vec!["permission"]);
+
+        let empty = edi_internal_note_create_action(&row, &["loads.notes".to_string()], "");
+        assert!(!empty.enabled);
+        assert_eq!(empty.blockers, vec!["body"]);
+    }
+
+    #[test]
+    fn edi_failed_response_retry_action_requires_failure_route_permission_and_rate_limit() {
+        let row = EdiTenderRow {
+            tender_id: "T-911".to_string(),
+            edi_api: "Response Failed".to_string(),
+            response_retry_route: "/api/loadboard/loads/tenders/T-911/responses/retry".to_string(),
+            response_retry_state: "Ready".to_string(),
+            response_retry_rate_limit_state: "Available".to_string(),
+            response_retry_last_failure: "HTTP 503 from partner TOKEN=secret".to_string(),
+            ..test_edi_row()
+        };
+
+        let action = edi_failed_response_retry_action(&row, &["loads.update".to_string()]);
+
+        assert_eq!(action.label, "Retry Response");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(
+            action.route,
+            "/api/loadboard/loads/tenders/T-911/responses/retry"
+        );
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-911:retry-response:response-failed:ready"
+        );
+        assert_eq!(action.retry_state, "Ready");
+        assert_eq!(action.rate_limit_state, "Available");
+        assert_eq!(
+            action.last_failure,
+            "HTTP 503 from partner [redacted]=[redacted]"
+        );
+        assert_eq!(
+            action.audit_attempt,
+            "customer_tender_response_retry_attempt"
+        );
+        assert_eq!(
+            action.audit_success,
+            "customer_tender_response_retry_queued"
+        );
+        assert_eq!(
+            action.audit_failure,
+            "customer_tender_response_retry_failed"
+        );
+        assert!(action.blockers.is_empty());
+
+        let limited = EdiTenderRow {
+            response_retry_rate_limit_state: "Rate Limited".to_string(),
+            ..row.clone()
+        };
+        let limited_action =
+            edi_failed_response_retry_action(&limited, &["loads.update".to_string()]);
+        assert!(!limited_action.enabled);
+        assert_eq!(limited_action.blockers, vec!["rate_limit"]);
+
+        let no_route = EdiTenderRow {
+            response_retry_route: "-".to_string(),
+            ..row.clone()
+        };
+        let no_route_action =
+            edi_failed_response_retry_action(&no_route, &["loads.update".to_string()]);
+        assert!(!no_route_action.enabled);
+        assert_eq!(no_route_action.state, "Unavailable");
+        assert_eq!(no_route_action.blockers, vec!["route"]);
+
+        let parsed = EdiTenderRow {
+            edi_api: "Parsed".to_string(),
+            ..row.clone()
+        };
+        let parsed_action =
+            edi_failed_response_retry_action(&parsed, &["loads.update".to_string()]);
+        assert!(!parsed_action.enabled);
+        assert_eq!(parsed_action.blockers, vec!["response"]);
+
+        let rows = edi_tender_action_rows(&row, &["loads.update".to_string()]);
+        assert!(rows.iter().any(|row| row.label == "Retry Response"));
+        assert!(rows.iter().any(|row| row.label == "Retry Last Failure"));
+        assert!(rows.iter().any(|row| row.label == "Retry Rate Limit"));
+        assert!(rows.iter().any(|row| row.label == "Retry Audit"));
+    }
+
+    #[test]
+    fn edi_tender_task_creation_action_links_condition_prevents_duplicates_and_audits() {
+        let pricing_required = EdiTenderRow {
+            tender_id: "T-909".to_string(),
+            customer: "Saber Foods".to_string(),
+            pricing: "Pricing Required".to_string(),
+            task_creation_route: "/api/dashboard/actions/create-task".to_string(),
+            task_creation_audit_state: "Ready".to_string(),
+            ..test_edi_row()
+        };
+
+        let action =
+            edi_tender_task_creation_action(&pricing_required, &["tasks.create".to_string()]);
+
+        assert_eq!(action.label, "Create Task");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.route, "/api/dashboard/actions/create-task");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: dashboard.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-909:create-task:pricing-required"
+        );
+        assert_eq!(action.condition, "pricing_required");
+        assert_eq!(action.payload.source_record_kind, "edi_tender");
+        assert_eq!(action.payload.source_record_id, "T-909");
+        assert_eq!(action.payload.source_condition, "pricing_required");
+        assert_eq!(action.payload.title, "EDI tender T-909: Pricing required");
+        assert_eq!(action.audit_attempt, "edi_tender_task_create_attempt");
+        assert_eq!(action.audit_success, "edi_tender_task_created");
+        assert_eq!(
+            action.audit_duplicate,
+            "edi_tender_task_duplicate_prevented"
+        );
+        assert!(action.blockers.is_empty());
+
+        for (row, expected) in [
+            (
+                EdiTenderRow {
+                    capacity: "Needs Capacity".to_string(),
+                    ..test_edi_row()
+                },
+                "capacity_required",
+            ),
+            (
+                EdiTenderRow {
+                    time_remaining: "45m".to_string(),
+                    ..test_edi_row()
+                },
+                "expiring_soon",
+            ),
+            (
+                EdiTenderRow {
+                    validation: "Validation Failed".to_string(),
+                    ..test_edi_row()
+                },
+                "validation_failed",
+            ),
+            (
+                EdiTenderRow {
+                    conflict: "Duplicate Conflict".to_string(),
+                    ..test_edi_row()
+                },
+                "duplicate_conflict",
+            ),
+            (
+                EdiTenderRow {
+                    edi_api: "Response Failed".to_string(),
+                    ..test_edi_row()
+                },
+                "failed_response",
+            ),
+            (
+                EdiTenderRow {
+                    edi_api: "Partner Rejected Response".to_string(),
+                    ..test_edi_row()
+                },
+                "partner_rejection",
+            ),
+            (
+                EdiTenderRow {
+                    status: "Cancellation Review".to_string(),
+                    ..test_edi_row()
+                },
+                "cancellation_review",
+            ),
+        ] {
+            assert_eq!(
+                edi_tender_task_creation_action(&row, &["tasks.create".to_string()]).condition,
+                expected
+            );
+        }
+
+        let duplicate = EdiTenderRow {
+            active_task_condition: "pricing_required".to_string(),
+            active_task_route: "/tasks?selected_id=task-909".to_string(),
+            ..pricing_required.clone()
+        };
+        let duplicate_action =
+            edi_tender_task_creation_action(&duplicate, &["tasks.create".to_string()]);
+        assert!(!duplicate_action.enabled);
+        assert_eq!(duplicate_action.state, "Duplicate");
+        assert_eq!(duplicate_action.blockers, vec!["active_task"]);
+        assert_eq!(
+            duplicate_action.active_task_route,
+            "/tasks?selected_id=task-909"
+        );
+
+        let restricted =
+            edi_tender_task_creation_action(&pricing_required, &["loads.read".to_string()]);
+        assert!(!restricted.enabled);
+        assert_eq!(restricted.state, "Restricted");
+        assert_eq!(restricted.blockers, vec!["permission"]);
+
+        let rows = edi_tender_action_rows(&pricing_required, &["tasks.create".to_string()]);
+        assert!(rows.iter().any(|row| row.label == "Create Task"));
+        assert!(rows.iter().any(|row| row.label == "Task Condition"));
+        assert!(rows.iter().any(|row| row.label == "Task Audit"));
+    }
+
+    #[test]
     fn edi_audit_trail_rows_sort_events_and_include_required_metadata() {
         let row = EdiTenderRow {
             audit_trail: vec![
@@ -8553,6 +10781,11 @@ mod tests {
                 validation_issue_code: String::new(),
                 validation_field: String::new(),
                 validation_reason: String::new(),
+                requires_response_retry: false,
+                requires_task_creation: false,
+                task_title: String::new(),
+                task_condition: String::new(),
+                requires_internal_note_create: false,
             })
         );
 
@@ -8578,7 +10811,7 @@ mod tests {
             blocked_action.blockers,
             vec![
                 "deadline",
-                "status",
+                "lifecycle",
                 "duplicate",
                 "validation",
                 "pricing",
@@ -8586,6 +10819,133 @@ mod tests {
                 "related_load"
             ]
         );
+    }
+
+    #[test]
+    fn edi_tender_lifecycle_state_machine_allows_and_rejects_transitions() {
+        let expected_states = vec![
+            "received",
+            "parsed",
+            "validation_failed",
+            "pending_review",
+            "pricing_required",
+            "capacity_required",
+            "auto_accept_eligible",
+            "accepted",
+            "rejected",
+            "response_sent",
+            "response_failed",
+            "acknowledged",
+            "canceled",
+            "updated",
+            "duplicate",
+            "closed",
+        ];
+        assert_eq!(edi_tender_lifecycle_state_tokens(), expected_states);
+
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "received", "parsed"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "parsed",
+            "pending_review"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "pending_review",
+            "accepted"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "pending_review",
+            "rejected"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "accepted",
+            "response_sent"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "response_sent",
+            "acknowledged"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed(
+            "response_failed",
+            "response_sent"
+        ));
+        assert!(edi_tender_lifecycle_transition_allowed("updated", "closed"));
+
+        assert!(!edi_tender_lifecycle_transition_allowed(
+            "accepted", "rejected"
+        ));
+        assert!(!edi_tender_lifecycle_transition_allowed(
+            "closed", "accepted"
+        ));
+        assert!(!edi_tender_lifecycle_transition_allowed(
+            "not_from_backend",
+            "accepted"
+        ));
+        assert_eq!(
+            edi_tender_legal_next_action_labels("pending_review"),
+            vec![
+                "Validate",
+                "Price Review",
+                "Capacity Review",
+                "Accept",
+                "Reject",
+                "Mark Duplicate",
+                "Close"
+            ]
+        );
+    }
+
+    #[test]
+    fn edi_tender_lifecycle_gates_accept_reject_and_action_rows() {
+        let eligible = EdiTenderRow {
+            status: "Pending Review".to_string(),
+            response_deadline: "2026-05-25 13:15".to_string(),
+            ..test_edi_row()
+        };
+        let permissions = vec!["loads.create".to_string()];
+
+        let accept = edi_accept_tender_action(&eligible, &permissions);
+        assert!(accept.enabled);
+        assert!(accept.blockers.is_empty());
+
+        let reject = edi_reject_tender_action(&eligible, &permissions, "customer_declined", None);
+        assert!(reject.enabled);
+        assert!(reject.blockers.is_empty());
+
+        let accepted = EdiTenderRow {
+            status: "Accepted".to_string(),
+            response_deadline: "2026-05-25 13:15".to_string(),
+            ..test_edi_row()
+        };
+        let blocked_accept = edi_accept_tender_action(&accepted, &permissions);
+        assert_eq!(blocked_accept.blockers, vec!["lifecycle"]);
+        let blocked_reject =
+            edi_reject_tender_action(&accepted, &permissions, "customer_declined", None);
+        assert_eq!(blocked_reject.blockers, vec!["lifecycle"]);
+
+        let unknown = EdiTenderRow {
+            status: "Backend Surprise".to_string(),
+            response_deadline: "2026-05-25 13:15".to_string(),
+            ..test_edi_row()
+        };
+        let unknown_accept = edi_accept_tender_action(&unknown, &permissions);
+        assert_eq!(unknown_accept.blockers, vec!["lifecycle"]);
+        assert_eq!(
+            edi_tender_legal_next_action_labels(&unknown.status),
+            Vec::<&'static str>::new()
+        );
+
+        let rows = edi_tender_action_rows(&accepted, &permissions);
+        assert!(!rows
+            .iter()
+            .any(|row| row.label == "Accept" && row.action.is_some()));
+        assert!(!rows
+            .iter()
+            .any(|row| row.label == "Reject" && row.action.is_some()));
+        assert!(rows
+            .iter()
+            .any(|row| row.label == "Lifecycle Next" && row.value == "Respond, Close"));
     }
 
     #[test]
@@ -8662,11 +11022,13 @@ mod tests {
         assert_eq!(blocked_action.state, "Blocked");
         assert_eq!(
             blocked_action.blockers,
-            vec!["deadline", "status", "related_load"]
+            vec!["deadline", "lifecycle", "related_load"]
         );
 
         let rows = edi_tender_action_rows(&blocked, &["loads.create".to_string()]);
-        assert!(rows.iter().any(|row| row.label == "Reject"));
+        assert!(!rows
+            .iter()
+            .any(|row| row.label == "Reject" && row.action.is_some()));
         assert!(rows.iter().any(|row| row.label == "Reject Reason"));
         assert!(rows.iter().any(|row| row.label == "Reject Audit"));
     }
@@ -9186,10 +11548,7 @@ mod tests {
         assert_eq!(action.label, "Link Load");
         assert_eq!(action.state, "Enabled");
         assert!(action.enabled);
-        assert_eq!(
-            action.route,
-            "/api/loadboard/loads/tenders/T-908/link-load"
-        );
+        assert_eq!(action.route, "/api/loadboard/loads/tenders/T-908/link-load");
         assert_eq!(action.method, "POST");
         assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
         assert_eq!(action.idempotency_header, "idempotency-key");
@@ -9209,7 +11568,8 @@ mod tests {
             related_load: "LD-9000".to_string(),
             ..eligible.clone()
         };
-        let duplicate_action = edi_link_existing_load_action(&duplicate, &["loads.update".to_string()]);
+        let duplicate_action =
+            edi_link_existing_load_action(&duplicate, &["loads.update".to_string()]);
         assert!(!duplicate_action.enabled);
         assert_eq!(duplicate_action.state, "Blocked");
         assert_eq!(duplicate_action.blockers, vec!["related_load"]);
@@ -9227,7 +11587,8 @@ mod tests {
             link_existing_load_route: "-".to_string(),
             ..eligible.clone()
         };
-        let no_route_action = edi_link_existing_load_action(&no_route, &["loads.update".to_string()]);
+        let no_route_action =
+            edi_link_existing_load_action(&no_route, &["loads.update".to_string()]);
         assert!(!no_route_action.enabled);
         assert_eq!(no_route_action.state, "Unavailable");
         assert_eq!(no_route_action.blockers, vec!["route"]);
@@ -9290,26 +11651,32 @@ mod tests {
         assert_eq!(action.reason, "target_match");
         assert_eq!(action.conflict_state, "Duplicate Conflict");
         assert!(action.history_policy.contains("Preserve"));
-        assert_eq!(action.audit_attempt, "customer_tender_duplicate_mark_attempt");
+        assert_eq!(
+            action.audit_attempt,
+            "customer_tender_duplicate_mark_attempt"
+        );
         assert_eq!(action.audit_success, "customer_tender_marked_duplicate");
-        assert_eq!(action.audit_failure, "customer_tender_duplicate_mark_failed");
+        assert_eq!(
+            action.audit_failure,
+            "customer_tender_duplicate_mark_failed"
+        );
         assert!(action.blockers.is_empty());
 
         let reason_only = EdiTenderRow {
             duplicate_candidates: Vec::new(),
             ..eligible.clone()
         };
-        let reason_action =
-            edi_mark_duplicate_action(&reason_only, &["loads.update".to_string()], Some("same bol"));
+        let reason_action = edi_mark_duplicate_action(
+            &reason_only,
+            &["loads.update".to_string()],
+            Some("same bol"),
+        );
         assert!(reason_action.enabled);
         assert_eq!(reason_action.target_tender, "-");
         assert_eq!(reason_action.reason, "same bol");
 
-        let missing_decision = edi_mark_duplicate_action(
-            &reason_only,
-            &["loads.update".to_string()],
-            None,
-        );
+        let missing_decision =
+            edi_mark_duplicate_action(&reason_only, &["loads.update".to_string()], None);
         assert!(!missing_decision.enabled);
         assert_eq!(missing_decision.blockers, vec!["target_or_reason"]);
 
@@ -9317,7 +11684,8 @@ mod tests {
             duplicate_resolution_route: "-".to_string(),
             ..eligible.clone()
         };
-        let no_route_action = edi_mark_duplicate_action(&no_route, &["loads.update".to_string()], None);
+        let no_route_action =
+            edi_mark_duplicate_action(&no_route, &["loads.update".to_string()], None);
         assert!(!no_route_action.enabled);
         assert_eq!(no_route_action.state, "Unavailable");
         assert_eq!(no_route_action.blockers, vec!["route"]);
@@ -9771,6 +12139,7 @@ mod tests {
         EdiTenderRow {
             tender_id: "tender".to_string(),
             customer: "Customer".to_string(),
+            inbound_receipt: EdiTenderInboundReceipt::from_record(None, "EDI"),
             partner: "Partner".to_string(),
             partner_account: "-".to_string(),
             partner_contact: "-".to_string(),
@@ -9835,9 +12204,28 @@ mod tests {
             duplicate_candidates: Vec::new(),
             duplicate_resolution_route: "-".to_string(),
             validation: "Valid".to_string(),
+            validation_route: "-".to_string(),
+            validation_audit_state: "-".to_string(),
+            validation_checks: Vec::new(),
             validation_errors: Vec::new(),
             edi_api: "Parsed".to_string(),
+            response_retry_route: "-".to_string(),
+            response_retry_state: "-".to_string(),
+            response_retry_rate_limit_state: "-".to_string(),
+            response_retry_last_failure: "-".to_string(),
+            task_creation_route: EDI_TENDER_TASK_CREATE_ROUTE.to_string(),
+            active_task_route: "-".to_string(),
+            active_task_condition: "-".to_string(),
+            task_creation_audit_state: "-".to_string(),
+            internal_notes: Vec::new(),
+            internal_note_create_route: edi_internal_note_default_route("tender"),
+            internal_note_audit_state: "-".to_string(),
             parser_version: "-".to_string(),
+            parse_result: "-".to_string(),
+            parse_route: "-".to_string(),
+            parse_failure_route: "-".to_string(),
+            parse_failure_destination: "-".to_string(),
+            parse_audit_state: "-".to_string(),
             control_numbers: Vec::new(),
             parsed_payload_fields: Vec::new(),
             raw_payload: "-".to_string(),

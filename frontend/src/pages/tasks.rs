@@ -9,6 +9,7 @@ use wasm_bindgen_futures::spawn_local;
 
 const TASK_TABLE_ROUTE: &str = "/api/dashboard/tasks";
 const TASK_SERVICE_LEVEL_WIDGETS_ROUTE: &str = "/api/tasks/service-level-widgets";
+const TASK_CALENDAR_ROUTE: &str = "/api/tasks/calendar";
 const TASK_BULK_REVIEW_ROUTE: &str = "/api/tasks/bulk/review";
 const TASK_SESSION_ROUTE: &str = "/api/auth/session";
 const TASK_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
@@ -107,6 +108,10 @@ const TASK_TABLE_COLUMNS: &[TaskTableColumn] = &[
     },
 ];
 
+fn task_bulk_review_route() -> &'static str {
+    TASK_BULK_REVIEW_ROUTE
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct TaskTableColumn {
     id: &'static str,
@@ -165,6 +170,16 @@ struct TaskServiceLevelWidgetContract {
     label: String,
     count: i64,
     severity: String,
+    route_target: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskCalendarEntry {
+    task_id: String,
+    entry_kind: String,
+    title: String,
+    starts_at: String,
+    #[serde(default)]
     route_target: String,
 }
 
@@ -1321,6 +1336,7 @@ pub fn TasksPage() -> impl IntoView {
                             type="button"
                             class="primary-action"
                             data-route="POST /api/dashboard/actions/create-task"
+                            data-duplicate-route=move || task_duplicate_warning_route(&command_filters.get())
                             aria-label="Create task"
                             disabled=move || !tasks_command_permissions(&permissions.get()).can_create
                             title=move || {
@@ -1959,6 +1975,52 @@ fn tasks_export_url(filters: &TaskCommandFilters) -> String {
     format!("/api/dashboard/export?{}", params.join("&"))
 }
 
+fn task_duplicate_warning_route(filters: &TaskCommandFilters) -> String {
+    let mut duplicate_filters = filters.clone();
+    if duplicate_filters.status.trim().is_empty() {
+        duplicate_filters.status = "open".to_string();
+    }
+    duplicate_filters.cursor.clear();
+    duplicate_filters.selected_id.clear();
+    duplicate_filters.inspector.clear();
+    let params = task_filter_params_for(&duplicate_filters, false, false, false);
+    if params.is_empty() {
+        "/api/tasks?status=open".to_string()
+    } else {
+        format!("/api/tasks?{}", params.join("&"))
+    }
+}
+
+fn task_calendar_route(filters: &TaskCommandFilters) -> String {
+    let params = task_filter_params_for(filters, false, false, false)
+        .into_iter()
+        .filter(|param| {
+            !param.starts_with("q=")
+                && !param.starts_with("due=")
+                && !param.starts_with("sla=")
+                && !param.starts_with("escalation=")
+                && !param.starts_with("sort=")
+        })
+        .collect::<Vec<_>>();
+    if params.is_empty() {
+        format!("GET {TASK_CALENDAR_ROUTE}")
+    } else {
+        format!("GET {TASK_CALENDAR_ROUTE}?{}", params.join("&"))
+    }
+}
+
+fn task_calendar_entry_items(entry: &TaskCalendarEntry) -> Vec<(String, String)> {
+    vec![
+        (
+            "Kind".to_string(),
+            task_related_kind_label(entry.entry_kind.trim()),
+        ),
+        ("Title".to_string(), task_summary_value(&entry.title)),
+        ("Time".to_string(), task_summary_value(&entry.starts_at)),
+        ("Route".to_string(), task_summary_value(&entry.route_target)),
+    ]
+}
+
 fn task_filter_params(filters: &TaskCommandFilters) -> Vec<String> {
     task_filter_params_for(filters, true, true, true)
 }
@@ -2157,7 +2219,7 @@ fn start_task_bulk_review(
     }));
     let payload = task_bulk_review_request(action_id, selected_ids);
     spawn_local(async move {
-        let next_state = match Request::post(TASK_BULK_REVIEW_ROUTE).json(&payload) {
+        let next_state = match Request::post(task_bulk_review_route()).json(&payload) {
             Ok(request) => match request.send().await {
                 Ok(response) if response.ok() => {
                     match response.json::<TaskBulkReviewContract>().await {
@@ -3813,6 +3875,10 @@ fn task_link_items(
                 task_link_create_route(row, permissions)
                     .unwrap_or_else(|| "Not permitted".to_string()),
             ),
+            (
+                "Merge".to_string(),
+                task_merge_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+            ),
         ];
     }
 
@@ -3835,6 +3901,14 @@ fn task_link_items(
             format!("GET {}", task_activity_api_route(row)),
         ));
     }
+    items.push((
+        "Link".to_string(),
+        task_link_create_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+    ));
+    items.push((
+        "Merge".to_string(),
+        task_merge_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+    ));
     items
 }
 
@@ -3849,6 +3923,14 @@ fn task_messages_api_route(row: &TaskTableRow) -> String {
 fn task_link_create_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
     if task_link_can_create(permissions) {
         Some(format!("POST /api/tasks/{}/links", row.id.trim()))
+    } else {
+        None
+    }
+}
+
+fn task_merge_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    if task_merge_can_create(permissions) {
+        Some(format!("POST /api/tasks/{}/merge", row.id.trim()))
     } else {
         None
     }
@@ -3894,6 +3976,13 @@ fn task_link_is_permitted(kind: &str, permissions: &[String]) -> bool {
 
 fn task_link_can_create(permissions: &[String]) -> bool {
     has_task_permission(permissions, "tasks.link")
+        || has_task_permission(permissions, "tasks.update")
+        || has_task_permission(permissions, "tasks.admin")
+        || has_task_permission(permissions, "search.admin")
+}
+
+fn task_merge_can_create(permissions: &[String]) -> bool {
+    has_task_permission(permissions, "tasks.update")
         || has_task_permission(permissions, "tasks.admin")
         || has_task_permission(permissions, "search.admin")
 }
@@ -3920,8 +4009,16 @@ fn task_assignment_items(
             format!("GET {}", task_assignments_api_route(row)),
         ));
         items.push((
+            "Handoff".to_string(),
+            format!("GET {}", task_handoffs_api_route(row)),
+        ));
+        items.push((
             "Assign".to_string(),
             task_assignment_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+        ));
+        items.push((
+            "Hand".to_string(),
+            task_handoff_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
         ));
         return items;
     }
@@ -3960,8 +4057,16 @@ fn task_assignment_items(
     }
 
     items.push((
+        "Handoff".to_string(),
+        format!("GET {}", task_handoffs_api_route(row)),
+    ));
+    items.push((
         "Assign".to_string(),
         task_assignment_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
+    ));
+    items.push((
+        "Hand".to_string(),
+        task_handoff_route(row, permissions).unwrap_or_else(|| "Not permitted".to_string()),
     ));
     items
 }
@@ -3970,9 +4075,21 @@ fn task_assignments_api_route(row: &TaskTableRow) -> String {
     format!("/api/tasks/{}/assignments", row.id.trim())
 }
 
+fn task_handoffs_api_route(row: &TaskTableRow) -> String {
+    format!("/api/tasks/{}/handoffs", row.id.trim())
+}
+
 fn task_assignment_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
     if task_assignment_can_reassign(permissions) {
         Some(format!("PATCH /api/tasks/{}/assignment", row.id.trim()))
+    } else {
+        None
+    }
+}
+
+fn task_handoff_route(row: &TaskTableRow, permissions: &[String]) -> Option<String> {
+    if task_assignment_can_reassign(permissions) {
+        Some(format!("POST /api/tasks/{}/handoffs", row.id.trim()))
     } else {
         None
     }
@@ -6297,6 +6414,49 @@ mod tests {
     }
 
     #[test]
+    fn tasks_calendar_view_uses_route_owned_entries_filters_and_inspector_links() {
+        let filters = TaskCommandFilters {
+            owner: "ops@saber.example".to_string(),
+            queue: "dispatch".to_string(),
+            status: "open".to_string(),
+            priority: "high".to_string(),
+            task_type: "stloads_sync_issue".to_string(),
+            related_type: "load".to_string(),
+            related: "LD-1001".to_string(),
+            ..TaskCommandFilters::default()
+        };
+        let route = task_calendar_route(&filters);
+        assert_eq!(
+            route,
+            "GET /api/tasks/calendar?owner=ops%40saber.example&status=open&priority=high&queue=dispatch&type=stloads_sync_issue&related_type=load&related=LD-1001"
+        );
+
+        let entry = TaskCalendarEntry {
+            task_id: "task-1001".to_string(),
+            entry_kind: "handoff".to_string(),
+            title: "STLoads follow-up".to_string(),
+            starts_at: "2026-05-26T12:00:00Z".to_string(),
+            route_target: "/tasks?selected_id=task-1001&inspector=open".to_string(),
+            ..TaskCalendarEntry::default()
+        };
+        assert_eq!(
+            task_calendar_entry_items(&entry),
+            vec![
+                ("Kind".to_string(), "Handoff".to_string()),
+                ("Title".to_string(), "STLoads follow-up".to_string()),
+                ("Time".to_string(), "2026-05-26T12:00:00Z".to_string()),
+                (
+                    "Route".to_string(),
+                    "/tasks?selected_id=task-1001&inspector=open".to_string()
+                ),
+            ]
+        );
+        assert!(task_calendar_entry_items(&entry)
+            .iter()
+            .all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
     fn tasks_keyboard_shortcuts_do_not_steal_text_input_keys() {
         assert!(should_handle_task_shortcut("ArrowDown", false));
         assert!(should_handle_task_shortcut("ArrowUp", false));
@@ -6732,9 +6892,28 @@ mod tests {
                 ("Docs", "GET /api/tasks/task-1001/documents"),
                 ("Msgs", "GET /api/tasks/task-1001/messages"),
                 ("Link", "POST /api/tasks/task-1001/links"),
+                ("Merge", "Not permitted"),
             ]
         );
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_links_section_surfaces_permissioned_merge_route() {
+        let row = test_task_table_row("task-1001");
+        let denied_items = task_link_items(&row, &["search.documents".to_string()], &[]);
+        let allowed_items = task_link_items(&row, &["tasks.update".to_string()], &[]);
+
+        assert!(denied_items
+            .iter()
+            .any(|(label, value)| label == "Merge" && value == "Not permitted"));
+        assert!(allowed_items.iter().any(|(label, value)| {
+            label == "Merge" && value == "POST /api/tasks/task-1001/merge"
+        }));
+        assert!(allowed_items.iter().any(|(label, value)| {
+            label == "Link" && value == "POST /api/tasks/task-1001/links"
+        }));
+        assert!(allowed_items.iter().all(|(label, _)| label.len() <= 8));
     }
 
     #[test]
@@ -6811,7 +6990,9 @@ mod tests {
                 ("Q Owner", "ops@saber.example"),
                 ("Hist", "No history"),
                 ("List", "GET /api/tasks/task-1001/assignments"),
+                ("Handoff", "GET /api/tasks/task-1001/handoffs"),
                 ("Assign", "Not permitted"),
+                ("Hand", "Not permitted"),
             ]
         );
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
@@ -6871,6 +7052,23 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "Act" && value == "GET /api/tasks/task-1001/activity"));
+        assert!(items.iter().all(|(label, _)| label.len() <= 8));
+    }
+
+    #[test]
+    fn tasks_assignment_section_exposes_shift_handoff_history_and_action_routes() {
+        let row = test_task_table_row("task-1001");
+        let items = task_assignment_items(&row, &["search.admin".to_string()], &[]);
+
+        assert!(items.iter().any(
+            |(label, value)| label == "Handoff" && value == "GET /api/tasks/task-1001/handoffs"
+        ));
+        assert!(
+            items
+                .iter()
+                .any(|(label, value)| label == "Hand"
+                    && value == "POST /api/tasks/task-1001/handoffs")
+        );
         assert!(items.iter().all(|(label, _)| label.len() <= 8));
     }
 
@@ -7413,6 +7611,7 @@ mod tests {
 
         for expected in [
             "TASK_BULK_REVIEW_ROUTE",
+            "task_bulk_review_route",
             "POST /api/tasks/bulk/review",
             "TaskBulkReviewContract",
             "TaskBulkReviewItem",
@@ -7813,6 +8012,7 @@ mod tests {
             "tasks_command_permissions",
             "tasks_export_url",
             "POST /api/dashboard/actions/create-task",
+            "data-duplicate-route",
             "task_bulk_actions",
             "Bulk assign",
             "Bulk status",
@@ -7841,6 +8041,30 @@ mod tests {
 
         let exporter = tasks_command_permissions(&["search.export".to_string()]);
         assert!(exporter.can_export);
+    }
+
+    #[test]
+    fn tasks_create_duplicate_warning_route_uses_backend_owned_rows() {
+        let mut filters = TaskCommandFilters::default();
+        filters.query = "Resolve STLoads 204".to_string();
+        filters.task_type = "stloads_sync_issue".to_string();
+        filters.source = "tasks_api".to_string();
+        filters.related_type = "load".to_string();
+        filters.related = "LD-1001".to_string();
+        filters.selected_id = "task-1001".to_string();
+        filters.inspector = "open".to_string();
+
+        let route = task_duplicate_warning_route(&filters);
+
+        assert!(route.starts_with("/api/tasks?"));
+        assert!(route.contains("status=open"));
+        assert!(route.contains("q=Resolve%20STLoads%20204"));
+        assert!(route.contains("type=stloads_sync_issue"));
+        assert!(route.contains("source=tasks_api"));
+        assert!(route.contains("related_type=load"));
+        assert!(route.contains("related=LD-1001"));
+        assert!(!route.contains("selected_id="));
+        assert!(!route.contains("inspector="));
     }
 
     #[test]

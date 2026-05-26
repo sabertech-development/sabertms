@@ -424,7 +424,12 @@ mod route_integration_tests {
     async fn task_api_routes_require_authentication_before_task_data_access() {
         let id = Uuid::from_u128(1);
         let routes = [
-            ("GET /api/tasks", Method::GET, "/api/tasks".to_string(), None),
+            (
+                "GET /api/tasks",
+                Method::GET,
+                "/api/tasks".to_string(),
+                None,
+            ),
             (
                 "POST /api/tasks",
                 Method::POST,
@@ -503,7 +508,9 @@ mod route_integration_tests {
                 "POST /api/tasks/bulk/review",
                 Method::POST,
                 "/api/tasks/bulk/review".to_string(),
-                Some(r#"{"action":"status","task_ids":["00000000-0000-0000-0000-000000000001"],"status":"done"}"#),
+                Some(
+                    r#"{"action":"status","task_ids":["00000000-0000-0000-0000-000000000001"],"status":"done"}"#,
+                ),
             ),
             (
                 "GET /api/tasks/notification-preferences",
@@ -553,7 +560,9 @@ mod route_integration_tests {
                 "POST /api/tasks/templates",
                 Method::POST,
                 "/api/tasks/templates".to_string(),
-                Some(r#"{"name":"Load follow up","title_template":"Call carrier","task_type":"load_follow_up","priority":"normal"}"#),
+                Some(
+                    r#"{"name":"Load follow up","title_template":"Call carrier","task_type":"load_follow_up","priority":"normal"}"#,
+                ),
             ),
             (
                 "PATCH /api/tasks/templates/:id",
@@ -571,7 +580,9 @@ mod route_integration_tests {
                 "POST /api/tasks/templates/:id/create-task",
                 Method::POST,
                 format!("/api/tasks/templates/{id}/create-task"),
-                Some(r#"{"related_type":"load","related_id":"00000000-0000-0000-0000-000000000001"}"#),
+                Some(
+                    r#"{"related_type":"load","related_id":"00000000-0000-0000-0000-000000000001"}"#,
+                ),
             ),
             (
                 "GET /api/tasks/recurrences",
@@ -583,7 +594,9 @@ mod route_integration_tests {
                 "POST /api/tasks/recurrences",
                 Method::POST,
                 "/api/tasks/recurrences".to_string(),
-                Some(r#"{"template_id":"00000000-0000-0000-0000-000000000001","cadence":"daily","timezone":"America/New_York"}"#),
+                Some(
+                    r#"{"template_id":"00000000-0000-0000-0000-000000000001","cadence":"daily","timezone":"America/New_York"}"#,
+                ),
             ),
             (
                 "PATCH /api/tasks/recurrences/:id",
@@ -607,7 +620,9 @@ mod route_integration_tests {
                 "POST /api/tasks/import/validate",
                 Method::POST,
                 "/api/tasks/import/validate".to_string(),
-                Some(r#"{"rows":[{"row_number":1,"title":"Call carrier","task_type":"load_follow_up"}]}"#),
+                Some(
+                    r#"{"rows":[{"row_number":1,"title":"Call carrier","task_type":"load_follow_up"}]}"#,
+                ),
             ),
             (
                 "GET /api/tasks/loads/:load_id/tasks",
