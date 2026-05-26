@@ -17358,7 +17358,7 @@ mod tests {
         let docs = include_str!("../../../docs/tasks-external-notification-channels.md");
         let route_docs = include_str!("../../../apiroutes.md");
         let migration =
-            include_str!("../../migrations/0046_task_external_notification_deliveries.sql");
+            include_str!("../../migrations/0052_task_external_notification_deliveries.sql");
 
         for expected in [
             "struct TaskExternalNotificationDeliveryRecord",
@@ -17433,7 +17433,7 @@ mod tests {
         assert!(route_docs.contains("GET /api/tasks/notifications/external-deliveries"));
         assert!(route_docs.contains("docs/tasks-external-notification-channels.md"));
         assert!(route_docs
-            .contains("backend/migrations/0046_task_external_notification_deliveries.sql"));
+            .contains("backend/migrations/0052_task_external_notification_deliveries.sql"));
         assert!(route_docs.contains("No new STLoads route and no STLoads mutation"));
     }
 

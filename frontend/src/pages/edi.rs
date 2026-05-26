@@ -372,6 +372,10 @@ struct EdiTenderRecord {
     #[serde(default)]
     pricing_notification_state: Option<String>,
     #[serde(default)]
+    pricing_audit_state: Option<String>,
+    #[serde(default)]
+    pricing_rules: Vec<EdiTenderPricingRuleRecord>,
+    #[serde(default)]
     capacity_state: Option<String>,
     #[serde(default)]
     lane_capacity: Option<String>,
@@ -770,6 +774,44 @@ impl EdiTenderValidationCheck {
                 .as_deref()
                 .map(edi_operator_safe_error_message)
                 .unwrap_or_else(empty_value),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderPricingRuleRecord {
+    category: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    blocking: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderPricingRule {
+    category: String,
+    state: String,
+    detail: String,
+    blocking: bool,
+}
+
+impl EdiTenderPricingRule {
+    fn from_record(record: EdiTenderPricingRuleRecord) -> Self {
+        Self {
+            category: title_case_token(&record.category),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            blocking: record.blocking,
         }
     }
 }
@@ -1445,6 +1487,8 @@ struct EdiTenderRow {
     pricing_review_queue: String,
     pricing_review_outcome: String,
     pricing_notification_state: String,
+    pricing_audit_state: String,
+    pricing_rules: Vec<EdiTenderPricingRule>,
     capacity: String,
     lane_capacity: String,
     carrier_availability: String,
@@ -1733,6 +1777,16 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(title_case_token)
                 .unwrap_or_else(empty_value),
+            pricing_audit_state: record
+                .pricing_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            pricing_rules: record
+                .pricing_rules
+                .into_iter()
+                .map(EdiTenderPricingRule::from_record)
+                .collect(),
             capacity: record
                 .capacity_state
                 .as_deref()
@@ -3804,7 +3858,37 @@ fn edi_pricing_revenue_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<E
         ));
     }
 
+    rows.push(EdiInspectorRow::text(
+        "Pricing Audit",
+        &display_summary_value(&row.pricing_audit_state),
+    ));
+
+    if row.pricing_rules.is_empty() {
+        rows.push(EdiInspectorRow::text("Pricing Rule", "Missing"));
+    } else {
+        rows.extend(row.pricing_rules.iter().map(edi_pricing_rule_row));
+    }
+
     rows
+}
+
+fn edi_pricing_rule_row(rule: &EdiTenderPricingRule) -> EdiInspectorRow {
+    let blocker = if rule.blocking {
+        "blocking"
+    } else {
+        "advisory"
+    };
+    EdiInspectorRow {
+        label: display_summary_value(&rule.category),
+        value: format!(
+            "{} / {} / {}",
+            display_summary_value(&rule.state),
+            blocker,
+            display_summary_value(&rule.detail)
+        ),
+        href: None,
+        action: None,
+    }
 }
 
 fn edi_capacity_check_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
@@ -8076,6 +8160,13 @@ mod tests {
             pricing_review_queue: Some("pricing-desk".to_string()),
             pricing_review_outcome: Some("pending".to_string()),
             pricing_notification_state: Some("queued".to_string()),
+            pricing_audit_state: Some("recorded".to_string()),
+            pricing_rules: vec![EdiTenderPricingRuleRecord {
+                category: "missing_rate".to_string(),
+                state: Some("blocked".to_string()),
+                detail: Some("Tendered rate missing from customer 204".to_string()),
+                blocking: true,
+            }],
             capacity_state: Some("needs_capacity".to_string()),
             lane_capacity: Some("Tight Dallas to Atlanta".to_string()),
             carrier_availability: Some("2 eligible carriers".to_string()),
@@ -8310,6 +8401,19 @@ mod tests {
         assert_eq!(
             row.pricing_review_route,
             "/edi?tender=tender-123&action=pricing_review"
+        );
+        assert_eq!(row.pricing_review_queue, "pricing-desk");
+        assert_eq!(row.pricing_review_outcome, "Pending");
+        assert_eq!(row.pricing_notification_state, "Queued");
+        assert_eq!(row.pricing_audit_state, "Recorded");
+        assert_eq!(
+            row.pricing_rules,
+            vec![EdiTenderPricingRule {
+                category: "Missing Rate".to_string(),
+                state: "Blocked".to_string(),
+                detail: "Tendered rate missing from customer 204".to_string(),
+                blocking: true,
+            }]
         );
         assert_eq!(row.capacity, "Needs Capacity");
         assert_eq!(row.lane_capacity, "Tight Dallas to Atlanta");
@@ -9395,6 +9499,8 @@ mod tests {
                     "Open",
                     Some("/edi?tender=T-900&action=pricing_review")
                 ),
+                ("Pricing Audit", "-", None),
+                ("Pricing Rule", "Missing", None),
             ]
         );
     }
@@ -9432,6 +9538,8 @@ mod tests {
                     "Open",
                     Some("/edi?tender=T-900&action=pricing_review")
                 ),
+                ("Pricing Audit", "-", None),
+                ("Pricing Rule", "Missing", None),
             ]
         );
     }
@@ -11278,6 +11386,27 @@ mod tests {
             pricing_review_queue: "pricing-desk".to_string(),
             pricing_review_outcome: "Pending".to_string(),
             pricing_notification_state: "Configured".to_string(),
+            pricing_audit_state: "Recorded".to_string(),
+            pricing_rules: vec![
+                EdiTenderPricingRule {
+                    category: "Customer".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Customer pricing profile matched".to_string(),
+                    blocking: false,
+                },
+                EdiTenderPricingRule {
+                    category: "Lane".to_string(),
+                    state: "Review".to_string(),
+                    detail: "No active Dallas to Atlanta contract rate".to_string(),
+                    blocking: true,
+                },
+                EdiTenderPricingRule {
+                    category: "Margin".to_string(),
+                    state: "Blocked".to_string(),
+                    detail: "Margin below customer threshold".to_string(),
+                    blocking: true,
+                },
+            ],
             ..test_edi_row()
         };
 
@@ -11349,6 +11478,41 @@ mod tests {
         assert!(rows.iter().any(|row| row.label == "Pricing Queue"));
         assert!(rows.iter().any(|row| row.label == "Pricing Notify"));
         assert!(rows.iter().any(|row| row.label == "Pricing Accept"));
+
+        let pricing_rows = edi_pricing_revenue_rows(&eligible, &["loads.accounting".to_string()]);
+        let rendered = pricing_rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&("Pricing", "Pricing Required", None)));
+        assert!(rendered.contains(&(
+            "Review",
+            "Open",
+            Some("/api/loadboard/loads/tenders/T-905/pricing-review")
+        )));
+        assert!(rendered.contains(&("Pricing Audit", "Recorded", None)));
+        assert!(rendered.contains(&(
+            "Customer",
+            "Passed / advisory / Customer pricing profile matched",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Lane",
+            "Review / blocking / No active Dallas to Atlanta contract rate",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Margin",
+            "Blocked / blocking / Margin below customer threshold",
+            None
+        )));
+
+        let needs_pricing = edi_apply_saved_view(&[eligible.clone()], "needs_pricing");
+        assert_eq!(needs_pricing.len(), 1);
+
+        let task_action = edi_tender_task_creation_action(&eligible, &["tasks.create".to_string()]);
+        assert_eq!(task_action.condition, "pricing_required");
+        assert!(task_action.enabled);
     }
 
     #[test]
@@ -12187,6 +12351,8 @@ mod tests {
             pricing_review_queue: "-".to_string(),
             pricing_review_outcome: "-".to_string(),
             pricing_notification_state: "-".to_string(),
+            pricing_audit_state: "-".to_string(),
+            pricing_rules: Vec::new(),
             capacity: "Ready".to_string(),
             lane_capacity: "-".to_string(),
             carrier_availability: "-".to_string(),
