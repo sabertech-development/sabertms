@@ -398,6 +398,10 @@ struct EdiTenderRecord {
     #[serde(default)]
     capacity_blocker_task_route: Option<String>,
     #[serde(default)]
+    capacity_audit_state: Option<String>,
+    #[serde(default)]
+    capacity_rules: Vec<EdiTenderCapacityRuleRecord>,
+    #[serde(default)]
     pricing_state: Option<String>,
     #[serde(default)]
     conflict_state: Option<String>,
@@ -799,6 +803,44 @@ struct EdiTenderPricingRule {
 
 impl EdiTenderPricingRule {
     fn from_record(record: EdiTenderPricingRuleRecord) -> Self {
+        Self {
+            category: title_case_token(&record.category),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            blocking: record.blocking,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderCapacityRuleRecord {
+    category: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    blocking: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderCapacityRule {
+    category: String,
+    state: String,
+    detail: String,
+    blocking: bool,
+}
+
+impl EdiTenderCapacityRule {
+    fn from_record(record: EdiTenderCapacityRuleRecord) -> Self {
         Self {
             category: title_case_token(&record.category),
             state: record
@@ -1500,6 +1542,8 @@ struct EdiTenderRow {
     capacity_review_outcome: String,
     capacity_notification_state: String,
     capacity_blocker_task_route: String,
+    capacity_audit_state: String,
+    capacity_rules: Vec<EdiTenderCapacityRule>,
     pricing: String,
     conflict: String,
     payload_identifier: String,
@@ -1843,6 +1887,16 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(display_text)
                 .unwrap_or_else(empty_value),
+            capacity_audit_state: record
+                .capacity_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            capacity_rules: record
+                .capacity_rules
+                .into_iter()
+                .map(EdiTenderCapacityRule::from_record)
+                .collect(),
             pricing: record
                 .pricing_state
                 .as_deref()
@@ -3934,7 +3988,37 @@ fn edi_capacity_check_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Ed
         rows.push(EdiInspectorRow::text("Task", "Restricted"));
     }
 
+    rows.push(EdiInspectorRow::text(
+        "Capacity Audit",
+        &display_summary_value(&row.capacity_audit_state),
+    ));
+
+    if row.capacity_rules.is_empty() {
+        rows.push(EdiInspectorRow::text("Capacity Rule", "Missing"));
+    } else {
+        rows.extend(row.capacity_rules.iter().map(edi_capacity_rule_row));
+    }
+
     rows
+}
+
+fn edi_capacity_rule_row(rule: &EdiTenderCapacityRule) -> EdiInspectorRow {
+    let blocker = if rule.blocking {
+        "blocking"
+    } else {
+        "advisory"
+    };
+    EdiInspectorRow {
+        label: display_summary_value(&rule.category),
+        value: format!(
+            "{} / {} / {}",
+            display_summary_value(&rule.state),
+            blocker,
+            display_summary_value(&rule.detail)
+        ),
+        href: None,
+        action: None,
+    }
 }
 
 fn capacity_summary_value(value: &str) -> String {
@@ -8182,6 +8266,13 @@ mod tests {
             capacity_blocker_task_route: Some(
                 "/tasks?source=edi_tender&tender=tender-123".to_string(),
             ),
+            capacity_audit_state: Some("recorded".to_string()),
+            capacity_rules: vec![EdiTenderCapacityRuleRecord {
+                category: "carrier_coverage".to_string(),
+                state: Some("review".to_string()),
+                detail: Some("Two eligible carriers require confirmation".to_string()),
+                blocking: true,
+            }],
             pricing_state: Some("ready".to_string()),
             conflict_state: Some("clear".to_string()),
             payload_identifier: Some("ISA-88 GS-44 ST-204".to_string()),
@@ -8434,6 +8525,16 @@ mod tests {
         assert_eq!(
             row.capacity_blocker_task_route,
             "/tasks?source=edi_tender&tender=tender-123"
+        );
+        assert_eq!(row.capacity_audit_state, "Recorded");
+        assert_eq!(
+            row.capacity_rules,
+            vec![EdiTenderCapacityRule {
+                category: "Carrier Coverage".to_string(),
+                state: "Review".to_string(),
+                detail: "Two eligible carriers require confirmation".to_string(),
+                blocking: true,
+            }]
         );
         assert_eq!(row.pricing, "Ready");
         assert_eq!(row.conflict, "Clear");
@@ -9584,6 +9685,8 @@ mod tests {
                     Some("/edi?tender=T-900&action=capacity_review")
                 ),
                 ("Task", "Open", Some("/tasks?source=edi_tender&T-900")),
+                ("Capacity Audit", "-", None),
+                ("Capacity Rule", "Missing", None),
             ]
         );
     }
@@ -9616,6 +9719,8 @@ mod tests {
                 ("Source", "Unavailable", None),
                 ("Review", "Missing", None),
                 ("Task", "Restricted", None),
+                ("Capacity Audit", "-", None),
+                ("Capacity Rule", "Missing", None),
             ]
         );
     }
@@ -11525,6 +11630,28 @@ mod tests {
             capacity_review_queue: "capacity-desk".to_string(),
             capacity_review_outcome: "Pending".to_string(),
             capacity_notification_state: "Configured".to_string(),
+            capacity_blocker_task_route: "/tasks?source=edi_tender&tender=T-906".to_string(),
+            capacity_audit_state: "Recorded".to_string(),
+            capacity_rules: vec![
+                EdiTenderCapacityRule {
+                    category: "Lane".to_string(),
+                    state: "Review".to_string(),
+                    detail: "Dallas to Atlanta capacity is tight".to_string(),
+                    blocking: true,
+                },
+                EdiTenderCapacityRule {
+                    category: "Equipment".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Dry van equipment available".to_string(),
+                    blocking: false,
+                },
+                EdiTenderCapacityRule {
+                    category: "Market".to_string(),
+                    state: "Blocked".to_string(),
+                    detail: "Spot market coverage below internal threshold".to_string(),
+                    blocking: true,
+                },
+            ],
             ..test_edi_row()
         };
 
@@ -11596,6 +11723,46 @@ mod tests {
         assert!(rows.iter().any(|row| row.label == "Capacity Queue"));
         assert!(rows.iter().any(|row| row.label == "Capacity Notify"));
         assert!(rows.iter().any(|row| row.label == "Capacity Accept"));
+
+        let capacity_rows = edi_capacity_check_rows(&eligible, &["loads.read".to_string()]);
+        let rendered = capacity_rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&("State", "Capacity Required", None)));
+        assert!(rendered.contains(&(
+            "Review",
+            "Open",
+            Some("/api/loadboard/loads/tenders/T-906/capacity-review")
+        )));
+        assert!(rendered.contains(&(
+            "Task",
+            "Open",
+            Some("/tasks?source=edi_tender&tender=T-906")
+        )));
+        assert!(rendered.contains(&("Capacity Audit", "Recorded", None)));
+        assert!(rendered.contains(&(
+            "Lane",
+            "Review / blocking / Dallas to Atlanta capacity is tight",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Equipment",
+            "Passed / advisory / Dry van equipment available",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Market",
+            "Blocked / blocking / Spot market coverage below internal threshold",
+            None
+        )));
+
+        let needs_capacity = edi_apply_saved_view(&[eligible.clone()], "needs_capacity");
+        assert_eq!(needs_capacity.len(), 1);
+
+        let task_action = edi_tender_task_creation_action(&eligible, &["tasks.create".to_string()]);
+        assert_eq!(task_action.condition, "capacity_required");
+        assert!(task_action.enabled);
     }
 
     #[test]
@@ -12364,6 +12531,8 @@ mod tests {
             capacity_review_outcome: "-".to_string(),
             capacity_notification_state: "-".to_string(),
             capacity_blocker_task_route: "-".to_string(),
+            capacity_audit_state: "-".to_string(),
+            capacity_rules: Vec::new(),
             pricing: "Ready".to_string(),
             conflict: "Clear".to_string(),
             payload_identifier: "-".to_string(),
