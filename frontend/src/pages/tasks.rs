@@ -448,6 +448,31 @@ struct TaskOptimisticState {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskMutationDraft {
+    route: String,
+    task_id: String,
+    field: String,
+    value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskMutationFeedback {
+    kind: &'static str,
+    message: &'static str,
+    detail: String,
+    route: String,
+    draft: Option<TaskMutationDraft>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskStaleWriteConflict {
+    task_id: String,
+    expected_updated_at: Option<String>,
+    current_updated_at: String,
+    refresh_route: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TaskRefreshState {
     rows: Vec<TaskTableRow>,
     selected_id: String,
@@ -539,6 +564,7 @@ pub fn TasksPage() -> impl IntoView {
     let permissions = create_rw_signal(Vec::<String>::new());
     let service_level_widgets = create_rw_signal(Vec::<TaskServiceLevelWidgetContract>::new());
     let bulk_review = create_rw_signal(None::<TaskBulkReviewState>);
+    let mutation_feedback = create_rw_signal(None::<TaskMutationFeedback>);
     let command_filters = create_rw_signal(task_filters_with_stored_sort(
         &query_map.get_untracked().to_query_string(),
         None,
@@ -1309,6 +1335,36 @@ pub fn TasksPage() -> impl IntoView {
                         </button>
                     </div>
                 </div>
+                {move || {
+                    mutation_feedback.get().map(|feedback| {
+                        let items = task_mutation_feedback_items(&feedback);
+                        let stale_class = if feedback.kind == "stale" {
+                            " tasks-stale-conflict"
+                        } else {
+                            ""
+                        };
+                        let is_stale = feedback.kind == "stale";
+                        view! {
+                            <section class=format!("tasks-mutation-feedback tasks-mutation-{}{}", feedback.kind, stale_class) aria-live="polite" data-route=feedback.route.clone()>
+                                <strong>{feedback.message}</strong>
+                                <span>{feedback.detail.clone()}</span>
+                                <div>
+                                    {items.into_iter().map(|(label, value)| view! { <span>{format!("{label}: {value}")}</span> }).collect_view()}
+                                    {if is_stale {
+                                        view! {
+                                            <>
+                                                <button type="button" data-route=feedback.route.clone()>"Refresh"</button>
+                                                <button type="button" data-route=feedback.draft.as_ref().map(|draft| draft.route.clone()).unwrap_or_default()>"Reapply"</button>
+                                            </>
+                                        }.into_view()
+                                    } else {
+                                        view! {}.into_view()
+                                    }}
+                                </div>
+                            </section>
+                        }.into_view()
+                    }).unwrap_or_else(|| view! {}.into_view())
+                }}
                 {move || {
                     if let Some(state) = bulk_review.get() {
                         let action = state.action.clone();
@@ -3089,6 +3145,103 @@ fn task_bulk_failure_items(outcome: &TaskBulkOutcome) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+fn task_mutation_success_feedback(route: &str) -> TaskMutationFeedback {
+    TaskMutationFeedback {
+        kind: "success",
+        message: "Action saved",
+        detail: task_summary_value(route),
+        route: route.to_string(),
+        draft: None,
+    }
+}
+
+fn task_mutation_failure_feedback(reason: &str, route: &str) -> TaskMutationFeedback {
+    TaskMutationFeedback {
+        kind: "failure",
+        message: "Action failed",
+        detail: task_summary_value(reason),
+        route: route.to_string(),
+        draft: None,
+    }
+}
+
+fn task_mutation_validation_feedback(
+    draft: &TaskMutationDraft,
+    reason: &str,
+    route: &str,
+) -> TaskMutationFeedback {
+    TaskMutationFeedback {
+        kind: "validation",
+        message: "Validation failed",
+        detail: task_summary_value(reason),
+        route: route.to_string(),
+        draft: Some(draft.clone()),
+    }
+}
+
+fn task_preserve_validation_draft(feedback: &TaskMutationFeedback) -> Option<TaskMutationDraft> {
+    if feedback.kind == "validation" {
+        feedback.draft.clone()
+    } else {
+        None
+    }
+}
+
+fn task_route_value(value: &str) -> String {
+    urlencoding::encode(value.trim()).into_owned()
+}
+
+fn task_stale_conflict_refresh_route(task_id: &str) -> String {
+    format!(
+        "GET /api/dashboard/tasks?selected_id={}",
+        task_route_value(task_id)
+    )
+}
+
+fn task_stale_conflict_feedback(
+    conflict: &TaskStaleWriteConflict,
+    draft: &TaskMutationDraft,
+) -> TaskMutationFeedback {
+    let expected = conflict
+        .expected_updated_at
+        .as_deref()
+        .map(task_summary_value)
+        .unwrap_or_else(|| "missing expected_updated_at".to_string());
+    TaskMutationFeedback {
+        kind: "stale",
+        message: "Refresh required",
+        detail: format!(
+            "Current {} replaced expected {}",
+            task_summary_value(&conflict.current_updated_at),
+            expected
+        ),
+        route: conflict.refresh_route.clone(),
+        draft: Some(draft.clone()),
+    }
+}
+
+fn task_stale_conflict_reapply_draft(feedback: &TaskMutationFeedback) -> Option<TaskMutationDraft> {
+    if feedback.kind == "stale" {
+        feedback.draft.clone()
+    } else {
+        None
+    }
+}
+
+fn task_mutation_feedback_items(feedback: &TaskMutationFeedback) -> Vec<(String, String)> {
+    let mut items = vec![(
+        feedback.message.to_string(),
+        format!("{} - {}", feedback.detail, feedback.route),
+    )];
+    if let Some(draft) = &feedback.draft {
+        items.push((
+            "Preserved input".to_string(),
+            format!("{} {}={}", draft.task_id, draft.field, draft.value),
+        ));
+    }
+    items
 }
 
 fn task_apply_optimistic_update(
@@ -7341,6 +7494,147 @@ mod tests {
     }
 
     #[test]
+    fn tasks_undo_safe_mutation_feedback_preserves_input_and_never_fails_silently() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TaskMutationFeedback",
+            "TaskMutationDraft",
+            "task_mutation_success_feedback",
+            "task_mutation_failure_feedback",
+            "task_mutation_validation_feedback",
+            "task_mutation_feedback_items",
+            "task_preserve_validation_draft",
+            "tasks-mutation-feedback",
+            "tasks-mutation-success",
+            "tasks-mutation-failure",
+            "tasks-mutation-validation",
+            "Action saved",
+            "Action failed",
+            "Validation failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks undo-safe mutation feedback source {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-mutation-feedback",
+            ".tasks-mutation-success",
+            ".tasks-mutation-failure",
+            ".tasks-mutation-validation",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks undo-safe mutation feedback style {expected}"
+            );
+        }
+
+        let draft = TaskMutationDraft {
+            route: "PATCH /api/tasks/task-1001/status".to_string(),
+            task_id: "task-1001".to_string(),
+            field: "status".to_string(),
+            value: "blocked".to_string(),
+        };
+        let validation = task_mutation_validation_feedback(
+            &draft,
+            "invalid_task_status",
+            "PATCH /api/tasks/task-1001/status",
+        );
+        assert_eq!(validation.kind, "validation");
+        assert_eq!(validation.draft, Some(draft.clone()));
+        assert_eq!(task_preserve_validation_draft(&validation), Some(draft));
+        assert_eq!(
+            task_mutation_feedback_items(&validation),
+            vec![
+                (
+                    "Validation failed".to_string(),
+                    "invalid_task_status - PATCH /api/tasks/task-1001/status".to_string()
+                ),
+                (
+                    "Preserved input".to_string(),
+                    "task-1001 status=blocked".to_string()
+                )
+            ]
+        );
+
+        let success = task_mutation_success_feedback("PATCH /api/tasks/task-1001/status");
+        assert_eq!(success.kind, "success");
+        assert_eq!(success.message, "Action saved");
+        let failure = task_mutation_failure_feedback(
+            "permission_denied",
+            "PATCH /api/tasks/task-1001/status",
+        );
+        assert_eq!(failure.kind, "failure");
+        assert_eq!(failure.message, "Action failed");
+        assert_eq!(failure.detail, "permission_denied");
+
+        assert!(routes.contains("Tasks undo-safe mutation feedback:"));
+        assert!(routes.contains("PATCH /api/tasks/:id"));
+        assert!(routes.contains("POST /api/dashboard/actions/assign"));
+        assert!(routes.contains("POST /api/dashboard/actions/status"));
+        assert!(routes.contains("STLoads remains the loadboard of record"));
+    }
+
+    #[test]
+    fn tasks_stale_data_protection_surfaces_refresh_and_reapply() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TaskStaleWriteConflict",
+            "expected_updated_at",
+            "current_updated_at",
+            "task_stale_conflict_feedback",
+            "task_stale_conflict_refresh_route",
+            "task_stale_conflict_reapply_draft",
+            "tasks-stale-conflict",
+            "Refresh",
+            "Reapply",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks stale data protection source {expected}"
+            );
+        }
+
+        assert!(styles.contains(".tasks-stale-conflict"));
+        assert!(styles.contains(".tasks-mutation-stale"));
+
+        let draft = TaskMutationDraft {
+            route: "PATCH /api/tasks/task-1001/status".to_string(),
+            task_id: "task-1001".to_string(),
+            field: "status".to_string(),
+            value: "blocked".to_string(),
+        };
+        let conflict = TaskStaleWriteConflict {
+            task_id: "task-1001".to_string(),
+            expected_updated_at: Some("2026-05-25T12:00:00Z".to_string()),
+            current_updated_at: "2026-05-25T12:03:00Z".to_string(),
+            refresh_route: task_stale_conflict_refresh_route("task-1001"),
+        };
+        let feedback = task_stale_conflict_feedback(&conflict, &draft);
+
+        assert_eq!(feedback.kind, "stale");
+        assert_eq!(feedback.message, "Refresh required");
+        assert_eq!(
+            feedback.route,
+            "GET /api/dashboard/tasks?selected_id=task-1001"
+        );
+        assert_eq!(task_stale_conflict_reapply_draft(&feedback), Some(draft));
+        assert!(feedback.detail.contains("2026-05-25T12:03:00Z"));
+
+        assert!(routes.contains("Tasks stale data protection:"));
+        assert!(routes.contains("PATCH /api/tasks/:id"));
+        assert!(routes.contains("stale_task_update_conflict"));
+        assert!(routes.contains("STLoads remains the loadboard of record"));
+    }
+
+    #[test]
     fn tasks_lifecycle_state_machine_defines_valid_statuses_and_transitions() {
         assert_eq!(
             task_lifecycle_statuses(),
@@ -7547,6 +7841,69 @@ mod tests {
 
         let exporter = tasks_command_permissions(&["search.export".to_string()]);
         assert!(exporter.can_export);
+    }
+
+    #[test]
+    fn tasks_frontend_interaction_tests_cover_operator_workflows_states_and_routes() {
+        let source = include_str!("tasks.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for test_name in [
+            "tasks_saved_views_include_required_builtin_views_and_compact_labels",
+            "tasks_advanced_filters_round_trip_chips_and_clear_actions",
+            "tasks_sort_options_are_stable_url_persisted_and_compact",
+            "tasks_selection_round_trips_url_and_clears_missing_records",
+            "tasks_inspector_drawer_sections_are_complete_and_terse",
+            "tasks_action_buttons_cover_required_task_mutations_routes_idempotency_and_audit",
+            "tasks_comments_show_author_timestamp_and_permissioned_delete_route",
+            "tasks_bulk_actions_cover_assign_status_priority_export_routes_idempotency_and_audit",
+            "tasks_empty_and_no_results_states_do_not_render_placeholder_rows",
+            "tasks_loading_states_distinguish_table_inspector_comments_and_bulk_without_layout_shift",
+            "tasks_error_states_are_operator_safe_scoped_and_preserve_existing_rows",
+            "tasks_permission_policy_gates_controls_and_hides_restricted_data",
+            "tasks_keyboard_frontend_contract_uses_page_level_shortcuts",
+            "tasks_responsive_layout_keeps_dense_table_sheet_and_documented_routes",
+        ] {
+            assert!(
+                source.contains(test_name),
+                "missing task frontend interaction test {test_name}"
+            );
+        }
+
+        for route in [
+            "GET /api/auth/session",
+            "GET /api/dashboard/tasks",
+            "GET /api/tasks/:id",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id/assignment",
+            "PATCH /api/tasks/:id/status",
+            "POST /api/tasks/:id/comments",
+            "POST /api/tasks/bulk/review",
+            "POST /api/dashboard/bulk",
+            "GET /api/dashboard/export?section=tasks",
+            "/tasks?selected_id={task_id}&inspector=open",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing task frontend interaction route documentation {route}"
+            );
+        }
+
+        for expected in [
+            "Tasks frontend interaction test coverage:",
+            "Saved views, filters, and sorting",
+            "Selection and inspector",
+            "Create, assign, complete, comment, and bulk actions",
+            "Empty, loading, error, partial failure, and permission-restricted states",
+            "Keyboard navigation",
+            "Responsive layout",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task frontend interaction documentation {expected}"
+            );
+        }
     }
 
     #[test]

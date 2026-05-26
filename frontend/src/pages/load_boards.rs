@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 const LOAD_BOARDS_ROUTE: &str = "/api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc";
+const LOAD_BOARD_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const STLOADS_WEBHOOK_EVENTS_ROUTE: &str = "/api/loadboard/stloads/events?limit=75";
 const LOAD_BOARDS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOAD_BOARD_CREATE_TASK_ROUTE: &str = "/api/dashboard/actions/create-task";
+const LOAD_BOARD_BULK_EXPORT_MAX_ROWS: usize = 100;
 
 fn load_board_loads_page_route(cursor: Option<usize>) -> String {
     let mut route = LOAD_BOARDS_ROUTE.to_string();
@@ -112,6 +114,36 @@ struct LoadBoardFollowUpTaskAction {
     csrf_header: (&'static str, &'static str),
     idempotency_header: (&'static str, String),
     payload: LoadBoardFollowUpTaskPayload,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardBulkRetryReview {
+    selected: usize,
+    retryable: Vec<StloadsWebhookEvent>,
+    skipped: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardBulkQueueReview {
+    selected: usize,
+    queueable: Vec<LoadBoardLoad>,
+    skipped: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardBulkWithdrawReview {
+    selected: usize,
+    withdrawable: Vec<LoadBoardLoad>,
+    skipped: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardBulkExport {
+    enabled: bool,
+    url: String,
+    row_count: usize,
+    capped_count: usize,
+    reason: &'static str,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -263,6 +295,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
     let loading_more = create_rw_signal(false);
     let webhook_next_cursor = create_rw_signal(None::<usize>);
     let webhook_loading_more = create_rw_signal(false);
+    let selected_load_ids = create_rw_signal(Vec::<String>::new());
+    let bulk_queueing = create_rw_signal(false);
+    let bulk_withdrawing = create_rw_signal(false);
+    let selected_webhook_event_ids = create_rw_signal(Vec::<String>::new());
+    let bulk_retrying = create_rw_signal(false);
     let refresh_tick = create_rw_signal(0usize);
     let auth_navigate = navigate.clone();
 
@@ -303,6 +340,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                             });
                             next_cursor.set(payload.next_cursor);
                             loads.set(payload.loads);
+                            selected_load_ids.set(Vec::new());
                         }
                         Err(_) => error.set(Some("Load board records unavailable".to_string())),
                     }
@@ -368,6 +406,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                         Ok(payload) => {
                             webhook_next_cursor.set(payload.next_cursor);
                             webhook_events.set(payload.events);
+                            selected_webhook_event_ids.set(Vec::new());
                         }
                         Err(_) => webhook_error.set(Some("Webhook events unavailable".to_string())),
                     }
@@ -436,6 +475,20 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 }).collect_view()}
             </section>
 
+            <section class="loadboards-health-strip" aria-label="STLoads operational health">
+                {move || load_board_operational_health_indicators(
+                    &loads.get(),
+                    &webhook_events.get(),
+                    webhook_error.get(),
+                    error.get(),
+                ).into_iter().map(|indicator| view! {
+                    <div class=indicator.class_name>
+                        <span>{indicator.label}</span>
+                        <strong>{indicator.value}</strong>
+                    </div>
+                }).collect_view()}
+            </section>
+
             {move || error.get().map(|message| view! { <div class="loadboards-alert">{message}</div> })}
 
             <section class="loadboards-layout">
@@ -499,6 +552,13 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
                     {move || if selected_view.get() == LoadBoardView::WebhookEvents {
                         view! {
+                            {load_board_bulk_retry_controls(
+                                visible_webhook_events.get(),
+                                selected_webhook_event_ids,
+                                bulk_retrying,
+                                action_message,
+                                refresh_tick,
+                            )}
                             {load_board_webhook_events_table(
                                 webhook_loading.get(),
                                 visible_webhook_events.get(),
@@ -506,6 +566,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 permissions.get(),
                                 action_message,
                                 refresh_tick,
+                                selected_webhook_event_ids,
                             )}
                             {load_board_webhook_load_more_controls(
                                 webhook_loading_more,
@@ -515,10 +576,33 @@ pub fn LoadBoardsPage() -> impl IntoView {
                         }.into_view()
                     } else {
                         view! {
+                            {load_board_bulk_export_controls(
+                                visible_loads.get(),
+                                filters.get(),
+                                selected_view.get(),
+                                permissions.get(),
+                            )}
+                            {load_board_bulk_queue_controls(
+                                visible_loads.get(),
+                                selected_load_ids,
+                                bulk_queueing,
+                                permissions.get(),
+                                action_message,
+                                refresh_tick,
+                            )}
+                            {load_board_bulk_withdraw_controls(
+                                visible_loads.get(),
+                                selected_load_ids,
+                                bulk_withdrawing,
+                                permissions.get(),
+                                action_message,
+                                refresh_tick,
+                            )}
                             <div class="loadboards-table-scroll">
                                 <table class="loadboards-table">
                                     <thead>
                                         <tr>
+                                            <th>"Select"</th>
                                             <th>"Load"</th>
                                             <th>"Status"</th>
                                             <th>"Customer"</th>
@@ -539,6 +623,8 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                             visible_loads.get(),
                                             selected_id.get(),
                                             selected_id,
+                                            selected_load_ids,
+                                            permissions.get(),
                                         )}
                                     </tbody>
                                 </table>
@@ -603,11 +689,13 @@ fn load_board_rows(
     rows: Vec<LoadBoardLoad>,
     selected_id: Option<String>,
     selected_id_signal: RwSignal<Option<String>>,
+    selected_load_ids: RwSignal<Vec<String>>,
+    permissions: Vec<String>,
 ) -> View {
     if loading {
         return view! {
             <tr>
-                <td colspan="12" class="loadboards-table-state">"Loading"</td>
+                <td colspan="13" class="loadboards-table-state">"Loading"</td>
             </tr>
         }
         .into_view();
@@ -616,7 +704,7 @@ fn load_board_rows(
     if rows.is_empty() {
         return view! {
             <tr>
-                <td colspan="12" class="loadboards-table-state">
+                <td colspan="13" class="loadboards-table-state">
                     <div class="loadboards-empty-state">
                         <strong>"No load board records"</strong>
                         <span>"Records appear here after Saber loads are queued, posted, booked, withdrawn, or closed on STLoads."</span>
@@ -631,12 +719,31 @@ fn load_board_rows(
         .map(|load| {
             let row_id = load.id.clone();
             let selected = selected_id.as_ref().is_some_and(|id| id == &load.id);
+            let can_select =
+                load_board_can_push_to_stloads(&load, &permissions)
+                    || load_board_can_withdraw_from_stloads(&load, &permissions);
+            let checkbox_checked_id = load.id.clone();
+            let checkbox_change_id = load.id.clone();
             view! {
                 <tr
                     class:loadboards-row-selected=move || selected
                     tabindex="0"
                     on:click=move |_| selected_id_signal.set(Some(row_id.clone()))
                 >
+                    <td class="loadboards-select-cell" on:click=|event| event.stop_propagation()>
+                        <input
+                            type="checkbox"
+                            aria-label=format!("Select {} for bulk action", load.load_number)
+                            disabled=!can_select
+                            prop:checked=move || selected_load_ids.get().iter().any(|id| id == &checkbox_checked_id)
+                            on:change=move |change_event| {
+                                let checked = event_target_checked(&change_event);
+                                selected_load_ids.update(|ids| {
+                                    toggle_load_board_selected_id(ids, &checkbox_change_id, checked);
+                                });
+                            }
+                        />
+                    </td>
                     <td><a href=format!("/loads/{}", load.id.clone())>{load.load_number.clone()}</a></td>
                     <td><span class=load_board_status_class(&load)>{load_board_status_label(&load)}</span></td>
                     <td>{display_value(load.customer.as_deref())}</td>
@@ -904,6 +1011,301 @@ fn load_board_filter_checkbox(
     .into_view()
 }
 
+fn load_board_bulk_export_controls(
+    rows: Vec<LoadBoardLoad>,
+    filters: LoadBoardFilters,
+    view: LoadBoardView,
+    permissions: Vec<String>,
+) -> View {
+    let export = load_board_bulk_export(&rows, &filters, view, &permissions);
+    view! {
+        <div class="loadboards-bulk-bar">
+            <div>
+                <strong>"Export"</strong>
+                <span>{load_board_bulk_export_summary(&export)}</span>
+            </div>
+            <a
+                class="loadboards-bulk-link"
+                class:disabled-action=!export.enabled
+                aria-disabled=(!export.enabled).to_string()
+                href=if export.enabled { export.url.clone() } else { "#".to_string() }
+                target="_blank"
+                rel="noreferrer"
+                title=export.reason
+            >"Export filtered"</a>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_bulk_queue_controls(
+    rows: Vec<LoadBoardLoad>,
+    selected_ids: RwSignal<Vec<String>>,
+    queueing: RwSignal<bool>,
+    permissions: Vec<String>,
+    action_message: RwSignal<Option<String>>,
+    refresh_tick: RwSignal<usize>,
+) -> View {
+    let rows_for_click = rows.clone();
+    let rows_for_summary = rows.clone();
+    let rows_for_disabled = rows;
+    let permissions_for_click = permissions.clone();
+    let permissions_for_summary = permissions.clone();
+    let permissions_for_disabled = permissions;
+    view! {
+        <div class="loadboards-bulk-bar">
+            <div>
+                <strong>"Bulk queue"</strong>
+                <span>{move || {
+                    let review = load_board_bulk_queue_review(
+                        &rows_for_summary,
+                        &selected_ids.get(),
+                        &permissions_for_summary,
+                    );
+                    format!(
+                        "{} selected, {} ready, {} skipped",
+                        review.selected,
+                        review.queueable.len(),
+                        review.skipped
+                    )
+                }}</span>
+            </div>
+            <button
+                type="button"
+                disabled=move || {
+                    queueing.get()
+                        || load_board_bulk_queue_review(
+                            &rows_for_disabled,
+                            &selected_ids.get(),
+                            &permissions_for_disabled,
+                        )
+                        .queueable
+                        .is_empty()
+                }
+                on:click=move |_| {
+                    let review = load_board_bulk_queue_review(
+                        &rows_for_click,
+                        &selected_ids.get_untracked(),
+                        &permissions_for_click,
+                    );
+                    if queueing.get_untracked() || review.queueable.is_empty() {
+                        action_message.set(Some("No loads ready to queue".to_string()));
+                        return;
+                    }
+                    queueing.set(true);
+                    action_message.set(Some("Queueing selected loads".to_string()));
+                    spawn_local(async move {
+                        let mut queued = 0usize;
+                        let mut failed = 0usize;
+                        for (index, load) in review.queueable.iter().enumerate() {
+                            let route = load_board_bulk_queue_route(load);
+                            let idempotency_key = load_board_bulk_queue_idempotency_key(load, index);
+                            let request = Request::post(&route)
+                                .header("x-sabertms-csrf", "loads.v1")
+                                .header("idempotency-key", &idempotency_key)
+                                .json(&serde_json::json!({
+                                    "note": load_board_bulk_queue_audit_note(load)
+                                }));
+                            match request {
+                                Ok(request) => match request.send().await {
+                                    Ok(response) if response.ok() => queued += 1,
+                                    _ => failed += 1,
+                                },
+                                Err(_) => failed += 1,
+                            }
+                        }
+                        if queued > 0 {
+                            selected_ids.set(Vec::new());
+                            refresh_tick.update(|tick| *tick += 1);
+                        }
+                        action_message.set(Some(load_board_bulk_queue_result_message(
+                            queued,
+                            failed,
+                            review.skipped,
+                        )));
+                        queueing.set(false);
+                    });
+                }
+            >{move || if queueing.get() { "Queueing" } else { "Queue selected" }}</button>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_bulk_withdraw_controls(
+    rows: Vec<LoadBoardLoad>,
+    selected_ids: RwSignal<Vec<String>>,
+    withdrawing: RwSignal<bool>,
+    permissions: Vec<String>,
+    action_message: RwSignal<Option<String>>,
+    refresh_tick: RwSignal<usize>,
+) -> View {
+    let rows_for_click = rows.clone();
+    let rows_for_summary = rows.clone();
+    let rows_for_disabled = rows;
+    let permissions_for_click = permissions.clone();
+    let permissions_for_summary = permissions.clone();
+    let permissions_for_disabled = permissions;
+    view! {
+        <div class="loadboards-bulk-bar loadboards-bulk-bar-danger">
+            <div>
+                <strong>"Bulk withdraw"</strong>
+                <span>{move || {
+                    let review = load_board_bulk_withdraw_review(
+                        &rows_for_summary,
+                        &selected_ids.get(),
+                        &permissions_for_summary,
+                    );
+                    format!(
+                        "{} selected, {} eligible, {} skipped",
+                        review.selected,
+                        review.withdrawable.len(),
+                        review.skipped
+                    )
+                }}</span>
+            </div>
+            <button
+                type="button"
+                disabled=move || {
+                    withdrawing.get()
+                        || load_board_bulk_withdraw_review(
+                            &rows_for_disabled,
+                            &selected_ids.get(),
+                            &permissions_for_disabled,
+                        )
+                        .withdrawable
+                        .is_empty()
+                }
+                on:click=move |_| {
+                    let review = load_board_bulk_withdraw_review(
+                        &rows_for_click,
+                        &selected_ids.get_untracked(),
+                        &permissions_for_click,
+                    );
+                    if withdrawing.get_untracked() || review.withdrawable.is_empty() {
+                        action_message.set(Some("No loads ready to withdraw".to_string()));
+                        return;
+                    }
+                    if !load_board_bulk_withdraw_confirm(review.withdrawable.len(), review.skipped) {
+                        action_message.set(Some("Bulk withdraw cancelled".to_string()));
+                        return;
+                    }
+                    withdrawing.set(true);
+                    action_message.set(Some("Withdrawing selected loads".to_string()));
+                    spawn_local(async move {
+                        let mut withdrawn = 0usize;
+                        let mut failed = 0usize;
+                        for (index, load) in review.withdrawable.iter().enumerate() {
+                            let route = load_board_bulk_withdraw_route(load);
+                            let idempotency_key = load_board_bulk_withdraw_idempotency_key(load, index);
+                            let request = Request::post(&route)
+                                .header("x-sabertms-csrf", "loads.v1")
+                                .header("idempotency-key", &idempotency_key)
+                                .json(&serde_json::json!({
+                                    "note": load_board_bulk_withdraw_audit_note(load)
+                                }));
+                            match request {
+                                Ok(request) => match request.send().await {
+                                    Ok(response) if response.ok() => withdrawn += 1,
+                                    _ => failed += 1,
+                                },
+                                Err(_) => failed += 1,
+                            }
+                        }
+                        if withdrawn > 0 {
+                            selected_ids.set(Vec::new());
+                            refresh_tick.update(|tick| *tick += 1);
+                        }
+                        action_message.set(Some(load_board_bulk_withdraw_result_message(
+                            withdrawn,
+                            failed,
+                            review.skipped,
+                        )));
+                        withdrawing.set(false);
+                    });
+                }
+            >{move || if withdrawing.get() { "Withdrawing" } else { "Withdraw selected" }}</button>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_bulk_retry_controls(
+    rows: Vec<StloadsWebhookEvent>,
+    selected_ids: RwSignal<Vec<String>>,
+    retrying: RwSignal<bool>,
+    action_message: RwSignal<Option<String>>,
+    refresh_tick: RwSignal<usize>,
+) -> View {
+    let rows_for_click = rows.clone();
+    let rows_for_summary = rows.clone();
+    let rows_for_disabled = rows;
+    view! {
+        <div class="loadboards-bulk-bar">
+            <div>
+                <strong>"Bulk retry"</strong>
+                <span>{move || {
+                    let review = load_board_bulk_retry_review(&rows_for_summary, &selected_ids.get());
+                    format!(
+                        "{} selected, {} retryable, {} skipped",
+                        review.selected,
+                        review.retryable.len(),
+                        review.skipped
+                    )
+                }}</span>
+            </div>
+            <button
+                type="button"
+                disabled=move || {
+                    retrying.get()
+                        || load_board_bulk_retry_review(&rows_for_disabled, &selected_ids.get())
+                            .retryable
+                            .is_empty()
+                }
+                on:click=move |_| {
+                    let review = load_board_bulk_retry_review(&rows_for_click, &selected_ids.get_untracked());
+                    if retrying.get_untracked() || review.retryable.is_empty() {
+                        action_message.set(Some("No retryable failures selected".to_string()));
+                        return;
+                    }
+                    retrying.set(true);
+                    action_message.set(Some("Queueing selected retries".to_string()));
+                    spawn_local(async move {
+                        let mut queued = 0usize;
+                        let mut failed = 0usize;
+                        for (index, event) in review.retryable.iter().enumerate() {
+                            let route = load_board_bulk_retry_route(event);
+                            let idempotency_key = load_board_bulk_retry_idempotency_key(event, index);
+                            let request = Request::post(&route)
+                                .header("x-sabertms-csrf", "loads.v1")
+                                .header("idempotency-key", &idempotency_key)
+                                .json(&serde_json::json!({ "note": "bulk retry from load boards" }));
+                            match request {
+                                Ok(request) => match request.send().await {
+                                    Ok(response) if response.ok() => queued += 1,
+                                    _ => failed += 1,
+                                },
+                                Err(_) => failed += 1,
+                            }
+                        }
+                        if queued > 0 {
+                            selected_ids.set(Vec::new());
+                            refresh_tick.update(|tick| *tick += 1);
+                        }
+                        action_message.set(Some(load_board_bulk_retry_result_message(
+                            queued,
+                            failed,
+                            review.skipped,
+                        )));
+                        retrying.set(false);
+                    });
+                }
+            >{move || if retrying.get() { "Retrying" } else { "Retry selected" }}</button>
+        </div>
+    }
+    .into_view()
+}
+
 fn load_board_webhook_events_table(
     loading: bool,
     rows: Vec<StloadsWebhookEvent>,
@@ -911,12 +1313,14 @@ fn load_board_webhook_events_table(
     permissions: Vec<String>,
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
+    selected_ids: RwSignal<Vec<String>>,
 ) -> View {
     view! {
         <div class="loadboards-table-scroll">
             <table class="loadboards-table loadboards-webhook-table">
                 <thead>
                     <tr>
+                        <th>"Select"</th>
                         <th>"Received"</th>
                         <th>"Event"</th>
                         <th>"Result"</th>
@@ -935,6 +1339,7 @@ fn load_board_webhook_events_table(
                         permissions,
                         action_message,
                         refresh_tick,
+                        selected_ids,
                     )}
                 </tbody>
             </table>
@@ -992,11 +1397,12 @@ fn load_board_webhook_event_rows(
     permissions: Vec<String>,
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
+    selected_ids: RwSignal<Vec<String>>,
 ) -> View {
     if loading {
         return view! {
             <tr>
-                <td colspan="8" class="loadboards-table-state">"Loading"</td>
+                <td colspan="9" class="loadboards-table-state">"Loading"</td>
             </tr>
         }
         .into_view();
@@ -1005,7 +1411,7 @@ fn load_board_webhook_event_rows(
     if let Some(message) = error {
         return view! {
             <tr>
-                <td colspan="8" class="loadboards-table-state">{message}</td>
+                <td colspan="9" class="loadboards-table-state">{message}</td>
             </tr>
         }
         .into_view();
@@ -1014,7 +1420,7 @@ fn load_board_webhook_event_rows(
     if rows.is_empty() {
         return view! {
             <tr>
-                <td colspan="8" class="loadboards-table-state">
+                <td colspan="9" class="loadboards-table-state">
                     <div class="loadboards-empty-state">
                         <strong>"No webhook events"</strong>
                         <span>"STLoads booked, cancelled, closed, message, status, rate, and document updates appear here after they are received."</span>
@@ -1032,8 +1438,24 @@ fn load_board_webhook_event_rows(
             let retry_event = event.clone();
             let task_event = event.clone();
             let task_permissions = permissions.clone();
+            let checkbox_checked_id = event.id.clone();
+            let checkbox_change_id = event.id.clone();
             view! {
                 <tr>
+                    <td class="loadboards-select-cell">
+                        <input
+                            type="checkbox"
+                            aria-label=format!("Select {} for retry", event.load_number)
+                            disabled=!can_retry
+                            prop:checked=move || selected_ids.get().iter().any(|id| id == &checkbox_checked_id)
+                            on:change=move |change_event| {
+                                let checked = event_target_checked(&change_event);
+                                selected_ids.update(|ids| {
+                                    toggle_load_board_selected_id(ids, &checkbox_change_id, checked);
+                                });
+                            }
+                        />
+                    </td>
                     <td>{compact_timestamp(&event.received_at)}</td>
                     <td><span class=load_board_webhook_status_class(&event.status)>{event.status.clone()}</span></td>
                     <td>{event.result.clone()}</td>
@@ -1057,7 +1479,7 @@ fn load_board_webhook_event_rows(
                                 let event = retry_event.clone();
                                 spawn_local(async move {
                                     action_message.set(Some("Retrying STLoads sync".to_string()));
-                                    let route = format!("/api/loadboard/stloads/errors/{}/retry", event.id);
+                                    let route = load_board_bulk_retry_route(&event);
                                     let idempotency_key = load_board_sync_retry_idempotency_key(&event);
                                     let request = Request::post(&route)
                                         .header("x-sabertms-csrf", "loads.v1")
@@ -1639,6 +2061,10 @@ fn load_board_can_push_to_stloads(load: &LoadBoardLoad, permissions: &[String]) 
     load_board_action_enabled(LoadBoardOperatorAction::Push, load, permissions)
 }
 
+fn load_board_can_withdraw_from_stloads(load: &LoadBoardLoad, permissions: &[String]) -> bool {
+    load_board_action_enabled(LoadBoardOperatorAction::Withdraw, load, permissions)
+}
+
 fn load_board_has_stloads_permission(permissions: &[String]) -> bool {
     load_board_has_permission(
         permissions,
@@ -1646,6 +2072,18 @@ fn load_board_has_stloads_permission(permissions: &[String]) -> bool {
             "loads.stloads",
             "loads.admin",
             "search.loads",
+            "search.admin",
+        ],
+    )
+}
+
+fn load_board_has_export_permission(permissions: &[String]) -> bool {
+    load_board_has_permission(
+        permissions,
+        &[
+            "loads.export",
+            "loads.admin",
+            "search.export",
             "search.admin",
         ],
     )
@@ -1673,6 +2111,271 @@ fn load_board_push_disabled_reason(load: &LoadBoardLoad, permissions: &[String])
         "closed" | "withdrawn" => "Closed".to_string(),
         "failed" => "Use retry".to_string(),
         _ => "Not eligible".to_string(),
+    }
+}
+
+fn load_board_bulk_queue_review(
+    loads: &[LoadBoardLoad],
+    selected_ids: &[String],
+    permissions: &[String],
+) -> LoadBoardBulkQueueReview {
+    let queueable = selected_ids
+        .iter()
+        .filter_map(|id| loads.iter().find(|load| &load.id == id))
+        .filter(|load| load_board_can_push_to_stloads(load, permissions))
+        .cloned()
+        .collect::<Vec<_>>();
+    LoadBoardBulkQueueReview {
+        selected: selected_ids.len(),
+        skipped: selected_ids.len().saturating_sub(queueable.len()),
+        queueable,
+    }
+}
+
+fn load_board_bulk_queue_route(load: &LoadBoardLoad) -> String {
+    LoadBoardOperatorAction::Push.route(&load.id)
+}
+
+fn load_board_bulk_queue_audit_note(load: &LoadBoardLoad) -> String {
+    format!("bulk queue from load boards for {}", load.load_number)
+}
+
+fn load_board_bulk_queue_idempotency_key(load: &LoadBoardLoad, index: usize) -> String {
+    let timestamp = js_sys::Date::now() as u64;
+    load_board_bulk_queue_idempotency_key_with_timestamp(load, index, timestamp)
+}
+
+fn load_board_bulk_queue_idempotency_key_with_timestamp(
+    load: &LoadBoardLoad,
+    index: usize,
+    timestamp: u64,
+) -> String {
+    format!("loadboard-bulk-queue:{}:{index}:{timestamp}", load.id)
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn load_board_bulk_queue_result_message(queued: usize, failed: usize, skipped: usize) -> String {
+    let mut parts = Vec::new();
+    if queued > 0 {
+        parts.push(format!("Queued {queued} for STLoads"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    if parts.is_empty() {
+        "No loads ready to queue".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
+fn load_board_bulk_withdraw_review(
+    loads: &[LoadBoardLoad],
+    selected_ids: &[String],
+    permissions: &[String],
+) -> LoadBoardBulkWithdrawReview {
+    let withdrawable = selected_ids
+        .iter()
+        .filter_map(|id| loads.iter().find(|load| &load.id == id))
+        .filter(|load| load_board_can_withdraw_from_stloads(load, permissions))
+        .cloned()
+        .collect::<Vec<_>>();
+    LoadBoardBulkWithdrawReview {
+        selected: selected_ids.len(),
+        skipped: selected_ids.len().saturating_sub(withdrawable.len()),
+        withdrawable,
+    }
+}
+
+fn load_board_bulk_withdraw_route(load: &LoadBoardLoad) -> String {
+    LoadBoardOperatorAction::Withdraw.route(&load.id)
+}
+
+fn load_board_bulk_withdraw_audit_note(load: &LoadBoardLoad) -> String {
+    format!("bulk withdraw from load boards for {}", load.load_number)
+}
+
+fn load_board_bulk_withdraw_confirmation_message(eligible: usize, skipped: usize) -> String {
+    if skipped > 0 {
+        format!("Withdraw {eligible} selected loads from STLoads? {skipped} selected loads will be skipped.")
+    } else {
+        format!("Withdraw {eligible} selected loads from STLoads?")
+    }
+}
+
+fn load_board_bulk_withdraw_confirm(eligible: usize, skipped: usize) -> bool {
+    web_sys::window()
+        .and_then(|window| {
+            window
+                .confirm_with_message(&load_board_bulk_withdraw_confirmation_message(
+                    eligible, skipped,
+                ))
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
+fn load_board_bulk_withdraw_idempotency_key(load: &LoadBoardLoad, index: usize) -> String {
+    let timestamp = js_sys::Date::now() as u64;
+    load_board_bulk_withdraw_idempotency_key_with_timestamp(load, index, timestamp)
+}
+
+fn load_board_bulk_withdraw_idempotency_key_with_timestamp(
+    load: &LoadBoardLoad,
+    index: usize,
+    timestamp: u64,
+) -> String {
+    format!("loadboard-bulk-withdraw:{}:{index}:{timestamp}", load.id)
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn load_board_bulk_withdraw_result_message(
+    withdrawn: usize,
+    failed: usize,
+    skipped: usize,
+) -> String {
+    let mut parts = Vec::new();
+    if withdrawn > 0 {
+        parts.push(format!("Withdrew {withdrawn} from STLoads"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    if parts.is_empty() {
+        "No loads ready to withdraw".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
+fn load_board_bulk_export(
+    rows: &[LoadBoardLoad],
+    filters: &LoadBoardFilters,
+    view: LoadBoardView,
+    permissions: &[String],
+) -> LoadBoardBulkExport {
+    let row_count = rows.len();
+    let capped_count = row_count.min(LOAD_BOARD_BULK_EXPORT_MAX_ROWS);
+    let enabled = load_board_has_export_permission(permissions) && capped_count > 0;
+    let reason = if !load_board_has_export_permission(permissions) {
+        "Not permitted"
+    } else if capped_count == 0 {
+        "No records to export"
+    } else {
+        "Ready"
+    };
+
+    LoadBoardBulkExport {
+        enabled,
+        url: load_board_bulk_export_url(rows, filters, view),
+        row_count,
+        capped_count,
+        reason,
+    }
+}
+
+fn load_board_bulk_export_url(
+    rows: &[LoadBoardLoad],
+    filters: &LoadBoardFilters,
+    view: LoadBoardView,
+) -> String {
+    let mut params = Vec::<String>::new();
+    push_load_board_export_param(&mut params, "archive_scope", "all");
+    push_load_board_export_param(&mut params, "sort", &load_board_export_sort(filters));
+    push_load_board_export_param(
+        &mut params,
+        "selected_ids",
+        &load_board_export_selected_ids(rows),
+    );
+    push_load_board_export_param(&mut params, "q", &filters.search);
+    push_load_board_export_param(&mut params, "status", &filters.board_status);
+    push_load_board_export_param(&mut params, "customer", &filters.customer);
+    push_load_board_export_param(&mut params, "owner", &filters.posted_by);
+    push_load_board_export_param(&mut params, "stloads_state", load_board_export_state(view));
+
+    if params.is_empty() {
+        LOAD_BOARD_EXPORT_ROUTE.to_string()
+    } else {
+        format!("{LOAD_BOARD_EXPORT_ROUTE}?{}", params.join("&"))
+    }
+}
+
+fn load_board_export_selected_ids(rows: &[LoadBoardLoad]) -> String {
+    rows.iter()
+        .take(LOAD_BOARD_BULK_EXPORT_MAX_ROWS)
+        .map(|load| load.id.trim())
+        .filter(|id| !id.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn load_board_export_sort(filters: &LoadBoardFilters) -> String {
+    match filters.sort.trim() {
+        "updated_asc" => "updated_asc".to_string(),
+        "customer_asc" => "customer_asc".to_string(),
+        "origin_asc" => "origin_asc".to_string(),
+        "destination_asc" => "destination_asc".to_string(),
+        "posted_desc" | "updated_desc" | "status_asc" | "equipment_asc" | "failures_desc"
+        | "retries_desc" => "updated_desc".to_string(),
+        _ => "updated_desc".to_string(),
+    }
+}
+
+fn load_board_export_state(view: LoadBoardView) -> &'static str {
+    match view {
+        LoadBoardView::PostingQueue => "queued",
+        LoadBoardView::Posted => "posted",
+        LoadBoardView::Booked => "booked",
+        LoadBoardView::Failed | LoadBoardView::SyncErrors => "failed",
+        LoadBoardView::Closed => "withdrawn",
+        _ => "",
+    }
+}
+
+fn push_load_board_export_param(params: &mut Vec<String>, key: &str, value: &str) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    params.push(format!("{key}={}", urlencoding::encode(value)));
+}
+
+fn load_board_bulk_export_summary(export: &LoadBoardBulkExport) -> String {
+    if export.reason == "Not permitted" {
+        return "Export not permitted".to_string();
+    }
+    if export.row_count == 0 {
+        return "No records to export".to_string();
+    }
+    if export.row_count > export.capped_count {
+        format!(
+            "Export first {} of {} filtered records",
+            export.capped_count, export.row_count
+        )
+    } else {
+        format!("Export {} filtered records", export.row_count)
     }
 }
 
@@ -1857,6 +2560,13 @@ struct LoadBoardMetric {
     class_name: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardHealthIndicator {
+    label: &'static str,
+    value: String,
+    class_name: &'static str,
+}
+
 fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
     vec![
         LoadBoardMetric {
@@ -1968,6 +2678,148 @@ fn load_board_last_success(loads: &[LoadBoardLoad]) -> String {
         .max_by(|left, right| left.updated_at.cmp(&right.updated_at))
         .map(|load| compact_timestamp(&load.updated_at))
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn load_board_operational_health_indicators(
+    loads: &[LoadBoardLoad],
+    webhook_events: &[StloadsWebhookEvent],
+    webhook_error: Option<String>,
+    load_error: Option<String>,
+) -> Vec<LoadBoardHealthIndicator> {
+    vec![
+        LoadBoardHealthIndicator {
+            label: "STLoads API",
+            value: load_board_api_reachability(webhook_error.as_deref()),
+            class_name: load_board_health_class(webhook_error.is_none()),
+        },
+        LoadBoardHealthIndicator {
+            label: "Last push",
+            value: load_board_last_success(loads),
+            class_name: "loadboards-health",
+        },
+        LoadBoardHealthIndicator {
+            label: "Last webhook",
+            value: load_board_last_webhook(webhook_events),
+            class_name: "loadboards-health",
+        },
+        LoadBoardHealthIndicator {
+            label: "Failed events",
+            value: load_board_failed_event_count(loads, webhook_events).to_string(),
+            class_name: if load_board_failed_event_count(loads, webhook_events) > 0 {
+                "loadboards-health loadboards-health-risk"
+            } else {
+                "loadboards-health"
+            },
+        },
+        LoadBoardHealthIndicator {
+            label: "Queue depth",
+            value: loads
+                .iter()
+                .filter(|load| board_state_is(load, "queued"))
+                .count()
+                .to_string(),
+            class_name: "loadboards-health",
+        },
+        LoadBoardHealthIndicator {
+            label: "Push latency",
+            value: load_board_average_push_latency(loads),
+            class_name: "loadboards-health",
+        },
+        LoadBoardHealthIndicator {
+            label: "Credentials",
+            value: load_board_credentials_validity(loads),
+            class_name: if loads.iter().any(load_board_has_credential_issue) {
+                "loadboards-health loadboards-health-risk"
+            } else {
+                "loadboards-health"
+            },
+        },
+        LoadBoardHealthIndicator {
+            label: "Database sync",
+            value: load_board_database_sync_health(load_error.as_deref()),
+            class_name: load_board_health_class(load_error.is_none()),
+        },
+    ]
+}
+
+fn load_board_api_reachability(webhook_error: Option<&str>) -> String {
+    if webhook_error.is_some() {
+        "Unavailable".to_string()
+    } else {
+        "Reachable".to_string()
+    }
+}
+
+fn load_board_last_webhook(events: &[StloadsWebhookEvent]) -> String {
+    events
+        .iter()
+        .max_by(|left, right| left.received_at.cmp(&right.received_at))
+        .map(|event| compact_timestamp(&event.received_at))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn load_board_failed_event_count(
+    loads: &[LoadBoardLoad],
+    webhook_events: &[StloadsWebhookEvent],
+) -> usize {
+    let load_failures = loads
+        .iter()
+        .filter(|load| board_state_is(load, "failed"))
+        .count();
+    let webhook_failures = webhook_events
+        .iter()
+        .filter(|event| load_board_webhook_event_can_retry(event))
+        .count();
+    load_failures + webhook_failures
+}
+
+fn load_board_average_push_latency(loads: &[LoadBoardLoad]) -> String {
+    if loads.iter().any(|load| {
+        ["queued", "posted", "booked"]
+            .iter()
+            .any(|state| board_state_is(load, state))
+    }) {
+        "Pending metric".to_string()
+    } else {
+        "-".to_string()
+    }
+}
+
+fn load_board_credentials_validity(loads: &[LoadBoardLoad]) -> String {
+    if loads.iter().any(load_board_has_credential_issue) {
+        "Needs review".to_string()
+    } else if loads.is_empty() {
+        "Unknown".to_string()
+    } else {
+        "Valid".to_string()
+    }
+}
+
+fn load_board_has_credential_issue(load: &LoadBoardLoad) -> bool {
+    load.stloads_state
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .contains("credential")
+        || sync_error_reason(load)
+            .to_ascii_lowercase()
+            .contains("credential")
+}
+
+fn load_board_database_sync_health(load_error: Option<&str>) -> String {
+    if load_error.is_some() {
+        "Unavailable".to_string()
+    } else {
+        "Healthy".to_string()
+    }
+}
+
+fn load_board_health_class(healthy: bool) -> &'static str {
+    if healthy {
+        "loadboards-health"
+    } else {
+        "loadboards-health loadboards-health-risk"
+    }
 }
 
 fn board_state_is(load: &LoadBoardLoad, expected: &str) -> bool {
@@ -2524,6 +3376,77 @@ fn load_board_webhook_event_can_retry(event: &StloadsWebhookEvent) -> bool {
         || event.message.to_ascii_lowercase().contains("retry")
 }
 
+fn load_board_bulk_retry_review(
+    events: &[StloadsWebhookEvent],
+    selected_ids: &[String],
+) -> LoadBoardBulkRetryReview {
+    let retryable = selected_ids
+        .iter()
+        .filter_map(|id| events.iter().find(|event| &event.id == id))
+        .filter(|event| load_board_webhook_event_can_retry(event))
+        .cloned()
+        .collect::<Vec<_>>();
+    LoadBoardBulkRetryReview {
+        selected: selected_ids.len(),
+        skipped: selected_ids.len().saturating_sub(retryable.len()),
+        retryable,
+    }
+}
+
+fn load_board_bulk_retry_route(event: &StloadsWebhookEvent) -> String {
+    format!("/api/loadboard/stloads/errors/{}/retry", event.id)
+}
+
+fn toggle_load_board_selected_id(ids: &mut Vec<String>, id: &str, selected: bool) {
+    if selected {
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
+        }
+    } else {
+        ids.retain(|existing| existing != id);
+    }
+}
+
+fn load_board_bulk_retry_idempotency_key(event: &StloadsWebhookEvent, index: usize) -> String {
+    let timestamp = js_sys::Date::now() as u64;
+    load_board_bulk_retry_idempotency_key_with_timestamp(event, index, timestamp)
+}
+
+fn load_board_bulk_retry_idempotency_key_with_timestamp(
+    event: &StloadsWebhookEvent,
+    index: usize,
+    timestamp: u64,
+) -> String {
+    format!("loadboard-bulk-retry:{}:{index}:{timestamp}", event.id)
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn load_board_bulk_retry_result_message(queued: usize, failed: usize, skipped: usize) -> String {
+    let mut parts = Vec::new();
+    if queued > 0 {
+        parts.push(format!("Retry queued for {queued}"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    if parts.is_empty() {
+        "No retryable failures selected".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
 fn load_board_sync_retry_idempotency_key(event: &StloadsWebhookEvent) -> String {
     let timestamp = js_sys::Date::now() as u64;
     format!("loadboard-sync-retry:{}:{timestamp}", event.id)
@@ -2676,6 +3599,75 @@ mod tests {
         assert!(LoadBoardView::PostingQueue.includes(&load_with_state(Some("queued"))));
         assert!(LoadBoardView::PostingQueue.includes(&load_with_state(Some("failed"))));
         assert!(LoadBoardView::SyncErrors.includes(&load_with_state(Some("failed"))));
+    }
+
+    #[test]
+    fn operational_health_indicators_cover_stloads_dependency_signals() {
+        let mut posted = load_with_state(Some("posted"));
+        posted.updated_at = "2026-05-25T12:30:00Z".to_string();
+        let mut queued = load_with_state(Some("queued"));
+        queued.updated_at = "2026-05-25T12:45:00Z".to_string();
+        let credential = load_with_state(Some("credential_error"));
+        let failed = load_with_state(Some("failed"));
+        let events = vec![
+            StloadsWebhookEvent {
+                id: "event-1".to_string(),
+                load_id: "load-1".to_string(),
+                load_number: "SAB-1".to_string(),
+                status: "Status update".to_string(),
+                result: "Processed".to_string(),
+                message: "Posted".to_string(),
+                remote_record_id: Some("remote-1".to_string()),
+                actor_email: None,
+                received_at: "2026-05-25T12:50:00Z".to_string(),
+            },
+            StloadsWebhookEvent {
+                id: "event-2".to_string(),
+                load_id: "load-2".to_string(),
+                load_number: "SAB-2".to_string(),
+                status: "Status update".to_string(),
+                result: "Needs review".to_string(),
+                message: "Retry available".to_string(),
+                remote_record_id: None,
+                actor_email: None,
+                received_at: "2026-05-25T12:55:00Z".to_string(),
+            },
+        ];
+
+        let indicators = load_board_operational_health_indicators(
+            &[posted, queued, credential, failed],
+            &events,
+            None,
+            None,
+        );
+
+        assert_eq!(health_value(&indicators, "STLoads API"), "Reachable");
+        assert_eq!(health_value(&indicators, "Last push"), "2026-05-25 12:45");
+        assert_eq!(
+            health_value(&indicators, "Last webhook"),
+            "2026-05-25 12:55"
+        );
+        assert_eq!(health_value(&indicators, "Failed events"), "3");
+        assert_eq!(health_value(&indicators, "Queue depth"), "1");
+        assert_eq!(health_value(&indicators, "Push latency"), "Pending metric");
+        assert_eq!(health_value(&indicators, "Credentials"), "Needs review");
+        assert_eq!(health_value(&indicators, "Database sync"), "Healthy");
+    }
+
+    #[test]
+    fn operational_health_marks_provider_and_database_failures_without_fake_values() {
+        let indicators = load_board_operational_health_indicators(
+            &[],
+            &[],
+            Some("Webhook events unavailable".to_string()),
+            Some("Load board records unavailable".to_string()),
+        );
+
+        assert_eq!(health_value(&indicators, "STLoads API"), "Unavailable");
+        assert_eq!(health_value(&indicators, "Last push"), "-");
+        assert_eq!(health_value(&indicators, "Last webhook"), "-");
+        assert_eq!(health_value(&indicators, "Credentials"), "Unknown");
+        assert_eq!(health_value(&indicators, "Database sync"), "Unavailable");
     }
 
     #[test]
@@ -2876,6 +3868,194 @@ mod tests {
         assert_eq!(
             load_board_push_disabled_reason(&posted, &vec!["loads.stloads".to_string()]),
             "Already posted"
+        );
+    }
+
+    #[test]
+    fn bulk_queue_review_validates_selected_publishable_loads_and_counts_skips() {
+        let ready = load_with_state(None);
+        let posted = load_with_state(Some("posted"));
+        let mut missing_rate = load_with_state(None);
+        missing_rate.id = "load-missing-rate".to_string();
+        missing_rate.rate = None;
+
+        let review = load_board_bulk_queue_review(
+            &[ready.clone(), posted, missing_rate],
+            &[
+                ready.id.clone(),
+                "load-posted".to_string(),
+                "load-missing-rate".to_string(),
+                "missing".to_string(),
+            ],
+            &["loads.stloads".to_string()],
+        );
+
+        assert_eq!(review.selected, 4);
+        assert_eq!(review.queueable.len(), 1);
+        assert_eq!(review.queueable[0].id, ready.id);
+        assert_eq!(review.skipped, 3);
+        assert_eq!(
+            load_board_bulk_queue_result_message(1, 1, 3),
+            "Queued 1 for STLoads; 1 failed; 3 skipped"
+        );
+    }
+
+    #[test]
+    fn bulk_queue_uses_existing_push_route_with_idempotency_and_audit_note() {
+        let load = load_with_state(None);
+
+        assert_eq!(
+            load_board_bulk_queue_route(&load),
+            format!("/api/loadboard/stloads/push?load_id={}", load.id)
+        );
+        assert_eq!(
+            load_board_bulk_queue_idempotency_key_with_timestamp(&load, 2, 9),
+            format!("loadboard-bulk-queue:{}:2:9", load.id)
+        );
+        assert_eq!(
+            load_board_bulk_queue_audit_note(&load),
+            format!("bulk queue from load boards for {}", load.load_number)
+        );
+    }
+
+    #[test]
+    fn bulk_withdraw_review_validates_selected_eligible_loads_and_counts_skips() {
+        let queued = load_with_state(Some("queued"));
+        let posted = load_with_state(Some("posted"));
+        let ready = load_with_state(None);
+        let booked = load_with_state(Some("booked"));
+
+        let review = load_board_bulk_withdraw_review(
+            &[queued.clone(), posted.clone(), ready, booked],
+            &[
+                queued.id.clone(),
+                posted.id.clone(),
+                "load-ready".to_string(),
+                "missing".to_string(),
+            ],
+            &["loads.stloads".to_string()],
+        );
+
+        assert_eq!(review.selected, 4);
+        assert_eq!(review.withdrawable.len(), 2);
+        assert_eq!(
+            review
+                .withdrawable
+                .iter()
+                .map(|load| load.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![queued.id.as_str(), posted.id.as_str()]
+        );
+        assert_eq!(review.skipped, 2);
+        assert_eq!(
+            load_board_bulk_withdraw_result_message(2, 1, 2),
+            "Withdrew 2 from STLoads; 1 failed; 2 skipped"
+        );
+    }
+
+    #[test]
+    fn bulk_withdraw_uses_existing_withdraw_route_idempotency_and_confirmation_copy() {
+        let load = load_with_state(Some("posted"));
+
+        assert_eq!(
+            load_board_bulk_withdraw_route(&load),
+            format!("/api/loadboard/stloads/withdraw?load_id={}", load.id)
+        );
+        assert_eq!(
+            load_board_bulk_withdraw_idempotency_key_with_timestamp(&load, 3, 11),
+            format!("loadboard-bulk-withdraw:{}:3:11", load.id)
+        );
+        assert_eq!(
+            load_board_bulk_withdraw_audit_note(&load),
+            format!("bulk withdraw from load boards for {}", load.load_number)
+        );
+        assert_eq!(
+            load_board_bulk_withdraw_confirmation_message(2, 1),
+            "Withdraw 2 selected loads from STLoads? 1 selected loads will be skipped."
+        );
+    }
+
+    #[test]
+    fn bulk_export_url_uses_current_filtered_rows_permissions_and_row_cap() {
+        let mut first = load_with_state(Some("posted"));
+        first.id = "load-1".to_string();
+        let mut second = load_with_state(Some("queued"));
+        second.id = "load-2".to_string();
+
+        let filters = LoadBoardFilters {
+            search: "SBR".to_string(),
+            board_status: "Posted".to_string(),
+            customer: "Acme".to_string(),
+            lane: "Dallas".to_string(),
+            equipment: "Reefer".to_string(),
+            posted_by: "ops@saber.test".to_string(),
+            failure_type: "timeout".to_string(),
+            date_from: "2026-05-01".to_string(),
+            date_to: "2026-05-26".to_string(),
+            sort: "updated_desc".to_string(),
+            flags: LoadBoardFilterFlags {
+                needs_action: true,
+                booked: false,
+                not_synced: true,
+                rate_missing: false,
+                documents_missing: true,
+            },
+        };
+
+        let export = load_board_bulk_export(
+            &[first.clone(), second.clone()],
+            &filters,
+            LoadBoardView::Posted,
+            &["loads.export".to_string()],
+        );
+
+        assert!(export.enabled);
+        assert_eq!(export.row_count, 2);
+        assert_eq!(export.capped_count, 2);
+        assert!(export.url.starts_with("/api/loadboard/loads/export?"));
+        assert!(export.url.contains("archive_scope=all"));
+        assert!(export.url.contains("selected_ids=load-1%2Cload-2"));
+        assert!(export.url.contains("q=SBR"));
+        assert!(export.url.contains("status=Posted"));
+        assert!(export.url.contains("customer=Acme"));
+        assert!(export.url.contains("stloads_state=posted"));
+        assert!(export.url.contains("sort=updated_desc"));
+        assert!(!export.url.contains("equipment=Reefer"));
+        assert_eq!(
+            load_board_bulk_export_summary(&export),
+            "Export 2 filtered records"
+        );
+
+        let denied = load_board_bulk_export(&[first], &filters, LoadBoardView::Posted, &[]);
+        assert!(!denied.enabled);
+        assert_eq!(denied.reason, "Not permitted");
+    }
+
+    #[test]
+    fn bulk_export_limits_selected_ids_and_reports_capped_rows() {
+        let rows = (0..105)
+            .map(|index| {
+                let mut load = load_with_state(Some("posted"));
+                load.id = format!("load-{index}");
+                load
+            })
+            .collect::<Vec<_>>();
+
+        let export = load_board_bulk_export(
+            &rows,
+            &LoadBoardFilters::default(),
+            LoadBoardView::All,
+            &["search.export".to_string()],
+        );
+
+        assert!(export.enabled);
+        assert_eq!(export.row_count, 105);
+        assert_eq!(export.capped_count, LOAD_BOARD_BULK_EXPORT_MAX_ROWS);
+        assert!(export.url.contains("selected_ids=load-0%2Cload-1"));
+        assert!(!export.url.contains("load-100"));
+        assert_eq!(
+            load_board_bulk_export_summary(&export),
+            "Export first 100 of 105 filtered records"
         );
     }
 
@@ -3248,11 +4428,98 @@ mod tests {
         assert_eq!(merged_events, vec![first_event, second_event]);
     }
 
+    #[test]
+    fn bulk_retry_review_validates_selected_retryable_events_and_counts_skips() {
+        let retryable = StloadsWebhookEvent {
+            id: "event-1".to_string(),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-001".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Timeout retry available".to_string(),
+            remote_record_id: Some("stloads-1".to_string()),
+            actor_email: Some("ops@saber.test".to_string()),
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        let not_retryable = StloadsWebhookEvent {
+            id: "event-2".to_string(),
+            result: "Processed".to_string(),
+            message: "Accepted".to_string(),
+            ..retryable.clone()
+        };
+
+        let review = load_board_bulk_retry_review(
+            &[retryable.clone(), not_retryable],
+            &[
+                "event-1".to_string(),
+                "event-2".to_string(),
+                "missing".to_string(),
+            ],
+        );
+
+        assert_eq!(review.selected, 3);
+        assert_eq!(review.retryable.len(), 1);
+        assert_eq!(review.retryable[0].id, retryable.id);
+        assert_eq!(review.skipped, 2);
+        assert_eq!(
+            load_board_bulk_retry_result_message(1, 1, 2),
+            "Retry queued for 1; 1 failed; 2 skipped"
+        );
+    }
+
+    #[test]
+    fn bulk_retry_routes_are_existing_per_record_retry_routes_with_idempotency() {
+        let event = StloadsWebhookEvent {
+            id: "event-300".to_string(),
+            load_id: "load-300".to_string(),
+            load_number: "SBR-300".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Retry".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        assert_eq!(
+            load_board_bulk_retry_route(&event),
+            "/api/loadboard/stloads/errors/event-300/retry"
+        );
+        let key = load_board_bulk_retry_idempotency_key_with_timestamp(&event, 2, 7);
+        assert_eq!(key, "loadboard-bulk-retry:event-300:2:7");
+        assert!(key
+            .chars()
+            .all(|ch| { ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':') }));
+    }
+
+    #[test]
+    fn bulk_retry_selection_toggle_adds_once_and_removes_by_id() {
+        let mut selected = Vec::new();
+
+        toggle_load_board_selected_id(&mut selected, "event-1", true);
+        toggle_load_board_selected_id(&mut selected, "event-1", true);
+        toggle_load_board_selected_id(&mut selected, "event-2", true);
+
+        assert_eq!(selected, vec!["event-1".to_string(), "event-2".to_string()]);
+
+        toggle_load_board_selected_id(&mut selected, "event-1", false);
+
+        assert_eq!(selected, vec!["event-2".to_string()]);
+    }
+
     fn metric_value(metrics: &[LoadBoardMetric], label: &str) -> String {
         metrics
             .iter()
             .find(|metric| metric.label == label)
             .map(|metric| metric.value.clone())
+            .unwrap()
+    }
+
+    fn health_value(indicators: &[LoadBoardHealthIndicator], label: &str) -> String {
+        indicators
+            .iter()
+            .find(|indicator| indicator.label == label)
+            .map(|indicator| indicator.value.clone())
             .unwrap()
     }
 }

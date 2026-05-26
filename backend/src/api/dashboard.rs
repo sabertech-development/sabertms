@@ -1,14 +1,17 @@
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::time::Instant;
 
 use axum::{
+    body::{Body, Bytes},
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
@@ -508,7 +511,10 @@ async fn dashboard_export_endpoint(
     };
 
     match export {
-        Ok((csv, count, filename)) => {
+        Ok(export) => {
+            let count = export.row_count;
+            let filename = export.filename.clone();
+            let csv = export.as_text();
             dashboard_export_audit(db, &user, &query, true, count, started, &correlation_id).await;
             if dashboard_store_idempotency_text(
                 db,
@@ -526,7 +532,7 @@ async fn dashboard_export_endpoint(
                     "dashboard_idempotency_store_failed",
                 );
             }
-            dashboard_csv_response(csv, &filename)
+            dashboard_streaming_csv_response(export.chunks, &filename)
         }
         Err(_) => {
             dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
@@ -3445,11 +3451,35 @@ fn dashboard_export_attach_control_filters(filters: &mut serde_json::Value, resu
     }
 }
 
+struct DashboardCsvExport {
+    chunks: Vec<String>,
+    row_count: usize,
+    filename: String,
+}
+
+impl DashboardCsvExport {
+    fn new(chunks: Vec<String>, row_count: usize, filename: &str) -> Self {
+        Self {
+            chunks,
+            row_count,
+            filename: filename.to_string(),
+        }
+    }
+
+    fn single(csv: String, row_count: usize, filename: &str) -> Self {
+        Self::new(vec![csv], row_count, filename)
+    }
+
+    fn as_text(&self) -> String {
+        self.chunks.concat()
+    }
+}
+
 async fn dashboard_loads_export_csv(
     db: &PgPool,
     company_name: &str,
     query: &DashboardLoadsQuerySpec,
-) -> Result<(String, usize, String), sqlx::Error> {
+) -> Result<DashboardCsvExport, sqlx::Error> {
     let (loads, _) = dashboard_loads(db, company_name, query).await?;
     let count = loads.len();
     let mut csv = String::from(
@@ -3487,14 +3517,18 @@ async fn dashboard_loads_export_csv(
         csv.push('\n');
     }
 
-    Ok((csv, count, "saber-dashboard-loads.csv".to_string()))
+    Ok(DashboardCsvExport::single(
+        csv,
+        count,
+        "saber-dashboard-loads.csv",
+    ))
 }
 
 async fn dashboard_exceptions_export_csv(
     db: &PgPool,
     company_name: &str,
     query: &DashboardExceptionsQuerySpec,
-) -> Result<(String, usize, String), sqlx::Error> {
+) -> Result<DashboardCsvExport, sqlx::Error> {
     let (exceptions, _) = dashboard_exceptions(db, company_name, query).await?;
     let count = exceptions.len();
     let mut csv =
@@ -3523,7 +3557,11 @@ async fn dashboard_exceptions_export_csv(
         csv.push('\n');
     }
 
-    Ok((csv, count, "saber-dashboard-exceptions.csv".to_string()))
+    Ok(DashboardCsvExport::single(
+        csv,
+        count,
+        "saber-dashboard-exceptions.csv",
+    ))
 }
 
 async fn dashboard_tasks_export_csv(
@@ -3531,44 +3569,52 @@ async fn dashboard_tasks_export_csv(
     company_name: &str,
     user: &AuthUser,
     query: &DashboardTasksQuerySpec,
-) -> Result<(String, usize, String), sqlx::Error> {
+) -> Result<DashboardCsvExport, sqlx::Error> {
     let (tasks, _) = dashboard_tasks(db, company_name, user, query).await?;
     let count = tasks.len();
-    let mut csv = String::from(dashboard_task_export_header());
+    Ok(DashboardCsvExport::new(
+        dashboard_tasks_export_csv_chunks(tasks),
+        count,
+        "saber-dashboard-tasks.csv",
+    ))
+}
+
+fn dashboard_tasks_export_csv_chunks(tasks: Vec<DashboardTask>) -> Vec<String> {
+    let mut chunks = Vec::with_capacity(tasks.len() + 1);
+    chunks.push(dashboard_task_export_header());
 
     for task in tasks {
-        csv.push_str(
-            &[
-                dashboard_csv_cell(&task.id),
-                dashboard_csv_cell(&task.title),
-                dashboard_csv_cell(&task.status),
-                dashboard_csv_cell(task.priority.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(task.owner.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(task.queue.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(
-                    &task
-                        .due_at
-                        .map(|value| value.to_rfc3339())
-                        .unwrap_or_default(),
-                ),
-                dashboard_csv_cell(task.source_record_kind.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(task.source_record_id.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(task.source.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(
-                    &task
-                        .updated_at
-                        .map(|value| value.to_rfc3339())
-                        .unwrap_or_default(),
-                ),
-                dashboard_csv_cell(task.sla_state.as_deref().unwrap_or_default()),
-                dashboard_csv_cell(&task.route_target),
-            ]
-            .join(","),
-        );
-        csv.push('\n');
+        let mut row = [
+            dashboard_csv_cell(&task.id),
+            dashboard_csv_cell(&task.title),
+            dashboard_csv_cell(&task.status),
+            dashboard_csv_cell(task.priority.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(task.owner.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(task.queue.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(
+                &task
+                    .due_at
+                    .map(|value| value.to_rfc3339())
+                    .unwrap_or_default(),
+            ),
+            dashboard_csv_cell(task.source_record_kind.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(task.source_record_id.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(task.source.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(
+                &task
+                    .updated_at
+                    .map(|value| value.to_rfc3339())
+                    .unwrap_or_default(),
+            ),
+            dashboard_csv_cell(task.sla_state.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(&task.route_target),
+        ]
+        .join(",");
+        row.push('\n');
+        chunks.push(row);
     }
 
-    Ok((csv, count, "saber-dashboard-tasks.csv".to_string()))
+    chunks
 }
 
 fn dashboard_task_export_header() -> String {
@@ -3579,20 +3625,27 @@ fn dashboard_task_export_restricted_fields() -> &'static [&'static str] {
     DASHBOARD_TASK_EXPORT_RESTRICTED_FIELDS
 }
 
-fn dashboard_csv_response(csv: String, filename: &str) -> Response {
+fn dashboard_streaming_csv_response(chunks: Vec<String>, filename: &str) -> Response {
     let disposition = format!(
         "attachment; filename=\"{}\"",
         dashboard_safe_export_filename(filename)
     );
+    let disposition = HeaderValue::from_str(&disposition).unwrap_or_else(|_| {
+        HeaderValue::from_static("attachment; filename=\"saber-dashboard-export.csv\"")
+    });
+    let csv_stream = stream::iter(
+        chunks
+            .into_iter()
+            .map(|chunk| Ok::<Bytes, Infallible>(Bytes::from(chunk))),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
 
-    (
-        [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-            (header::CONTENT_DISPOSITION, disposition.as_str()),
-        ],
-        csv,
-    )
-        .into_response()
+    (headers, Body::from_stream(csv_stream)).into_response()
 }
 
 fn dashboard_csv_cell(value: &str) -> String {
@@ -7360,6 +7413,179 @@ fn dashboard_task_due_state(
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardTaskBusinessHoursCalendar {
+    timezone_offset_minutes: i32,
+    business_start_hour: u32,
+    business_end_hour: u32,
+    due_soon_business_minutes: i64,
+    weekend_days: Vec<u32>,
+    holidays: Vec<NaiveDate>,
+    customer_id: Option<Uuid>,
+    version: u64,
+}
+
+fn dashboard_task_due_state_with_business_calendar(
+    status: &str,
+    due_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> &'static str {
+    if matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "done" | "closed" | "cancelled" | "canceled" | "completed"
+    ) {
+        return "closed";
+    }
+
+    let Some(due_at) = due_at else {
+        return "no_due_date";
+    };
+
+    let now_local = dashboard_task_business_local_time(now, calendar);
+    let due_local = dashboard_task_business_local_time(due_at, calendar);
+    let effective_now = dashboard_task_next_business_instant(now_local, calendar);
+    let effective_due = dashboard_task_due_business_instant(due_local, calendar);
+
+    if effective_due <= effective_now {
+        "overdue"
+    } else if dashboard_task_business_minutes_between(effective_now, effective_due, calendar)
+        <= calendar.due_soon_business_minutes
+    {
+        "due_soon"
+    } else {
+        "open"
+    }
+}
+
+fn dashboard_task_business_local_time(
+    value: DateTime<Utc>,
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> NaiveDateTime {
+    (value + Duration::minutes(i64::from(calendar.timezone_offset_minutes))).naive_utc()
+}
+
+fn dashboard_task_business_day(
+    day: NaiveDate,
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> bool {
+    let weekday = day.weekday().number_from_monday();
+    !calendar.weekend_days.contains(&weekday) && !calendar.holidays.contains(&day)
+}
+
+fn dashboard_task_business_start(calendar: &DashboardTaskBusinessHoursCalendar) -> NaiveTime {
+    NaiveTime::from_hms_opt(calendar.business_start_hour, 0, 0).unwrap_or(NaiveTime::MIN)
+}
+
+fn dashboard_task_business_end(calendar: &DashboardTaskBusinessHoursCalendar) -> NaiveTime {
+    NaiveTime::from_hms_opt(calendar.business_end_hour, 0, 0)
+        .unwrap_or_else(|| NaiveTime::from_hms_opt(23, 59, 59).unwrap())
+}
+
+fn dashboard_task_next_business_instant(
+    value: NaiveDateTime,
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> NaiveDateTime {
+    let start = dashboard_task_business_start(calendar);
+    let end = dashboard_task_business_end(calendar);
+    let mut day = value.date();
+    let time = value.time();
+
+    if dashboard_task_business_day(day, calendar) {
+        if time < start {
+            return day.and_time(start);
+        }
+        if time < end {
+            return value;
+        }
+    }
+
+    loop {
+        day = day.succ_opt().expect("business calendar date overflow");
+        if dashboard_task_business_day(day, calendar) {
+            return day.and_time(start);
+        }
+    }
+}
+
+fn dashboard_task_due_business_instant(
+    value: NaiveDateTime,
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> NaiveDateTime {
+    let start = dashboard_task_business_start(calendar);
+    let end = dashboard_task_business_end(calendar);
+    let mut day = value.date();
+    let time = value.time();
+
+    if dashboard_task_business_day(day, calendar) {
+        if time < start {
+            return day.and_time(start);
+        }
+        if time < end {
+            return value;
+        }
+    }
+
+    loop {
+        day = day.succ_opt().expect("business calendar date overflow");
+        if dashboard_task_business_day(day, calendar) {
+            return day.and_time(start);
+        }
+    }
+}
+
+fn dashboard_task_business_minutes_between(
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> i64 {
+    if end <= start {
+        return 0;
+    }
+
+    let mut cursor = start;
+    let mut minutes = 0;
+    while cursor < end {
+        let day_end = cursor
+            .date()
+            .and_time(dashboard_task_business_end(calendar))
+            .min(end);
+        if dashboard_task_business_day(cursor.date(), calendar) && day_end > cursor {
+            minutes += (day_end - cursor).num_minutes();
+        }
+        cursor = dashboard_task_next_business_instant(day_end + Duration::minutes(1), calendar);
+    }
+    minutes
+}
+
+fn dashboard_task_sla_calendar_recalculation_key(
+    calendar: &DashboardTaskBusinessHoursCalendar,
+) -> String {
+    let owner = calendar
+        .customer_id
+        .map(|id| format!("customer:{id}"))
+        .unwrap_or_else(|| "company:default".to_string());
+    let weekend = calendar
+        .weekend_days
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let holidays = calendar
+        .holidays
+        .iter()
+        .map(NaiveDate::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{owner}:tz:{}:hours:{}-{}:weekend:{weekend}:holidays:{holidays}:v{}",
+        calendar.timezone_offset_minutes,
+        calendar.business_start_hour,
+        calendar.business_end_hour,
+        calendar.version
+    )
+}
+
 fn dashboard_task_stale_after_hours(task_type: &str, priority: &str) -> i64 {
     match dashboard_task_priority_token(priority).unwrap_or("normal") {
         "critical" | "high" => 4,
@@ -8569,6 +8795,7 @@ mod tests {
     #[test]
     fn dashboard_task_export_controls_are_permissioned_capped_audited_and_allowlisted() {
         let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
 
         for snippet in [
             "DASHBOARD_TASK_EXPORT_COLUMNS",
@@ -8578,6 +8805,8 @@ mod tests {
             "dashboard_require_export_permission(&user)",
             "DASHBOARD_EXPORT_MAX_ROWS.to_string()",
             "dashboard_tasks_export_csv",
+            "dashboard_tasks_export_csv_chunks",
+            "dashboard_streaming_csv_response",
             "dashboard_task_export_restricted_fields()",
             "restricted_fields_excluded",
             "search_audit_log",
@@ -8626,6 +8855,9 @@ mod tests {
         assert_eq!(filters["max_rows"], DASHBOARD_EXPORT_MAX_ROWS);
         assert_eq!(filters["restricted_fields_excluded"], true);
         assert_eq!(filters["query"], "[redacted]");
+        assert!(route_docs.contains("Tasks CSV export:"));
+        assert!(route_docs.contains("Stream behavior:"));
+        assert!(route_docs.contains("docs/tasks-csv-export.md"));
     }
 
     #[test]
@@ -10049,6 +10281,115 @@ mod tests {
             validate_dashboard_task_due_at(Some("2026-05-25 08:00")).unwrap_err(),
             "invalid_task_due_date"
         );
+    }
+
+    #[test]
+    fn dashboard_task_business_hours_sla_calendar_handles_weekends_holidays_timezone_and_recalculation()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let calendar_docs = include_str!("../../../docs/tasks-business-hours-sla-calendars.md");
+        let company_calendar = DashboardTaskBusinessHoursCalendar {
+            timezone_offset_minutes: -300,
+            business_start_hour: 9,
+            business_end_hour: 17,
+            due_soon_business_minutes: 120,
+            weekend_days: vec![6, 7],
+            holidays: vec![NaiveDate::from_ymd_opt(2026, 5, 25).unwrap()],
+            customer_id: None,
+            version: 3,
+        };
+        let customer_calendar = DashboardTaskBusinessHoursCalendar {
+            business_start_hour: 8,
+            business_end_hour: 16,
+            due_soon_business_minutes: 30,
+            customer_id: Some(Uuid::from_u128(42)),
+            version: 9,
+            ..company_calendar.clone()
+        };
+
+        let friday_near_close = DateTime::parse_from_rfc3339("2026-05-22T20:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let tuesday_morning = DateTime::parse_from_rfc3339("2026-05-26T14:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        assert_eq!(
+            dashboard_task_due_state_with_business_calendar(
+                "open",
+                Some(DateTime::parse_from_rfc3339("2026-05-26T15:30:00Z").unwrap().with_timezone(&Utc)),
+                tuesday_morning,
+                &company_calendar,
+            ),
+            "due_soon"
+        );
+        assert_eq!(
+            dashboard_task_due_state_with_business_calendar(
+                "open",
+                Some(DateTime::parse_from_rfc3339("2026-05-23T15:00:00Z").unwrap().with_timezone(&Utc)),
+                friday_near_close,
+                &company_calendar,
+            ),
+            "due_soon",
+            "weekend and Memorial Day holiday time should not consume business SLA minutes"
+        );
+        assert_eq!(
+            dashboard_task_due_state_with_business_calendar(
+                "open",
+                Some(DateTime::parse_from_rfc3339("2026-05-22T20:00:00Z").unwrap().with_timezone(&Utc)),
+                friday_near_close,
+                &company_calendar,
+            ),
+            "overdue",
+            "after-hours recalculation should mark past business deadlines overdue"
+        );
+        assert_eq!(
+            dashboard_task_due_state_with_business_calendar(
+                "open",
+                Some(DateTime::parse_from_rfc3339("2026-05-26T15:30:00Z").unwrap().with_timezone(&Utc)),
+                tuesday_morning,
+                &customer_calendar,
+            ),
+            "open",
+            "customer-specific calendars can tighten due-soon thresholds"
+        );
+        assert_eq!(
+            dashboard_task_sla_calendar_recalculation_key(&company_calendar),
+            "company:default:tz:-300:hours:9-17:weekend:6,7:holidays:2026-05-25:v3"
+        );
+        assert_eq!(
+            dashboard_task_sla_calendar_recalculation_key(&customer_calendar),
+            "customer:00000000-0000-0000-0000-00000000002a:tz:-300:hours:8-16:weekend:6,7:holidays:2026-05-25:v9"
+        );
+        assert_eq!(
+            dashboard_task_due_state_with_business_calendar("completed", None, tuesday_morning, &company_calendar),
+            "closed"
+        );
+
+        for expected in [
+            "Tasks business-hours SLA calendars",
+            "company operating hours",
+            "weekends",
+            "holidays",
+            "timezone rules",
+            "customer-specific SLA calendars",
+            "Recalculate SLA state when calendar settings change",
+            "GET /api/dashboard/tasks",
+            "GET /api/tasks",
+            "GET /api/tasks/service-level-widgets",
+            "GET /api/dashboard/export?section=tasks",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                calendar_docs.contains(expected),
+                "missing task business-hours calendar doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks business-hours SLA calendars:"));
+        assert!(route_docs.contains("docs/tasks-business-hours-sla-calendars.md"));
+        assert!(route_docs.contains("company operating hours"));
+        assert!(route_docs.contains("GET /api/tasks/service-level-widgets"));
     }
 
     #[test]

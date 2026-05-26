@@ -193,6 +193,24 @@ struct TaskListQuery {
     sla: Option<String>,
     escalation: Option<String>,
     sort: Option<String>,
+    archive_scope: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskArchiveScope {
+    Active,
+    Archived,
+    All,
+}
+
+impl TaskArchiveScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            TaskArchiveScope::Active => "active",
+            TaskArchiveScope::Archived => "archived",
+            TaskArchiveScope::All => "all",
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -212,6 +230,7 @@ struct TaskListQuerySpec {
     sla: Option<&'static str>,
     escalation: Option<&'static str>,
     sort: &'static str,
+    archive_scope: TaskArchiveScope,
 }
 
 #[derive(Debug, Serialize)]
@@ -675,6 +694,32 @@ struct VersionedTaskRecordResponse {
     contract_version: &'static str,
     #[serde(flatten)]
     record: TaskRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskStaleWriteConflictResponse {
+    error: &'static str,
+    message: &'static str,
+    task_id: Uuid,
+    current_updated_at: DateTime<Utc>,
+    refresh_route: String,
+    retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    correlation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Eq, PartialEq)]
+struct TaskFieldValidationError {
+    field: &'static str,
+    code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskValidationErrorResponse {
+    error: &'static str,
+    message: &'static str,
+    field_errors: Vec<TaskFieldValidationError>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1340,6 +1385,11 @@ async fn list_tasks(
         Ok(spec) => spec,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
+    if let Some(permission) = task_archive_scope_requires_permission(spec.archive_scope) {
+        if let Err(response) = require_task_permission(&user, permission) {
+            return response;
+        }
+    }
 
     match sqlx::query_as::<_, TaskRecord>(
         r#"
@@ -1396,6 +1446,11 @@ async fn list_tasks(
                   or tasks.queue ilike '%escalat%'
               ))
           )
+          and (
+              $17::text = 'all'
+              or ($17::text = 'active' and tasks.status not in ('completed', 'cancelled', 'closed', 'done'))
+              or ($17::text = 'archived' and tasks.status in ('completed', 'cancelled', 'closed', 'done'))
+          )
         order by
             case when $14::text = 'priority_desc' then
                 case tasks.priority
@@ -1443,6 +1498,7 @@ async fn list_tasks(
     .bind(spec.sort)
     .bind(spec.limit + 1)
     .bind(spec.cursor)
+    .bind(spec.archive_scope.as_str())
     .fetch_all(db)
     .await
     {
@@ -3392,18 +3448,19 @@ async fn create_task(
             Err(response) => return response,
         };
 
+    let mut validation_errors = task_create_syntactic_validation_errors(&request);
     let title = request.title.trim();
-    if title.is_empty() {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_task_title");
-    }
 
     let task_type = match request.task_type.as_deref() {
         Some(value) => match task_record_type_token(value) {
             Some(task_type) => task_type,
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_type"),
+            None => "load_follow_up",
         },
         None => "load_follow_up",
     };
+    if !validation_errors.is_empty() {
+        return task_validation_error_response(validation_errors);
+    }
     if !task_record_type_is_permitted(task_type, &user) {
         return api_error(StatusCode::FORBIDDEN, "task_type_forbidden");
     }
@@ -3469,7 +3526,12 @@ async fn create_task(
     if let Some(assigned_user_id) = assignment.assigned_user_id {
         match task_validate_assignee_company(db, assigned_user_id, company_name).await {
             Ok(true) => {}
-            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_assignee"),
+            Ok(false) => task_push_validation_error(
+                &mut validation_errors,
+                "assigned_user_id",
+                "invalid_task_assignee",
+                "Assigned user must belong to the current company.",
+            ),
             Err(_) => {
                 return api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -3477,6 +3539,41 @@ async fn create_task(
                 )
             }
         }
+    }
+    if let Some(entity_id) = entity_id {
+        match task_validate_related_entity_company(db, entity_type, entity_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => task_push_validation_error(
+                &mut validation_errors,
+                "related_entity",
+                "invalid_task_related_entity",
+                "Related record must belong to the current company.",
+            ),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_related_entity_validation_failed",
+                )
+            }
+        }
+    }
+    if assignment.assigned_user_id.is_none()
+        && assignment
+            .queue
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        task_push_validation_error(
+            &mut validation_errors,
+            "assignment",
+            "invalid_task_assignment",
+            "Task requires an owner or queue.",
+        );
+    }
+    if !validation_errors.is_empty() {
+        return task_validation_error_response(validation_errors);
     }
 
     match sqlx::query_as::<_, TaskRecord>(
@@ -3587,14 +3684,12 @@ async fn update_task(
     if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
         return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
+    let mut validation_errors = task_update_syntactic_validation_errors(&request);
     let title = request.title.as_deref().map(str::trim);
-    if title == Some("") {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_task_title");
-    }
     let status = match request.status.as_deref() {
         Some(value) => match task_status_token(value) {
             Some(status) => Some(status),
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_status"),
+            None => None,
         },
         None => None,
     };
@@ -3602,24 +3697,27 @@ async fn update_task(
         Some(value) => match task_record_type_token(value) {
             Some(task_type) if task_record_type_is_permitted(task_type, &user) => Some(task_type),
             Some(_) => return api_error(StatusCode::FORBIDDEN, "task_type_forbidden"),
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_type"),
+            None => None,
         },
         None => None,
     };
     let priority = match request.priority.as_deref() {
         Some(value) => match task_priority_token(value) {
             Some(priority) => Some(priority),
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_priority"),
+            None => None,
         },
         None => None,
     };
     let queue = match request.queue.as_deref() {
         Some(value) => match task_queue_token(value) {
             Some(queue) => Some(queue),
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_queue"),
+            None => None,
         },
         None => None,
     };
+    if !validation_errors.is_empty() {
+        return task_validation_error_response(validation_errors);
+    }
 
     let before_record = match fetch_task_record(db, company_name, id).await {
         Ok(Some(record)) => record,
@@ -3629,12 +3727,43 @@ async fn update_task(
     if let Err(error) =
         task_concurrency_guard_matches(request.expected_updated_at, before_record.updated_at)
     {
-        let status = if error == "task_concurrency_conflict" {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        return api_error(status, error);
+        if error == "task_concurrency_conflict" {
+            return task_stale_write_conflict_response(
+                &before_record,
+                correlation_id_from_headers(&headers).as_deref(),
+            );
+        }
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Some(next_status) = status {
+        if !task_status_transition_allowed(&before_record.status, next_status) {
+            task_push_validation_error(
+                &mut validation_errors,
+                "status",
+                "invalid_task_status_transition",
+                "Status transition is not allowed for the current task state.",
+            );
+        }
+    }
+    if let Some(assigned_user_id) = request.assigned_user_id {
+        match task_validate_assignee_company(db, assigned_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => task_push_validation_error(
+                &mut validation_errors,
+                "assigned_user_id",
+                "invalid_task_assignee",
+                "Assigned user must belong to the current company.",
+            ),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_assignee_validation_failed",
+                )
+            }
+        }
+    }
+    if !validation_errors.is_empty() {
+        return task_validation_error_response(validation_errors);
     }
     if status == Some("completed") {
         match task_has_open_blocking_dependencies(db, company_name, id).await {
@@ -3760,7 +3889,14 @@ async fn update_task(
             }
             Json(response_body).into_response()
         }
-        Ok(None) => api_error(StatusCode::CONFLICT, "task_concurrency_conflict"),
+        Ok(None) => match fetch_task_record(db, company_name, id).await {
+            Ok(Some(current_record)) => task_stale_write_conflict_response(
+                &current_record,
+                correlation_id_from_headers(&headers).as_deref(),
+            ),
+            Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => api_error(StatusCode::CONFLICT, "stale_task_update_conflict"),
+        },
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_update_failed"),
     }
 }
@@ -9025,6 +9161,15 @@ fn normalize_task_list_query(query: TaskListQuery) -> Result<TaskListQuerySpec, 
         Some(value) => task_sort_token(value).ok_or("invalid_sort")?,
         None => "updated_desc",
     };
+    let archive_scope = match query
+        .archive_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(value) => task_archive_scope_token(value).ok_or("invalid_task_archive_scope")?,
+        None => TaskArchiveScope::Active,
+    };
 
     Ok(TaskListQuerySpec {
         limit,
@@ -9042,7 +9187,29 @@ fn normalize_task_list_query(query: TaskListQuery) -> Result<TaskListQuerySpec, 
         sla,
         escalation,
         sort,
+        archive_scope,
     })
+}
+
+fn task_archive_scope_token(value: &str) -> Option<TaskArchiveScope> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "active" | "open" | "current" => Some(TaskArchiveScope::Active),
+        "archived" | "archive" | "closed" | "terminal" => Some(TaskArchiveScope::Archived),
+        "all" | "include_archived" => Some(TaskArchiveScope::All),
+        _ => None,
+    }
+}
+
+fn task_archive_scope_requires_permission(scope: TaskArchiveScope) -> Option<TaskPermission> {
+    match scope {
+        TaskArchiveScope::Active => None,
+        TaskArchiveScope::Archived | TaskArchiveScope::All => Some(TaskPermission::Archive),
+    }
 }
 
 fn task_optional_like_pattern(value: Option<&str>) -> Option<String> {
@@ -9233,7 +9400,7 @@ fn required_task_company_scope(user: &AuthUser) -> Result<&str, Response> {
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "missing_company_scope"))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TaskPermission {
     Read,
     Create,
@@ -9244,10 +9411,33 @@ enum TaskPermission {
     Admin,
     Export,
     Bulk,
+    Archive,
     NotificationPreferences,
     ManageRules,
     ManageTemplates,
     ManageRecurrences,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskLifecycleAction {
+    Create,
+    Assign,
+    Start,
+    Pause,
+    Complete,
+    Cancel,
+    Reopen,
+    Escalate,
+    Close,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskLifecycleTransitionCase {
+    action: TaskLifecycleAction,
+    from: Option<&'static str>,
+    to: &'static str,
+    allowed: bool,
+    route: &'static str,
 }
 
 fn task_has_permission(user: &AuthUser, permission: TaskPermission) -> bool {
@@ -9274,6 +9464,7 @@ fn task_has_permission(user: &AuthUser, permission: TaskPermission) -> bool {
             has_permission(user, "tasks.export") || has_permission(user, "search.export")
         }
         TaskPermission::Bulk => has_permission(user, "tasks.bulk"),
+        TaskPermission::Archive => has_permission(user, "tasks.archive"),
         TaskPermission::NotificationPreferences => has_permission(user, "tasks.notifications"),
         TaskPermission::ManageRules => has_permission(user, "tasks.rules"),
         TaskPermission::ManageTemplates => has_permission(user, "tasks.templates"),
@@ -9408,6 +9599,425 @@ fn task_rate_limited(correlation_id: Option<&str>) -> Response {
     response
 }
 
+fn task_push_validation_error(
+    errors: &mut Vec<TaskFieldValidationError>,
+    field: &'static str,
+    code: &'static str,
+    message: &'static str,
+) {
+    if !errors
+        .iter()
+        .any(|error| error.field == field && error.code == code)
+    {
+        errors.push(TaskFieldValidationError {
+            field,
+            code,
+            message,
+        });
+    }
+}
+
+fn task_validation_error_response(errors: Vec<TaskFieldValidationError>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(TaskValidationErrorResponse {
+            error: "task_validation_failed",
+            message: "Task validation failed.",
+            field_errors: errors,
+        }),
+    )
+        .into_response()
+}
+
+fn task_create_syntactic_validation_errors(
+    request: &CreateTaskRequest,
+) -> Vec<TaskFieldValidationError> {
+    let mut errors = Vec::new();
+    task_validate_title_field(&mut errors, Some(request.title.as_str()));
+    task_validate_task_type_field(&mut errors, request.task_type.as_deref());
+    task_validate_priority_field(&mut errors, request.priority.as_deref());
+    task_validate_queue_field(&mut errors, request.queue.as_deref());
+    task_validate_due_at_field(&mut errors, request.due_at);
+    let related_kind = request
+        .source_record_kind
+        .as_deref()
+        .or(request.entity_type.as_deref());
+    task_validate_related_entity_field(&mut errors, related_kind, request.entity_id);
+    errors
+}
+
+fn task_update_syntactic_validation_errors(
+    request: &UpdateTaskRequest,
+) -> Vec<TaskFieldValidationError> {
+    let mut errors = Vec::new();
+    task_validate_title_field(&mut errors, request.title.as_deref());
+    task_validate_status_field(&mut errors, request.status.as_deref());
+    task_validate_task_type_field(&mut errors, request.task_type.as_deref());
+    task_validate_priority_field(&mut errors, request.priority.as_deref());
+    task_validate_queue_field(&mut errors, request.queue.as_deref());
+    task_validate_due_at_field(&mut errors, request.due_at);
+    errors
+}
+
+fn task_validate_title_field(errors: &mut Vec<TaskFieldValidationError>, title: Option<&str>) {
+    if let Some(title) = title {
+        let trimmed = title.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 {
+            task_push_validation_error(
+                errors,
+                "title",
+                "invalid_task_title",
+                "Title is required and must be 200 characters or fewer.",
+            );
+        }
+    }
+}
+
+fn task_validate_status_field(errors: &mut Vec<TaskFieldValidationError>, status: Option<&str>) {
+    if status.is_some_and(|value| task_status_token(value).is_none()) {
+        task_push_validation_error(
+            errors,
+            "status",
+            "invalid_task_status",
+            "Status must be open, in_progress, blocked, completed, or cancelled.",
+        );
+    }
+}
+
+fn task_validate_task_type_field(
+    errors: &mut Vec<TaskFieldValidationError>,
+    task_type: Option<&str>,
+) {
+    if task_type.is_some_and(|value| task_record_type_token(value).is_none()) {
+        task_push_validation_error(
+            errors,
+            "type",
+            "invalid_task_type",
+            "Task type is not recognized.",
+        );
+    }
+}
+
+fn task_validate_priority_field(
+    errors: &mut Vec<TaskFieldValidationError>,
+    priority: Option<&str>,
+) {
+    if priority.is_some_and(|value| task_priority_token(value).is_none()) {
+        task_push_validation_error(
+            errors,
+            "priority",
+            "invalid_task_priority",
+            "Priority must be critical, high, normal, or low.",
+        );
+    }
+}
+
+fn task_validate_queue_field(errors: &mut Vec<TaskFieldValidationError>, queue: Option<&str>) {
+    if queue.is_some_and(|value| task_queue_token(value).is_none()) {
+        task_push_validation_error(
+            errors,
+            "queue",
+            "invalid_task_queue",
+            "Queue is not recognized.",
+        );
+    }
+}
+
+fn task_validate_due_at_field(
+    errors: &mut Vec<TaskFieldValidationError>,
+    due_at: Option<DateTime<Utc>>,
+) {
+    if due_at.is_some_and(|value| !task_due_at_is_valid(value)) {
+        task_push_validation_error(
+            errors,
+            "due_at",
+            "invalid_task_due_at",
+            "Due date is outside the supported task planning range.",
+        );
+    }
+}
+
+fn task_validate_related_entity_field(
+    errors: &mut Vec<TaskFieldValidationError>,
+    entity_type: Option<&str>,
+    entity_id: Option<Uuid>,
+) {
+    if entity_id.is_some()
+        && entity_type
+            .map(task_related_entity_type_token)
+            .unwrap_or(Some("task"))
+            .is_none()
+    {
+        task_push_validation_error(
+            errors,
+            "related_entity",
+            "invalid_task_related_entity",
+            "Related entity type is not recognized.",
+        );
+    }
+}
+
+fn task_due_at_is_valid(due_at: DateTime<Utc>) -> bool {
+    let earliest = DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
+        .expect("valid earliest task due date")
+        .with_timezone(&Utc);
+    let latest = Utc::now() + Duration::days(365 * 10);
+    due_at >= earliest && due_at <= latest
+}
+
+fn task_status_transition_allowed(from: &str, to: &str) -> bool {
+    let from = task_status_token(from).unwrap_or("open");
+    let Some(to) = task_status_token(to) else {
+        return false;
+    };
+    if from == to {
+        return true;
+    }
+    match from {
+        "open" => matches!(to, "in_progress" | "blocked" | "completed" | "cancelled"),
+        "in_progress" => matches!(to, "open" | "blocked" | "completed" | "cancelled"),
+        "blocked" => matches!(to, "open" | "in_progress" | "cancelled"),
+        "completed" | "cancelled" => to == "open",
+        _ => false,
+    }
+}
+
+fn task_lifecycle_transition_is_valid(
+    action: TaskLifecycleAction,
+    from: Option<&str>,
+    to: &str,
+) -> bool {
+    match action {
+        TaskLifecycleAction::Create => from.is_none() && task_status_token(to) == Some("open"),
+        TaskLifecycleAction::Assign | TaskLifecycleAction::Escalate => {
+            from.and_then(task_status_token).is_some()
+                && from.and_then(task_status_token) == task_status_token(to)
+        }
+        TaskLifecycleAction::Start
+        | TaskLifecycleAction::Pause
+        | TaskLifecycleAction::Complete
+        | TaskLifecycleAction::Cancel
+        | TaskLifecycleAction::Reopen
+        | TaskLifecycleAction::Close => from
+            .map(|current| task_status_transition_allowed(current, to))
+            .unwrap_or(false),
+    }
+}
+
+fn task_lifecycle_permission_for_action(action: TaskLifecycleAction) -> TaskPermission {
+    match action {
+        TaskLifecycleAction::Create => TaskPermission::Create,
+        TaskLifecycleAction::Assign => TaskPermission::Assign,
+        TaskLifecycleAction::Escalate => TaskPermission::Escalate,
+        TaskLifecycleAction::Start
+        | TaskLifecycleAction::Pause
+        | TaskLifecycleAction::Complete
+        | TaskLifecycleAction::Cancel
+        | TaskLifecycleAction::Reopen
+        | TaskLifecycleAction::Close => TaskPermission::Update,
+    }
+}
+
+fn task_lifecycle_audit_operation_for_action(action: TaskLifecycleAction) -> &'static str {
+    match action {
+        TaskLifecycleAction::Create => "task_create",
+        TaskLifecycleAction::Assign => "task_assignment_change",
+        TaskLifecycleAction::Escalate => "task_escalation_created",
+        TaskLifecycleAction::Start
+        | TaskLifecycleAction::Pause
+        | TaskLifecycleAction::Complete
+        | TaskLifecycleAction::Cancel
+        | TaskLifecycleAction::Reopen
+        | TaskLifecycleAction::Close => "task_update",
+    }
+}
+
+fn task_lifecycle_transition_test_cases() -> Vec<TaskLifecycleTransitionCase> {
+    vec![
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Create,
+            from: None,
+            to: "open",
+            allowed: true,
+            route: "POST /api/tasks",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Assign,
+            from: Some("open"),
+            to: "open",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Start,
+            from: Some("open"),
+            to: "in_progress",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Pause,
+            from: Some("in_progress"),
+            to: "open",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Complete,
+            from: Some("open"),
+            to: "completed",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Complete,
+            from: Some("blocked"),
+            to: "completed",
+            allowed: false,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Cancel,
+            from: Some("in_progress"),
+            to: "cancelled",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Cancel,
+            from: Some("completed"),
+            to: "cancelled",
+            allowed: false,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Reopen,
+            from: Some("completed"),
+            to: "open",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Escalate,
+            from: Some("blocked"),
+            to: "blocked",
+            allowed: true,
+            route: "POST /api/tasks/:id/escalations",
+        },
+        TaskLifecycleTransitionCase {
+            action: TaskLifecycleAction::Close,
+            from: Some("in_progress"),
+            to: "completed",
+            allowed: true,
+            route: "PATCH /api/tasks/:id",
+        },
+    ]
+}
+
+fn task_related_entity_type_token(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "" | "task" | "tasks" => Some("task"),
+        "load" | "loads" | "shipment" | "shipments" => Some("load"),
+        "document" | "documents" => Some("document"),
+        "invoice" | "invoices" | "accounting" | "settlement" | "settlements" => Some("invoice"),
+        "tracking" | "tracking_event" | "tracking_events" => Some("tracking"),
+        "loadboard" | "loadboard_event" | "loadboard_events" | "stloads" | "stloads_issue" => {
+            Some("loadboard")
+        }
+        "customer" | "customers" => Some("customer"),
+        "carrier" | "carriers" => Some("carrier"),
+        _ => None,
+    }
+}
+
+async fn task_validate_related_entity_company(
+    db: &PgPool,
+    entity_type: &str,
+    entity_id: Uuid,
+    company_name: &str,
+) -> Result<bool, sqlx::Error> {
+    let normalized = task_related_entity_type_token(entity_type).unwrap_or("task");
+    match normalized {
+        "task" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from tasks where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "load" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from loads where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "document" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from documents where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "invoice" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from invoices where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "tracking" | "loadboard" => {
+            sqlx::query_scalar::<_, bool>(
+                r#"
+                select exists(
+                    select 1
+                    from load_events
+                    join loads on loads.id = load_events.load_id
+                    where load_events.id = $1
+                      and loads.company_name = $2
+                )
+                "#,
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "customer" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from customers where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "carrier" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from carriers where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        _ => Ok(false),
+    }
+}
+
 fn task_concurrency_guard_matches(
     expected_updated_at: Option<DateTime<Utc>>,
     current_updated_at: DateTime<Utc>,
@@ -9419,6 +10029,28 @@ fn task_concurrency_guard_matches(
         return Err("task_concurrency_conflict");
     }
     Ok(())
+}
+
+fn task_stale_write_conflict_response(
+    current_record: &TaskRecord,
+    correlation_id: Option<&str>,
+) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(TaskStaleWriteConflictResponse {
+            error: "stale_task_update_conflict",
+            message: "Task was updated by another user. Refresh and reapply your changes.",
+            task_id: current_record.id,
+            current_updated_at: current_record.updated_at,
+            refresh_route: format!("GET /api/tasks/{}", current_record.id),
+            retryable: true,
+            correlation_id: correlation_id
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned),
+        }),
+    )
+        .into_response()
 }
 
 fn task_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
@@ -13499,6 +14131,62 @@ mod tests {
     }
 
     #[test]
+    fn task_production_readiness_review_blocks_release_until_evidence_is_complete() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let readiness_docs = include_str!("../../../docs/tasks-production-readiness-review.md");
+
+        for expected in [
+            "Tasks production readiness review",
+            "no demo data or placeholder records",
+            "all routes are documented",
+            "tests, smoke checks, tenant isolation, permissions, observability, and rollback are complete",
+            "signoff before the Tasks tab is considered production ready",
+            "engineering signoff",
+            "ops signoff",
+            "dispatcher signoff",
+            "business signoff",
+            "route evidence",
+            "release blocked",
+            "GET /api/auth/session",
+            "GET /api/dashboard/tasks",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "GET /api/tasks/:id",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/activity",
+            "GET /api/dashboard/export?section=tasks",
+            "POST /api/tasks/import/validate",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/dashboard/actions/assign",
+            "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/bulk",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                readiness_docs.contains(expected),
+                "missing task production readiness review doc {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks production readiness review:",
+            "docs/tasks-production-readiness-review.md",
+            "No new backend route",
+            "no demo data or placeholder records",
+            "tests, smoke checks, tenant isolation, permissions, observability, and rollback",
+            "signoff before the Tasks tab is considered production ready",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task production readiness route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn task_queue_management_supports_authorized_moves_audit_and_reporting() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -13745,6 +14433,285 @@ mod tests {
         assert!(route_docs.contains("POST /api/dashboard/bulk"));
         assert!(route_docs.contains("PATCH /api/tasks/bulk/priority"));
         assert!(route_docs.contains("docs/tasks-bulk-action-review.md"));
+    }
+
+    #[test]
+    fn task_undo_safe_mutation_feedback_documents_routes_and_stloads_boundary() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let feedback_docs = include_str!("../../../docs/tasks-undo-safe-mutation-feedback.md");
+
+        for expected in [
+            "Tasks undo-safe mutation feedback",
+            "PATCH /api/tasks/:id",
+            "PATCH /api/tasks/:task_id/assignment",
+            "PATCH /api/tasks/:task_id/priority",
+            "PATCH /api/tasks/:task_id/due-date",
+            "PATCH /api/tasks/:task_id/status",
+            "POST /api/tasks/:task_id/comments",
+            "POST /api/dashboard/actions/assign",
+            "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/bulk",
+            "Show clear success and failure states after task actions",
+            "Roll back optimistic UI updates when the backend rejects the change",
+            "Preserve user input on validation failure",
+            "Avoid silent failures",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                feedback_docs.contains(expected),
+                "missing undo-safe feedback doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks undo-safe mutation feedback:"));
+        assert!(route_docs.contains("docs/tasks-undo-safe-mutation-feedback.md"));
+        assert!(route_docs.contains("PATCH /api/tasks/:task_id/status"));
+    }
+
+    #[test]
+    fn task_stale_data_protection_returns_refresh_contract_and_documents_routes() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let stale_docs = include_str!("../../../docs/tasks-stale-data-protection.md");
+
+        for expected in [
+            "TaskStaleWriteConflictResponse",
+            "task_stale_write_conflict_response",
+            "stale_task_update_conflict",
+            "current_updated_at",
+            "refresh_route",
+            "expected_updated_at",
+            "StatusCode::CONFLICT",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task stale protection source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks stale data protection",
+            "Use version checks or updated-at checks for task updates",
+            "Reject stale writes with a conflict response",
+            "Let the user refresh and reapply changes",
+            "Test concurrent update conflicts",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                stale_docs.contains(expected),
+                "missing task stale protection doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks stale data protection:"));
+        assert!(route_docs.contains("PATCH /api/tasks/:id"));
+        assert!(route_docs.contains("GET /api/tasks/:id"));
+        assert!(route_docs.contains("GET /api/dashboard/tasks?selected_id={task_id}"));
+        assert!(route_docs.contains("stale_task_update_conflict"));
+        assert!(route_docs.contains("docs/tasks-stale-data-protection.md"));
+    }
+
+    #[test]
+    fn task_validation_rules_return_field_errors_and_reject_invalid_transitions() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let validation_docs = include_str!("../../../docs/tasks-validation-rules.md");
+
+        for expected in [
+            "TaskFieldValidationError",
+            "TaskValidationErrorResponse",
+            "task_validation_error_response",
+            "task_push_validation_error",
+            "task_due_at_is_valid",
+            "task_status_transition_allowed",
+            "task_validate_related_entity_company",
+            "invalid_task_status_transition",
+            "invalid_task_related_entity",
+            "field_errors",
+            "StatusCode::BAD_REQUEST",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task validation source {expected}"
+            );
+        }
+
+        let invalid_create = CreateTaskRequest {
+            title: " ".to_string(),
+            entity_type: Some("spaceship".to_string()),
+            entity_id: Some(Uuid::from_u128(12)),
+            source_record_kind: None,
+            source_record_id: None,
+            task_type: Some("mystery".to_string()),
+            priority: Some("ultra".to_string()),
+            queue: Some("unknown queue".to_string()),
+            assigned_user_id: None,
+            due_at: Some(Utc.with_ymd_and_hms(1999, 1, 1, 0, 0, 0).unwrap()),
+        };
+        let errors = task_create_syntactic_validation_errors(&invalid_create);
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "title" && error.code == "invalid_task_title"));
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "type" && error.code == "invalid_task_type"));
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "priority" && error.code == "invalid_task_priority"));
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "queue" && error.code == "invalid_task_queue"));
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "due_at" && error.code == "invalid_task_due_at"));
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "related_entity"
+                && error.code == "invalid_task_related_entity"));
+
+        assert!(task_status_transition_allowed("open", "completed"));
+        assert!(!task_status_transition_allowed("blocked", "completed"));
+        assert!(!task_status_transition_allowed("completed", "cancelled"));
+
+        for expected in [
+            "Tasks validation rules",
+            "Require valid title, status, priority, type, owner or queue, due date rules, and related entity rules",
+            "Reject invalid status transitions",
+            "Reject references outside the current company",
+            "Return field-level validation errors",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                validation_docs.contains(expected),
+                "missing task validation doc {expected}"
+            );
+        }
+        assert!(route_docs.contains("Tasks validation rules:"));
+        assert!(route_docs.contains("field_errors"));
+        assert!(route_docs.contains("docs/tasks-validation-rules.md"));
+    }
+
+    #[test]
+    fn task_lifecycle_state_machine_tests_cover_transitions_permissions_and_audit() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let lifecycle_docs = include_str!("../../../docs/tasks-lifecycle-state-machine-tests.md");
+
+        for expected in [
+            "TaskLifecycleAction",
+            "TaskLifecycleTransitionCase",
+            "task_lifecycle_transition_test_cases",
+            "task_lifecycle_permission_for_action",
+            "task_lifecycle_audit_operation_for_action",
+            "task_lifecycle_transition_is_valid",
+            "invalid_task_status_transition",
+            "task_escalation_created",
+            "task_update",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task lifecycle source {expected}"
+            );
+        }
+
+        let cases = task_lifecycle_transition_test_cases();
+        for action in [
+            TaskLifecycleAction::Create,
+            TaskLifecycleAction::Assign,
+            TaskLifecycleAction::Start,
+            TaskLifecycleAction::Pause,
+            TaskLifecycleAction::Complete,
+            TaskLifecycleAction::Cancel,
+            TaskLifecycleAction::Reopen,
+            TaskLifecycleAction::Escalate,
+            TaskLifecycleAction::Close,
+        ] {
+            assert!(
+                cases.iter().any(|case| case.action == action),
+                "missing lifecycle case for {action:?}"
+            );
+        }
+        assert!(cases
+            .iter()
+            .any(|case| case.action == TaskLifecycleAction::Complete
+                && case.from == Some("blocked")
+                && case.to == "completed"
+                && !case.allowed));
+        assert!(cases
+            .iter()
+            .any(|case| case.action == TaskLifecycleAction::Cancel
+                && case.from == Some("completed")
+                && case.to == "cancelled"
+                && !case.allowed));
+        assert!(cases
+            .iter()
+            .any(|case| case.action == TaskLifecycleAction::Reopen
+                && case.from == Some("completed")
+                && case.to == "open"
+                && case.allowed));
+
+        assert_eq!(
+            task_lifecycle_permission_for_action(TaskLifecycleAction::Create),
+            TaskPermission::Create
+        );
+        assert_eq!(
+            task_lifecycle_permission_for_action(TaskLifecycleAction::Assign),
+            TaskPermission::Assign
+        );
+        assert_eq!(
+            task_lifecycle_permission_for_action(TaskLifecycleAction::Escalate),
+            TaskPermission::Escalate
+        );
+        assert_eq!(
+            task_lifecycle_audit_operation_for_action(TaskLifecycleAction::Complete),
+            "task_update"
+        );
+        assert_eq!(
+            task_lifecycle_audit_operation_for_action(TaskLifecycleAction::Escalate),
+            "task_escalation_created"
+        );
+        assert!(task_lifecycle_transition_is_valid(
+            TaskLifecycleAction::Start,
+            Some("open"),
+            "in_progress"
+        ));
+        assert!(!task_lifecycle_transition_is_valid(
+            TaskLifecycleAction::Complete,
+            Some("blocked"),
+            "completed"
+        ));
+
+        for expected in [
+            "Tasks lifecycle state machine tests",
+            "Test create, assign, start, pause, complete, cancel, reopen, escalate, and close transitions",
+            "Test invalid transitions",
+            "Test permission-restricted transitions",
+            "Test audit creation for every lifecycle transition",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "POST /api/tasks/:id/escalations",
+            "POST /api/dashboard/actions/status",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                lifecycle_docs.contains(expected),
+                "missing lifecycle state machine doc {expected}"
+            );
+        }
+        assert!(route_docs.contains("Tasks lifecycle state machine tests:"));
+        assert!(route_docs.contains("docs/tasks-lifecycle-state-machine-tests.md"));
+        assert!(route_docs.contains("task_lifecycle_transition_is_valid"));
     }
 
     #[test]
@@ -15138,6 +16105,67 @@ mod tests {
     }
 
     #[test]
+    fn task_api_route_documentation_catalogs_methods_permissions_params_responses_and_status() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for snippet in [
+            "Tasks API route catalog:",
+            "Auth: required user session and non-empty company scope",
+            "CSRF: x-sabertms-csrf: tasks.v1 on mutating task-owned routes",
+            "Compatibility CSRF: x-sabertms-csrf: dashboard.v1 on dashboard compatibility mutations",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "GET /api/tasks/:id",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/activity",
+            "GET /api/tasks/:id/attachments",
+            "POST /api/tasks/:id/attachments",
+            "GET /api/tasks/:id/attachments/:attachment_id/download",
+            "DELETE /api/tasks/:id/attachments/:attachment_id",
+            "POST /api/tasks/bulk/review",
+            "POST /api/dashboard/bulk",
+            "GET /api/dashboard/export?section=tasks",
+            "GET /api/tasks/workload",
+            "GET /api/tasks/service-level-widgets",
+            "GET /api/tasks/templates",
+            "POST /api/tasks/templates",
+            "PATCH /api/tasks/templates/:id",
+            "DELETE /api/tasks/templates/:id",
+            "POST /api/tasks/templates/:id/create-task",
+            "GET /api/tasks/recurrences",
+            "POST /api/tasks/recurrences",
+            "PATCH /api/tasks/recurrences/:id",
+            "POST /api/tasks/recurrences/:id/pause",
+            "POST /api/tasks/recurrences/run-due",
+            "GET /api/tasks/notification-preferences",
+            "PUT /api/tasks/notification-preferences",
+            "GET /api/tasks/notifications",
+            "PATCH /api/tasks/notifications/:id/read",
+            "PATCH /api/tasks/notifications/:id/unread",
+            "POST /api/tasks/notifications/run-due",
+            "GET /api/tasks/loads/:load_id/tasks",
+            "POST /api/tasks/loads/:load_id/tasks",
+            "GET /api/tasks/loadboard/:loadboard_event_id/tasks",
+            "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+            "Status: implemented",
+            "Status: planned",
+            "Permissions:",
+            "Query params:",
+            "Request body:",
+            "Response:",
+            "Stable errors:",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(snippet),
+                "missing task API route documentation {snippet}"
+            );
+        }
+    }
+
+    #[test]
     fn task_rate_limits_are_wired_before_task_database_side_effects() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -15173,6 +16201,159 @@ mod tests {
             assert!(
                 check_index < side_effect_index,
                 "{function} must rate-limit before task database work"
+            );
+        }
+    }
+
+    #[test]
+    fn task_api_integration_tests_cover_auth_tenants_permissions_inputs_and_conflicts() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let api_source = include_str!("mod.rs");
+
+        for snippet in [
+            "task_api_routes_require_authentication_before_task_data_access",
+            "GET /api/tasks/notification-preferences",
+            "GET /api/tasks/templates",
+            "POST /api/tasks/templates",
+            "GET /api/tasks/recurrences",
+            "POST /api/tasks/import/validate",
+            "GET /api/tasks/:id/attachments",
+            "GET /api/tasks/loadboard/:loadboard_event_id/tasks",
+        ] {
+            assert!(
+                api_source.contains(snippet),
+                "missing mounted task API integration test coverage {snippet}"
+            );
+        }
+
+        for snippet in [
+            "Tasks API integration test coverage:",
+            "Authenticated access",
+            "Unauthenticated access",
+            "Tenant isolation",
+            "Permission coverage",
+            "Invalid input coverage",
+            "Conflict coverage",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "GET /api/dashboard/export?section=tasks",
+            "tasks.api.integration",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(snippet),
+                "missing task API integration test documentation {snippet}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_smoke_tests_cover_authenticated_scope_actions_and_unauthenticated_rejection() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for snippet in [
+            "Tasks smoke tests:",
+            "Browser smoke route:        /tasks",
+            "Session smoke route:        GET /api/auth/session",
+            "List smoke route:           GET /api/dashboard/tasks",
+            "Task-owned list smoke route: GET /api/tasks",
+            "Create smoke route:         POST /api/tasks",
+            "Assign smoke route:         POST /api/dashboard/actions/assign",
+            "Comment smoke route:        POST /api/tasks/:id/comments",
+            "Complete smoke route:       POST /api/dashboard/actions/status",
+            "Reopen smoke route:         POST /api/dashboard/actions/status",
+            "Unauthenticated smoke route: GET /api/tasks",
+            "authenticated user",
+            "company-scoped task rows",
+            "create, assign, comment, complete, and reopen",
+            "401 authentication_required",
+            "No smoke test may create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(snippet),
+                "missing task smoke test documentation {snippet}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_migration_rollback_plan_documents_schema_safety_routes_and_verification() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let rollback_plan = include_str!("../../../docs/tasks-migration-rollback-plan.md");
+
+        for expected in [
+            "Tasks migration rollback plan",
+            "task tables",
+            "task indexes",
+            "task templates",
+            "task recurrence",
+            "task comments",
+            "task attachments",
+            "task notifications",
+            "irreversible migration steps",
+            "migration verification before deployment",
+            "forward fix preferred",
+            "backup restore required",
+            "company scope verification",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                rollback_plan.contains(expected),
+                "missing task migration rollback plan text {expected}"
+            );
+        }
+
+        for migration in [
+            "0005_search_indexes.sql",
+            "0027_task_table_columns.sql",
+            "0034_task_comments.sql",
+            "0035_task_query_indexes.sql",
+            "0037_task_templates.sql",
+            "0038_task_recurrences.sql",
+            "0042_task_in_app_notifications.sql",
+            "0043_task_mentions.sql",
+            "0045_task_attachments.sql",
+        ] {
+            assert!(
+                rollback_plan.contains(migration),
+                "missing task migration rollback coverage for {migration}"
+            );
+        }
+
+        for route in [
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/templates",
+            "POST /api/tasks/templates",
+            "GET /api/tasks/recurrences",
+            "POST /api/tasks/recurrences",
+            "GET /api/tasks/notifications",
+            "GET /api/tasks/:id/attachments",
+            "POST /api/tasks/:id/attachments",
+            "GET /api/dashboard/export?section=tasks",
+        ] {
+            assert!(
+                rollback_plan.contains(route),
+                "missing task migration rollback route {route}"
+            );
+        }
+
+        for expected in [
+            "Tasks migration rollback plan:",
+            "docs/tasks-migration-rollback-plan.md",
+            "No new backend route",
+            "affected routes",
+            "migration verification before deployment",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task migration rollback route documentation {expected}"
             );
         }
     }
@@ -15322,6 +16503,7 @@ mod tests {
             sla: Some("stale".to_string()),
             escalation: Some("escalated".to_string()),
             sort: Some("priority_desc".to_string()),
+            archive_scope: Some("all".to_string()),
         })
         .expect("valid task list query");
 
@@ -15340,6 +16522,13 @@ mod tests {
         assert_eq!(spec.sla.as_deref(), Some("stale"));
         assert_eq!(spec.escalation.as_deref(), Some("escalated"));
         assert_eq!(spec.sort, "priority_desc");
+        assert_eq!(spec.archive_scope, TaskArchiveScope::All);
+        assert_eq!(
+            normalize_task_list_query(TaskListQuery::default())
+                .expect("default task list query")
+                .archive_scope,
+            TaskArchiveScope::Active
+        );
 
         assert_eq!(
             normalize_task_list_query(TaskListQuery {
@@ -15373,6 +16562,177 @@ mod tests {
             .unwrap_err(),
             "invalid_task_status"
         );
+        assert_eq!(
+            normalize_task_list_query(TaskListQuery {
+                archive_scope: Some("cold_storage".to_string()),
+                ..TaskListQuery::default()
+            })
+            .unwrap_err(),
+            "invalid_task_archive_scope"
+        );
+    }
+
+    #[test]
+    fn task_archival_policy_excludes_active_views_and_preserves_searchable_history() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let archival_docs = include_str!("../../../docs/tasks-archival-policy.md");
+
+        for expected in [
+            "TaskArchiveScope",
+            "task_archive_scope_token",
+            "task_archive_scope_requires_permission",
+            "TaskPermission::Archive",
+            "invalid_task_archive_scope",
+            "tasks.status not in ('completed', 'cancelled', 'closed', 'done')",
+            "tasks.status in ('completed', 'cancelled', 'closed', 'done')",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task archival source {expected}"
+            );
+        }
+
+        assert_eq!(
+            task_archive_scope_token("active"),
+            Some(TaskArchiveScope::Active)
+        );
+        assert_eq!(
+            task_archive_scope_token("archived"),
+            Some(TaskArchiveScope::Archived)
+        );
+        assert_eq!(task_archive_scope_token("all"), Some(TaskArchiveScope::All));
+        assert!(task_archive_scope_token("deleted").is_none());
+        assert_eq!(
+            task_archive_scope_requires_permission(TaskArchiveScope::Active),
+            None
+        );
+        assert_eq!(
+            task_archive_scope_requires_permission(TaskArchiveScope::Archived),
+            Some(TaskPermission::Archive)
+        );
+        assert_eq!(
+            task_archive_scope_requires_permission(TaskArchiveScope::All),
+            Some(TaskPermission::Archive)
+        );
+
+        for expected in [
+            "Tasks archival policy",
+            "Define when completed and canceled tasks become archived",
+            "Keep archived tasks searchable for authorized users",
+            "Exclude archived tasks from active operational views by default",
+            "Preserve audit history after archival",
+            "GET /api/tasks?archive_scope={active|archived|all}",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                archival_docs.contains(expected),
+                "missing task archival doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks archival policy:"));
+        assert!(route_docs.contains("archive_scope={active|archived|all}"));
+        assert!(route_docs.contains("docs/tasks-archival-policy.md"));
+    }
+
+    #[test]
+    fn task_retention_policy_documents_all_task_data_classes_and_hard_delete_controls() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let retention_docs = include_str!("../../../docs/tasks-retention-policy.md");
+
+        for expected in [
+            "Tasks retention policy",
+            "task records",
+            "task comments",
+            "activity events",
+            "task attachments",
+            "task export audit metadata",
+            "task notifications",
+            "audit rows",
+            "7 years",
+            "24 months",
+            "180 days",
+            "Align retention with company and compliance requirements",
+            "Prevent unauthorized hard deletion",
+            "Permanent deletion",
+            "scheduled cleanup task",
+            "legal hold",
+            "regulatory retention hold",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                retention_docs.contains(expected),
+                "missing task retention policy doc {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks retention policy:",
+            "GET /api/tasks",
+            "GET /api/tasks/:id/comments",
+            "GET /api/tasks/:id/attachments",
+            "GET /api/tasks/notifications",
+            "GET /api/dashboard/export?section=tasks",
+            "DELETE /api/tasks/:id/attachments/:attachment_id",
+            "docs/tasks-retention-policy.md",
+            "Prevent unauthorized hard deletion",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task retention route ledger note {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_export_audit_controls_document_permissions_redaction_counts_and_limits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let export_docs = include_str!("../../../docs/tasks-export-audit-controls.md");
+        let dashboard_source = include_str!("dashboard.rs");
+
+        for expected in [
+            "dashboard_task_export_audit_filters",
+            "dashboard_require_export_permission(&user)",
+            "DashboardRateLimitBucket::Export",
+            "DASHBOARD_EXPORT_MAX_ROWS",
+            "restricted_fields_excluded",
+            "row_count",
+            "frequency_bucket",
+            "search_audit_log",
+            "GET /api/dashboard/export?section=tasks",
+        ] {
+            assert!(
+                dashboard_source.contains(expected),
+                "missing dashboard task export audit source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks export audit controls",
+            "Record who exported task data, when, with which filters, and how many rows",
+            "Enforce export permissions",
+            "Redact restricted fields",
+            "Rate-limit large exports",
+            "GET /api/dashboard/export?section=tasks",
+            "search_audit_log",
+            "DASHBOARD_EXPORT_MAX_ROWS",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                export_docs.contains(expected),
+                "missing task export audit controls doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks export audit controls:"));
+        assert!(route_docs.contains("docs/tasks-export-audit-controls.md"));
+        assert!(route_docs.contains("row_count"));
+        assert!(route_docs.contains("frequency_bucket"));
+        assert!(route_docs.contains("restricted_fields_excluded"));
     }
 
     #[test]

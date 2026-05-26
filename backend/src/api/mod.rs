@@ -421,6 +421,249 @@ mod route_integration_tests {
     }
 
     #[tokio::test]
+    async fn task_api_routes_require_authentication_before_task_data_access() {
+        let id = Uuid::from_u128(1);
+        let routes = [
+            ("GET /api/tasks", Method::GET, "/api/tasks".to_string(), None),
+            (
+                "POST /api/tasks",
+                Method::POST,
+                "/api/tasks".to_string(),
+                Some(r#"{"title":"Call carrier","task_type":"load_follow_up"}"#),
+            ),
+            (
+                "GET /api/tasks/:id",
+                Method::GET,
+                format!("/api/tasks/{id}"),
+                None,
+            ),
+            (
+                "PATCH /api/tasks/:id",
+                Method::PATCH,
+                format!("/api/tasks/{id}"),
+                Some(r#"{"status":"in_progress","updated_at":"2026-05-26T12:00:00Z"}"#),
+            ),
+            (
+                "GET /api/tasks/:id/comments",
+                Method::GET,
+                format!("/api/tasks/{id}/comments"),
+                None,
+            ),
+            (
+                "POST /api/tasks/:id/comments",
+                Method::POST,
+                format!("/api/tasks/{id}/comments"),
+                Some(r#"{"body":"Called carrier"}"#),
+            ),
+            (
+                "GET /api/tasks/:id/activity",
+                Method::GET,
+                format!("/api/tasks/{id}/activity"),
+                None,
+            ),
+            (
+                "GET /api/tasks/:id/attachments",
+                Method::GET,
+                format!("/api/tasks/{id}/attachments"),
+                None,
+            ),
+            (
+                "POST /api/tasks/:id/attachments",
+                Method::POST,
+                format!("/api/tasks/{id}/attachments"),
+                Some(
+                    r#"{"file_name":"pod.pdf","content_type":"application/pdf","size_bytes":123,"virus_scan_status":"clean","storage_key":"tasks/pod.pdf"}"#,
+                ),
+            ),
+            (
+                "GET /api/tasks/:id/attachments/:attachment_id/download",
+                Method::GET,
+                format!("/api/tasks/{id}/attachments/{id}/download"),
+                None,
+            ),
+            (
+                "DELETE /api/tasks/:id/attachments/:attachment_id",
+                Method::DELETE,
+                format!("/api/tasks/{id}/attachments/{id}"),
+                None,
+            ),
+            (
+                "GET /api/tasks/workload",
+                Method::GET,
+                "/api/tasks/workload".to_string(),
+                None,
+            ),
+            (
+                "GET /api/tasks/service-level-widgets",
+                Method::GET,
+                "/api/tasks/service-level-widgets".to_string(),
+                None,
+            ),
+            (
+                "POST /api/tasks/bulk/review",
+                Method::POST,
+                "/api/tasks/bulk/review".to_string(),
+                Some(r#"{"action":"status","task_ids":["00000000-0000-0000-0000-000000000001"],"status":"done"}"#),
+            ),
+            (
+                "GET /api/tasks/notification-preferences",
+                Method::GET,
+                "/api/tasks/notification-preferences".to_string(),
+                None,
+            ),
+            (
+                "PUT /api/tasks/notification-preferences",
+                Method::PUT,
+                "/api/tasks/notification-preferences".to_string(),
+                Some(
+                    r#"{"in_app_enabled":true,"email_enabled":false,"sms_enabled":false,"quiet_hours_start":null,"quiet_hours_end":null,"timezone":"America/New_York","kinds":["assignments","mentions"]}"#,
+                ),
+            ),
+            (
+                "GET /api/tasks/notifications",
+                Method::GET,
+                "/api/tasks/notifications".to_string(),
+                None,
+            ),
+            (
+                "PATCH /api/tasks/notifications/:id/read",
+                Method::PATCH,
+                format!("/api/tasks/notifications/{id}/read"),
+                None,
+            ),
+            (
+                "PATCH /api/tasks/notifications/:id/unread",
+                Method::PATCH,
+                format!("/api/tasks/notifications/{id}/unread"),
+                None,
+            ),
+            (
+                "POST /api/tasks/notifications/run-due",
+                Method::POST,
+                "/api/tasks/notifications/run-due".to_string(),
+                None,
+            ),
+            (
+                "GET /api/tasks/templates",
+                Method::GET,
+                "/api/tasks/templates".to_string(),
+                None,
+            ),
+            (
+                "POST /api/tasks/templates",
+                Method::POST,
+                "/api/tasks/templates".to_string(),
+                Some(r#"{"name":"Load follow up","title_template":"Call carrier","task_type":"load_follow_up","priority":"normal"}"#),
+            ),
+            (
+                "PATCH /api/tasks/templates/:id",
+                Method::PATCH,
+                format!("/api/tasks/templates/{id}"),
+                Some(r#"{"priority":"high"}"#),
+            ),
+            (
+                "DELETE /api/tasks/templates/:id",
+                Method::DELETE,
+                format!("/api/tasks/templates/{id}"),
+                None,
+            ),
+            (
+                "POST /api/tasks/templates/:id/create-task",
+                Method::POST,
+                format!("/api/tasks/templates/{id}/create-task"),
+                Some(r#"{"related_type":"load","related_id":"00000000-0000-0000-0000-000000000001"}"#),
+            ),
+            (
+                "GET /api/tasks/recurrences",
+                Method::GET,
+                "/api/tasks/recurrences".to_string(),
+                None,
+            ),
+            (
+                "POST /api/tasks/recurrences",
+                Method::POST,
+                "/api/tasks/recurrences".to_string(),
+                Some(r#"{"template_id":"00000000-0000-0000-0000-000000000001","cadence":"daily","timezone":"America/New_York"}"#),
+            ),
+            (
+                "PATCH /api/tasks/recurrences/:id",
+                Method::PATCH,
+                format!("/api/tasks/recurrences/{id}"),
+                Some(r#"{"paused":false}"#),
+            ),
+            (
+                "POST /api/tasks/recurrences/:id/pause",
+                Method::POST,
+                format!("/api/tasks/recurrences/{id}/pause"),
+                Some(r#"{"reason":"operator requested"}"#),
+            ),
+            (
+                "POST /api/tasks/recurrences/run-due",
+                Method::POST,
+                "/api/tasks/recurrences/run-due".to_string(),
+                None,
+            ),
+            (
+                "POST /api/tasks/import/validate",
+                Method::POST,
+                "/api/tasks/import/validate".to_string(),
+                Some(r#"{"rows":[{"row_number":1,"title":"Call carrier","task_type":"load_follow_up"}]}"#),
+            ),
+            (
+                "GET /api/tasks/loads/:load_id/tasks",
+                Method::GET,
+                format!("/api/tasks/loads/{id}/tasks"),
+                None,
+            ),
+            (
+                "POST /api/tasks/loads/:load_id/tasks",
+                Method::POST,
+                format!("/api/tasks/loads/{id}/tasks"),
+                Some(r#"{"issue_kind":"closeout_blocker","title":"Call carrier"}"#),
+            ),
+            (
+                "GET /api/tasks/loads/:load_id/blockers",
+                Method::GET,
+                format!("/api/tasks/loads/{id}/blockers"),
+                None,
+            ),
+            (
+                "GET /api/tasks/loadboard/:loadboard_event_id/tasks",
+                Method::GET,
+                format!("/api/tasks/loadboard/{id}/tasks"),
+                None,
+            ),
+            (
+                "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+                Method::POST,
+                format!("/api/tasks/loadboard/{id}/retry"),
+                Some(
+                    r#"{"task_id":"00000000-0000-0000-0000-000000000001","retry_action":"retry_publish"}"#,
+                ),
+            ),
+        ];
+
+        for (label, method, uri, body) in routes {
+            let response = test_api_app(500)
+                .oneshot(route_request(method, &uri, body))
+                .await
+                .expect("task auth response");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{label}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE),
+                Some(&header::HeaderValue::from_static("application/json")),
+                "{label}"
+            );
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("task auth body");
+            let json: serde_json::Value =
+                serde_json::from_slice(&body).expect("task auth json body");
+            assert_eq!(json["error"], "authentication_required", "{label}");
+        }
+    }
+
+    #[tokio::test]
     async fn malformed_route_parameters_are_rejected_at_the_route_boundary() {
         let cases = [
             (Method::GET, "/api/search/quality?hours=bad"),

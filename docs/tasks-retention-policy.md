@@ -2,9 +2,9 @@
 
 ## Scope
 
-Tasks retention policy applies to task records, task comments, activity events, exports, and audit rows used by the Saber TMS task workflow.
+Tasks retention policy applies to task records, task comments, activity events, task attachments, exports, task notifications, and audit rows used by the Saber TMS task workflow.
 
-This policy aligns cleanup with company and regulatory requirements. A legal hold, customer hold, tax hold, billing hold, insurance hold, security hold, or regulatory retention hold overrides the standard cleanup windows. Held task data must not be deleted, anonymized, or detached from related records until the hold is released and audited.
+Align retention with company and compliance requirements. A legal hold, customer hold, tax hold, billing hold, insurance hold, security hold, or regulatory retention hold overrides the standard cleanup windows. Held task data must not be deleted, anonymized, or detached from related records until the hold is released and audited.
 
 STLoads remains the loadboard of record. Task retention governs Saber TMS workflow rows and does not publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
 
@@ -31,12 +31,26 @@ Activity events:
 - Reason: task workflow reconstruction, incident response, compliance review, and operator accountability.
 - Affected route: `GET /api/tasks/:id/activity` and planned durable task activity storage.
 
+Task attachments:
+
+- Data: `task_attachments` metadata, scan status, storage key reference, content type, file size, creator, created timestamp, removed timestamp, and download audit evidence.
+- Retention: 7 years when attached to retained freight, billing, claim, document, customer, carrier, STLoads sync, or exception tasks; 24 months for non-sensitive removed internal coordination attachments when no hold applies.
+- Reason: operational proof, document support, claim review, billing evidence, and security review.
+- Affected routes: `GET /api/tasks/:id/attachments`, `POST /api/tasks/:id/attachments`, `GET /api/tasks/:id/attachments/:attachment_id/download`, and `DELETE /api/tasks/:id/attachments/:attachment_id`.
+
 Exports:
 
 - Data: task export audit metadata in `search_audit_log`; CSV files are streamed and are not stored by Saber TMS unless a future export archive route is added.
 - Retention: 24 months for export audit metadata.
 - Reason: export permission review, data-access traceability, and security review.
 - Affected route: `GET /api/dashboard/export?section=tasks` and planned `GET /api/tasks/export`.
+
+Task notifications:
+
+- Data: task notification rows, recipient user id, unread state, dedupe key, route target, notification kind, title, body, created timestamp, and read timestamp.
+- Retention: 180 days for read notification rows and 24 months for unread or audit-relevant notification rows tied to retained tasks.
+- Reason: operator delivery review, escalation evidence, due-soon evidence, and notification abuse investigation.
+- Affected routes: `GET /api/tasks/notifications`, `PATCH /api/tasks/notifications/:id/read`, `PATCH /api/tasks/notifications/:id/unread`, and `POST /api/tasks/notifications/run-due`.
 
 Audit rows:
 
@@ -47,7 +61,7 @@ Audit rows:
 
 ## Holds
 
-Retention holds are company-scoped and must apply to the complete task record family: `tasks`, `task_comments`, task activity events, task-scoped `search_audit_log`, task export audit metadata, and related load, document, accounting, message, customer, carrier, or STLoads reconciliation references when they explain the held task.
+Retention holds are company-scoped and must apply to the complete task record family: `tasks`, `task_comments`, `task_attachments`, `task_notifications`, task activity events, task-scoped `search_audit_log`, task export audit metadata, and related load, document, accounting, message, customer, carrier, or STLoads reconciliation references when they explain the held task.
 
 Cleanup must skip any task under legal hold or regulatory retention hold. Until a durable task-hold table or route exists, holds are inherited from the related business record, company legal matter, customer dispute, billing dispute, insurance review, claim, carrier settlement, or STLoads reconciliation record. Hold release does not delete data immediately; it only makes the task eligible for the next scheduled cleanup task if the retention window has expired.
 
@@ -82,6 +96,8 @@ where created_at < now() - interval '7 years'
 ```
 
 Permanent deletion of task records, mutation audit rows, escalation evidence, claim-related tasks, billing review tasks, document request tasks, STLoads sync issue tasks, or comments containing operational decisions requires a separately reviewed cleanup migration or job plan. The plan must prove that the task is closed or cancelled, the retention window has expired, no legal hold exists, no regulatory retention hold exists, and no open claim, billing dispute, invoice, carrier settlement, customer dispute, insurance review, document issue, or STLoads reconciliation remains.
+
+Prevent unauthorized hard deletion. Request-time task routes must prefer cancel, archive-scope filtering, attachment soft removal, and retention cleanup review over destructive deletes. Hard deletion of retained task records, comments, attachments, notifications, audit rows, or export evidence is not allowed through normal operator routes and requires an approved administrative cleanup plan.
 
 ## Release Gate
 
