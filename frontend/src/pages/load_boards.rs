@@ -1,3 +1,4 @@
+use crate::browser_time::browser_utc_now;
 use chrono::{DateTime, Utc};
 use gloo_net::http::Request;
 use leptos::*;
@@ -957,7 +958,7 @@ fn load_board_load_more_controls(
                         loading_more.set(false);
                     });
                 }
-            >{move || if loading_more.get() { "Loading" } else if next_cursor.get().is_some() { "Load more" } else { "All records loaded" }}</button>
+            >{move || load_board_pagination_button_label(loading_more.get(), next_cursor.get())}</button>
         </div>
     }
     .into_view()
@@ -1569,7 +1570,7 @@ fn load_board_webhook_load_more_controls(
                         loading_more.set(false);
                     });
                 }
-            >{move || if loading_more.get() { "Loading" } else if next_cursor.get().is_some() { "Load more" } else { "All events loaded" }}</button>
+            >{move || load_board_webhook_pagination_button_label(loading_more.get(), next_cursor.get())}</button>
         </div>
     }
     .into_view()
@@ -3113,7 +3114,7 @@ struct LoadBoardFreshnessHealth {
 }
 
 fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
-    let freshness = load_board_freshness_health_at(&loads, Utc::now());
+    let freshness = load_board_freshness_health_at(&loads, browser_utc_now());
     let freshness_class = match freshness.label {
         "Refresh required" => "loadboards-metric loadboards-metric-risk",
         "Stale" => "loadboards-metric loadboards-metric-attention",
@@ -3280,8 +3281,8 @@ fn load_board_operational_health_indicators(
         },
         LoadBoardHealthIndicator {
             label: "Freshness",
-            value: load_board_freshness_health_at(loads, Utc::now()).value,
-            class_name: load_board_freshness_health_at(loads, Utc::now()).class_name,
+            value: load_board_freshness_health_at(loads, browser_utc_now()).value,
+            class_name: load_board_freshness_health_at(loads, browser_utc_now()).class_name,
         },
         LoadBoardHealthIndicator {
             label: "Credentials",
@@ -3417,7 +3418,7 @@ fn load_board_freshness_health_at(
 }
 
 fn load_board_freshness_label(load: &LoadBoardLoad) -> String {
-    load_board_freshness_label_at(load, Utc::now())
+    load_board_freshness_label_at(load, browser_utc_now())
 }
 
 fn load_board_freshness_label_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> String {
@@ -4387,6 +4388,29 @@ fn load_board_webhook_page_state(
     }
 }
 
+fn load_board_pagination_button_label(loading: bool, next_cursor: Option<usize>) -> &'static str {
+    if loading {
+        "Loading"
+    } else if next_cursor.is_some() {
+        "Load more"
+    } else {
+        "All records loaded"
+    }
+}
+
+fn load_board_webhook_pagination_button_label(
+    loading: bool,
+    next_cursor: Option<usize>,
+) -> &'static str {
+    if loading {
+        "Loading"
+    } else if next_cursor.is_some() {
+        "Load more"
+    } else {
+        "All events loaded"
+    }
+}
+
 fn load_board_bulk_queue_button_label(loading: bool) -> &'static str {
     if loading {
         "Queueing"
@@ -4819,6 +4843,23 @@ mod tests {
         assert_eq!(load_board_bulk_withdraw_button_label(true), "Withdrawing");
         assert_eq!(load_board_bulk_retry_button_label(true), "Retrying");
         assert_eq!(load_board_inline_retry_button_label(true), "Retrying");
+        assert_eq!(load_board_pagination_button_label(true, Some(75)), "Loading");
+        assert_eq!(
+            load_board_pagination_button_label(false, Some(75)),
+            "Load more"
+        );
+        assert_eq!(
+            load_board_pagination_button_label(false, None),
+            "All records loaded"
+        );
+        assert_eq!(
+            load_board_webhook_pagination_button_label(true, Some(75)),
+            "Loading"
+        );
+        assert_eq!(
+            load_board_webhook_pagination_button_label(false, None),
+            "All events loaded"
+        );
     }
 
     #[test]

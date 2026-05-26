@@ -1,4 +1,5 @@
 mod app;
+mod browser_time;
 mod features;
 mod nav;
 mod page_frame;

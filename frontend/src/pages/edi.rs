@@ -1,3 +1,4 @@
+use crate::browser_time::browser_utc_now;
 use chrono::{DateTime, Utc};
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
@@ -8088,7 +8089,7 @@ fn time_remaining_label(value: &str) -> String {
     let Ok(deadline) = DateTime::parse_from_rfc3339(value) else {
         return empty_value();
     };
-    let remaining = deadline.with_timezone(&Utc) - Utc::now();
+    let remaining = deadline.with_timezone(&Utc) - browser_utc_now();
     if remaining.num_minutes() < 0 {
         return "Expired".to_string();
     }

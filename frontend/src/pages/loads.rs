@@ -1,3 +1,4 @@
+use crate::browser_time::browser_utc_now_rfc3339;
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use gloo_net::http::Request;
@@ -6882,7 +6883,7 @@ fn load_summary_items(
     load_summary_items_at(
         load,
         permissions,
-        &Utc::now().to_rfc3339(),
+        &browser_utc_now_rfc3339(),
         user_display_timezone,
     )
 }
@@ -8216,7 +8217,7 @@ fn load_tracking_freshness_now(
     load: &LoadRecord,
     event: Option<&LoadTrackingEvent>,
 ) -> LoadTrackingFreshness {
-    load_tracking_freshness(load, event, &Utc::now().to_rfc3339())
+    load_tracking_freshness(load, event, &browser_utc_now_rfc3339())
 }
 
 fn load_tracking_freshness(
@@ -11477,7 +11478,7 @@ fn selectable_load_row_class(load: &LoadRecord, selected_id: &str) -> String {
 }
 
 fn load_severities(load: &LoadRecord) -> Vec<LoadSeverity> {
-    load_severities_at(load, &Utc::now().to_rfc3339())
+    load_severities_at(load, &browser_utc_now_rfc3339())
 }
 
 fn load_severities_at(load: &LoadRecord, now: &str) -> Vec<LoadSeverity> {
@@ -11540,7 +11541,7 @@ fn load_operational_alert_items(
     load: &LoadRecord,
     permissions: &[String],
 ) -> Vec<(String, String)> {
-    load_operational_alert_items_at(load, &Utc::now().to_rfc3339(), permissions)
+    load_operational_alert_items_at(load, &browser_utc_now_rfc3339(), permissions)
 }
 
 fn load_operational_alert_items_at(
@@ -11843,7 +11844,7 @@ fn load_notification_rows(load: &LoadRecord, permissions: &[String]) -> Vec<Load
             quiet_hours_suppressed: false,
         });
     }
-    for alert in load_operational_alerts_at(load, &Utc::now().to_rfc3339(), permissions) {
+    for alert in load_operational_alerts_at(load, &browser_utc_now_rfc3339(), permissions) {
         let (kind, title, severity, sms_ready) = match alert.kind {
             LoadOperationalAlertKind::MissingDocuments => {
                 ("missing_documents", "Missing docs", "high", true)
