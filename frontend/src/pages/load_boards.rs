@@ -4843,7 +4843,10 @@ mod tests {
         assert_eq!(load_board_bulk_withdraw_button_label(true), "Withdrawing");
         assert_eq!(load_board_bulk_retry_button_label(true), "Retrying");
         assert_eq!(load_board_inline_retry_button_label(true), "Retrying");
-        assert_eq!(load_board_pagination_button_label(true, Some(75)), "Loading");
+        assert_eq!(
+            load_board_pagination_button_label(true, Some(75)),
+            "Loading"
+        );
         assert_eq!(
             load_board_pagination_button_label(false, Some(75)),
             "Load more"

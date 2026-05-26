@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 #[cfg(target_arch = "wasm32")]
 use chrono::TimeZone;
+use chrono::{DateTime, Utc};
 
 pub fn browser_utc_now() -> DateTime<Utc> {
     #[cfg(target_arch = "wasm32")]

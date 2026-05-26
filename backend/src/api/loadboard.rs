@@ -99,9 +99,11 @@ pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
         .route("/stloads/push", post(push_stloads_load))
+        .route("/stloads/queue", post(queue_stloads_load))
         .route("/stloads/withdraw", post(withdraw_stloads_load))
         .route("/stloads/close", post(close_stloads_load))
         .route("/stloads/requeue", post(requeue_stloads_load))
+        .route("/stloads/errors", get(list_stloads_sync_errors))
         .route("/stloads/errors/:id/retry", post(retry_stloads_sync_error))
         .route(
             "/stloads/errors/:id/resolve",
@@ -115,6 +117,7 @@ pub fn loadboard_routes() -> Router<AppState> {
             "/stloads/webhooks/status",
             post(receive_stloads_status_webhook),
         )
+        .route("/stloads/health", get(get_stloads_operational_health))
         .route("/stloads/handoffs/:id", get(get_stloads_handoff))
         .route("/stloads/handoffs", get(list_stloads_handoffs))
         .route("/stloads/events", get(list_stloads_webhook_events))
@@ -536,6 +539,35 @@ pub struct StloadsWebhookEventRecord {
     pub remote_record_id: Option<String>,
     pub actor_email: Option<String>,
     pub received_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct StloadsOperationalHealthResponse {
+    pub contract_version: String,
+    pub stloads_reachability: String,
+    pub queue_depth: i64,
+    pub webhook_freshness: String,
+    pub credential_state: String,
+    pub database_sync_state: String,
+    pub last_successful_sync_at: Option<DateTime<Utc>>,
+    pub last_handoff_at: Option<DateTime<Utc>>,
+    pub last_webhook_at: Option<DateTime<Utc>>,
+    pub oldest_queued_handoff_at: Option<DateTime<Utc>>,
+    pub failed_event_count: i64,
+    pub route: &'static str,
+}
+
+#[derive(Debug, FromRow)]
+struct RawStloadsOperationalHealth {
+    queue_depth: i64,
+    oldest_queued_handoff_at: Option<DateTime<Utc>>,
+    last_handoff_at: Option<DateTime<Utc>>,
+    last_webhook_at: Option<DateTime<Utc>>,
+    last_successful_sync_at: Option<DateTime<Utc>>,
+    failed_event_count: i64,
+    credential_failure_count: i64,
+    unavailable_failure_count: i64,
+    stale_webhook: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1349,6 +1381,23 @@ pub struct LoadEventsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct StloadsWebhookEventsQuery {
+    pub load_id: Option<Uuid>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub result: Option<String>,
+    pub remote_record_id: Option<String>,
+    pub sort: Option<String>,
+    pub limit: Option<i64>,
+    pub cursor: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct StloadsSyncErrorsQuery {
+    pub load_id: Option<Uuid>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub retryable: Option<bool>,
+    pub sort: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<i64>,
 }
@@ -1486,6 +1535,32 @@ struct StloadsSyncErrorActionResponse {
     action: &'static str,
     status: &'static str,
     message: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct StloadsSyncErrorListRow {
+    error_event_id: Uuid,
+    load_id: Uuid,
+    load_number: String,
+    customer: Option<String>,
+    status: String,
+    code: Option<String>,
+    reason: String,
+    source_state: Option<String>,
+    retryable: bool,
+    failed_at: DateTime<Utc>,
+    retry_route: String,
+    resolve_route: String,
+}
+
+#[derive(Debug, Serialize)]
+struct StloadsSyncErrorsResponse {
+    contract_version: String,
+    errors: Vec<StloadsSyncErrorListRow>,
+    next_cursor: Option<usize>,
+    limit: usize,
+    cursor: usize,
     route: &'static str,
 }
 
@@ -1825,6 +1900,59 @@ async fn push_stloads_load(
     headers: HeaderMap,
     Query(query): Query<PushStloadsQuery>,
 ) -> Response {
+    enqueue_stloads_load(state, headers, query, StloadsQueueAction::Push).await
+}
+
+async fn queue_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PushStloadsQuery>,
+) -> Response {
+    enqueue_stloads_load(state, headers, query, StloadsQueueAction::Queue).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StloadsQueueAction {
+    Push,
+    Queue,
+}
+
+impl StloadsQueueAction {
+    fn permission_route(self) -> &'static str {
+        match self {
+            Self::Push => "POST /api/loadboard/stloads/push?load_id={load_id}",
+            Self::Queue => "POST /api/loadboard/stloads/queue?load_id={load_id}",
+        }
+    }
+
+    fn audit_route(self) -> &'static str {
+        match self {
+            Self::Push => "POST /api/loadboard/stloads/push",
+            Self::Queue => "POST /api/loadboard/stloads/queue",
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Push => "push_to_stloads",
+            Self::Queue => "queue_stloads",
+        }
+    }
+
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Push => "loadboard_push",
+            Self::Queue => "loadboard_queue",
+        }
+    }
+}
+
+async fn enqueue_stloads_load(
+    state: AppState,
+    headers: HeaderMap,
+    query: PushStloadsQuery,
+    action: StloadsQueueAction,
+) -> Response {
     let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
@@ -1839,12 +1967,17 @@ async fn push_stloads_load(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    if let Err(response) =
-        load_require_permission(&user, "POST /api/loadboard/stloads/push?load_id={load_id}")
-    {
+    if let Err(response) = load_require_permission(&user, action.permission_route()) {
         let _ = write_search_audit(
             db,
-            loadboard_push_audit_event(&user, &headers, query.load_id, "rejected", started),
+            loadboard_queue_audit_event(
+                &user,
+                &headers,
+                query.load_id,
+                "rejected",
+                started,
+                action,
+            ),
         )
         .await;
         return response;
@@ -1855,19 +1988,13 @@ async fn push_stloads_load(
         Err(response) => return response,
     };
 
-    let idempotency = match loads_idempotency_claim(
-        db,
-        &user,
-        &headers,
-        "POST /api/loadboard/stloads/push?load_id={load_id}",
-        &query,
-    )
-    .await
-    {
-        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
-        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
-        Err(response) => return response,
-    };
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, action.permission_route(), &query).await
+        {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
 
     if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
@@ -1891,7 +2018,7 @@ async fn push_stloads_load(
 
     let _ = write_search_audit(
         db,
-        loadboard_push_audit_event(&user, &headers, query.load_id, "queued", started),
+        loadboard_queue_audit_event(&user, &headers, query.load_id, "queued", started, action),
     )
     .await;
 
@@ -1902,8 +2029,8 @@ async fn push_stloads_load(
         user.id,
         load_mutation_audit_data(
             company_name,
-            "POST /api/loadboard/stloads/push",
-            "push_to_stloads",
+            action.audit_route(),
+            action.operation(),
             correlation_id_from_headers(&headers).as_deref(),
             serde_json::json!({ "push_status": "not_queued" }),
             serde_json::json!({
@@ -1925,7 +2052,7 @@ async fn push_stloads_load(
         contract_version: loads_contract_version_string(),
         load_id: query.load_id,
         status: "queued",
-        route: "POST /api/loadboard/stloads/push",
+        route: action.audit_route(),
     };
 
     if loads_store_idempotency_json(db, &idempotency, StatusCode::ACCEPTED, &response)
@@ -2138,6 +2265,191 @@ async fn mutate_stloads_load_action(
     (StatusCode::ACCEPTED, Json(response)).into_response()
 }
 
+async fn list_stloads_sync_errors(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StloadsSyncErrorsQuery>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/stloads/errors") {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let limit = query.limit.unwrap_or(75).clamp(1, 200) as usize;
+    let cursor = query.cursor.unwrap_or(0).clamp(0, 5000) as usize;
+    let fetch_limit = limit + 1;
+    let q = normalized_filter(query.q.as_deref());
+    let status = normalized_filter(query.status.as_deref());
+    let order_by = stloads_sync_error_sort_sql(query.sort.as_deref());
+
+    let sql = format!(
+        r#"
+        select *
+        from (
+            select
+                load_events.id as error_event_id,
+                load_events.load_id,
+                loads.load_number,
+                customers.name as customer,
+                case
+                    when coalesce(load_events.event_data->>'retryable', '') = 'false'
+                        then 'Needs correction'
+                    when load_events.event_type ilike '%rate_limit%'
+                        or coalesce(load_events.event_data->>'code', '') ilike '%rate%'
+                        then 'Retry later'
+                    else 'Needs review'
+                end as status,
+                nullif(coalesce(
+                    load_events.event_data->>'code',
+                    load_events.event_data->>'error_code',
+                    load_events.event_type
+                ), '') as code,
+                coalesce(nullif(coalesce(
+                    load_events.event_data->>'reason',
+                    load_events.event_data->>'message',
+                    load_events.event_data->>'error',
+                    load_events.event_data->>'code'
+                ), ''), 'STLoads sync issue needs operator review.') as reason,
+                nullif(coalesce(
+                    load_events.event_data->>'source_state',
+                    load_events.event_data->>'status',
+                    load_events.event_data->>'push_status',
+                    load_events.event_data->>'loadboard_status'
+                ), '') as source_state,
+                case
+                    when coalesce(load_events.event_data->>'retryable', '') = 'false' then false
+                    when coalesce(load_events.event_data->>'code', '') ilike '%validation%' then false
+                    when coalesce(load_events.event_data->>'code', '') ilike '%missing%' then false
+                    when coalesce(load_events.event_data->>'code', '') ilike '%rejected%' then false
+                    else true
+                end as retryable,
+                load_events.created_at as failed_at,
+                '/api/loadboard/stloads/errors/' || load_events.id::text || '/retry' as retry_route,
+                '/api/loadboard/stloads/errors/' || load_events.id::text || '/resolve' as resolve_route
+            from load_events
+            join loads on loads.id = load_events.load_id
+            left join customers on customers.id = loads.customer_id
+                and (customers.company_name = loads.company_name or loads.company_name is null)
+            where loads.company_name = $1
+              and ($2::uuid is null or load_events.load_id = $2)
+              and load_events.event_type not in (
+                'stloads_sync_error_retry_requested',
+                'stloads_sync_error_resolved',
+                'stloads_sync_error_dismissed'
+              )
+              and (
+                load_events.event_type ilike '%stloads%'
+                or load_events.event_type = 'load_reconciliation_failed'
+                or coalesce(load_events.event_data->>'scope', '') = 'stloads'
+                or coalesce(load_events.event_data->>'loadboard_source_id', '') = 'stloads'
+              )
+              and (
+                load_events.event_type ilike '%fail%'
+                or load_events.event_type ilike '%error%'
+                or coalesce(load_events.event_data->>'code', '') ilike '%stloads%'
+                or coalesce(load_events.event_data->>'result', '') ilike '%fail%'
+              )
+        ) sync_errors
+        where (
+            $3::text is null
+            or sync_errors.load_number ilike '%' || $3 || '%'
+            or sync_errors.customer ilike '%' || $3 || '%'
+            or sync_errors.code ilike '%' || $3 || '%'
+            or sync_errors.reason ilike '%' || $3 || '%'
+        )
+          and ($4::text is null or sync_errors.status ilike '%' || $4 || '%')
+          and ($5::bool is null or sync_errors.retryable = $5)
+        order by {order_by}
+        limit $6 offset $7
+        "#
+    );
+
+    let rows = match sqlx::query_as::<_, StloadsSyncErrorListRow>(&sql)
+        .bind(company_name)
+        .bind(query.load_id)
+        .bind(q.as_deref())
+        .bind(status.as_deref())
+        .bind(query.retryable)
+        .bind(fetch_limit as i64)
+        .bind(cursor as i64)
+        .fetch_all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            let _ = write_search_audit(
+                db,
+                load_read_audit_event(
+                    &user,
+                    &headers,
+                    "GET /api/loadboard/stloads/errors",
+                    "list_stloads_sync_errors",
+                    None::<Uuid>,
+                    0,
+                    started,
+                    false,
+                    stloads_sync_error_audit_filters(&query, limit, cursor),
+                ),
+            )
+            .await;
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_sync_errors_query_failed",
+            );
+        }
+    };
+
+    let next_cursor = if rows.len() > limit {
+        Some((cursor + limit).min(5000))
+    } else {
+        None
+    };
+    let errors = rows.into_iter().take(limit).collect::<Vec<_>>();
+
+    let _ = write_search_audit(
+        db,
+        load_read_audit_event(
+            &user,
+            &headers,
+            "GET /api/loadboard/stloads/errors",
+            "list_stloads_sync_errors",
+            None::<Uuid>,
+            errors.len(),
+            started,
+            true,
+            stloads_sync_error_audit_filters(&query, limit, cursor),
+        ),
+    )
+    .await;
+
+    Json(StloadsSyncErrorsResponse {
+        contract_version: loads_contract_version_string(),
+        errors,
+        next_cursor,
+        limit,
+        cursor,
+        route: "GET /api/loadboard/stloads/errors",
+    })
+    .into_response()
+}
+
 async fn retry_stloads_sync_error(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2222,6 +2534,11 @@ async fn mutate_stloads_sync_error(
             )
         }
     };
+
+    if matches!(action, StloadsSyncErrorAction::Retry) && !stloads_sync_error_is_retryable(&record)
+    {
+        return api_error(StatusCode::CONFLICT, "stloads_sync_error_not_retryable");
+    }
 
     let event_data = stloads_sync_error_action_event_data(
         company_name,
@@ -3909,14 +4226,28 @@ async fn export_loads(
             Some(user.id),
             q.as_deref(),
             "loads_export",
-            load_export_audit_filters(
-                status.as_deref(),
-                date_range.as_deref(),
-                customer.as_deref(),
-                carrier.as_deref(),
-                load_sort_token(query.sort.as_deref()),
-                selected_ids.as_ref().map(Vec::len),
-            ),
+            load_export_audit_filters(LoadExportAuditFilters {
+                q: q.as_deref(),
+                status: status.as_deref(),
+                date_range: date_range.as_deref(),
+                customer: customer.as_deref(),
+                carrier: carrier.as_deref(),
+                sort: load_sort_token(query.sort.as_deref()),
+                owner: owner.as_deref(),
+                origin: origin_filter.as_deref(),
+                destination: destination_filter.as_deref(),
+                pickup_from: pickup_from.as_deref(),
+                pickup_to: pickup_to.as_deref(),
+                delivery_from: delivery_from.as_deref(),
+                delivery_to: delivery_to.as_deref(),
+                document_state: document_state_filter.as_deref(),
+                tracking_state: tracking_state_filter.as_deref(),
+                accounting_state: accounting_state_filter.as_deref(),
+                stloads_state: stloads_state_filter.as_deref(),
+                reference: reference_filter.as_deref(),
+                archive_scope,
+                selected_count: selected_ids.as_ref().map(Vec::len),
+            }),
             rows.len(),
             started.elapsed().as_millis(),
         )
@@ -3944,14 +4275,28 @@ async fn export_loads(
         rows.len(),
         started,
         true,
-        load_export_audit_filters(
-            status.as_deref(),
-            date_range.as_deref(),
-            customer.as_deref(),
-            carrier.as_deref(),
-            load_sort_token(query.sort.as_deref()),
-            selected_ids.as_ref().map(Vec::len),
-        ),
+        load_export_audit_filters(LoadExportAuditFilters {
+            q: q.as_deref(),
+            status: status.as_deref(),
+            date_range: date_range.as_deref(),
+            customer: customer.as_deref(),
+            carrier: carrier.as_deref(),
+            sort: load_sort_token(query.sort.as_deref()),
+            owner: owner.as_deref(),
+            origin: origin_filter.as_deref(),
+            destination: destination_filter.as_deref(),
+            pickup_from: pickup_from.as_deref(),
+            pickup_to: pickup_to.as_deref(),
+            delivery_from: delivery_from.as_deref(),
+            delivery_to: delivery_to.as_deref(),
+            document_state: document_state_filter.as_deref(),
+            tracking_state: tracking_state_filter.as_deref(),
+            accounting_state: accounting_state_filter.as_deref(),
+            stloads_state: stloads_state_filter.as_deref(),
+            reference: reference_filter.as_deref(),
+            archive_scope,
+            selected_count: selected_ids.as_ref().map(Vec::len),
+        }),
     ));
 
     let mut response_headers = HeaderMap::new();
@@ -5317,9 +5662,16 @@ async fn list_stloads_webhook_events(
     let limit = query.limit.unwrap_or(75).clamp(1, 200);
     let cursor = query.cursor.unwrap_or(0).clamp(0, 5000);
     let fetch_limit = limit + 1;
+    let q = normalized_filter(query.q.as_deref());
+    let status = normalized_filter(query.status.as_deref());
+    let result = normalized_filter(query.result.as_deref());
+    let remote_record_id = normalized_filter(query.remote_record_id.as_deref());
+    let order_by = stloads_webhook_event_sort_sql(query.sort.as_deref());
 
-    let rows = match sqlx::query_as::<_, RawStloadsWebhookEventRecord>(
+    let sql = format!(
         r#"
+        select *
+        from (
         select
             load_events.id,
             load_events.load_id,
@@ -5353,6 +5705,7 @@ async fn list_stloads_webhook_events(
         join loads on loads.id = load_events.load_id
         left join users on users.id = load_events.actor_user_id
         where loads.company_name = $1
+          and ($2::uuid is null or load_events.load_id = $2)
           and (
             load_events.event_type in (
                 'stloads_webhook_status_received',
@@ -5365,15 +5718,36 @@ async fn list_stloads_webhook_events(
                 and coalesce(load_events.event_data->>'operation', '') ilike '%webhook%'
             )
           )
-        order by load_events.created_at desc, load_events.id asc
-        limit $2 offset $3
-        "#,
-    )
-    .bind(company_name)
-    .bind(fetch_limit)
-    .bind(cursor)
-    .fetch_all(db)
-    .await
+        ) events
+        where (
+            $3::text is null
+            or events.load_number ilike '%' || $3 || '%'
+            or events.event_type ilike '%' || $3 || '%'
+            or events.status ilike '%' || $3 || '%'
+            or events.result ilike '%' || $3 || '%'
+            or events.message ilike '%' || $3 || '%'
+            or events.remote_record_id ilike '%' || $3 || '%'
+            or events.actor_email ilike '%' || $3 || '%'
+        )
+          and ($4::text is null or events.status ilike '%' || $4 || '%')
+          and ($5::text is null or events.result ilike '%' || $5 || '%')
+          and ($6::text is null or events.remote_record_id ilike '%' || $6 || '%')
+        order by {order_by}
+        limit $7 offset $8
+        "#
+    );
+
+    let rows = match sqlx::query_as::<_, RawStloadsWebhookEventRecord>(&sql)
+        .bind(company_name)
+        .bind(query.load_id)
+        .bind(q.as_deref())
+        .bind(status.as_deref())
+        .bind(result.as_deref())
+        .bind(remote_record_id.as_deref())
+        .bind(fetch_limit)
+        .bind(cursor)
+        .fetch_all(db)
+        .await
     {
         Ok(rows) => rows,
         Err(_) => {
@@ -5388,17 +5762,14 @@ async fn list_stloads_webhook_events(
                     0,
                     started,
                     false,
-                    audit_filters(&[
-                        ("limit", Some(limit.to_string().as_str())),
-                        ("cursor", Some(cursor.to_string().as_str())),
-                    ]),
+                    stloads_webhook_event_audit_filters(&query, limit as usize, cursor as usize),
                 ),
             )
             .await;
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "stloads_webhook_events_query_failed",
-            )
+            );
         }
     };
 
@@ -5425,10 +5796,7 @@ async fn list_stloads_webhook_events(
             events.len(),
             started,
             true,
-            audit_filters(&[
-                ("limit", Some(limit.to_string().as_str())),
-                ("cursor", Some(cursor.to_string().as_str())),
-            ]),
+            stloads_webhook_event_audit_filters(&query, limit as usize, cursor as usize),
         ),
     )
     .await;
@@ -5663,6 +6031,83 @@ async fn list_stloads_handoffs(
         route: "GET /api/loadboard/stloads/handoffs",
     })
     .into_response()
+}
+
+async fn get_stloads_operational_health(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/stloads/health") {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let raw = match stloads_operational_health_from_db(db, company_name).await {
+        Ok(raw) => raw,
+        Err(_) => {
+            let _ = write_search_audit(
+                db,
+                load_read_audit_event(
+                    &user,
+                    &headers,
+                    "GET /api/loadboard/stloads/health",
+                    "get_stloads_operational_health",
+                    None::<Uuid>,
+                    0,
+                    started,
+                    false,
+                    audit_filters(&[("scope", Some("stloads_health"))]),
+                ),
+            )
+            .await;
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_operational_health_query_failed",
+            );
+        }
+    };
+
+    let response = stloads_operational_health_response(raw);
+    let queue_depth = response.queue_depth.to_string();
+    let _ = write_search_audit(
+        db,
+        load_read_audit_event(
+            &user,
+            &headers,
+            "GET /api/loadboard/stloads/health",
+            "get_stloads_operational_health",
+            None::<Uuid>,
+            1,
+            started,
+            true,
+            audit_filters(&[
+                ("scope", Some("stloads_health")),
+                ("queue_depth", Some(queue_depth.as_str())),
+                ("credential_state", Some(response.credential_state.as_str())),
+            ]),
+        ),
+    )
+    .await;
+
+    Json(response).into_response()
 }
 
 async fn get_stloads_handoff(
@@ -12721,6 +13166,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            action: "queue_stloads",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
             action: "withdraw_stloads",
             permission: LOADS_STLOADS,
@@ -12745,6 +13196,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/stloads/health",
+            action: "read_stloads_operational_health",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/stloads/handoffs",
             action: "read_stloads_handoffs",
             permission: LOADS_STLOADS,
@@ -12753,6 +13210,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/stloads/handoffs/:id",
             action: "read_stloads_handoff",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/stloads/errors",
+            action: "read_stloads_sync_errors",
             permission: LOADS_STLOADS,
             legacy_permissions: &[SEARCH_LOADS],
         },
@@ -12901,6 +13364,161 @@ async fn find_stloads_sync_error_for_company(
     .await
 }
 
+async fn stloads_operational_health_from_db(
+    db: &sqlx::PgPool,
+    company_name: &str,
+) -> Result<RawStloadsOperationalHealth, sqlx::Error> {
+    sqlx::query_as::<_, RawStloadsOperationalHealth>(
+        r#"
+        with latest_handoff as (
+            select
+                loads.id,
+                loads.updated_at,
+                nullif(coalesce(
+                    event.event_data->>'normalized_status',
+                    event.event_data->>'status',
+                    event.event_data->>'push_status',
+                    event.event_data->>'loadboard_status',
+                    event.event_data->>'code',
+                    event.event_type
+                ), '') as stloads_state
+            from loads
+            left join lateral (
+                select load_events.event_type, load_events.event_data
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                    load_events.event_type ilike '%stloads%'
+                    or coalesce(load_events.event_data->>'source', '') = 'stloads'
+                    or coalesce(load_events.event_data->>'loadboard_source_id', '') = 'stloads'
+                  )
+                order by load_events.created_at desc, load_events.id desc
+                limit 1
+            ) event on true
+            where loads.company_name = $1
+        ),
+        stloads_events as (
+            select load_events.event_type, load_events.event_data, load_events.created_at
+            from load_events
+            join loads on loads.id = load_events.load_id
+            where loads.company_name = $1
+              and (
+                load_events.event_type ilike '%stloads%'
+                or load_events.event_type = 'load_reconciliation_failed'
+                or coalesce(load_events.event_data->>'scope', '') = 'stloads'
+                or coalesce(load_events.event_data->>'source', '') = 'stloads'
+                or coalesce(load_events.event_data->>'loadboard_source_id', '') = 'stloads'
+              )
+        ),
+        webhook_events as (
+            select *
+            from stloads_events
+            where event_type in (
+                    'stloads_webhook_status_received',
+                    'stloads_webhook_duplicate',
+                    'stloads_webhook_stale'
+                )
+               or event_type ilike '%stloads_webhook%'
+               or coalesce(event_data->>'operation', '') ilike '%webhook%'
+        )
+        select
+            coalesce(count(*) filter (
+                where latest_handoff.stloads_state ilike '%queued%'
+                   or latest_handoff.stloads_state ilike '%waiting%'
+            ), 0)::bigint as queue_depth,
+            min(latest_handoff.updated_at) filter (
+                where latest_handoff.stloads_state ilike '%queued%'
+                   or latest_handoff.stloads_state ilike '%waiting%'
+            ) as oldest_queued_handoff_at,
+            max(latest_handoff.updated_at) filter (
+                where latest_handoff.stloads_state is not null
+            ) as last_handoff_at,
+            (select max(created_at) from webhook_events) as last_webhook_at,
+            (select max(created_at) from stloads_events
+                where event_type not ilike '%fail%'
+                  and event_type not ilike '%error%'
+                  and coalesce(event_data->>'result', '') not ilike '%fail%'
+            ) as last_successful_sync_at,
+            coalesce((select count(*) from webhook_events
+                where event_type ilike '%fail%'
+                   or event_type ilike '%error%'
+                   or coalesce(event_data->>'result', '') ilike '%fail%'
+                   or coalesce(event_data->>'code', '') ilike '%error%'
+            ), 0)::bigint as failed_event_count,
+            coalesce((select count(*) from stloads_events
+                where event_type ilike '%credential%'
+                   or event_type ilike '%permission%'
+                   or coalesce(event_data->>'code', '') ilike '%credential%'
+                   or coalesce(event_data->>'code', '') ilike '%permission%'
+                   or coalesce(event_data->>'reason', '') ilike '%credential%'
+                   or coalesce(event_data->>'message', '') ilike '%credential%'
+            ), 0)::bigint as credential_failure_count,
+            coalesce((select count(*) from stloads_events
+                where created_at > now() - interval '30 minutes'
+                  and (
+                    event_type ilike '%timeout%'
+                    or event_type ilike '%unavailable%'
+                    or event_type ilike '%connection%'
+                    or coalesce(event_data->>'code', '') ilike '%timeout%'
+                    or coalesce(event_data->>'code', '') ilike '%unavailable%'
+                    or coalesce(event_data->>'reason', '') ilike '%connection%'
+                  )
+            ), 0)::bigint as unavailable_failure_count,
+            coalesce((select max(created_at) < now() - interval '60 minutes'
+                from webhook_events
+            ), false) as stale_webhook
+        from latest_handoff
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+}
+
+fn stloads_operational_health_response(
+    raw: RawStloadsOperationalHealth,
+) -> StloadsOperationalHealthResponse {
+    let credential_state = if raw.credential_failure_count > 0 {
+        "Invalid"
+    } else {
+        "Unknown"
+    };
+    let stloads_reachability = if raw.credential_failure_count > 0 {
+        "Credential issue"
+    } else if raw.unavailable_failure_count > 0 {
+        "Degraded"
+    } else {
+        "Reachable"
+    };
+    let webhook_freshness = if raw.last_webhook_at.is_none() {
+        "No webhook activity"
+    } else if raw.stale_webhook {
+        "Stale"
+    } else {
+        "Fresh"
+    };
+    let database_sync_state = if raw.failed_event_count > 0 {
+        "Review"
+    } else {
+        "Healthy"
+    };
+
+    StloadsOperationalHealthResponse {
+        contract_version: loads_contract_version_string(),
+        stloads_reachability: stloads_reachability.to_string(),
+        queue_depth: raw.queue_depth,
+        webhook_freshness: webhook_freshness.to_string(),
+        credential_state: credential_state.to_string(),
+        database_sync_state: database_sync_state.to_string(),
+        last_successful_sync_at: raw.last_successful_sync_at,
+        last_handoff_at: raw.last_handoff_at,
+        last_webhook_at: raw.last_webhook_at,
+        oldest_queued_handoff_at: raw.oldest_queued_handoff_at,
+        failed_event_count: raw.failed_event_count,
+        route: "GET /api/loadboard/stloads/health",
+    }
+}
+
 fn stloads_sync_error_action_response(
     error_event_id: Uuid,
     load_id: Uuid,
@@ -12986,6 +13604,44 @@ fn stloads_sync_error_text(value: &serde_json::Value, key: &str) -> Option<Strin
         .filter(|value| !value.is_empty())
         .filter(|value| !load_audit_text_is_sensitive(value))
         .map(str::to_string)
+}
+
+fn stloads_sync_error_is_retryable(record: &StloadsSyncErrorRecord) -> bool {
+    if record
+        .event_data
+        .get("retryable")
+        .and_then(|value| value.as_bool())
+        == Some(false)
+    {
+        return false;
+    }
+
+    let code = stloads_sync_error_text(&record.event_data, "code")
+        .or_else(|| stloads_sync_error_text(&record.event_data, "error_code"))
+        .unwrap_or_else(|| record.event_type.clone())
+        .to_ascii_lowercase();
+    let reason = stloads_sync_error_text(&record.event_data, "reason")
+        .or_else(|| stloads_sync_error_text(&record.event_data, "message"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let combined = format!(
+        "{} {} {}",
+        record.event_type.to_ascii_lowercase(),
+        code,
+        reason
+    );
+
+    ![
+        "validation",
+        "missing",
+        "required",
+        "rejected",
+        "invalid",
+        "permission",
+        "credential",
+    ]
+    .iter()
+    .any(|blocked| combined.contains(blocked))
 }
 
 #[derive(Debug, FromRow)]
@@ -16846,6 +17502,52 @@ fn stloads_handoff_sort_sql(value: Option<&str>) -> &'static str {
     }
 }
 
+fn stloads_sync_error_sort_sql(value: Option<&str>) -> &'static str {
+    match value
+        .unwrap_or("failed_desc")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "failed_asc" => "sync_errors.failed_at asc nulls last, sync_errors.error_event_id asc",
+        "status_asc" => "lower(sync_errors.status) asc nulls last, sync_errors.error_event_id asc",
+        "status_desc" => {
+            "lower(sync_errors.status) desc nulls last, sync_errors.error_event_id asc"
+        }
+        "load_asc" => {
+            "lower(sync_errors.load_number) asc nulls last, sync_errors.error_event_id asc"
+        }
+        "load_desc" => {
+            "lower(sync_errors.load_number) desc nulls last, sync_errors.error_event_id asc"
+        }
+        "customer_asc" => {
+            "lower(sync_errors.customer) asc nulls last, sync_errors.error_event_id asc"
+        }
+        "customer_desc" => {
+            "lower(sync_errors.customer) desc nulls last, sync_errors.error_event_id asc"
+        }
+        _ => "sync_errors.failed_at desc nulls last, sync_errors.error_event_id asc",
+    }
+}
+
+fn stloads_webhook_event_sort_sql(value: Option<&str>) -> &'static str {
+    match value
+        .unwrap_or("received_desc")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "received_asc" => "events.received_at asc nulls last, events.id asc",
+        "status_asc" => "lower(events.status) asc nulls last, events.id asc",
+        "status_desc" => "lower(events.status) desc nulls last, events.id asc",
+        "result_asc" => "lower(events.result) asc nulls last, events.id asc",
+        "result_desc" => "lower(events.result) desc nulls last, events.id asc",
+        "load_asc" => "lower(events.load_number) asc nulls last, events.id asc",
+        "load_desc" => "lower(events.load_number) desc nulls last, events.id asc",
+        _ => "events.received_at desc nulls last, events.id asc",
+    }
+}
+
 fn loads_csv(loads: &[LoadRecord], include_profitability: bool) -> String {
     let mut rows = Vec::with_capacity(loads.len() + 1);
     rows.push(loads_export_headers(include_profitability).join(","));
@@ -19460,6 +20162,46 @@ fn stloads_handoff_audit_filters(
     ])
 }
 
+fn stloads_sync_error_audit_filters(
+    query: &StloadsSyncErrorsQuery,
+    limit: usize,
+    cursor: usize,
+) -> serde_json::Value {
+    let limit = limit.to_string();
+    let cursor = cursor.to_string();
+    let load_id = query.load_id.map(|id| id.to_string());
+    let retryable = query.retryable.map(|value| value.to_string());
+    audit_filters(&[
+        ("load_id", load_id.as_deref()),
+        ("q", query.q.as_deref()),
+        ("status", query.status.as_deref()),
+        ("retryable", retryable.as_deref()),
+        ("sort", query.sort.as_deref()),
+        ("limit", Some(limit.as_str())),
+        ("cursor", Some(cursor.as_str())),
+    ])
+}
+
+fn stloads_webhook_event_audit_filters(
+    query: &StloadsWebhookEventsQuery,
+    limit: usize,
+    cursor: usize,
+) -> serde_json::Value {
+    let limit = limit.to_string();
+    let cursor = cursor.to_string();
+    let load_id = query.load_id.map(|id| id.to_string());
+    audit_filters(&[
+        ("load_id", load_id.as_deref()),
+        ("q", query.q.as_deref()),
+        ("status", query.status.as_deref()),
+        ("result", query.result.as_deref()),
+        ("remote_record_id", query.remote_record_id.as_deref()),
+        ("sort", query.sort.as_deref()),
+        ("limit", Some(limit.as_str())),
+        ("cursor", Some(cursor.as_str())),
+    ])
+}
+
 fn load_requirements_audit_filters(config: &LoadRequirementConfig) -> serde_json::Value {
     serde_json::json!({
         "required_document_count": config.required_documents.len(),
@@ -19472,22 +20214,52 @@ fn load_requirements_audit_filters(config: &LoadRequirementConfig) -> serde_json
     })
 }
 
-fn load_export_audit_filters(
-    status: Option<&str>,
-    date_range: Option<&str>,
-    customer: Option<&str>,
-    carrier: Option<&str>,
-    sort: &str,
+struct LoadExportAuditFilters<'a> {
+    q: Option<&'a str>,
+    status: Option<&'a str>,
+    date_range: Option<&'a str>,
+    customer: Option<&'a str>,
+    carrier: Option<&'a str>,
+    sort: &'a str,
+    owner: Option<&'a str>,
+    origin: Option<&'a str>,
+    destination: Option<&'a str>,
+    pickup_from: Option<&'a str>,
+    pickup_to: Option<&'a str>,
+    delivery_from: Option<&'a str>,
+    delivery_to: Option<&'a str>,
+    document_state: Option<&'a str>,
+    tracking_state: Option<&'a str>,
+    accounting_state: Option<&'a str>,
+    stloads_state: Option<&'a str>,
+    reference: Option<&'a str>,
+    archive_scope: &'a str,
     selected_count: Option<usize>,
-) -> serde_json::Value {
-    let selected_count = selected_count.map(|count| count.to_string());
+}
+
+fn load_export_audit_filters(filters: LoadExportAuditFilters<'_>) -> serde_json::Value {
+    let selected_count = filters.selected_count.map(|count| count.to_string());
     let max_rows = LOADS_EXPORT_MAX_ROWS.to_string();
     audit_filters(&[
-        ("status", status),
-        ("date_range", date_range),
-        ("customer", customer),
-        ("carrier", carrier),
-        ("sort", Some(sort)),
+        ("q", filters.q),
+        ("status", filters.status),
+        ("date_range", filters.date_range),
+        ("customer", filters.customer),
+        ("carrier", filters.carrier),
+        ("sort", Some(filters.sort)),
+        ("owner", filters.owner),
+        ("origin", filters.origin),
+        ("destination", filters.destination),
+        ("pickup_from", filters.pickup_from),
+        ("pickup_to", filters.pickup_to),
+        ("delivery_from", filters.delivery_from),
+        ("delivery_to", filters.delivery_to),
+        ("document_state", filters.document_state),
+        ("tracking_state", filters.tracking_state),
+        ("accounting_state", filters.accounting_state),
+        ("stloads_state", filters.stloads_state),
+        ("reference", filters.reference),
+        ("archive_scope", Some(filters.archive_scope)),
         ("max_rows", Some(max_rows.as_str())),
         ("selected_count", selected_count.as_deref()),
     ])
@@ -19559,17 +20331,35 @@ fn loadboard_push_audit_event(
     status: &str,
     started: Instant,
 ) -> SearchAuditEvent {
+    loadboard_queue_audit_event(
+        user,
+        headers,
+        load_id,
+        status,
+        started,
+        StloadsQueueAction::Push,
+    )
+}
+
+fn loadboard_queue_audit_event(
+    user: &AuthUser,
+    headers: &HeaderMap,
+    load_id: Uuid,
+    status: &str,
+    started: Instant,
+    action: StloadsQueueAction,
+) -> SearchAuditEvent {
     let load_id = load_id.to_string();
     let filters = audit_filters(&[
-        ("operation", Some("push_to_stloads")),
+        ("operation", Some(action.operation())),
         ("load_id", Some(&load_id)),
         ("status", Some(status)),
     ]);
     emit_load_structured_log_event(&load_structured_log_event(
         user,
         headers,
-        "POST /api/loadboard/stloads/push",
-        "push_to_stloads",
+        action.audit_route(),
+        action.operation(),
         Some(&load_id),
         usize::from(status == "queued"),
         started,
@@ -19579,14 +20369,14 @@ fn loadboard_push_audit_event(
     SearchAuditEvent::new(
         Some(user.id),
         Some(&load_id),
-        "loadboard_push",
+        action.scope(),
         filters,
         usize::from(status == "queued"),
         started.elapsed().as_millis(),
     )
     .for_company(user.company_name.as_deref())
-    .with_route("POST /api/loadboard/stloads/push")
-    .with_operation("push_to_stloads")
+    .with_route(action.audit_route())
+    .with_operation(action.operation())
     .with_record(Some("load"), Some(&load_id))
     .with_source("stloads")
     .with_correlation_id(correlation_id_from_headers(headers).as_deref())
@@ -24222,6 +25012,36 @@ mod tests {
     }
 
     #[test]
+    fn stloads_push_and_queue_routes_are_mounted_permissioned_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for (path, route, handler, operation) in [
+            (
+                "\"/stloads/push\"",
+                "POST /api/loadboard/stloads/push?load_id={load_id}",
+                "push_stloads_load",
+                "push_to_stloads",
+            ),
+            (
+                "\"/stloads/queue\"",
+                "POST /api/loadboard/stloads/queue?load_id={load_id}",
+                "queue_stloads_load",
+                "queue_stloads",
+            ),
+        ] {
+            assert!(source.contains(path), "missing mounted route {path}");
+            assert!(
+                load_permission_route(route).is_some(),
+                "missing permission policy for {route}"
+            );
+            assert!(source.contains(handler), "missing handler {handler}");
+            assert!(source.contains(operation), "missing operation {operation}");
+            assert!(route_docs.contains(route), "missing route docs for {route}");
+        }
+    }
+
+    #[test]
     fn stloads_lifecycle_routes_are_mounted_permissioned_and_documented() {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -24291,6 +25111,19 @@ mod tests {
         assert_eq!(event.filters["operation"], "push_to_stloads");
         assert_eq!(event.filters["load_id"], load_id.to_string());
         assert_eq!(event.filters["status"], "queued");
+
+        let queue_event = loadboard_queue_audit_event(
+            &actor,
+            &headers,
+            load_id,
+            "queued",
+            Instant::now(),
+            StloadsQueueAction::Queue,
+        );
+        assert_eq!(queue_event.scope, "loadboard_queue");
+        assert_eq!(queue_event.operation, "queue_stloads");
+        assert_eq!(queue_event.route, "POST /api/loadboard/stloads/queue");
+        assert_eq!(queue_event.filters["operation"], "queue_stloads");
     }
 
     #[test]
@@ -24322,6 +25155,67 @@ mod tests {
                 "missing shared permission check for sync error action routes"
             );
             assert!(route_docs.contains(route), "missing route docs for {route}");
+        }
+    }
+
+    #[test]
+    fn stloads_sync_error_list_route_is_permissioned_filtered_sorted_paginated_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route = "GET /api/loadboard/stloads/errors";
+
+        for required in [
+            "\"/stloads/errors\"",
+            "get(list_stloads_sync_errors)",
+            "struct StloadsSyncErrorsQuery",
+            "struct StloadsSyncErrorsResponse",
+            "Vec<StloadsSyncErrorListRow>",
+            "load_require_permission(&user, \"GET /api/loadboard/stloads/errors\")",
+            "loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read)",
+            "limit.unwrap_or(75).clamp(1, 200)",
+            "cursor.unwrap_or(0).clamp(0, 5000)",
+            "stloads_sync_error_sort_sql",
+            "stloads_sync_error_audit_filters",
+            "list_stloads_sync_errors",
+            "write_search_audit(",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing sync error list route code {required}"
+            );
+        }
+
+        let policy = load_permission_route(route).expect("sync error list permission policy");
+        assert_eq!(policy.permission, LOADS_STLOADS);
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.stloads"]),
+            policy
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.loads"]),
+            policy
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec!["search.read"]),
+            policy
+        ));
+
+        for required in [
+            "GET /api/loadboard/stloads/errors",
+            "load_id",
+            "q",
+            "status",
+            "retryable",
+            "sort",
+            "limit",
+            "cursor",
+            "company scope",
+            "next_cursor",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing sync error list route doc {required}"
+            );
         }
     }
 
@@ -24402,6 +25296,220 @@ mod tests {
     }
 
     #[test]
+    fn stloads_sync_error_retry_rejects_non_retryable_validation_missing_and_rejected_errors() {
+        for (code, event_type) in [
+            ("validation_failed", "load_reconciliation_failed"),
+            ("missing_required_data", "stloads_push_failed"),
+            ("stloads_rejected", "stloads_push_failed"),
+        ] {
+            let record = StloadsSyncErrorRecord {
+                error_event_id: Uuid::new_v4(),
+                load_id: Uuid::new_v4(),
+                event_type: event_type.to_string(),
+                event_data: serde_json::json!({
+                    "scope": "stloads",
+                    "code": code,
+                    "retryable": true
+                }),
+            };
+
+            assert!(
+                !stloads_sync_error_is_retryable(&record),
+                "{code} should require operator correction before retry"
+            );
+        }
+
+        let explicit_false = StloadsSyncErrorRecord {
+            error_event_id: Uuid::new_v4(),
+            load_id: Uuid::new_v4(),
+            event_type: "stloads_timeout_failed".to_string(),
+            event_data: serde_json::json!({
+                "scope": "stloads",
+                "code": "timeout",
+                "retryable": false
+            }),
+        };
+        assert!(!stloads_sync_error_is_retryable(&explicit_false));
+
+        let transient = StloadsSyncErrorRecord {
+            error_event_id: Uuid::new_v4(),
+            load_id: Uuid::new_v4(),
+            event_type: "stloads_timeout_failed".to_string(),
+            event_data: serde_json::json!({
+                "scope": "stloads",
+                "code": "timeout",
+                "retryable": true
+            }),
+        };
+        assert!(stloads_sync_error_is_retryable(&transient));
+    }
+
+    #[test]
+    fn stloads_webhook_retry_uses_safe_sync_error_retry_route_and_documents_supported_cases() {
+        let source = include_str!("loadboard.rs");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route = "POST /api/loadboard/stloads/errors/:id/retry";
+
+        for required in [
+            "async fn retry_stloads_sync_error",
+            "mutate_stloads_sync_error(state, headers, id, request, StloadsSyncErrorAction::Retry)",
+            "stloads_sync_error_is_retryable(&record)",
+            "stloads_sync_error_not_retryable",
+            "stloads_sync_error_retry_requested",
+            "stloads_push_queued",
+            "loads_idempotency_claim(",
+            "write_search_audit(",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing webhook retry backend contract {required}"
+            );
+        }
+
+        let policy = load_permission_route(route).expect("webhook retry permission policy");
+        assert_eq!(policy.permission, LOADS_STLOADS);
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.stloads"]),
+            policy
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.loads"]),
+            policy
+        ));
+
+        for required in [
+            "load_board_bulk_retry_route",
+            "/api/loadboard/stloads/errors/{}/retry",
+            "load_board_webhook_event_retry_allowed",
+            "x-sabertms-csrf",
+            "idempotency-key",
+            "STLoads sync retry queued",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing webhook retry frontend wiring {required}"
+            );
+        }
+
+        for required in [
+            "failed-sync retry action",
+            "retryable handoff and webhook failures",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "Non-retryable webhook events show `Not needed`",
+            "stloads_sync_error_not_retryable",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing webhook retry route docs {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn stloads_operational_health_route_is_mounted_permissioned_audited_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route = "GET /api/loadboard/stloads/health";
+
+        for required in [
+            "\"/stloads/health\"",
+            "get(get_stloads_operational_health)",
+            "pub struct StloadsOperationalHealthResponse",
+            "struct RawStloadsOperationalHealth",
+            "async fn get_stloads_operational_health",
+            "stloads_operational_health_from_db",
+            "stloads_operational_health_response",
+            "load_require_permission(&user, \"GET /api/loadboard/stloads/health\")",
+            "loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read)",
+            "loads.company_name = $1",
+            "queue_depth",
+            "last_webhook_at",
+            "last_successful_sync_at",
+            "oldest_queued_handoff_at",
+            "credential_failure_count",
+            "unavailable_failure_count",
+            "write_search_audit(",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing STLoads health route contract {required}"
+            );
+        }
+
+        let policy = load_permission_route(route).expect("STLoads health permission policy");
+        assert_eq!(policy.permission, LOADS_STLOADS);
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.stloads"]),
+            policy
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.loads"]),
+            policy
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec!["search.read"]),
+            policy
+        ));
+
+        for required in [
+            "GET /api/loadboard/stloads/health",
+            "STLoads reachability",
+            "queue depth",
+            "webhook freshness",
+            "credential state",
+            "last_successful_sync_at",
+            "last_handoff_at",
+            "last_webhook_at",
+            "company scoped",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads health route docs {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn stloads_operational_health_response_labels_reachability_freshness_and_credentials() {
+        let now = Utc::now();
+        let healthy = stloads_operational_health_response(RawStloadsOperationalHealth {
+            queue_depth: 2,
+            oldest_queued_handoff_at: Some(now),
+            last_handoff_at: Some(now),
+            last_webhook_at: Some(now),
+            last_successful_sync_at: Some(now),
+            failed_event_count: 0,
+            credential_failure_count: 0,
+            unavailable_failure_count: 0,
+            stale_webhook: false,
+        });
+
+        assert_eq!(healthy.stloads_reachability, "Reachable");
+        assert_eq!(healthy.webhook_freshness, "Fresh");
+        assert_eq!(healthy.credential_state, "Unknown");
+        assert_eq!(healthy.database_sync_state, "Healthy");
+        assert_eq!(healthy.queue_depth, 2);
+
+        let degraded = stloads_operational_health_response(RawStloadsOperationalHealth {
+            queue_depth: 25,
+            oldest_queued_handoff_at: Some(now),
+            last_handoff_at: Some(now),
+            last_webhook_at: Some(now),
+            last_successful_sync_at: None,
+            failed_event_count: 3,
+            credential_failure_count: 1,
+            unavailable_failure_count: 2,
+            stale_webhook: true,
+        });
+
+        assert_eq!(degraded.stloads_reachability, "Credential issue");
+        assert_eq!(degraded.webhook_freshness, "Stale");
+        assert_eq!(degraded.credential_state, "Invalid");
+        assert_eq!(degraded.database_sync_state, "Review");
+    }
+
+    #[test]
     fn stloads_webhook_events_route_is_mounted_permissioned_and_documented() {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -24413,6 +25521,56 @@ mod tests {
             .contains("load_require_permission(&user, \"GET /api/loadboard/stloads/events\")"));
         assert!(load_permission_route(route).is_some());
         assert!(route_docs.contains(route));
+    }
+
+    #[test]
+    fn stloads_webhook_events_route_supports_filters_sort_scope_audit_and_cursor_pagination() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "pub struct StloadsWebhookEventsQuery",
+            "pub q: Option<String>",
+            "pub status: Option<String>",
+            "pub result: Option<String>",
+            "pub remote_record_id: Option<String>",
+            "pub sort: Option<String>",
+            "limit.unwrap_or(75).clamp(1, 200)",
+            "cursor.unwrap_or(0).clamp(0, 5000)",
+            "stloads_webhook_event_sort_sql",
+            "stloads_webhook_event_audit_filters",
+            "loads.company_name = $1",
+            "load_events.load_id = $2",
+            "events.result ilike",
+            "order by {order_by}",
+            "next_cursor",
+            "write_search_audit(",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing webhook event list contract {required}"
+            );
+        }
+
+        for required in [
+            "GET /api/loadboard/stloads/events",
+            "load_id",
+            "q",
+            "status",
+            "result",
+            "remote_record_id",
+            "sort",
+            "received_desc",
+            "received_asc",
+            "company scope",
+            "cursor",
+            "next_cursor",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing webhook event route docs {required}"
+            );
+        }
     }
 
     #[test]
@@ -25116,17 +26274,83 @@ mod tests {
             );
         }
 
-        let filters = load_export_audit_filters(
-            Some("covered"),
-            Some("today"),
-            Some("Acme"),
-            Some("Blue Line"),
-            "updated_desc",
-            Some(2),
-        );
+        let filters = load_export_audit_filters(LoadExportAuditFilters {
+            q: None,
+            status: Some("covered"),
+            date_range: Some("today"),
+            customer: Some("Acme"),
+            carrier: Some("Blue Line"),
+            sort: "updated_desc",
+            owner: None,
+            origin: None,
+            destination: None,
+            pickup_from: None,
+            pickup_to: None,
+            delivery_from: None,
+            delivery_to: None,
+            document_state: None,
+            tracking_state: None,
+            accounting_state: None,
+            stloads_state: None,
+            reference: None,
+            archive_scope: "active",
+            selected_count: Some(2),
+        });
         assert_eq!(filters["max_rows"], LOADS_EXPORT_MAX_ROWS.to_string());
         assert_eq!(filters["selected_count"], "2");
         assert_eq!(filters["status"], "covered");
+    }
+
+    #[test]
+    fn load_boards_export_audit_records_all_non_query_operator_filters() {
+        let filters = load_export_audit_filters(LoadExportAuditFilters {
+            q: Some("urgent"),
+            status: Some("posted"),
+            date_range: Some("this_week"),
+            customer: Some("Acme"),
+            carrier: Some("Blue Line"),
+            sort: "updated_desc",
+            owner: Some("ops@example.com"),
+            origin: Some("Dallas"),
+            destination: Some("Chicago"),
+            pickup_from: Some("2026-05-26"),
+            pickup_to: Some("2026-05-27"),
+            delivery_from: Some("2026-05-28"),
+            delivery_to: Some("2026-05-29"),
+            document_state: Some("missing"),
+            tracking_state: Some("stale"),
+            accounting_state: Some("ready"),
+            stloads_state: Some("queued"),
+            reference: Some("PO123"),
+            archive_scope: "all",
+            selected_count: Some(3),
+        });
+
+        for (key, value) in [
+            ("status", "posted"),
+            ("date_range", "this_week"),
+            ("customer", "Acme"),
+            ("carrier", "Blue Line"),
+            ("sort", "updated_desc"),
+            ("owner", "ops@example.com"),
+            ("origin", "Dallas"),
+            ("destination", "Chicago"),
+            ("pickup_from", "2026-05-26"),
+            ("pickup_to", "2026-05-27"),
+            ("delivery_from", "2026-05-28"),
+            ("delivery_to", "2026-05-29"),
+            ("document_state", "missing"),
+            ("tracking_state", "stale"),
+            ("accounting_state", "ready"),
+            ("stloads_state", "queued"),
+            ("reference", "PO123"),
+            ("archive_scope", "all"),
+            ("selected_count", "3"),
+        ] {
+            assert_eq!(filters[key], value, "missing audit filter {key}");
+        }
+        assert!(filters.get("q").is_none());
+        assert_eq!(filters["max_rows"], LOADS_EXPORT_MAX_ROWS.to_string());
     }
 
     #[test]
@@ -25258,8 +26482,12 @@ mod tests {
 
         for (function, route) in [
             (
-                "push_stloads_load",
+                "enqueue_stloads_load",
                 "POST /api/loadboard/stloads/push?load_id={load_id}",
+            ),
+            (
+                "enqueue_stloads_load",
+                "POST /api/loadboard/stloads/queue?load_id={load_id}",
             ),
             (
                 "mutate_stloads_load_action",
@@ -25486,9 +26714,14 @@ mod tests {
                 "GET /api/loadboard/stloads/events",
             ),
             (
-                "async fn push_stloads_load",
+                "async fn enqueue_stloads_load",
                 "LoadsRateLimitBucket::Stloads",
                 "POST /api/loadboard/stloads/push?load_id={load_id}",
+            ),
+            (
+                "async fn enqueue_stloads_load",
+                "LoadsRateLimitBucket::Stloads",
+                "POST /api/loadboard/stloads/queue?load_id={load_id}",
             ),
             (
                 "async fn mutate_stloads_load_action",
@@ -25578,9 +26811,14 @@ mod tests {
                 "export",
             ),
             (
-                "async fn push_stloads_load",
+                "async fn enqueue_stloads_load",
                 "POST /api/loadboard/stloads/push?load_id={load_id}",
                 "push_to_stloads",
+            ),
+            (
+                "async fn enqueue_stloads_load",
+                "POST /api/loadboard/stloads/queue?load_id={load_id}",
+                "queue_stloads",
             ),
             (
                 "async fn mutate_stloads_load_action",
