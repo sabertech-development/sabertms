@@ -1767,8 +1767,10 @@ Task database indexes:
 
 ```text
 Migration:                     0035_task_query_indexes.sql
+Migration:                     0051_task_saved_view_indexes.sql
 Query plan notes:              docs/tasks-query-plans.md
 Rollback notes:                docs/migration-rollbacks/0035_task_query_indexes.sql
+Rollback notes:                docs/migration-rollbacks/0051_task_saved_view_indexes.sql
 Indexed read routes:           GET /api/tasks, GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/activity
 Indexed write routes:          POST /api/tasks, PATCH /api/tasks/:id, POST /api/tasks/:id/comments
 Company/status index:          tasks_query_company_status_updated_idx
@@ -1790,7 +1792,7 @@ Saved my-open index:           tasks_query_saved_view_my_open_idx
 Saved STLoads issues index:    tasks_query_saved_view_stloads_issues_idx
 ```
 
-Task database indexes are company-prefixed and idempotent to preserve tenant-safe task route plans. `GET /api/tasks` uses the dedicated task index family for status, priority, owner, queue, due date, type, related entity, SLA/due windows, escalation, source reference, updated ordering, and stable pagination. SLA views use `tasks_query_sla_overdue_idx` and `tasks_query_sla_stale_idx`; common saved views use `tasks_query_saved_view_my_open_idx` and `tasks_query_saved_view_stloads_issues_idx`. `GET /api/tasks/:id` and `GET /api/tasks/:id/activity` continue to use task id plus company scope; `GET /api/tasks/:id/comments` keeps using the task comments company/task/created index from `0034_task_comments.sql`. Task writes maintain the same index set after `POST /api/tasks`, `PATCH /api/tasks/:id`, and `POST /api/tasks/:id/comments`; query-plan checks in `docs/tasks-query-plans.md` must be reviewed when large task volumes or write latency regress. This migration adds no HTTP route. STLoads remains the loadboard of record; task indexes only accelerate Saber TMS task workflow rows and never query, publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
+Task database indexes are company-prefixed and idempotent to preserve tenant-safe task route plans. `GET /api/tasks` uses the dedicated task index family for status, priority, owner, queue, due date, type, related entity, SLA/due windows, escalation, source reference, updated ordering, and stable pagination. SLA views use `tasks_query_sla_overdue_idx` and `tasks_query_sla_stale_idx`; common saved views use `tasks_query_saved_view_my_open_idx` and `tasks_query_saved_view_stloads_issues_idx` from `0051_task_saved_view_indexes.sql`. `GET /api/tasks/:id` and `GET /api/tasks/:id/activity` continue to use task id plus company scope; `GET /api/tasks/:id/comments` keeps using the task comments company/task/created index from `0034_task_comments.sql`. Task writes maintain the same index set after `POST /api/tasks`, `PATCH /api/tasks/:id`, and `POST /api/tasks/:id/comments`; query-plan checks in `docs/tasks-query-plans.md` must be reviewed when large task volumes or write latency regress. These migrations add no HTTP route. STLoads remains the loadboard of record; task indexes only accelerate Saber TMS task workflow rows and never query, publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
 
 Tasks archival policy:
 

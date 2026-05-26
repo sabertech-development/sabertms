@@ -1,6 +1,6 @@
 # Tasks Query Plans
 
-Run these checks against staging or a local database with representative task volume after `0035_task_query_indexes.sql` is applied:
+Run these checks against staging or a local database with representative task volume after `0035_task_query_indexes.sql` and `0051_task_saved_view_indexes.sql` are applied:
 
 ```sql
 explain (analyze, buffers)
@@ -38,6 +38,6 @@ Uses the parent task id/company/current `updated_at` guard and `task_comments_co
 
 ## Migration
 
-The dedicated task index set is defined in `0035_task_query_indexes.sql`. Rollback is limited to dropping the indexes named in `docs/migration-rollbacks/0035_task_query_indexes.sql` if write latency or query plans regress.
+The dedicated task index set is defined in `0035_task_query_indexes.sql` and `0051_task_saved_view_indexes.sql`. Rollback is limited to dropping the indexes named in `docs/migration-rollbacks/0035_task_query_indexes.sql` and `docs/migration-rollbacks/0051_task_saved_view_indexes.sql` if write latency or query plans regress.
 
 STLoads remains the loadboard of record. These indexes only improve Saber TMS task workflow reads and writes; they do not publish, withdraw, close, requeue, or otherwise mutate STLoads board records.

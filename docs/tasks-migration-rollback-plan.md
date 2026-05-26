@@ -9,7 +9,8 @@ The rollback scope includes task tables, task indexes, task templates, task recu
 - `0005_search_indexes.sql`: creates the base `tasks` table as part of the original search schema.
 - `0027_task_table_columns.sql`: adds task priority, queue, source, and creator columns plus supporting indexes.
 - `0034_task_comments.sql`: creates `task_comments` and comment indexes.
-- `0035_task_query_indexes.sql`: adds task list, saved-view, SLA, unassigned, escalation, related-record, and STLoads-source query indexes.
+- `0035_task_query_indexes.sql`: adds task list, unassigned, escalation, related-record, and STLoads-source query indexes.
+- `0051_task_saved_view_indexes.sql`: adds saved-view and SLA task indexes.
 - `0037_task_templates.sql`: creates `task_templates` and template indexes.
 - `0038_task_recurrences.sql`: creates `task_recurrences`, `task_recurrence_generations`, and recurrence indexes.
 - `0042_task_in_app_notifications.sql`: creates `task_notifications` and notification indexes.
@@ -38,7 +39,7 @@ Any rollback or forward fix must verify the affected routes before traffic is re
 
 Use forward fix preferred for additive columns, indexes, route contract defects, and query plan regressions when the live application still reads or writes the schema. Do not run destructive rollback SQL while the active Code Engine revision depends on the changed task schema.
 
-For task indexes, use `docs/migration-rollbacks/0035_task_query_indexes.sql` only after confirming the application remains compatible without those indexes. Index rollback may degrade query latency; record query-plan evidence and run task list/export smoke checks afterward.
+For task indexes, use `docs/migration-rollbacks/0035_task_query_indexes.sql` and `docs/migration-rollbacks/0051_task_saved_view_indexes.sql` only after confirming the application remains compatible without those indexes. Index rollback may degrade query latency; record query-plan evidence and run task list/export smoke checks afterward.
 
 For task tables that hold operator-entered or system-generated records, rollback is data-affecting. Before dropping or truncating any task table, stop writes, move traffic to a compatible revision, export or preserve required rows, confirm backup restore required conditions with the database owner, and record a restore point. This applies to `tasks`, `task_comments`, `task_templates`, `task_recurrences`, `task_recurrence_generations`, `task_notifications`, task mention records, and `task_attachments`.
 

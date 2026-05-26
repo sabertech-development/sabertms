@@ -86,7 +86,7 @@ Recovery actions:
 
 1. Identify the last known good Code Engine revision, image digest, and git commit.
 2. Confirm the current database schema is compatible with the rollback target before moving traffic.
-3. For index-only task regressions, prefer forward fixes; if required, use `docs/migration-rollbacks/0035_task_query_indexes.sql`.
+3. For index-only task regressions, prefer forward fixes; if required, use `docs/migration-rollbacks/0035_task_query_indexes.sql` or `docs/migration-rollbacks/0051_task_saved_view_indexes.sql`.
 4. For application regressions, roll back the Code Engine revision before running destructive database rollback.
 5. Re-run smoke test commands against the rolled-back revision before marking the incident recovered.
 

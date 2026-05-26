@@ -2339,8 +2339,12 @@ mod tests {
 
     #[test]
     fn task_indexes_migration_covers_task_api_predicates_and_partials() {
-        let migration =
-            include_str!("../migrations/0035_task_query_indexes.sql").to_ascii_lowercase();
+        let migration = format!(
+            "{}\n{}",
+            include_str!("../migrations/0035_task_query_indexes.sql"),
+            include_str!("../migrations/0051_task_saved_view_indexes.sql")
+        )
+        .to_ascii_lowercase();
 
         for required in [
             "tasks_query_company_status_updated_idx",
@@ -2401,6 +2405,7 @@ mod tests {
             "patch /api/tasks/:id",
             "post /api/tasks/:id/comments",
             "0035_task_query_indexes.sql",
+            "0051_task_saved_view_indexes.sql",
             "tasks_query_company_status_updated_idx",
             "tasks_query_company_priority_updated_idx",
             "tasks_query_company_owner_updated_idx",
@@ -2429,6 +2434,7 @@ mod tests {
             "task database indexes",
             "docs/tasks-query-plans.md",
             "0035_task_query_indexes.sql",
+            "0051_task_saved_view_indexes.sql",
             "get /api/tasks",
             "post /api/tasks",
             "patch /api/tasks/:id",

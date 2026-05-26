@@ -16310,6 +16310,7 @@ mod tests {
             "0027_task_table_columns.sql",
             "0034_task_comments.sql",
             "0035_task_query_indexes.sql",
+            "0051_task_saved_view_indexes.sql",
             "0037_task_templates.sql",
             "0038_task_recurrences.sql",
             "0042_task_in_app_notifications.sql",
