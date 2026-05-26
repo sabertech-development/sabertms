@@ -99,10 +99,23 @@ pub fn loadboard_routes() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_loadboard))
         .route("/stloads/push", post(push_stloads_load))
+        .route("/stloads/withdraw", post(withdraw_stloads_load))
+        .route("/stloads/close", post(close_stloads_load))
+        .route("/stloads/requeue", post(requeue_stloads_load))
+        .route("/stloads/errors/:id/retry", post(retry_stloads_sync_error))
+        .route(
+            "/stloads/errors/:id/resolve",
+            post(resolve_stloads_sync_error),
+        )
+        .route(
+            "/stloads/errors/:id/dismiss",
+            post(dismiss_stloads_sync_error),
+        )
         .route(
             "/stloads/webhooks/status",
             post(receive_stloads_status_webhook),
         )
+        .route("/stloads/events", get(list_stloads_webhook_events))
         .route("/loads/export", get(export_loads))
         .route("/loads/bulk", post(bulk_loads))
         .route("/loads/import/validate", post(validate_load_import))
@@ -497,6 +510,27 @@ pub struct LoadEventsResponse {
     pub contract_version: String,
     pub load_id: Uuid,
     pub events: Vec<LoadEventRecord>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct StloadsWebhookEventsResponse {
+    pub contract_version: String,
+    pub events: Vec<StloadsWebhookEventRecord>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct StloadsWebhookEventRecord {
+    pub id: Uuid,
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub event_type: String,
+    pub status: String,
+    pub result: String,
+    pub message: String,
+    pub remote_record_id: Option<String>,
+    pub actor_email: Option<String>,
+    pub received_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1067,6 +1101,20 @@ struct RawLoadEventRecord {
 }
 
 #[derive(Debug, FromRow)]
+struct RawStloadsWebhookEventRecord {
+    id: Uuid,
+    load_id: Uuid,
+    load_number: String,
+    event_type: String,
+    status: Option<String>,
+    result: String,
+    message: Option<String>,
+    remote_record_id: Option<String>,
+    actor_email: Option<String>,
+    received_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
 struct RawLoadDocumentRecord {
     id: Uuid,
     file_name: String,
@@ -1218,6 +1266,11 @@ pub struct LoadEventsQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct StloadsWebhookEventsQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LoadExportQuery {
     pub q: Option<String>,
     pub status: Option<String>,
@@ -1246,12 +1299,110 @@ pub struct PushStloadsQuery {
     pub load_id: Uuid,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct StloadsLoadActionQuery {
+    pub load_id: Uuid,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct StloadsPushResponse {
     pub contract_version: String,
     pub load_id: Uuid,
     pub status: &'static str,
     pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct StloadsLoadActionResponse {
+    pub contract_version: String,
+    pub load_id: Uuid,
+    pub action: &'static str,
+    pub status: &'static str,
+    pub message: &'static str,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum StloadsSyncErrorAction {
+    Retry,
+    Resolve,
+    Dismiss,
+}
+
+impl StloadsSyncErrorAction {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Retry => "retry",
+            Self::Resolve => "resolve",
+            Self::Dismiss => "dismiss",
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Retry => "retry_stloads_sync_error",
+            Self::Resolve => "resolve_stloads_sync_error",
+            Self::Dismiss => "dismiss_stloads_sync_error",
+        }
+    }
+
+    fn event_type(self) -> &'static str {
+        match self {
+            Self::Retry => "stloads_sync_error_retry_requested",
+            Self::Resolve => "stloads_sync_error_resolved",
+            Self::Dismiss => "stloads_sync_error_dismissed",
+        }
+    }
+
+    fn route(self) -> &'static str {
+        match self {
+            Self::Retry => "POST /api/loadboard/stloads/errors/:id/retry",
+            Self::Resolve => "POST /api/loadboard/stloads/errors/:id/resolve",
+            Self::Dismiss => "POST /api/loadboard/stloads/errors/:id/dismiss",
+        }
+    }
+
+    fn status(self) -> &'static str {
+        match self {
+            Self::Retry => "retry_requested",
+            Self::Resolve => "resolved",
+            Self::Dismiss => "dismissed",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Retry => "This STLoads issue was sent back through the retry queue.",
+            Self::Resolve => "This STLoads issue was marked resolved for the load board.",
+            Self::Dismiss => "This STLoads issue was dismissed for the load board.",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct StloadsSyncErrorActionRequest {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct StloadsSyncErrorActionResponse {
+    contract_version: String,
+    error_event_id: Uuid,
+    load_id: Uuid,
+    action: &'static str,
+    status: &'static str,
+    message: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, FromRow)]
+struct StloadsSyncErrorRecord {
+    error_event_id: Uuid,
+    load_id: Uuid,
+    event_type: String,
+    event_data: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1696,6 +1847,397 @@ async fn push_stloads_load(
     }
 
     (StatusCode::ACCEPTED, Json(response)).into_response()
+}
+
+async fn withdraw_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StloadsLoadActionQuery>,
+) -> Response {
+    mutate_stloads_load_action(state, headers, query, StloadsLoadAction::Withdraw).await
+}
+
+async fn close_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StloadsLoadActionQuery>,
+) -> Response {
+    mutate_stloads_load_action(state, headers, query, StloadsLoadAction::Close).await
+}
+
+async fn requeue_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StloadsLoadActionQuery>,
+) -> Response {
+    mutate_stloads_load_action(state, headers, query, StloadsLoadAction::Requeue).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StloadsLoadAction {
+    Withdraw,
+    Close,
+    Requeue,
+}
+
+impl StloadsLoadAction {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Withdraw => "withdraw",
+            Self::Close => "close",
+            Self::Requeue => "requeue",
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Withdraw => "withdraw_stloads",
+            Self::Close => "close_stloads",
+            Self::Requeue => "requeue_stloads",
+        }
+    }
+
+    fn event_type(self) -> &'static str {
+        match self {
+            Self::Withdraw => "stloads_withdraw_queued",
+            Self::Close => "stloads_close_queued",
+            Self::Requeue => "stloads_requeue_requested",
+        }
+    }
+
+    fn route(self) -> &'static str {
+        match self {
+            Self::Withdraw => "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            Self::Close => "POST /api/loadboard/stloads/close?load_id={load_id}",
+            Self::Requeue => "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+        }
+    }
+
+    fn status(self) -> &'static str {
+        match self {
+            Self::Withdraw => "withdraw_queued",
+            Self::Close => "close_queued",
+            Self::Requeue => "requeue_requested",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Withdraw => "STLoads withdrawal queued.",
+            Self::Close => "STLoads close queued.",
+            Self::Requeue => "STLoads handoff requeued.",
+        }
+    }
+}
+
+async fn mutate_stloads_load_action(
+    state: AppState,
+    headers: HeaderMap,
+    query: StloadsLoadActionQuery,
+    action: StloadsLoadAction,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = load_require_permission(&user, action.route()) {
+        return response;
+    }
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, action.route(), &query).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    match load_exists_for_company(db, query.load_id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    if insert_load_event_for_pool(
+        db,
+        query.load_id,
+        action.event_type(),
+        user.id,
+        load_mutation_audit_data(
+            company_name,
+            action.route(),
+            action.operation(),
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!({ "stloads_action": "not_requested" }),
+            serde_json::json!({
+                "stloads_action": action.action(),
+                "push_status": action.status(),
+                "loadboard_source_id": "stloads"
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_action_event_failed",
+        );
+    }
+
+    let filters = audit_filters(&[
+        ("operation", Some(action.operation())),
+        ("action", Some(action.action())),
+        ("load_id", Some(query.load_id.to_string().as_str())),
+    ]);
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            action.route(),
+            action.operation(),
+            Some(query.load_id),
+            1,
+            started,
+            true,
+            filters,
+        ),
+    )
+    .await;
+
+    let response = StloadsLoadActionResponse {
+        contract_version: loads_contract_version_string(),
+        load_id: query.load_id,
+        action: action.action(),
+        status: action.status(),
+        message: action.message(),
+        route: action.route(),
+    };
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::ACCEPTED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::ACCEPTED, Json(response)).into_response()
+}
+
+async fn retry_stloads_sync_error(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<StloadsSyncErrorActionRequest>,
+) -> Response {
+    mutate_stloads_sync_error(state, headers, id, request, StloadsSyncErrorAction::Retry).await
+}
+
+async fn resolve_stloads_sync_error(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<StloadsSyncErrorActionRequest>,
+) -> Response {
+    mutate_stloads_sync_error(state, headers, id, request, StloadsSyncErrorAction::Resolve).await
+}
+
+async fn dismiss_stloads_sync_error(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<StloadsSyncErrorActionRequest>,
+) -> Response {
+    mutate_stloads_sync_error(state, headers, id, request, StloadsSyncErrorAction::Dismiss).await
+}
+
+async fn mutate_stloads_sync_error(
+    state: AppState,
+    headers: HeaderMap,
+    error_event_id: Uuid,
+    request: StloadsSyncErrorActionRequest,
+    action: StloadsSyncErrorAction,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = action.route();
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let idempotency_payload = serde_json::json!({
+        "error_event_id": error_event_id,
+        "action": action.action(),
+        "note": request.note
+    });
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let record = match find_stloads_sync_error_for_company(db, error_event_id, company_name).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "stloads_sync_error_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_sync_error_query_failed",
+            )
+        }
+    };
+
+    let event_data = stloads_sync_error_action_event_data(
+        company_name,
+        route,
+        action,
+        correlation_id_from_headers(&headers).as_deref(),
+        &record,
+    );
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_sync_error_event_failed",
+            )
+        }
+    };
+
+    if insert_load_event(
+        &mut tx,
+        record.load_id,
+        action.event_type(),
+        user.id,
+        event_data,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_sync_error_event_failed",
+        );
+    }
+
+    if matches!(action, StloadsSyncErrorAction::Retry)
+        && insert_load_event(
+            &mut tx,
+            record.load_id,
+            "stloads_push_queued",
+            user.id,
+            load_mutation_audit_data(
+                company_name,
+                "POST /api/loadboard/stloads/push",
+                "push_to_stloads",
+                correlation_id_from_headers(&headers).as_deref(),
+                serde_json::json!({
+                    "push_status": "failed",
+                    "source_error_event_id": error_event_id
+                }),
+                serde_json::json!({
+                    "push_status": "queued",
+                    "loadboard_source_id": "stloads",
+                    "source_error_event_id": error_event_id
+                }),
+            ),
+        )
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_sync_error_event_failed",
+        );
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_sync_error_event_failed",
+        );
+    }
+
+    let audit_filters = audit_filters(&[
+        ("operation", Some(action.operation())),
+        ("action", Some(action.action())),
+        ("error_event_id", Some(error_event_id.to_string().as_str())),
+        ("load_id", Some(record.load_id.to_string().as_str())),
+    ]);
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            action.operation(),
+            Some(record.load_id),
+            1,
+            started,
+            true,
+            audit_filters,
+        ),
+    )
+    .await;
+
+    let response = stloads_sync_error_action_response(error_event_id, record.load_id, action);
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 async fn receive_stloads_status_webhook(
@@ -4604,6 +5146,112 @@ async fn get_load_events(
         contract_version: loads_contract_version_string(),
         load_id: id,
         events,
+    })
+    .into_response()
+}
+
+async fn list_stloads_webhook_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StloadsWebhookEventsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(&user, "GET /api/loadboard/stloads/events") {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let limit = query.limit.unwrap_or(75).clamp(1, 200);
+
+    let rows = match sqlx::query_as::<_, RawStloadsWebhookEventRecord>(
+        r#"
+        select
+            load_events.id,
+            load_events.load_id,
+            loads.load_number,
+            load_events.event_type,
+            nullif(coalesce(
+                load_events.event_data->>'normalized_status',
+                load_events.event_data->>'status',
+                load_events.event_data->>'loadboard_status'
+            ), '') as status,
+            case
+                when load_events.event_type ilike '%duplicate%' then 'Duplicate ignored'
+                when load_events.event_type ilike '%stale%' then 'Out-of-order event held'
+                when load_events.event_type ilike '%failed%' or load_events.event_type ilike '%error%' then 'Needs review'
+                else 'Processed'
+            end as result,
+            nullif(coalesce(
+                load_events.event_data->>'reason',
+                load_events.event_data->>'message',
+                load_events.event_data->>'code'
+            ), '') as message,
+            nullif(coalesce(
+                load_events.event_data->>'remote_load_id',
+                load_events.event_data->>'remote_record_id',
+                load_events.event_data->>'loadboard_post_id',
+                load_events.event_data->>'stloads_id'
+            ), '') as remote_record_id,
+            users.email as actor_email,
+            load_events.created_at as received_at
+        from load_events
+        join loads on loads.id = load_events.load_id
+        left join users on users.id = load_events.actor_user_id
+        where loads.company_name = $1
+          and (
+            load_events.event_type in (
+                'stloads_webhook_status_received',
+                'stloads_webhook_duplicate',
+                'stloads_webhook_stale'
+            )
+            or load_events.event_type ilike '%stloads_webhook%'
+            or (
+                coalesce(load_events.event_data->>'source', '') = 'stloads'
+                and coalesce(load_events.event_data->>'operation', '') ilike '%webhook%'
+            )
+          )
+        order by load_events.created_at desc, load_events.id asc
+        limit $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_webhook_events_query_failed",
+            )
+        }
+    };
+
+    let events = rows
+        .into_iter()
+        .map(stloads_webhook_event_record)
+        .collect::<Vec<_>>();
+
+    Json(StloadsWebhookEventsResponse {
+        contract_version: loads_contract_version_string(),
+        events,
+        route: "GET /api/loadboard/stloads/events",
     })
     .into_response()
 }
@@ -10996,6 +11644,19 @@ async fn update_load_status(
         return api_error(StatusCode::CONFLICT, "missing_required_load_fields");
     }
 
+    match load_has_open_task_closeout_blockers(db, company_name, id).await {
+        Ok(true) if status == "closed" => {
+            return api_error(StatusCode::CONFLICT, "load_closeout_blocked_by_tasks");
+        }
+        Ok(_) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_task_blocker_query_failed",
+            )
+        }
+    }
+
     let load = match sqlx::query_as::<_, LoadRecord>(
         r#"
         update loads
@@ -11520,6 +12181,48 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            action: "withdraw_stloads",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/close?load_id={load_id}",
+            action: "close_stloads",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            action: "requeue_stloads",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/stloads/events",
+            action: "read_stloads_webhook_events",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/errors/:id/retry",
+            action: "retry_stloads_sync_error",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/errors/:id/resolve",
+            action: "resolve_stloads_sync_error",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/errors/:id/dismiss",
+            action: "dismiss_stloads_sync_error",
+            permission: LOADS_STLOADS,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/bulk",
             action: "admin",
             permission: LOADS_ADMIN,
@@ -11608,6 +12311,129 @@ fn require_load_permission_token(
 fn has_loadboard_push_permission(user: &AuthUser) -> bool {
     load_permission_route("POST /api/loadboard/stloads/push?load_id={load_id}")
         .is_some_and(|policy| load_user_has_policy_permission(user, policy))
+}
+
+async fn find_stloads_sync_error_for_company(
+    db: &sqlx::PgPool,
+    error_event_id: Uuid,
+    company_name: &str,
+) -> Result<Option<StloadsSyncErrorRecord>, sqlx::Error> {
+    sqlx::query_as::<_, StloadsSyncErrorRecord>(
+        r#"
+        select load_events.id as error_event_id,
+               load_events.load_id,
+               load_events.event_type,
+               load_events.event_data
+        from load_events
+        join loads on loads.id = load_events.load_id
+        where load_events.id = $1
+          and loads.company_name = $2
+          and (
+            load_events.event_type ilike '%stloads%'
+            or load_events.event_type = 'load_reconciliation_failed'
+            or coalesce(load_events.event_data->>'scope', '') = 'stloads'
+            or coalesce(load_events.event_data->>'loadboard_source_id', '') = 'stloads'
+          )
+          and (
+            load_events.event_type ilike '%fail%'
+            or load_events.event_type ilike '%error%'
+            or coalesce(load_events.event_data->>'scope', '') = 'stloads'
+            or coalesce(load_events.event_data->>'code', '') ilike '%stloads%'
+          )
+        limit 1
+        "#,
+    )
+    .bind(error_event_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+fn stloads_sync_error_action_response(
+    error_event_id: Uuid,
+    load_id: Uuid,
+    action: StloadsSyncErrorAction,
+) -> StloadsSyncErrorActionResponse {
+    StloadsSyncErrorActionResponse {
+        contract_version: loads_contract_version_string(),
+        error_event_id,
+        load_id,
+        action: action.action(),
+        status: action.status(),
+        message: action.message(),
+        route: action.route(),
+    }
+}
+
+fn stloads_sync_error_action_event_data(
+    company_name: &str,
+    route: &str,
+    action: StloadsSyncErrorAction,
+    correlation_id: Option<&str>,
+    record: &StloadsSyncErrorRecord,
+) -> serde_json::Value {
+    let scope = stloads_sync_error_text(&record.event_data, "scope")
+        .or_else(|| Some("stloads".to_string()))
+        .unwrap();
+    let code = stloads_sync_error_text(&record.event_data, "code")
+        .or_else(|| Some(record.event_type.clone()))
+        .unwrap();
+    let reason = stloads_sync_error_text(&record.event_data, "reason")
+        .or_else(|| stloads_sync_error_text(&record.event_data, "message"))
+        .unwrap_or_else(|| "STLoads sync issue needs operator review.".to_string());
+
+    let mut data = load_mutation_audit_data(
+        company_name,
+        route,
+        action.operation(),
+        correlation_id,
+        serde_json::json!({
+            "source_error_event_id": record.error_event_id,
+            "load_id": record.load_id,
+            "scope": scope,
+            "code": code,
+            "reason": reason
+        }),
+        serde_json::json!({
+            "source_error_event_id": record.error_event_id,
+            "load_id": record.load_id,
+            "scope": scope,
+            "code": code,
+            "reason": reason,
+            "action": action.action(),
+            "status": action.status()
+        }),
+    );
+
+    if let Some(object) = data.as_object_mut() {
+        object.insert(
+            "source_error_event_id".to_string(),
+            serde_json::Value::String(record.error_event_id.to_string()),
+        );
+        object.insert(
+            "load_id".to_string(),
+            serde_json::Value::String(record.load_id.to_string()),
+        );
+        object.insert("scope".to_string(), serde_json::Value::String(scope));
+        object.insert("code".to_string(), serde_json::Value::String(code));
+        object.insert("reason".to_string(), serde_json::Value::String(reason));
+        object.insert(
+            "action".to_string(),
+            serde_json::Value::String(action.action().to_string()),
+        );
+    }
+
+    data
+}
+
+fn stloads_sync_error_text(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| !load_audit_text_is_sensitive(value))
+        .map(str::to_string)
 }
 
 #[derive(Debug, FromRow)]
@@ -12602,6 +13428,16 @@ async fn bulk_loads_update_status(
             failures.push(BulkLoadFailure {
                 load_id: *load_id,
                 code: "missing_required_load_fields".to_string(),
+            });
+            continue;
+        }
+
+        if status == "closed"
+            && load_has_open_task_closeout_blockers(db, company_name, *load_id).await?
+        {
+            failures.push(BulkLoadFailure {
+                load_id: *load_id,
+                code: "load_closeout_blocked_by_tasks".to_string(),
             });
             continue;
         }
@@ -16479,6 +17315,48 @@ fn filter_load_event_data_for_user(value: serde_json::Value, user: &AuthUser) ->
     }
 }
 
+fn stloads_webhook_event_record(row: RawStloadsWebhookEventRecord) -> StloadsWebhookEventRecord {
+    let status = stloads_webhook_status_label(row.status.as_deref(), &row.event_type);
+    StloadsWebhookEventRecord {
+        id: row.id,
+        load_id: row.load_id,
+        load_number: row.load_number,
+        event_type: row.event_type,
+        status,
+        result: row.result,
+        message: row
+            .message
+            .filter(|message| !load_audit_text_is_sensitive(message))
+            .unwrap_or_else(|| "No operator message".to_string()),
+        remote_record_id: row
+            .remote_record_id
+            .filter(|value| !value.trim().is_empty()),
+        actor_email: row.actor_email,
+        received_at: row.received_at,
+    }
+}
+
+fn stloads_webhook_status_label(status: Option<&str>, event_type: &str) -> String {
+    let raw = status.unwrap_or(event_type).trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "booked" | "covered" | "carrier_booked" => "Booked",
+        "cancelled" | "canceled" | "cancel" => "Cancelled",
+        "closed" | "complete" | "completed" => "Closed",
+        "carrier_message" | "message" => "Carrier message",
+        "status_update" | "updated" | "in_transit" | "dispatched" => "Status update",
+        "rate_response" | "rate" | "rate_accepted" | "rate_rejected" => "Rate response",
+        "document_update" | "document" | "documents" => "Document update",
+        _ if raw.contains("book") || raw.contains("cover") => "Booked",
+        _ if raw.contains("cancel") => "Cancelled",
+        _ if raw.contains("closed") || raw.contains("complete") => "Closed",
+        _ if raw.contains("message") => "Carrier message",
+        _ if raw.contains("rate") => "Rate response",
+        _ if raw.contains("document") => "Document update",
+        _ => "Status update",
+    }
+    .to_string()
+}
+
 fn load_event_data_is_always_sensitive(key: &str) -> bool {
     let key_lower = key.to_ascii_lowercase();
     load_audit_text_is_sensitive(&key_lower)
@@ -17378,6 +18256,32 @@ async fn insert_load_event_for_pool(
     .await?;
 
     Ok(())
+}
+
+async fn load_has_open_task_closeout_blockers(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from task_load_links
+            join tasks on tasks.id = task_load_links.task_id
+              and tasks.company_name = task_load_links.company_name
+            where task_load_links.company_name = $1
+              and task_load_links.load_id = $2
+              and task_load_links.blocks_closeout = true
+              and task_load_links.resolved_at is null
+              and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_one(db)
+    .await
 }
 
 async fn write_load_exception_audit(
@@ -21880,6 +22784,57 @@ mod tests {
     }
 
     #[test]
+    fn stloads_lifecycle_routes_are_mounted_permissioned_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for (path, route, operation) in [
+            (
+                "\"/stloads/withdraw\"",
+                "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+                "withdraw_stloads",
+            ),
+            (
+                "\"/stloads/close\"",
+                "POST /api/loadboard/stloads/close?load_id={load_id}",
+                "close_stloads",
+            ),
+            (
+                "\"/stloads/requeue\"",
+                "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+                "requeue_stloads",
+            ),
+        ] {
+            assert!(source.contains(path), "missing mounted route {path}");
+            assert!(
+                load_permission_route(route).is_some(),
+                "missing permission policy for {route}"
+            );
+            assert!(source.contains(operation), "missing operation {operation}");
+            assert!(route_docs.contains(route), "missing route docs for {route}");
+        }
+    }
+
+    #[test]
+    fn stloads_lifecycle_action_response_is_operator_safe() {
+        let response = StloadsLoadActionResponse {
+            contract_version: loads_contract_version_string(),
+            load_id: Uuid::from_u128(61),
+            action: StloadsLoadAction::Withdraw.action(),
+            status: StloadsLoadAction::Withdraw.status(),
+            message: StloadsLoadAction::Withdraw.message(),
+            route: StloadsLoadAction::Withdraw.route(),
+        };
+
+        assert_eq!(response.status, "withdraw_queued");
+        assert_eq!(response.message, "STLoads withdrawal queued.");
+        assert_eq!(
+            response.route,
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}"
+        );
+    }
+
+    #[test]
     fn stloads_push_audit_event_records_operation_and_result() {
         let load_id = Uuid::from_u128(2);
         let mut headers = HeaderMap::new();
@@ -21898,6 +22853,163 @@ mod tests {
         assert_eq!(event.filters["operation"], "push_to_stloads");
         assert_eq!(event.filters["load_id"], load_id.to_string());
         assert_eq!(event.filters["status"], "queued");
+    }
+
+    #[test]
+    fn stloads_sync_error_action_routes_are_permissioned_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for (path, route) in [
+            (
+                "\"/stloads/errors/:id/retry\"",
+                "POST /api/loadboard/stloads/errors/:id/retry",
+            ),
+            (
+                "\"/stloads/errors/:id/resolve\"",
+                "POST /api/loadboard/stloads/errors/:id/resolve",
+            ),
+            (
+                "\"/stloads/errors/:id/dismiss\"",
+                "POST /api/loadboard/stloads/errors/:id/dismiss",
+            ),
+        ] {
+            assert!(source.contains(path), "missing mounted route {path}");
+            assert!(
+                load_permission_route(route).is_some(),
+                "missing permission policy for {route}"
+            );
+            assert!(
+                source.contains("load_require_permission(&user, route)"),
+                "missing shared permission check for sync error action routes"
+            );
+            assert!(route_docs.contains(route), "missing route docs for {route}");
+        }
+    }
+
+    #[test]
+    fn stloads_sync_error_actions_use_stloads_permissions() {
+        let stloads_user = user(vec!["loads.stloads"]);
+        let legacy_user = user(vec!["search.loads"]);
+        let denied_user = user(vec!["search.read"]);
+
+        for route in [
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+        ] {
+            let policy = load_permission_route(route).expect("sync action route policy");
+            assert!(load_user_has_policy_permission(&stloads_user, policy));
+            assert!(load_user_has_policy_permission(&legacy_user, policy));
+            assert!(!load_user_has_policy_permission(&denied_user, policy));
+        }
+    }
+
+    #[test]
+    fn stloads_sync_error_action_payload_is_append_only_and_operator_safe() {
+        let error_event_id = Uuid::from_u128(31);
+        let load_id = Uuid::from_u128(32);
+        let data = stloads_sync_error_action_event_data(
+            "Saber",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            StloadsSyncErrorAction::Retry,
+            Some("corr-sync"),
+            &StloadsSyncErrorRecord {
+                error_event_id,
+                load_id,
+                event_type: "load_reconciliation_failed".to_string(),
+                event_data: serde_json::json!({
+                    "scope": "stloads",
+                    "code": "stloads_state_missing",
+                    "reason": "Posting state has not been confirmed.",
+                    "provider_response_body": {"secret": "do not leak"}
+                }),
+            },
+        );
+
+        assert_eq!(data["company"], "Saber");
+        assert_eq!(
+            data["route"],
+            "POST /api/loadboard/stloads/errors/:id/retry"
+        );
+        assert_eq!(data["operation"], "retry_stloads_sync_error");
+        assert_eq!(data["correlation_id"], "corr-sync");
+        assert_eq!(data["source_error_event_id"], error_event_id.to_string());
+        assert_eq!(data["load_id"], load_id.to_string());
+        assert_eq!(data["scope"], "stloads");
+        assert_eq!(data["code"], "stloads_state_missing");
+        assert_eq!(data["reason"], "Posting state has not been confirmed.");
+        assert!(data.get("provider_response_body").is_none());
+    }
+
+    #[test]
+    fn stloads_sync_error_action_response_names_plain_english_outcome() {
+        let response = stloads_sync_error_action_response(
+            Uuid::from_u128(41),
+            Uuid::from_u128(42),
+            StloadsSyncErrorAction::Dismiss,
+        );
+
+        assert_eq!(response.contract_version, "loads.v1");
+        assert_eq!(response.action, "dismiss");
+        assert_eq!(response.status, "dismissed");
+        assert_eq!(
+            response.message,
+            "This STLoads issue was dismissed for the load board."
+        );
+        assert_eq!(
+            response.route,
+            "POST /api/loadboard/stloads/errors/:id/dismiss"
+        );
+    }
+
+    #[test]
+    fn stloads_webhook_events_route_is_mounted_permissioned_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route = "GET /api/loadboard/stloads/events";
+
+        assert!(source.contains("\"/stloads/events\""));
+        assert!(source.contains("get(list_stloads_webhook_events)"));
+        assert!(source
+            .contains("load_require_permission(&user, \"GET /api/loadboard/stloads/events\")"));
+        assert!(load_permission_route(route).is_some());
+        assert!(route_docs.contains(route));
+    }
+
+    #[test]
+    fn stloads_webhook_event_statuses_are_operator_labels() {
+        for (raw, expected) in [
+            ("booked", "Booked"),
+            ("cancelled", "Cancelled"),
+            ("closed", "Closed"),
+            ("carrier_message", "Carrier message"),
+            ("status_update", "Status update"),
+            ("rate_response", "Rate response"),
+            ("document_update", "Document update"),
+        ] {
+            assert_eq!(stloads_webhook_status_label(Some(raw), "ignored"), expected);
+        }
+    }
+
+    #[test]
+    fn stloads_webhook_event_record_redacts_unsafe_messages() {
+        let record = stloads_webhook_event_record(RawStloadsWebhookEventRecord {
+            id: Uuid::from_u128(51),
+            load_id: Uuid::from_u128(52),
+            load_number: "SAB-52".to_string(),
+            event_type: "stloads_webhook_status_received".to_string(),
+            status: Some("document_update".to_string()),
+            result: "Processed".to_string(),
+            message: Some("api_key should never display".to_string()),
+            remote_record_id: Some("remote-52".to_string()),
+            actor_email: Some("ops@saber.test".to_string()),
+            received_at: Utc::now(),
+        });
+
+        assert_eq!(record.status, "Document update");
+        assert_eq!(record.message, "No operator message");
+        assert_eq!(record.remote_record_id.as_deref(), Some("remote-52"));
     }
 
     #[test]
