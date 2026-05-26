@@ -267,6 +267,22 @@ struct EdiTenderRecord {
     request_change_fields: Vec<String>,
     #[serde(default)]
     request_change_ack_state: Option<String>,
+    #[serde(default)]
+    hold_route: Option<String>,
+    #[serde(default)]
+    hold_release_route: Option<String>,
+    #[serde(default)]
+    hold_state: Option<String>,
+    #[serde(default)]
+    assign_owner_route: Option<String>,
+    #[serde(default)]
+    owner_assignment_actor: Option<String>,
+    #[serde(default)]
+    owner_assignment_at: Option<String>,
+    #[serde(default)]
+    owner_assignment_reason: Option<String>,
+    #[serde(default)]
+    owner_notification_state: Option<String>,
     origin: String,
     destination: String,
     pickup_at: String,
@@ -312,6 +328,12 @@ struct EdiTenderRecord {
     #[serde(default)]
     pricing_review_route: Option<String>,
     #[serde(default)]
+    pricing_review_queue: Option<String>,
+    #[serde(default)]
+    pricing_review_outcome: Option<String>,
+    #[serde(default)]
+    pricing_notification_state: Option<String>,
+    #[serde(default)]
     capacity_state: Option<String>,
     #[serde(default)]
     lane_capacity: Option<String>,
@@ -325,6 +347,12 @@ struct EdiTenderRecord {
     capacity_source: Option<String>,
     #[serde(default)]
     capacity_review_route: Option<String>,
+    #[serde(default)]
+    capacity_review_queue: Option<String>,
+    #[serde(default)]
+    capacity_review_outcome: Option<String>,
+    #[serde(default)]
+    capacity_notification_state: Option<String>,
     #[serde(default)]
     capacity_blocker_task_route: Option<String>,
     #[serde(default)]
@@ -860,6 +888,93 @@ struct EdiTenderRequestChangeAction {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderHoldAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route_contract: &'static str,
+    route: String,
+    release_route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    reason: String,
+    owner: String,
+    deadline_risk: String,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_failure: &'static str,
+    audit_release: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderAssignOwnerAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route_contract: &'static str,
+    route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    current_owner: String,
+    next_owner: String,
+    reason: String,
+    actor: String,
+    assigned_at: String,
+    notification_state: String,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_failure: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderPricingReviewAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    queue: String,
+    reason: String,
+    outcome: String,
+    notification_state: String,
+    accept_eligibility: String,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_resolution: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderCapacityReviewAction {
+    label: &'static str,
+    state: &'static str,
+    enabled: bool,
+    method: &'static str,
+    route: String,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    queue: String,
+    reason: String,
+    outcome: String,
+    notification_state: String,
+    accept_eligibility: String,
+    audit_attempt: &'static str,
+    audit_success: &'static str,
+    audit_resolution: &'static str,
+    blockers: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct EdiTenderRow {
     tender_id: String,
     customer: String,
@@ -873,6 +988,14 @@ struct EdiTenderRow {
     request_change_route: String,
     request_change_fields: Vec<String>,
     request_change_ack_state: String,
+    hold_route: String,
+    hold_release_route: String,
+    hold_state: String,
+    assign_owner_route: String,
+    owner_assignment_actor: String,
+    owner_assignment_at: String,
+    owner_assignment_reason: String,
+    owner_notification_state: String,
     status: String,
     response_deadline: String,
     time_remaining: String,
@@ -899,6 +1022,9 @@ struct EdiTenderRow {
     margin: String,
     pricing_notes: String,
     pricing_review_route: String,
+    pricing_review_queue: String,
+    pricing_review_outcome: String,
+    pricing_notification_state: String,
     capacity: String,
     lane_capacity: String,
     carrier_availability: String,
@@ -906,6 +1032,9 @@ struct EdiTenderRow {
     internal_constraints: Vec<String>,
     capacity_source: String,
     capacity_review_route: String,
+    capacity_review_queue: String,
+    capacity_review_outcome: String,
+    capacity_notification_state: String,
     capacity_blocker_task_route: String,
     pricing: String,
     conflict: String,
@@ -995,6 +1124,46 @@ impl EdiTenderRow {
                 .collect(),
             request_change_ack_state: record
                 .request_change_ack_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            hold_route: record
+                .hold_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            hold_release_route: record
+                .hold_release_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            hold_state: record
+                .hold_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            assign_owner_route: record
+                .assign_owner_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            owner_assignment_actor: record
+                .owner_assignment_actor
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            owner_assignment_at: record
+                .owner_assignment_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            owner_assignment_reason: record
+                .owner_assignment_reason
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            owner_notification_state: record
+                .owner_notification_state
                 .as_deref()
                 .map(title_case_token)
                 .unwrap_or_else(empty_value),
@@ -1102,6 +1271,21 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(display_text)
                 .unwrap_or_else(empty_value),
+            pricing_review_queue: record
+                .pricing_review_queue
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            pricing_review_outcome: record
+                .pricing_review_outcome
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            pricing_notification_state: record
+                .pricing_notification_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
             capacity: record
                 .capacity_state
                 .as_deref()
@@ -1137,6 +1321,21 @@ impl EdiTenderRow {
                 .capacity_review_route
                 .as_deref()
                 .map(display_text)
+                .unwrap_or_else(empty_value),
+            capacity_review_queue: record
+                .capacity_review_queue
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            capacity_review_outcome: record
+                .capacity_review_outcome
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            capacity_notification_state: record
+                .capacity_notification_state
+                .as_deref()
+                .map(title_case_token)
                 .unwrap_or_else(empty_value),
             capacity_blocker_task_route: record
                 .capacity_blocker_task_route
@@ -1961,6 +2160,10 @@ pub fn EdiPage() -> impl IntoView {
                                                                 let deadline_token = action.deadline_token.clone();
                                                                 let requires_reason = action.requires_reason;
                                                                 let requires_change_request = action.requires_change_request;
+                                                                let requires_hold = action.requires_hold;
+                                                                let requires_owner_assignment = action.requires_owner_assignment;
+                                                                let requires_pricing_review = action.requires_pricing_review;
+                                                                let requires_capacity_review = action.requires_capacity_review;
                                                                 spawn_local(async move {
                                                                     let mut idempotency_key = idempotency_key;
                                                                     let mut payload = serde_json::json!({});
@@ -1997,6 +2200,72 @@ pub fn EdiPage() -> impl IntoView {
                                                                         payload = serde_json::json!({
                                                                             "fields": requested_fields,
                                                                             "notes": edi_request_change_safe_notes(notes.as_deref()),
+                                                                        });
+                                                                    } else if requires_hold {
+                                                                        let Some(reason) = edi_prompt_tender_hold_reason() else {
+                                                                            return;
+                                                                        };
+                                                                        let Some(owner) = edi_prompt_tender_hold_owner() else {
+                                                                            return;
+                                                                        };
+                                                                        let Some(reason) = edi_normalize_hold_reason(&reason) else {
+                                                                            return;
+                                                                        };
+                                                                        let Some(owner) = edi_normalize_hold_owner(&owner) else {
+                                                                            return;
+                                                                        };
+                                                                        idempotency_key = edi_hold_idempotency_key_parts(
+                                                                            &tender_id,
+                                                                            &reason,
+                                                                            &owner,
+                                                                            &deadline_token,
+                                                                        );
+                                                                        payload = serde_json::json!({
+                                                                            "reason": reason,
+                                                                            "owner": owner,
+                                                                        });
+                                                                    } else if requires_owner_assignment {
+                                                                        let Some(owner) = edi_prompt_tender_assignment_owner() else {
+                                                                            return;
+                                                                        };
+                                                                        let Some(owner) = edi_normalize_assignment_owner(&owner) else {
+                                                                            return;
+                                                                        };
+                                                                        let reason = edi_prompt_tender_assignment_reason()
+                                                                            .and_then(|reason| edi_normalize_assignment_reason(&reason))
+                                                                            .unwrap_or_else(|| "not_provided".to_string());
+                                                                        idempotency_key = edi_assign_owner_idempotency_key_parts(
+                                                                            &tender_id,
+                                                                            &owner,
+                                                                            &reason,
+                                                                        );
+                                                                        payload = serde_json::json!({
+                                                                            "owner": owner,
+                                                                            "reason": reason,
+                                                                        });
+                                                                    } else if requires_pricing_review {
+                                                                        let reason = edi_prompt_tender_pricing_review_reason()
+                                                                            .and_then(|reason| edi_normalize_pricing_review_reason(&reason))
+                                                                            .unwrap_or_else(|| "not_provided".to_string());
+                                                                        idempotency_key = edi_pricing_review_idempotency_key_parts(
+                                                                            &tender_id,
+                                                                            &deadline_token,
+                                                                            &reason,
+                                                                        );
+                                                                        payload = serde_json::json!({
+                                                                            "reason": reason,
+                                                                        });
+                                                                    } else if requires_capacity_review {
+                                                                        let reason = edi_prompt_tender_capacity_review_reason()
+                                                                            .and_then(|reason| edi_normalize_capacity_review_reason(&reason))
+                                                                            .unwrap_or_else(|| "not_provided".to_string());
+                                                                        idempotency_key = edi_capacity_review_idempotency_key_parts(
+                                                                            &tender_id,
+                                                                            &deadline_token,
+                                                                            &reason,
+                                                                        );
+                                                                        payload = serde_json::json!({
+                                                                            "reason": reason,
                                                                         });
                                                                     }
                                                                     let request = Request::post(&route)
@@ -2354,6 +2623,10 @@ struct EdiInspectorAction {
     deadline_token: String,
     requires_reason: bool,
     requires_change_request: bool,
+    requires_hold: bool,
+    requires_owner_assignment: bool,
+    requires_pricing_review: bool,
+    requires_capacity_review: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3022,6 +3295,30 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
     } else {
         row.request_change_fields.join(", ")
     };
+    let hold = edi_hold_tender_action(row, permissions, "operator_prompt", &row.owner);
+    let hold_guard = if hold.blockers.is_empty() {
+        "Reason and owner required".to_string()
+    } else {
+        hold.blockers.join(", ")
+    };
+    let assign_owner = edi_assign_owner_action(row, permissions, &row.owner, None);
+    let assign_owner_guard = if assign_owner.blockers.is_empty() {
+        "Owner required".to_string()
+    } else {
+        assign_owner.blockers.join(", ")
+    };
+    let pricing_review = edi_pricing_review_action(row, permissions, Some("operator_review"));
+    let pricing_review_guard = if pricing_review.blockers.is_empty() {
+        "None".to_string()
+    } else {
+        pricing_review.blockers.join(", ")
+    };
+    let capacity_review = edi_capacity_review_action(row, permissions, Some("operator_review"));
+    let capacity_review_guard = if capacity_review.blockers.is_empty() {
+        "None".to_string()
+    } else {
+        capacity_review.blockers.join(", ")
+    };
 
     vec![
         EdiInspectorRow::action(
@@ -3035,6 +3332,10 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 deadline_token: edi_idempotency_token(&row.response_deadline),
                 requires_reason: false,
                 requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
             },
         ),
         EdiInspectorRow::text("Accept State", accept.state),
@@ -3063,6 +3364,10 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 deadline_token: edi_idempotency_token(&row.response_deadline),
                 requires_reason: true,
                 requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
             },
         ),
         EdiInspectorRow::text("Reject State", reject.state),
@@ -3092,6 +3397,10 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 deadline_token: edi_idempotency_token(&row.response_deadline),
                 requires_reason: false,
                 requires_change_request: true,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
             },
         ),
         EdiInspectorRow::text("Change State", request_change.state),
@@ -3110,6 +3419,149 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 request_change.audit_attempt,
                 request_change.audit_success,
                 request_change.audit_failure
+            ),
+        ),
+        EdiInspectorRow::action(
+            hold.label,
+            "Hold",
+            EdiInspectorAction {
+                enabled: hold.enabled,
+                route: hold.route.clone(),
+                idempotency_key: hold.idempotency_key.clone(),
+                tender_id: row.tender_id.clone(),
+                deadline_token: edi_idempotency_token(&row.response_deadline),
+                requires_reason: false,
+                requires_change_request: false,
+                requires_hold: true,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
+            },
+        ),
+        EdiInspectorRow::text("Hold State", hold.state),
+        EdiInspectorRow::text("Hold Route", &format!("{} / {}", hold.method, hold.route)),
+        EdiInspectorRow::text("Hold Owner", &display_summary_value(&hold.owner)),
+        EdiInspectorRow::text("Hold Deadline", &hold.deadline_risk),
+        EdiInspectorRow::text("Hold Release", &hold.release_route),
+        EdiInspectorRow::text("Hold Key", &hold.idempotency_key),
+        EdiInspectorRow::text("Hold Guard", &hold_guard),
+        EdiInspectorRow::text(
+            "Hold Audit",
+            &format!(
+                "{} / {} / {} / {}",
+                hold.audit_attempt, hold.audit_success, hold.audit_failure, hold.audit_release
+            ),
+        ),
+        EdiInspectorRow::action(
+            assign_owner.label,
+            "Assign",
+            EdiInspectorAction {
+                enabled: assign_owner.enabled,
+                route: assign_owner.route.clone(),
+                idempotency_key: assign_owner.idempotency_key.clone(),
+                tender_id: row.tender_id.clone(),
+                deadline_token: edi_idempotency_token(&row.response_deadline),
+                requires_reason: false,
+                requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: true,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
+            },
+        ),
+        EdiInspectorRow::text("Owner State", assign_owner.state),
+        EdiInspectorRow::text(
+            "Owner Route",
+            &format!("{} / {}", assign_owner.method, assign_owner.route),
+        ),
+        EdiInspectorRow::text("Current Owner", &assign_owner.current_owner),
+        EdiInspectorRow::text("Next Owner", &assign_owner.next_owner),
+        EdiInspectorRow::text("Assignment Actor", &assign_owner.actor),
+        EdiInspectorRow::text("Assigned At", &assign_owner.assigned_at),
+        EdiInspectorRow::text("Assignment Reason", &assign_owner.reason),
+        EdiInspectorRow::text("Owner Notify", &assign_owner.notification_state),
+        EdiInspectorRow::text("Owner Key", &assign_owner.idempotency_key),
+        EdiInspectorRow::text("Owner Guard", &assign_owner_guard),
+        EdiInspectorRow::text(
+            "Owner Audit",
+            &format!(
+                "{} / {} / {}",
+                assign_owner.audit_attempt, assign_owner.audit_success, assign_owner.audit_failure
+            ),
+        ),
+        EdiInspectorRow::action(
+            pricing_review.label,
+            "Review",
+            EdiInspectorAction {
+                enabled: pricing_review.enabled,
+                route: pricing_review.route.clone(),
+                idempotency_key: pricing_review.idempotency_key.clone(),
+                tender_id: row.tender_id.clone(),
+                deadline_token: edi_idempotency_token(&row.response_deadline),
+                requires_reason: false,
+                requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: true,
+                requires_capacity_review: false,
+            },
+        ),
+        EdiInspectorRow::text("Pricing State", pricing_review.state),
+        EdiInspectorRow::text(
+            "Pricing Route",
+            &format!("{} / {}", pricing_review.method, pricing_review.route),
+        ),
+        EdiInspectorRow::text("Pricing Queue", &pricing_review.queue),
+        EdiInspectorRow::text("Pricing Outcome", &pricing_review.outcome),
+        EdiInspectorRow::text("Pricing Notify", &pricing_review.notification_state),
+        EdiInspectorRow::text("Pricing Accept", &pricing_review.accept_eligibility),
+        EdiInspectorRow::text("Pricing Key", &pricing_review.idempotency_key),
+        EdiInspectorRow::text("Pricing Guard", &pricing_review_guard),
+        EdiInspectorRow::text(
+            "Pricing Audit",
+            &format!(
+                "{} / {} / {}",
+                pricing_review.audit_attempt,
+                pricing_review.audit_success,
+                pricing_review.audit_resolution
+            ),
+        ),
+        EdiInspectorRow::action(
+            capacity_review.label,
+            "Review",
+            EdiInspectorAction {
+                enabled: capacity_review.enabled,
+                route: capacity_review.route.clone(),
+                idempotency_key: capacity_review.idempotency_key.clone(),
+                tender_id: row.tender_id.clone(),
+                deadline_token: edi_idempotency_token(&row.capacity),
+                requires_reason: false,
+                requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: true,
+            },
+        ),
+        EdiInspectorRow::text("Capacity Review State", capacity_review.state),
+        EdiInspectorRow::text(
+            "Capacity Review Route",
+            &format!("{} / {}", capacity_review.method, capacity_review.route),
+        ),
+        EdiInspectorRow::text("Capacity Queue", &capacity_review.queue),
+        EdiInspectorRow::text("Capacity Outcome", &capacity_review.outcome),
+        EdiInspectorRow::text("Capacity Notify", &capacity_review.notification_state),
+        EdiInspectorRow::text("Capacity Accept", &capacity_review.accept_eligibility),
+        EdiInspectorRow::text("Capacity Reason", &capacity_review.reason),
+        EdiInspectorRow::text("Capacity Key", &capacity_review.idempotency_key),
+        EdiInspectorRow::text("Capacity Guard", &capacity_review_guard),
+        EdiInspectorRow::text(
+            "Capacity Audit",
+            &format!(
+                "{} / {} / {}",
+                capacity_review.audit_attempt,
+                capacity_review.audit_success,
+                capacity_review.audit_resolution
             ),
         ),
         EdiInspectorRow::text("Task", "Use existing task workflow"),
@@ -3297,6 +3749,269 @@ fn edi_request_change_tender_action(
     }
 }
 
+fn edi_hold_tender_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    reason: &str,
+    owner: &str,
+) -> EdiTenderHoldAction {
+    let mut blockers = Vec::new();
+    let can_hold = edi_can_hold_tender(permissions);
+    let normalized_reason = edi_normalize_hold_reason(reason);
+    let normalized_owner = edi_normalize_hold_owner(owner);
+
+    if !can_hold {
+        blockers.push("permission");
+    }
+    if row.hold_route.trim().is_empty() || row.hold_route.trim() == "-" {
+        blockers.push("route");
+    }
+    if !edi_hold_status_valid(&row.status) {
+        blockers.push("status");
+    }
+    if normalized_reason.is_none() {
+        blockers.push("reason");
+    }
+    if normalized_owner.is_none() {
+        blockers.push("owner");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_hold {
+        "Restricted"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+    let reason = normalized_reason.unwrap_or_else(|| "missing_reason".to_string());
+    let owner = normalized_owner.unwrap_or_else(|| "missing_owner".to_string());
+    let deadline_token = edi_idempotency_token(&row.response_deadline);
+
+    EdiTenderHoldAction {
+        label: "Hold",
+        state,
+        enabled,
+        method: "POST",
+        route_contract: "backend-provided tender hold route",
+        route: display_summary_value(&row.hold_route),
+        release_route: display_summary_value(&row.hold_release_route),
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: edi_hold_idempotency_key_parts(
+            &row.tender_id,
+            &reason,
+            &owner,
+            &deadline_token,
+        ),
+        reason,
+        owner,
+        deadline_risk: edi_hold_deadline_risk(row),
+        audit_attempt: "customer_tender_hold_attempt",
+        audit_success: "customer_tender_held",
+        audit_failure: "customer_tender_hold_failed",
+        audit_release: "customer_tender_hold_released",
+        blockers,
+    }
+}
+
+fn edi_assign_owner_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    owner: &str,
+    reason: Option<&str>,
+) -> EdiTenderAssignOwnerAction {
+    let mut blockers = Vec::new();
+    let can_assign = edi_can_assign_tender_owner(permissions);
+    let normalized_owner = edi_normalize_assignment_owner(owner);
+
+    if !can_assign {
+        blockers.push("permission");
+    }
+    if row.assign_owner_route.trim().is_empty() || row.assign_owner_route.trim() == "-" {
+        blockers.push("route");
+    }
+    if normalized_owner.is_none() {
+        blockers.push("owner");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_assign {
+        "Restricted"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+    let next_owner = normalized_owner.unwrap_or_else(|| "missing_owner".to_string());
+    let reason = reason
+        .and_then(edi_normalize_assignment_reason)
+        .unwrap_or_else(|| "not_provided".to_string());
+
+    EdiTenderAssignOwnerAction {
+        label: "Assign Owner",
+        state,
+        enabled,
+        method: "POST",
+        route_contract: "backend-provided tender owner assignment route",
+        route: display_summary_value(&row.assign_owner_route),
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: edi_assign_owner_idempotency_key_parts(
+            &row.tender_id,
+            &next_owner,
+            &reason,
+        ),
+        current_owner: display_summary_value(&row.owner),
+        next_owner,
+        reason,
+        actor: display_summary_value(&row.owner_assignment_actor),
+        assigned_at: display_summary_value(&row.owner_assignment_at),
+        notification_state: display_summary_value(&row.owner_notification_state),
+        audit_attempt: "customer_tender_owner_assign_attempt",
+        audit_success: "customer_tender_owner_assigned",
+        audit_failure: "customer_tender_owner_assign_failed",
+        blockers,
+    }
+}
+
+fn edi_pricing_review_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    reason: Option<&str>,
+) -> EdiTenderPricingReviewAction {
+    let mut blockers = Vec::new();
+    let can_review =
+        edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions);
+
+    if !can_review {
+        blockers.push("permission");
+    }
+    if row.pricing_review_route.trim().is_empty() || row.pricing_review_route.trim() == "-" {
+        blockers.push("route");
+    }
+    if !edi_text_has_any(&row.pricing, &["required", "review", "blocked", "pending"]) {
+        blockers.push("pricing");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_review {
+        "Restricted"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+    let queue = display_summary_value(&row.pricing_review_queue);
+    let reason = reason
+        .map(edi_idempotency_token)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "not-provided".to_string());
+    let pricing_token = edi_idempotency_token(&row.pricing);
+    let queue_token = edi_idempotency_token(&queue);
+
+    EdiTenderPricingReviewAction {
+        label: "Pricing Review",
+        state,
+        enabled,
+        method: "POST",
+        route: display_summary_value(&row.pricing_review_route),
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: format!(
+            "edi-tender:{}:pricing-review:{pricing_token}:{queue_token}:{reason}",
+            row.tender_id
+        ),
+        queue,
+        reason: reason.replace('-', "_"),
+        outcome: display_summary_value(&row.pricing_review_outcome),
+        notification_state: display_summary_value(&row.pricing_notification_state),
+        accept_eligibility: if enabled {
+            "Blocked: pricing".to_string()
+        } else {
+            "Not blocked".to_string()
+        },
+        audit_attempt: "customer_tender_pricing_review_attempt",
+        audit_success: "customer_tender_pricing_review_requested",
+        audit_resolution: "customer_tender_pricing_review_resolved",
+        blockers,
+    }
+}
+
+fn edi_capacity_review_action(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    reason: Option<&str>,
+) -> EdiTenderCapacityReviewAction {
+    let mut blockers = Vec::new();
+    let can_review =
+        edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions);
+
+    if !can_review {
+        blockers.push("permission");
+    }
+    if row.capacity_review_route.trim().is_empty() || row.capacity_review_route.trim() == "-" {
+        blockers.push("route");
+    }
+    if !edi_text_has_any(
+        &row.capacity,
+        &["required", "review", "blocked", "pending", "needs"],
+    ) {
+        blockers.push("capacity");
+    }
+
+    let enabled = blockers.is_empty();
+    let state = if enabled {
+        "Enabled"
+    } else if !can_review {
+        "Restricted"
+    } else if blockers == vec!["route"] {
+        "Unavailable"
+    } else {
+        "Blocked"
+    };
+    let queue = display_summary_value(&row.capacity_review_queue);
+    let reason = reason
+        .map(edi_idempotency_token)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "not-provided".to_string());
+    let capacity_token = edi_idempotency_token(&row.capacity);
+    let queue_token = edi_idempotency_token(&queue);
+
+    EdiTenderCapacityReviewAction {
+        label: "Capacity Review",
+        state,
+        enabled,
+        method: "POST",
+        route: display_summary_value(&row.capacity_review_route),
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: format!(
+            "edi-tender:{}:capacity-review:{capacity_token}:{queue_token}:{reason}",
+            row.tender_id
+        ),
+        queue,
+        reason: reason.replace('-', "_"),
+        outcome: display_summary_value(&row.capacity_review_outcome),
+        notification_state: display_summary_value(&row.capacity_notification_state),
+        accept_eligibility: if enabled {
+            "Blocked: capacity".to_string()
+        } else {
+            "Not blocked".to_string()
+        },
+        audit_attempt: "customer_tender_capacity_review_attempt",
+        audit_success: "customer_tender_capacity_review_requested",
+        audit_resolution: "customer_tender_capacity_review_resolved",
+        blockers,
+    }
+}
+
 fn edi_can_accept_tender(permissions: &[String]) -> bool {
     edi_has_permission(permissions, "loads.create")
         || edi_has_permission(permissions, "search.loads")
@@ -3306,8 +4021,62 @@ fn edi_can_request_change_tender(permissions: &[String]) -> bool {
     edi_can_accept_tender(permissions) || edi_has_permission(permissions, "loads.update")
 }
 
+fn edi_can_hold_tender(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions)
+}
+
+fn edi_can_assign_tender_owner(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions)
+}
+
 fn edi_can_reject_tender(permissions: &[String]) -> bool {
     edi_can_accept_tender(permissions)
+}
+
+fn edi_hold_status_valid(status: &str) -> bool {
+    !edi_text_has_any(status, &["accepted", "rejected", "canceled", "cancelled"])
+}
+
+fn edi_normalize_hold_reason(reason: &str) -> Option<String> {
+    edi_normalize_reject_reason_code(reason)
+}
+
+fn edi_normalize_hold_owner(owner: &str) -> Option<String> {
+    let owner = owner.trim();
+    if owner.is_empty() || owner == "-" {
+        None
+    } else {
+        Some(edi_redact_audit_detail(owner))
+    }
+}
+
+fn edi_normalize_assignment_owner(owner: &str) -> Option<String> {
+    edi_normalize_hold_owner(owner)
+}
+
+fn edi_normalize_assignment_reason(reason: &str) -> Option<String> {
+    let reason = edi_redact_audit_detail(reason);
+    if reason.trim().is_empty() || reason.trim() == "-" {
+        None
+    } else {
+        Some(reason)
+    }
+}
+
+fn edi_normalize_pricing_review_reason(reason: &str) -> Option<String> {
+    edi_normalize_assignment_reason(reason)
+}
+
+fn edi_normalize_capacity_review_reason(reason: &str) -> Option<String> {
+    edi_normalize_assignment_reason(reason)
+}
+
+fn edi_hold_deadline_risk(row: &EdiTenderRow) -> String {
+    if row.time_remaining.trim().is_empty() || row.time_remaining.trim() == "-" {
+        format!("Visible: {}", display_summary_value(&row.response_deadline))
+    } else {
+        format!("Visible: {}", display_summary_value(&row.time_remaining))
+    }
 }
 
 fn normalize_edi_field_token(value: &str) -> String {
@@ -3411,6 +4180,56 @@ fn edi_request_change_idempotency_key_parts(
     )
 }
 
+fn edi_hold_idempotency_key_parts(
+    tender_id: &str,
+    reason: &str,
+    owner: &str,
+    deadline_token: &str,
+) -> String {
+    format!(
+        "edi-tender:{}:hold:{}:{}:{}",
+        tender_id.trim(),
+        edi_idempotency_token(reason),
+        edi_idempotency_token(owner),
+        deadline_token
+    )
+}
+
+fn edi_assign_owner_idempotency_key_parts(tender_id: &str, owner: &str, reason: &str) -> String {
+    format!(
+        "edi-tender:{}:assign-owner:{}:{}",
+        tender_id.trim(),
+        edi_idempotency_token(owner),
+        edi_idempotency_token(reason)
+    )
+}
+
+fn edi_pricing_review_idempotency_key_parts(
+    tender_id: &str,
+    pricing_token: &str,
+    reason: &str,
+) -> String {
+    format!(
+        "edi-tender:{}:pricing-review:{}:ad-hoc:{}",
+        tender_id.trim(),
+        edi_idempotency_token(pricing_token),
+        edi_idempotency_token(reason)
+    )
+}
+
+fn edi_capacity_review_idempotency_key_parts(
+    tender_id: &str,
+    capacity_token: &str,
+    reason: &str,
+) -> String {
+    format!(
+        "edi-tender:{}:capacity-review:{}:ad-hoc:{}",
+        tender_id.trim(),
+        edi_idempotency_token(capacity_token),
+        edi_idempotency_token(reason)
+    )
+}
+
 fn edi_normalize_reject_reason_code(reason_code: &str) -> Option<String> {
     let normalized = reason_code
         .trim()
@@ -3487,6 +4306,81 @@ fn edi_prompt_tender_request_change_notes() -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn edi_prompt_tender_request_change_notes() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn edi_prompt_tender_hold_reason() -> Option<String> {
+    web_sys::window().and_then(|window| window.prompt_with_message("Hold reason").ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_tender_hold_reason() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn edi_prompt_tender_hold_owner() -> Option<String> {
+    web_sys::window().and_then(|window| window.prompt_with_message("Hold owner").ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_tender_hold_owner() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn edi_prompt_tender_assignment_owner() -> Option<String> {
+    web_sys::window().and_then(|window| window.prompt_with_message("Assign owner").ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_tender_assignment_owner() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn edi_prompt_tender_assignment_reason() -> Option<String> {
+    web_sys::window().and_then(|window| {
+        window
+            .prompt_with_message("Assignment reason")
+            .ok()
+            .flatten()
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_tender_assignment_reason() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn edi_prompt_tender_pricing_review_reason() -> Option<String> {
+    web_sys::window().and_then(|window| {
+        window
+            .prompt_with_message("Pricing review reason")
+            .ok()
+            .flatten()
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_tender_pricing_review_reason() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn edi_prompt_tender_capacity_review_reason() -> Option<String> {
+    web_sys::window().and_then(|window| {
+        window
+            .prompt_with_message("Capacity review reason")
+            .ok()
+            .flatten()
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn edi_prompt_tender_capacity_review_reason() -> Option<String> {
     None
 }
 
@@ -4717,6 +5611,16 @@ mod tests {
             ),
             request_change_fields: vec!["rate".to_string(), "pickup_at".to_string()],
             request_change_ack_state: Some("ack_pending".to_string()),
+            hold_route: Some("/api/loadboard/loads/tenders/tender-123/hold".to_string()),
+            hold_release_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/hold/release".to_string(),
+            ),
+            hold_state: Some("not_held".to_string()),
+            assign_owner_route: Some("/api/loadboard/loads/tenders/tender-123/owner".to_string()),
+            owner_assignment_actor: Some("dispatcher@sabertms.com".to_string()),
+            owner_assignment_at: Some("2026-05-25T12:50:00Z".to_string()),
+            owner_assignment_reason: Some("pricing_review".to_string()),
+            owner_notification_state: Some("queued".to_string()),
             origin: "Dallas, TX".to_string(),
             destination: "Atlanta, GA".to_string(),
             pickup_at: "2026-05-25T14:00:00Z".to_string(),
@@ -4749,6 +5653,9 @@ mod tests {
             margin_estimate: Some("14%".to_string()),
             pricing_notes: Some("Fuel index pending confirmation".to_string()),
             pricing_review_route: Some("/edi?tender=tender-123&action=pricing_review".to_string()),
+            pricing_review_queue: Some("pricing-desk".to_string()),
+            pricing_review_outcome: Some("pending".to_string()),
+            pricing_notification_state: Some("queued".to_string()),
             capacity_state: Some("needs_capacity".to_string()),
             lane_capacity: Some("Tight Dallas to Atlanta".to_string()),
             carrier_availability: Some("2 eligible carriers".to_string()),
@@ -4758,6 +5665,9 @@ mod tests {
             capacity_review_route: Some(
                 "/edi?tender=tender-123&action=capacity_review".to_string(),
             ),
+            capacity_review_queue: Some("capacity-desk".to_string()),
+            capacity_review_outcome: Some("pending".to_string()),
+            capacity_notification_state: Some("configured".to_string()),
             capacity_blocker_task_route: Some(
                 "/tasks?source=edi_tender&tender=tender-123".to_string(),
             ),
@@ -4856,6 +5766,23 @@ mod tests {
             vec!["rate".to_string(), "pickup_at".to_string()]
         );
         assert_eq!(row.request_change_ack_state, "Ack Pending");
+        assert_eq!(
+            row.hold_route,
+            "/api/loadboard/loads/tenders/tender-123/hold"
+        );
+        assert_eq!(
+            row.hold_release_route,
+            "/api/loadboard/loads/tenders/tender-123/hold/release"
+        );
+        assert_eq!(row.hold_state, "Not Held");
+        assert_eq!(
+            row.assign_owner_route,
+            "/api/loadboard/loads/tenders/tender-123/owner"
+        );
+        assert_eq!(row.owner_assignment_actor, "dispatcher@sabertms.com");
+        assert_eq!(row.owner_assignment_at, "2026-05-25 12:50");
+        assert_eq!(row.owner_assignment_reason, "pricing_review");
+        assert_eq!(row.owner_notification_state, "Queued");
         assert_eq!(row.status, "Received");
         assert_eq!(row.response_deadline, "2026-05-25 13:00");
         assert_eq!(row.pickup, "2026-05-25 14:00");
@@ -4909,6 +5836,9 @@ mod tests {
             row.capacity_review_route,
             "/edi?tender=tender-123&action=capacity_review"
         );
+        assert_eq!(row.capacity_review_queue, "capacity-desk");
+        assert_eq!(row.capacity_review_outcome, "Pending");
+        assert_eq!(row.capacity_notification_state, "Configured");
         assert_eq!(
             row.capacity_blocker_task_route,
             "/tasks?source=edi_tender&tender=tender-123"
@@ -6673,6 +7603,10 @@ mod tests {
                 deadline_token: "2026-05-25-13-00".to_string(),
                 requires_reason: false,
                 requires_change_request: false,
+                requires_hold: false,
+                requires_owner_assignment: false,
+                requires_pricing_review: false,
+                requires_capacity_review: false,
             })
         );
 
@@ -6870,6 +7804,326 @@ mod tests {
         assert!(rows.iter().any(|row| row.label == "Request Change"));
         assert!(rows.iter().any(|row| row.label == "Change Fields"));
         assert!(rows.iter().any(|row| row.label == "Change Ack"));
+    }
+
+    #[test]
+    fn edi_hold_tender_action_requires_reason_owner_route_and_preserves_deadline_risk() {
+        let eligible = EdiTenderRow {
+            tender_id: "T-903".to_string(),
+            status: "Pending Review".to_string(),
+            response_deadline: "2026-05-25 13:45".to_string(),
+            time_remaining: "15m".to_string(),
+            owner: "ops@sabertms.com".to_string(),
+            hold_route: "/api/loadboard/loads/tenders/T-903/hold".to_string(),
+            hold_release_route: "/api/loadboard/loads/tenders/T-903/hold/release".to_string(),
+            hold_state: "Not Held".to_string(),
+            ..test_edi_row()
+        };
+
+        let action = edi_hold_tender_action(
+            &eligible,
+            &["loads.update".to_string()],
+            "capacity_review",
+            "ops@sabertms.com",
+        );
+
+        assert_eq!(action.label, "Hold");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(action.route, "/api/loadboard/loads/tenders/T-903/hold");
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-903:hold:capacity-review:ops-sabertms-com:2026-05-25-13-45"
+        );
+        assert_eq!(action.reason, "capacity_review");
+        assert_eq!(action.owner, "ops@sabertms.com");
+        assert_eq!(action.deadline_risk, "Visible: 15m");
+        assert_eq!(
+            action.release_route,
+            "/api/loadboard/loads/tenders/T-903/hold/release"
+        );
+        assert_eq!(action.audit_attempt, "customer_tender_hold_attempt");
+        assert_eq!(action.audit_success, "customer_tender_held");
+        assert_eq!(action.audit_release, "customer_tender_hold_released");
+        assert!(action.blockers.is_empty());
+
+        let missing_reason = edi_hold_tender_action(
+            &eligible,
+            &["loads.update".to_string()],
+            "",
+            "ops@sabertms.com",
+        );
+        assert!(!missing_reason.enabled);
+        assert_eq!(missing_reason.state, "Blocked");
+        assert_eq!(missing_reason.blockers, vec!["reason"]);
+
+        let missing_owner = edi_hold_tender_action(
+            &eligible,
+            &["loads.update".to_string()],
+            "capacity_review",
+            "",
+        );
+        assert!(!missing_owner.enabled);
+        assert_eq!(missing_owner.blockers, vec!["owner"]);
+
+        let no_route = EdiTenderRow {
+            hold_route: "-".to_string(),
+            ..eligible.clone()
+        };
+        let no_route_action = edi_hold_tender_action(
+            &no_route,
+            &["loads.update".to_string()],
+            "capacity_review",
+            "ops@sabertms.com",
+        );
+        assert!(!no_route_action.enabled);
+        assert_eq!(no_route_action.state, "Unavailable");
+        assert_eq!(no_route_action.blockers, vec!["route"]);
+
+        let rows = edi_tender_action_rows(&eligible, &["loads.update".to_string()]);
+        assert!(rows.iter().any(|row| row.label == "Hold"));
+        assert!(rows.iter().any(|row| row.label == "Hold Owner"));
+        assert!(rows.iter().any(|row| row.label == "Hold Deadline"));
+        assert!(rows.iter().any(|row| row.label == "Hold Release"));
+    }
+
+    #[test]
+    fn edi_owner_assignment_action_requires_owner_route_tracks_metadata_and_audit() {
+        let eligible = EdiTenderRow {
+            tender_id: "T-904".to_string(),
+            status: "Pending Review".to_string(),
+            owner: "ops@sabertms.com".to_string(),
+            assign_owner_route: "/api/loadboard/loads/tenders/T-904/owner".to_string(),
+            owner_assignment_actor: "supervisor@sabertms.com".to_string(),
+            owner_assignment_at: "2026-05-25 12:50".to_string(),
+            owner_assignment_reason: "deadline_risk".to_string(),
+            owner_notification_state: "Queued".to_string(),
+            ..test_edi_row()
+        };
+
+        let action = edi_assign_owner_action(
+            &eligible,
+            &["loads.update".to_string()],
+            "pricing@sabertms.com",
+            Some("deadline_risk"),
+        );
+
+        assert_eq!(action.label, "Assign Owner");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(action.route, "/api/loadboard/loads/tenders/T-904/owner");
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-904:assign-owner:pricing-sabertms-com:deadline-risk"
+        );
+        assert_eq!(action.current_owner, "ops@sabertms.com");
+        assert_eq!(action.next_owner, "pricing@sabertms.com");
+        assert_eq!(action.reason, "deadline_risk");
+        assert_eq!(action.actor, "supervisor@sabertms.com");
+        assert_eq!(action.assigned_at, "2026-05-25 12:50");
+        assert_eq!(action.notification_state, "Queued");
+        assert_eq!(action.audit_attempt, "customer_tender_owner_assign_attempt");
+        assert_eq!(action.audit_success, "customer_tender_owner_assigned");
+        assert_eq!(action.audit_failure, "customer_tender_owner_assign_failed");
+        assert!(action.blockers.is_empty());
+
+        let missing_owner =
+            edi_assign_owner_action(&eligible, &["loads.update".to_string()], "", None);
+        assert!(!missing_owner.enabled);
+        assert_eq!(missing_owner.state, "Blocked");
+        assert_eq!(missing_owner.blockers, vec!["owner"]);
+
+        let no_route = EdiTenderRow {
+            assign_owner_route: "-".to_string(),
+            ..eligible.clone()
+        };
+        let no_route_action = edi_assign_owner_action(
+            &no_route,
+            &["loads.update".to_string()],
+            "pricing@sabertms.com",
+            None,
+        );
+        assert!(!no_route_action.enabled);
+        assert_eq!(no_route_action.state, "Unavailable");
+        assert_eq!(no_route_action.blockers, vec!["route"]);
+
+        let rows = edi_tender_action_rows(&eligible, &["loads.update".to_string()]);
+        assert!(rows.iter().any(|row| row.label == "Assign Owner"));
+        assert!(rows.iter().any(|row| row.label == "Assignment Actor"));
+        assert!(rows.iter().any(|row| row.label == "Assignment Reason"));
+        assert!(rows.iter().any(|row| row.label == "Owner Notify"));
+    }
+
+    #[test]
+    fn edi_pricing_review_action_uses_backend_route_queue_and_preserves_accept_blocker() {
+        let eligible = EdiTenderRow {
+            tender_id: "T-905".to_string(),
+            status: "Pending Review".to_string(),
+            pricing: "Pricing Required".to_string(),
+            pricing_review_route: "/api/loadboard/loads/tenders/T-905/pricing-review".to_string(),
+            pricing_review_queue: "pricing-desk".to_string(),
+            pricing_review_outcome: "Pending".to_string(),
+            pricing_notification_state: "Configured".to_string(),
+            ..test_edi_row()
+        };
+
+        let action = edi_pricing_review_action(
+            &eligible,
+            &["loads.update".to_string()],
+            Some("rate_validation"),
+        );
+
+        assert_eq!(action.label, "Pricing Review");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(
+            action.route,
+            "/api/loadboard/loads/tenders/T-905/pricing-review"
+        );
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-905:pricing-review:pricing-required:pricing-desk:rate-validation"
+        );
+        assert_eq!(action.queue, "pricing-desk");
+        assert_eq!(action.reason, "rate_validation");
+        assert_eq!(action.outcome, "Pending");
+        assert_eq!(action.notification_state, "Configured");
+        assert_eq!(action.accept_eligibility, "Blocked: pricing");
+        assert_eq!(
+            action.audit_attempt,
+            "customer_tender_pricing_review_attempt"
+        );
+        assert_eq!(
+            action.audit_success,
+            "customer_tender_pricing_review_requested"
+        );
+        assert_eq!(
+            action.audit_resolution,
+            "customer_tender_pricing_review_resolved"
+        );
+        assert!(action.blockers.is_empty());
+
+        let accept = edi_accept_tender_action(&eligible, &["loads.create".to_string()]);
+        assert!(!accept.enabled);
+        assert!(accept.blockers.contains(&"pricing"));
+
+        let no_route = EdiTenderRow {
+            pricing_review_route: "-".to_string(),
+            ..eligible.clone()
+        };
+        let no_route_action =
+            edi_pricing_review_action(&no_route, &["loads.update".to_string()], None);
+        assert!(!no_route_action.enabled);
+        assert_eq!(no_route_action.state, "Unavailable");
+        assert_eq!(no_route_action.blockers, vec!["route"]);
+
+        let already_ready = EdiTenderRow {
+            pricing: "Ready".to_string(),
+            ..eligible.clone()
+        };
+        let already_ready_action =
+            edi_pricing_review_action(&already_ready, &["loads.update".to_string()], None);
+        assert!(!already_ready_action.enabled);
+        assert_eq!(already_ready_action.state, "Blocked");
+        assert_eq!(already_ready_action.blockers, vec!["pricing"]);
+
+        let rows = edi_tender_action_rows(&eligible, &["loads.update".to_string()]);
+        assert!(rows.iter().any(|row| row.label == "Pricing Review"));
+        assert!(rows.iter().any(|row| row.label == "Pricing Queue"));
+        assert!(rows.iter().any(|row| row.label == "Pricing Notify"));
+        assert!(rows.iter().any(|row| row.label == "Pricing Accept"));
+    }
+
+    #[test]
+    fn edi_capacity_review_action_uses_backend_route_queue_and_preserves_accept_blocker() {
+        let eligible = EdiTenderRow {
+            tender_id: "T-906".to_string(),
+            status: "Pending Review".to_string(),
+            capacity: "Capacity Required".to_string(),
+            capacity_review_route: "/api/loadboard/loads/tenders/T-906/capacity-review".to_string(),
+            capacity_review_queue: "capacity-desk".to_string(),
+            capacity_review_outcome: "Pending".to_string(),
+            capacity_notification_state: "Configured".to_string(),
+            ..test_edi_row()
+        };
+
+        let action = edi_capacity_review_action(
+            &eligible,
+            &["loads.update".to_string()],
+            Some("coverage_validation"),
+        );
+
+        assert_eq!(action.label, "Capacity Review");
+        assert_eq!(action.state, "Enabled");
+        assert!(action.enabled);
+        assert_eq!(
+            action.route,
+            "/api/loadboard/loads/tenders/T-906/capacity-review"
+        );
+        assert_eq!(action.method, "POST");
+        assert_eq!(action.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(action.idempotency_header, "idempotency-key");
+        assert_eq!(
+            action.idempotency_key,
+            "edi-tender:T-906:capacity-review:capacity-required:capacity-desk:coverage-validation"
+        );
+        assert_eq!(action.queue, "capacity-desk");
+        assert_eq!(action.reason, "coverage_validation");
+        assert_eq!(action.outcome, "Pending");
+        assert_eq!(action.notification_state, "Configured");
+        assert_eq!(action.accept_eligibility, "Blocked: capacity");
+        assert_eq!(
+            action.audit_attempt,
+            "customer_tender_capacity_review_attempt"
+        );
+        assert_eq!(
+            action.audit_success,
+            "customer_tender_capacity_review_requested"
+        );
+        assert_eq!(
+            action.audit_resolution,
+            "customer_tender_capacity_review_resolved"
+        );
+        assert!(action.blockers.is_empty());
+
+        let accept = edi_accept_tender_action(&eligible, &["loads.create".to_string()]);
+        assert!(!accept.enabled);
+        assert!(accept.blockers.contains(&"capacity"));
+
+        let no_route = EdiTenderRow {
+            capacity_review_route: "-".to_string(),
+            ..eligible.clone()
+        };
+        let no_route_action =
+            edi_capacity_review_action(&no_route, &["loads.update".to_string()], None);
+        assert!(!no_route_action.enabled);
+        assert_eq!(no_route_action.state, "Unavailable");
+        assert_eq!(no_route_action.blockers, vec!["route"]);
+
+        let already_ready = EdiTenderRow {
+            capacity: "Ready".to_string(),
+            ..eligible.clone()
+        };
+        let already_ready_action =
+            edi_capacity_review_action(&already_ready, &["loads.update".to_string()], None);
+        assert!(!already_ready_action.enabled);
+        assert_eq!(already_ready_action.state, "Blocked");
+        assert_eq!(already_ready_action.blockers, vec!["capacity"]);
+
+        let rows = edi_tender_action_rows(&eligible, &["loads.update".to_string()]);
+        assert!(rows.iter().any(|row| row.label == "Capacity Review"));
+        assert!(rows.iter().any(|row| row.label == "Capacity Queue"));
+        assert!(rows.iter().any(|row| row.label == "Capacity Notify"));
+        assert!(rows.iter().any(|row| row.label == "Capacity Accept"));
     }
 
     #[test]
@@ -7316,6 +8570,14 @@ mod tests {
             request_change_route: "-".to_string(),
             request_change_fields: Vec::new(),
             request_change_ack_state: "-".to_string(),
+            hold_route: "-".to_string(),
+            hold_release_route: "-".to_string(),
+            hold_state: "-".to_string(),
+            assign_owner_route: "-".to_string(),
+            owner_assignment_actor: "-".to_string(),
+            owner_assignment_at: "-".to_string(),
+            owner_assignment_reason: "-".to_string(),
+            owner_notification_state: "-".to_string(),
             status: "Received".to_string(),
             response_deadline: "-".to_string(),
             time_remaining: "-".to_string(),
@@ -7342,6 +8604,9 @@ mod tests {
             margin: "-".to_string(),
             pricing_notes: "-".to_string(),
             pricing_review_route: "-".to_string(),
+            pricing_review_queue: "-".to_string(),
+            pricing_review_outcome: "-".to_string(),
+            pricing_notification_state: "-".to_string(),
             capacity: "Ready".to_string(),
             lane_capacity: "-".to_string(),
             carrier_availability: "-".to_string(),
@@ -7349,6 +8614,9 @@ mod tests {
             internal_constraints: Vec::new(),
             capacity_source: "-".to_string(),
             capacity_review_route: "-".to_string(),
+            capacity_review_queue: "-".to_string(),
+            capacity_review_outcome: "-".to_string(),
+            capacity_notification_state: "-".to_string(),
             capacity_blocker_task_route: "-".to_string(),
             pricing: "Ready".to_string(),
             conflict: "Clear".to_string(),

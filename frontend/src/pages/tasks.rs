@@ -8,6 +8,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 const TASK_TABLE_ROUTE: &str = "/api/dashboard/tasks";
+const TASK_SERVICE_LEVEL_WIDGETS_ROUTE: &str = "/api/tasks/service-level-widgets";
+const TASK_BULK_REVIEW_ROUTE: &str = "/api/tasks/bulk/review";
 const TASK_SESSION_ROUTE: &str = "/api/auth/session";
 const TASK_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
 const TASK_CSRF_HEADER: &str = "x-sabertms-csrf";
@@ -149,6 +151,63 @@ struct TaskListRecord {
     #[serde(default)]
     sla_state: Option<String>,
     route_target: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskServiceLevelWidgetEnvelope {
+    #[serde(default)]
+    widgets: Vec<TaskServiceLevelWidgetContract>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskServiceLevelWidgetContract {
+    id: String,
+    label: String,
+    count: i64,
+    severity: String,
+    route_target: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskBulkReviewContract {
+    action: String,
+    affected_count: i64,
+    selected_count: i64,
+    failed_count: i64,
+    #[serde(default)]
+    queues: Vec<String>,
+    #[serde(default)]
+    related_entity_types: Vec<String>,
+    #[serde(default)]
+    warnings: Vec<String>,
+    high_risk: bool,
+    requires_confirmation: bool,
+    mutation_route: String,
+    #[serde(default)]
+    per_task: Vec<TaskBulkReviewItem>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskBulkReviewItem {
+    task_id: String,
+    #[serde(default)]
+    eligible: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct TaskBulkReviewState {
+    action: String,
+    loading: bool,
+    error: Option<String>,
+    review: Option<TaskBulkReviewContract>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TaskBulkReviewRequest {
+    action: String,
+    task_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -478,6 +537,8 @@ pub fn TasksPage() -> impl IntoView {
     let refresh_token = create_rw_signal(0_u64);
     let navigation_token = create_rw_signal(0_u64);
     let permissions = create_rw_signal(Vec::<String>::new());
+    let service_level_widgets = create_rw_signal(Vec::<TaskServiceLevelWidgetContract>::new());
+    let bulk_review = create_rw_signal(None::<TaskBulkReviewState>);
     let command_filters = create_rw_signal(task_filters_with_stored_sort(
         &query_map.get_untracked().to_query_string(),
         None,
@@ -570,6 +631,24 @@ pub fn TasksPage() -> impl IntoView {
         };
         task_preferences.set(preferences.clone());
         persist_task_user_preferences(user_email.get_untracked().as_deref(), &preferences);
+    });
+
+    create_effect(move |_| {
+        if !tasks_command_permissions(&permissions.get()).can_filter {
+            service_level_widgets.set(Vec::new());
+            return;
+        }
+
+        spawn_local(async move {
+            match Request::get(TASK_SERVICE_LEVEL_WIDGETS_ROUTE).send().await {
+                Ok(response) if response.ok() => {
+                    if let Ok(envelope) = response.json::<TaskServiceLevelWidgetEnvelope>().await {
+                        service_level_widgets.set(envelope.widgets);
+                    }
+                }
+                _ => service_level_widgets.set(Vec::new()),
+            }
+        });
     });
 
     create_effect(move |_| {
@@ -843,6 +922,40 @@ pub fn TasksPage() -> impl IntoView {
                         </button>
                     </div>
                 </nav>
+                {move || {
+                    let widgets = task_service_level_widgets_visible(
+                        &service_level_widgets.get(),
+                        &permissions.get(),
+                    );
+                    if widgets.is_empty() {
+                        view! {}.into_view()
+                    } else {
+                        view! {
+                            <div class="tasks-service-level-widgets" aria-label="Task service-level widgets">
+                                {widgets.into_iter().map(|widget| {
+                                    let href = task_service_level_widget_href(&widget);
+                                    let class_name = format!(
+                                        "tasks-service-level-widget tasks-widget-{}",
+                                        task_widget_severity_class(&widget.severity),
+                                    );
+                                    let title = format!("GET /api/tasks/service-level-widgets -> {}", href);
+                                    view! {
+                                        <a
+                                            class=class_name
+                                            href=href
+                                            data-widget-id=widget.id
+                                            data-route="GET /api/tasks/service-level-widgets"
+                                            title=title
+                                        >
+                                            <span>{widget.label}</span>
+                                            <strong>{widget.count}</strong>
+                                        </a>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }.into_view()
+                    }
+                }}
                 <div class="tasks-command-bar" aria-label="Tasks command bar">
                     <div class="tasks-command-filters">
                         <input
@@ -1066,7 +1179,7 @@ pub fn TasksPage() -> impl IntoView {
                             on:click=move |_| {
                                 let selected = task_bulk_selected_ids(selected_task_id.get_untracked());
                                 if task_bulk_loading_state("assign", &selected).is_some() {
-                                    start_task_bulk_loading(bulk_loading, "assign");
+                                    start_task_bulk_review(bulk_review, "assign", selected);
                                 }
                             }
                             title=move || {
@@ -1098,7 +1211,7 @@ pub fn TasksPage() -> impl IntoView {
                             on:click=move |_| {
                                 let selected = task_bulk_selected_ids(selected_task_id.get_untracked());
                                 if task_bulk_loading_state("status", &selected).is_some() {
-                                    start_task_bulk_loading(bulk_loading, "status");
+                                    start_task_bulk_review(bulk_review, "status", selected);
                                 }
                             }
                             title=move || {
@@ -1130,7 +1243,7 @@ pub fn TasksPage() -> impl IntoView {
                             on:click=move |_| {
                                 let selected = task_bulk_selected_ids(selected_task_id.get_untracked());
                                 if task_bulk_loading_state("priority", &selected).is_some() {
-                                    start_task_bulk_loading(bulk_loading, "priority");
+                                    start_task_bulk_review(bulk_review, "priority", selected);
                                 }
                             }
                             title=move || {
@@ -1196,6 +1309,53 @@ pub fn TasksPage() -> impl IntoView {
                         </button>
                     </div>
                 </div>
+                {move || {
+                    if let Some(state) = bulk_review.get() {
+                        let action = state.action.clone();
+                        let summary = task_bulk_review_summary(&state);
+                        let warnings = task_bulk_review_warning_items(&state);
+                        let confirm_disabled = state.loading || state.review.is_none();
+                        let results_state = state.clone();
+                        let confirm_state = state.clone();
+                        view! {
+                            <section class="tasks-bulk-review" aria-live="polite" data-route="POST /api/tasks/bulk/review">
+                                <div>
+                                    <strong>"Confirm bulk action"</strong>
+                                    <span>{summary}</span>
+                                </div>
+                                <div class="tasks-bulk-review-warning">
+                                    {warnings.into_iter().map(|warning| view! { <span>{warning}</span> }).collect_view()}
+                                </div>
+                                <div class="tasks-bulk-review-results">
+                                    {move || results_state.review.clone().map(|review| {
+                                        review.per_task.into_iter().take(4).map(|item| {
+                                            let label = if item.eligible { "Ready" } else { "Blocked" };
+                                            let reason = item.reason.unwrap_or_else(|| review.mutation_route.clone());
+                                            view! { <span>{format!("{label}: {} - {reason}", item.task_id)}</span> }
+                                        }).collect_view()
+                                    }).unwrap_or_else(|| view! {}.into_view())}
+                                </div>
+                                <div class="tasks-bulk-review-actions">
+                                    <button
+                                        type="button"
+                                        disabled=confirm_disabled
+                                        on:click=move |_| {
+                                            if task_bulk_review_requires_confirmation(&confirm_state) {
+                                                start_task_bulk_loading(bulk_loading, &action);
+                                                bulk_review.set(None);
+                                            }
+                                        }
+                                    >
+                                        "Confirm"
+                                    </button>
+                                    <button type="button" on:click=move |_| bulk_review.set(None)>"Cancel"</button>
+                                </div>
+                            </section>
+                        }.into_view()
+                    } else {
+                        view! {}.into_view()
+                    }
+                }}
                 <details class="tasks-advanced-filter-panel">
                     <summary>"Advanced filters"</summary>
                     <div class="tasks-advanced-filter-grid">
@@ -1926,6 +2086,113 @@ fn start_task_bulk_loading(state: RwSignal<Option<String>>, action_id: &str) {
         }
     })
     .forget();
+}
+
+fn start_task_bulk_review(
+    state: RwSignal<Option<TaskBulkReviewState>>,
+    action_id: &'static str,
+    selected_ids: Vec<String>,
+) {
+    state.set(Some(TaskBulkReviewState {
+        action: action_id.to_string(),
+        loading: true,
+        error: None,
+        review: None,
+    }));
+    let payload = task_bulk_review_request(action_id, selected_ids);
+    spawn_local(async move {
+        let next_state = match Request::post(TASK_BULK_REVIEW_ROUTE).json(&payload) {
+            Ok(request) => match request.send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<TaskBulkReviewContract>().await {
+                        Ok(review) => TaskBulkReviewState {
+                            action: review.action.clone(),
+                            loading: false,
+                            error: None,
+                            review: Some(review),
+                        },
+                        Err(_) => TaskBulkReviewState {
+                            action: action_id.to_string(),
+                            loading: false,
+                            error: Some("Review unavailable".to_string()),
+                            review: None,
+                        },
+                    }
+                }
+                _ => TaskBulkReviewState {
+                    action: action_id.to_string(),
+                    loading: false,
+                    error: Some("Review unavailable".to_string()),
+                    review: None,
+                },
+            },
+            Err(_) => TaskBulkReviewState {
+                action: action_id.to_string(),
+                loading: false,
+                error: Some("Review unavailable".to_string()),
+                review: None,
+            },
+        };
+        state.set(Some(next_state));
+    });
+}
+
+fn task_bulk_review_request(action: &str, task_ids: Vec<String>) -> TaskBulkReviewRequest {
+    TaskBulkReviewRequest {
+        action: action.to_string(),
+        task_ids,
+    }
+}
+
+fn task_bulk_review_summary(state: &TaskBulkReviewState) -> String {
+    if state.loading {
+        return "Reviewing selected tasks".to_string();
+    }
+    if let Some(error) = &state.error {
+        return error.clone();
+    }
+    match &state.review {
+        Some(review) => format!(
+            "{} affected, {} blocked, route {}",
+            review.affected_count, review.failed_count, review.mutation_route
+        ),
+        None => "Review unavailable".to_string(),
+    }
+}
+
+fn task_bulk_review_requires_confirmation(state: &TaskBulkReviewState) -> bool {
+    state
+        .review
+        .as_ref()
+        .map(|review| review.requires_confirmation || review.high_risk || review.affected_count > 0)
+        .unwrap_or(false)
+}
+
+fn task_bulk_review_warning_items(state: &TaskBulkReviewState) -> Vec<String> {
+    state
+        .review
+        .as_ref()
+        .map(|review| {
+            let mut warnings = review
+                .warnings
+                .iter()
+                .map(|warning| task_summary_value(warning))
+                .collect::<Vec<_>>();
+            if review.queues.len() > 1 {
+                warnings.push(format!("Queues: {}", review.queues.join(", ")));
+            }
+            if review.related_entity_types.len() > 1 {
+                warnings.push(format!(
+                    "Related: {}",
+                    review.related_entity_types.join(", ")
+                ));
+            }
+            if warnings.is_empty() {
+                warnings.push("Review ready".to_string());
+            }
+            warnings
+        })
+        .unwrap_or_else(|| vec!["Review pending".to_string()])
 }
 
 fn task_http_error_state(
@@ -3817,6 +4084,38 @@ fn tasks_command_permissions(permissions: &[String]) -> TaskCommandPermissions {
         can_create: has_task_permission(permissions, "tasks.create")
             || has_task_permission(permissions, "tasks.admin")
             || has_task_permission(permissions, "search.admin"),
+    }
+}
+
+fn task_service_level_widgets_visible(
+    widgets: &[TaskServiceLevelWidgetContract],
+    permissions: &[String],
+) -> Vec<TaskServiceLevelWidgetContract> {
+    if !tasks_command_permissions(permissions).can_filter {
+        return Vec::new();
+    }
+    widgets
+        .iter()
+        .filter(|widget| !widget.route_target.trim().is_empty())
+        .cloned()
+        .collect()
+}
+
+fn task_service_level_widget_href(widget: &TaskServiceLevelWidgetContract) -> String {
+    let route = widget.route_target.trim();
+    if route.is_empty() {
+        "/tasks".to_string()
+    } else {
+        route.to_string()
+    }
+}
+
+fn task_widget_severity_class(severity: &str) -> &'static str {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" => "critical",
+        "high" => "high",
+        "medium" => "medium",
+        _ => "low",
     }
 }
 
@@ -5801,6 +6100,50 @@ mod tests {
     }
 
     #[test]
+    fn tasks_service_level_widgets_use_backend_aggregates_and_filtered_links() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TASK_SERVICE_LEVEL_WIDGETS_ROUTE",
+            "GET /api/tasks/service-level-widgets",
+            "TaskServiceLevelWidgetContract",
+            "TaskServiceLevelWidgetEnvelope",
+            "task_service_level_widgets_visible",
+            "task_service_level_widget_href",
+            "tasks-service-level-widgets",
+            "Overdue",
+            "Due Today",
+            "High Unassigned",
+            "Escalated",
+            "Blocked",
+            "Queue Backlog",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks service-level widget frontend contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-service-level-widgets",
+            ".tasks-service-level-widget",
+            ".tasks-widget-critical",
+            ".tasks-widget-high",
+            ".tasks-widget-medium",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks service-level widget style {expected}"
+            );
+        }
+
+        assert!(routes.contains("GET /api/tasks/service-level-widgets"));
+        assert!(routes.contains("STLoads remains the loadboard of record"));
+    }
+
+    #[test]
     fn tasks_keyboard_shortcuts_do_not_steal_text_input_keys() {
         assert!(should_handle_task_shortcut("ArrowDown", false));
         assert!(should_handle_task_shortcut("ArrowUp", false));
@@ -6907,6 +7250,49 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn tasks_bulk_action_review_contract_requires_confirmation_before_mutation() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TASK_BULK_REVIEW_ROUTE",
+            "POST /api/tasks/bulk/review",
+            "TaskBulkReviewContract",
+            "TaskBulkReviewItem",
+            "TaskBulkReviewState",
+            "task_bulk_review_request",
+            "task_bulk_review_summary",
+            "task_bulk_review_requires_confirmation",
+            "task_bulk_review_warning_items",
+            "tasks-bulk-review",
+            "Confirm bulk action",
+            "affected_count",
+            "per_task",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks bulk review frontend contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-bulk-review",
+            ".tasks-bulk-review-actions",
+            ".tasks-bulk-review-warning",
+            ".tasks-bulk-review-results",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks bulk review style {expected}"
+            );
+        }
+
+        assert!(routes.contains("POST /api/tasks/bulk/review"));
+        assert!(routes.contains("STLoads remains the loadboard of record"));
     }
 
     #[test]

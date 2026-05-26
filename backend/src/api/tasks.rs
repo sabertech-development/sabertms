@@ -44,6 +44,11 @@ pub fn task_routes() -> Router<AppState> {
         .route("/", get(list_tasks).post(create_task))
         .route("/workload", get(get_task_workload))
         .route(
+            "/service-level-widgets",
+            get(get_task_service_level_widgets),
+        )
+        .route("/bulk/review", post(review_task_bulk_action))
+        .route(
             "/notification-preferences",
             get(get_task_notification_preferences).put(put_task_notification_preferences),
         )
@@ -113,6 +118,14 @@ pub fn task_routes() -> Router<AppState> {
         .route(
             "/tracking/:tracking_event_id/sync",
             post(sync_tracking_task),
+        )
+        .route(
+            "/loadboard/:loadboard_event_id/tasks",
+            get(list_loadboard_tasks).post(create_loadboard_task),
+        )
+        .route(
+            "/loadboard/:loadboard_event_id/retry",
+            post(retry_loadboard_task_action),
         )
         .route("/:id", get(get_task).patch(update_task))
         .route(
@@ -224,6 +237,54 @@ struct TaskWorkloadRow {
     overdue_count: i64,
     due_today_count: i64,
     route_target: String,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskServiceLevelWidgetResponse {
+    contract_version: &'static str,
+    widgets: Vec<TaskServiceLevelWidget>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct TaskServiceLevelWidget {
+    id: String,
+    label: String,
+    count: i64,
+    severity: String,
+    #[serde(skip_serializing)]
+    filter_value: Option<String>,
+    route_target: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TaskBulkReviewRequest {
+    action: String,
+    task_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskBulkReviewResponse {
+    contract_version: &'static str,
+    action: String,
+    affected_count: i64,
+    selected_count: i64,
+    failed_count: i64,
+    queues: Vec<String>,
+    related_entity_types: Vec<String>,
+    warnings: Vec<String>,
+    high_risk: bool,
+    requires_confirmation: bool,
+    mutation_route: String,
+    per_task: Vec<TaskBulkReviewItem>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+struct TaskBulkReviewItem {
+    task_id: String,
+    queue: Option<String>,
+    related_entity_type: Option<String>,
+    eligible: bool,
+    reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -1071,6 +1132,75 @@ struct TaskTrackingSyncResponse {
     links: Vec<TaskTrackingLinkRecord>,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+struct TaskLoadboardRecord {
+    loadboard_event_id: Uuid,
+    load_id: Uuid,
+    company_name: String,
+    event_type: String,
+    remote_record_id: Option<String>,
+    loadboard_status: Option<String>,
+    retryable: bool,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+struct TaskLoadboardLinkRecord {
+    id: Uuid,
+    company_name: String,
+    loadboard_event_id: Uuid,
+    load_id: Uuid,
+    task_id: Uuid,
+    issue_kind: String,
+    remote_record_id: Option<String>,
+    retry_action: Option<String>,
+    retry_requested_by_user_id: Option<Uuid>,
+    retry_requested_at: Option<DateTime<Utc>>,
+    resolved_at: Option<DateTime<Utc>>,
+    created_by_user_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TaskLoadboardTaskRequest {
+    issue_kind: String,
+    title: Option<String>,
+    priority: Option<String>,
+    queue: Option<String>,
+    assigned_user_id: Option<Uuid>,
+    due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TaskLoadboardRetryRequest {
+    task_id: Uuid,
+    retry_action: String,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskLoadboardTasksResponse {
+    contract_version: &'static str,
+    loadboard: TaskLoadboardRecord,
+    tasks: Vec<TaskRecord>,
+    links: Vec<TaskLoadboardLinkRecord>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskLoadboardTaskResponse {
+    contract_version: &'static str,
+    loadboard: TaskLoadboardRecord,
+    task: TaskRecord,
+    link: TaskLoadboardLinkRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskLoadboardRetryResponse {
+    contract_version: &'static str,
+    loadboard: TaskLoadboardRecord,
+    link: TaskLoadboardLinkRecord,
+}
+
 #[derive(Debug, Serialize)]
 struct VersionedTaskCommentResponse {
     contract_version: &'static str,
@@ -1404,6 +1534,268 @@ async fn get_task_workload(State(state): State<AppState>, headers: HeaderMap) ->
             "task_workload_query_failed",
         ),
     }
+}
+
+async fn get_task_service_level_widgets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match sqlx::query_as::<_, TaskServiceLevelWidget>(
+        r#"
+        with active_tasks as (
+            select tasks.id, tasks.status, tasks.priority, tasks.queue, tasks.assigned_user_id, tasks.due_at
+            from tasks
+            where tasks.company_name = $1
+              and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+        ),
+        queue_backlog as (
+            select coalesce(nullif(queue, ''), 'unassigned') as queue, count(*)::bigint as task_count
+            from active_tasks
+            group by coalesce(nullif(queue, ''), 'unassigned')
+            order by task_count desc, queue asc
+            limit 1
+        )
+        select 'overdue_tasks'::text as id,
+               'Overdue'::text as label,
+               count(*)::bigint as count,
+               'critical'::text as severity,
+               null::text as filter_value,
+               ''::text as route_target
+        from active_tasks
+        where due_at < now()
+        union all
+        select 'due_today_tasks'::text as id,
+               'Due Today'::text as label,
+               count(*)::bigint as count,
+               'high'::text as severity,
+               null::text as filter_value,
+               ''::text as route_target
+        from active_tasks
+        where due_at >= date_trunc('day', now())
+          and due_at < date_trunc('day', now()) + interval '1 day'
+        union all
+        select 'unassigned_high_priority_tasks'::text as id,
+               'High Unassigned'::text as label,
+               count(*)::bigint as count,
+               'high'::text as severity,
+               null::text as filter_value,
+               ''::text as route_target
+        from active_tasks
+        where assigned_user_id is null
+          and coalesce(priority, 'normal') in ('critical', 'high')
+        union all
+        select 'escalated_tasks'::text as id,
+               'Escalated'::text as label,
+               count(distinct active_tasks.id)::bigint as count,
+               'critical'::text as severity,
+               null::text as filter_value,
+               ''::text as route_target
+        from active_tasks
+        join task_escalation_history on task_escalation_history.task_id = active_tasks.id
+         and task_escalation_history.company_name = $1
+        union all
+        select 'blocked_tasks'::text as id,
+               'Blocked'::text as label,
+               count(distinct active_tasks.id)::bigint as count,
+               'medium'::text as severity,
+               null::text as filter_value,
+               ''::text as route_target
+        from active_tasks
+        left join task_dependencies on task_dependencies.task_id = active_tasks.id
+         and task_dependencies.company_name = $1
+         and task_dependencies.active = true
+         and task_dependencies.dependency_kind in ('blocks_completion', 'blocks_workflow')
+        where active_tasks.status = 'blocked'
+           or task_dependencies.id is not null
+        union all
+        select 'queue_backlog'::text as id,
+               'Queue Backlog'::text as label,
+               coalesce(max(queue_backlog.task_count), 0)::bigint as count,
+               'medium'::text as severity,
+               coalesce(max(queue_backlog.queue), 'unassigned')::text as filter_value,
+               ''::text as route_target
+        from queue_backlog
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+    {
+        Ok(mut widgets) => {
+            for widget in &mut widgets {
+                widget.route_target = task_service_level_widget_route_target(
+                    &widget.id,
+                    widget.filter_value.as_deref(),
+                );
+            }
+            Json(TaskServiceLevelWidgetResponse {
+                contract_version: TASK_CONTRACT_VERSION,
+                widgets,
+            })
+            .into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_service_level_widgets_query_failed",
+        ),
+    }
+}
+
+async fn review_task_bulk_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<TaskBulkReviewRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    if let Err(response) = require_task_permission(&user, TaskPermission::Bulk) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let action = match validate_task_bulk_review_action(&request.action) {
+        Some(action) => action,
+        None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_bulk_review_action"),
+    };
+    let mut selected_ids = Vec::new();
+    let mut per_task = Vec::new();
+    for raw_id in &request.task_ids {
+        let trimmed = raw_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match Uuid::parse_str(trimmed) {
+            Ok(id) => selected_ids.push(id),
+            Err(_) => per_task.push(TaskBulkReviewItem {
+                task_id: trimmed.to_string(),
+                queue: None,
+                related_entity_type: None,
+                eligible: false,
+                reason: Some("invalid_task_id".to_string()),
+            }),
+        }
+    }
+    selected_ids.sort();
+    selected_ids.dedup();
+
+    let mut rows = if selected_ids.is_empty() {
+        Vec::new()
+    } else {
+        match sqlx::query_as::<_, TaskBulkReviewItem>(
+            r#"
+            select tasks.id::text as task_id,
+                   tasks.queue,
+                   tasks.entity_type as related_entity_type,
+                   (tasks.status not in ('completed', 'cancelled', 'closed', 'done')) as eligible,
+                   case
+                       when tasks.status in ('completed', 'cancelled', 'closed', 'done') then 'task_not_active'
+                       else null
+                   end as reason
+            from tasks
+            where tasks.company_name = $1
+              and tasks.id = any($2)
+            order by tasks.updated_at desc, tasks.id desc
+            "#,
+        )
+        .bind(company_name)
+        .bind(&selected_ids)
+        .fetch_all(db)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_bulk_review_query_failed",
+                )
+            }
+        }
+    };
+
+    let found_ids = rows
+        .iter()
+        .map(|item| item.task_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for id in selected_ids.iter().map(Uuid::to_string) {
+        if !found_ids.contains(id.as_str()) {
+            per_task.push(TaskBulkReviewItem {
+                task_id: id,
+                queue: None,
+                related_entity_type: None,
+                eligible: false,
+                reason: Some("task_not_found_or_cross_company".to_string()),
+            });
+        }
+    }
+    per_task.append(&mut rows);
+
+    let queues = per_task
+        .iter()
+        .filter_map(|item| item.queue.as_deref())
+        .filter(|queue| !queue.trim().is_empty())
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let related_entity_types = per_task
+        .iter()
+        .filter_map(|item| item.related_entity_type.as_deref())
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let affected_count = per_task.iter().filter(|item| item.eligible).count() as i64;
+    let failed_count = per_task.iter().filter(|item| !item.eligible).count() as i64;
+    let warnings = task_bulk_review_warning_codes(action, &queues, &related_entity_types);
+    let high_risk = task_bulk_review_requires_confirmation(action, &warnings, affected_count);
+    Json(TaskBulkReviewResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        action: action.to_string(),
+        affected_count,
+        selected_count: per_task.len() as i64,
+        failed_count,
+        queues,
+        related_entity_types,
+        warnings,
+        high_risk,
+        requires_confirmation: high_risk,
+        mutation_route: task_bulk_review_mutation_route(action).to_string(),
+        per_task,
+    })
+    .into_response()
 }
 
 async fn get_task_notification_preferences(
@@ -5776,6 +6168,379 @@ async fn sync_tracking_task(
     Json(response_body).into_response()
 }
 
+async fn list_loadboard_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(loadboard_event_id): Path<Uuid>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    if let Err(response) = require_task_loadboard_permission(&user) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let loadboard = match fetch_task_loadboard_record(db, company_name, loadboard_event_id).await {
+        Ok(Some(loadboard)) => loadboard,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "task_loadboard_cross_company_forbidden",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_query_failed",
+            )
+        }
+    };
+    let links = match list_task_loadboard_links(db, company_name, loadboard_event_id).await {
+        Ok(links) => links,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_links_query_failed",
+            )
+        }
+    };
+    let tasks = match list_task_loadboard_task_records(db, company_name, loadboard_event_id).await {
+        Ok(tasks) => tasks,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_tasks_query_failed",
+            )
+        }
+    };
+    Json(TaskLoadboardTasksResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        loadboard,
+        tasks,
+        links,
+    })
+    .into_response()
+}
+
+async fn create_loadboard_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(loadboard_event_id): Path<Uuid>,
+    Json(request): Json<TaskLoadboardTaskRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = require_task_permission(&user, TaskPermission::Create) {
+        return response;
+    }
+    if let Err(response) = require_task_loadboard_permission(&user) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency_payload =
+        serde_json::json!({ "loadboard_event_id": loadboard_event_id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let loadboard = match fetch_task_loadboard_record(db, company_name, loadboard_event_id).await {
+        Ok(Some(loadboard)) => loadboard,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "task_loadboard_cross_company_forbidden",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_query_failed",
+            )
+        }
+    };
+    let issue_kind = match validate_task_loadboard_issue_kind(&request.issue_kind) {
+        Ok(issue_kind) => issue_kind,
+        Err(response) => return response,
+    };
+    let priority = match request.priority.as_deref().and_then(task_priority_token) {
+        Some(priority) => priority,
+        None if request.priority.is_some() => {
+            return api_error(StatusCode::BAD_REQUEST, "invalid_task_priority")
+        }
+        None => "high",
+    };
+    let queue = match request.queue.as_deref() {
+        Some(value) => match task_queue_token(value) {
+            Some(queue) => queue,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_queue"),
+        },
+        None => "stloads_exceptions",
+    };
+    if let Some(assigned_user_id) = request.assigned_user_id {
+        match task_validate_assignee_company(db, assigned_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_assignee"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_assignee_validation_failed",
+                )
+            }
+        }
+    }
+    let title = task_loadboard_task_title(&loadboard, issue_kind, request.title.as_deref());
+    let task = match sqlx::query_as::<_, TaskRecord>(
+        r#"
+        insert into tasks (
+            id, company_name, entity_type, entity_id, title, status, task_type, priority,
+            queue, assigned_user_id, due_at, source_record_ref, source, created_by_user_id
+        )
+        values ($1, $2, 'load', $3, $4, 'open', 'stloads_sync_issue', $5, $6, $7, $8, $9, 'loadboard_workflow', $10)
+        returning id, company_name, entity_type, entity_id, title, status, task_type, queue, assigned_user_id, due_at, created_at, updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(loadboard.load_id)
+    .bind(&title)
+    .bind(priority)
+    .bind(queue)
+    .bind(request.assigned_user_id)
+    .bind(request.due_at)
+    .bind(loadboard_event_id.to_string())
+    .bind(user.id)
+    .fetch_one(db)
+    .await
+    {
+        Ok(task) => task,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_loadboard_task_create_failed"),
+    };
+    let link = match insert_task_loadboard_link(
+        db,
+        company_name,
+        &loadboard,
+        task.id,
+        issue_kind,
+        Some(user.id),
+    )
+    .await
+    {
+        Ok(link) => link,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_link_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_task_mutation_audit(
+        db,
+        &user,
+        "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+        "task_loadboard_task_created",
+        None,
+        &task,
+        correlation_id.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_loadboard_task_audit_failed",
+        );
+    }
+    if write_task_loadboard_link_audit(
+        db,
+        &user,
+        "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+        "task_loadboard_link_created",
+        &link,
+        correlation_id.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_loadboard_link_audit_failed",
+        );
+    }
+    let response_body = TaskLoadboardTaskResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        loadboard,
+        task,
+        link,
+    };
+    if task_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_idempotency_store_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response_body)).into_response()
+}
+
+async fn retry_loadboard_task_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(loadboard_event_id): Path<Uuid>,
+    Json(request): Json<TaskLoadboardRetryRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = require_task_permission(&user, TaskPermission::Update) {
+        return response;
+    }
+    if let Err(response) = require_task_loadboard_permission(&user) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let retry_action = match validate_task_loadboard_retry_action(&request.retry_action) {
+        Ok(retry_action) => retry_action,
+        Err(response) => return response,
+    };
+    let idempotency_payload =
+        serde_json::json!({ "loadboard_event_id": loadboard_event_id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let loadboard = match fetch_task_loadboard_record(db, company_name, loadboard_event_id).await {
+        Ok(Some(loadboard)) => loadboard,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "task_loadboard_cross_company_forbidden",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_query_failed",
+            )
+        }
+    };
+    if !loadboard.retryable {
+        return api_error(StatusCode::CONFLICT, "task_loadboard_retry_not_eligible");
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let link = match record_task_loadboard_retry_action(
+        db,
+        company_name,
+        &loadboard,
+        request.task_id,
+        retry_action,
+        user.id,
+        correlation_id.as_deref(),
+    )
+    .await
+    {
+        Ok(Some(link)) => link,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "task_loadboard_link_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_loadboard_retry_failed",
+            )
+        }
+    };
+    if write_task_loadboard_link_audit(
+        db,
+        &user,
+        "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+        "task_loadboard_action_audited",
+        &link,
+        correlation_id.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_loadboard_action_audit_failed",
+        );
+    }
+    let response_body = TaskLoadboardRetryResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        loadboard,
+        link,
+    };
+    if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
 async fn list_task_comments(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6823,6 +7588,197 @@ async fn sync_task_tracking_link_status(
     };
     let links = list_task_tracking_links(db, company_name, tracking_event_id).await?;
     Ok((closed_count, links))
+}
+
+async fn fetch_task_loadboard_record(
+    db: &PgPool,
+    company_name: &str,
+    loadboard_event_id: Uuid,
+) -> Result<Option<TaskLoadboardRecord>, sqlx::Error> {
+    sqlx::query_as::<_, TaskLoadboardRecord>(
+        r#"
+        select load_events.id as loadboard_event_id,
+               load_events.load_id,
+               loads.company_name,
+               load_events.event_type,
+               nullif(coalesce(
+                   load_events.event_data->>'remote_record_id',
+                   load_events.event_data->>'remote_load_id',
+                   load_events.event_data->>'loadboard_post_id',
+                   load_events.event_data->>'stloads_id',
+                   ''
+               ), '') as remote_record_id,
+               nullif(coalesce(
+                   load_events.event_data->>'push_status',
+                   load_events.event_data->>'loadboard_status',
+                   load_events.event_data->>'status',
+                   ''
+               ), '') as loadboard_status,
+               (
+                   load_events.event_type ilike '%fail%'
+                   or load_events.event_type ilike '%error%'
+                   or load_events.event_type ilike '%reject%'
+                   or coalesce(load_events.event_data->>'retryable', '') in ('true', '1', 'yes')
+                   or coalesce(load_events.event_data->>'push_status', '') in ('failed', 'rejected', 'rate_limited', 'partial', 'unavailable')
+                   or coalesce(load_events.event_data->>'loadboard_status', '') in ('failed', 'rejected', 'stale')
+               ) as retryable,
+               load_events.created_at
+        from load_events
+        join loads on loads.id = load_events.load_id
+        where loads.company_name = $1
+          and load_events.id = $2
+          and (
+              load_events.event_type ilike '%stloads%'
+              or load_events.event_type ilike '%loadboard%'
+              or load_events.event_data->>'loadboard_source_id' = 'stloads'
+              or load_events.event_data ? 'push_status'
+              or load_events.event_data ? 'remote_load_id'
+              or load_events.event_data ? 'remote_record_id'
+          )
+        "#,
+    )
+    .bind(company_name)
+    .bind(loadboard_event_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn list_task_loadboard_links(
+    db: &PgPool,
+    company_name: &str,
+    loadboard_event_id: Uuid,
+) -> Result<Vec<TaskLoadboardLinkRecord>, sqlx::Error> {
+    sqlx::query_as::<_, TaskLoadboardLinkRecord>(
+        r#"
+        select id, company_name, loadboard_event_id, load_id, task_id, issue_kind, remote_record_id,
+               retry_action, retry_requested_by_user_id, retry_requested_at, resolved_at,
+               created_by_user_id, created_at, updated_at
+        from task_loadboard_links
+        where company_name = $1
+          and loadboard_event_id = $2
+        order by resolved_at asc nulls first, retry_requested_at desc nulls last, created_at desc, id desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(loadboard_event_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn list_task_loadboard_task_records(
+    db: &PgPool,
+    company_name: &str,
+    loadboard_event_id: Uuid,
+) -> Result<Vec<TaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, TaskRecord>(
+        r#"
+        select tasks.id, tasks.company_name, tasks.entity_type, tasks.entity_id, tasks.title,
+               tasks.status, tasks.task_type, tasks.queue, tasks.assigned_user_id,
+               tasks.due_at, tasks.created_at, tasks.updated_at
+        from task_loadboard_links
+        join tasks on tasks.id = task_loadboard_links.task_id
+          and tasks.company_name = task_loadboard_links.company_name
+        where task_loadboard_links.company_name = $1
+          and task_loadboard_links.loadboard_event_id = $2
+        order by tasks.updated_at desc, tasks.id desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(loadboard_event_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn insert_task_loadboard_link(
+    db: &PgPool,
+    company_name: &str,
+    loadboard: &TaskLoadboardRecord,
+    task_id: Uuid,
+    issue_kind: &str,
+    created_by_user_id: Option<Uuid>,
+) -> Result<TaskLoadboardLinkRecord, sqlx::Error> {
+    sqlx::query_as::<_, TaskLoadboardLinkRecord>(
+        r#"
+        insert into task_loadboard_links (
+            id, company_name, loadboard_event_id, load_id, task_id, issue_kind, remote_record_id,
+            created_by_user_id
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
+        returning id, company_name, loadboard_event_id, load_id, task_id, issue_kind, remote_record_id,
+                  retry_action, retry_requested_by_user_id, retry_requested_at, resolved_at,
+                  created_by_user_id, created_at, updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(loadboard.loadboard_event_id)
+    .bind(loadboard.load_id)
+    .bind(task_id)
+    .bind(issue_kind)
+    .bind(loadboard.remote_record_id.as_deref())
+    .bind(created_by_user_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn record_task_loadboard_retry_action(
+    db: &PgPool,
+    company_name: &str,
+    loadboard: &TaskLoadboardRecord,
+    task_id: Uuid,
+    retry_action: &str,
+    actor_user_id: Uuid,
+    correlation_id: Option<&str>,
+) -> Result<Option<TaskLoadboardLinkRecord>, sqlx::Error> {
+    let link = sqlx::query_as::<_, TaskLoadboardLinkRecord>(
+        r#"
+        update task_loadboard_links
+        set retry_action = $4,
+            retry_requested_by_user_id = $5,
+            retry_requested_at = now(),
+            updated_at = now()
+        where company_name = $1
+          and loadboard_event_id = $2
+          and task_id = $3
+        returning id, company_name, loadboard_event_id, load_id, task_id, issue_kind, remote_record_id,
+                  retry_action, retry_requested_by_user_id, retry_requested_at, resolved_at,
+                  created_by_user_id, created_at, updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(loadboard.loadboard_event_id)
+    .bind(task_id)
+    .bind(retry_action)
+    .bind(actor_user_id)
+    .fetch_optional(db)
+    .await?;
+
+    if let Some(link) = &link {
+        sqlx::query(
+            r#"
+            insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+            values ($1, $2, 'task_loadboard_retry_requested', $3, $4)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(loadboard.load_id)
+        .bind(actor_user_id)
+        .bind(serde_json::json!({
+            "route": "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+            "action": retry_action,
+            "task_id": task_id,
+            "task_loadboard_link_id": link.id,
+            "loadboard_event_id": loadboard.loadboard_event_id,
+            "remote_record_id": loadboard.remote_record_id,
+            "loadboard_source_id": "stloads",
+            "correlation_id": correlation_id,
+            "handoff": "local_task_retry_request",
+        }))
+        .execute(db)
+        .await?;
+    }
+
+    Ok(link)
 }
 
 async fn fetch_task_notification_preferences(
@@ -8864,6 +9820,21 @@ async fn write_task_tracking_link_audit(
     .await
 }
 
+async fn write_task_loadboard_link_audit(
+    db: &PgPool,
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    link: &TaskLoadboardLinkRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        task_loadboard_link_audit_event(actor, route, operation, link, correlation_id),
+    )
+    .await
+}
+
 async fn write_task_escalation_policy_audit(
     db: &PgPool,
     actor: &AuthUser,
@@ -9146,6 +10117,27 @@ fn task_tracking_link_audit_event(
         .with_correlation_id(correlation_id)
 }
 
+fn task_loadboard_link_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    link: &TaskLoadboardLinkRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let id = link.id.to_string();
+    let filters = redact_task_audit_value(serde_json::json!({
+        "loadboard_link": task_loadboard_link_audit_snapshot(link),
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task_loadboard_link"), Some(id.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
 fn task_dependency_audit_event(
     actor: &AuthUser,
     route: &str,
@@ -9414,6 +10406,25 @@ fn task_tracking_link_audit_snapshot(link: &TaskTrackingLinkRecord) -> serde_jso
         "tracking_state": link.tracking_state,
         "created_by_user_id": link.created_by_user_id.map(|id| id.to_string()),
         "resolved_at": link.resolved_at.map(|value| value.to_rfc3339()),
+        "created_at": link.created_at.to_rfc3339(),
+        "updated_at": link.updated_at.to_rfc3339(),
+    })
+}
+
+fn task_loadboard_link_audit_snapshot(link: &TaskLoadboardLinkRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": link.id,
+        "company_name": link.company_name,
+        "loadboard_event_id": link.loadboard_event_id,
+        "load_id": link.load_id,
+        "task_id": link.task_id,
+        "issue_kind": link.issue_kind,
+        "remote_record_id": link.remote_record_id,
+        "retry_action": link.retry_action,
+        "retry_requested_by_user_id": link.retry_requested_by_user_id.map(|id| id.to_string()),
+        "retry_requested_at": link.retry_requested_at.map(|value| value.to_rfc3339()),
+        "resolved_at": link.resolved_at.map(|value| value.to_rfc3339()),
+        "created_by_user_id": link.created_by_user_id.map(|id| id.to_string()),
         "created_at": link.created_at.to_rfc3339(),
         "updated_at": link.updated_at.to_rfc3339(),
     })
@@ -10675,6 +11686,91 @@ fn task_tracking_task_title(
     format!("{label}: load {}", tracking.load_id)
 }
 
+fn require_task_loadboard_permission(user: &AuthUser) -> Result<(), Response> {
+    if has_permission(user, SEARCH_LOADS)
+        || has_permission(user, "loads.stloads")
+        || has_permission(user, "loads.admin")
+        || has_permission(user, "search.admin")
+    {
+        Ok(())
+    } else {
+        Err(api_error(
+            StatusCode::FORBIDDEN,
+            "task_loadboard_permission_required",
+        ))
+    }
+}
+
+fn validate_task_loadboard_issue_kind(value: &str) -> Result<&'static str, Response> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "stloads_publish_failed" | "publish_failed" | "failed_publish" => {
+            Ok("stloads_publish_failed")
+        }
+        "stloads_sync_mismatch" | "sync_mismatch" | "mismatch" => Ok("stloads_sync_mismatch"),
+        "stloads_posting_rejected" | "posting_rejected" | "rejected" => {
+            Ok("stloads_posting_rejected")
+        }
+        "stloads_posting_stale" | "posting_stale" | "stale_posting" | "stale" => {
+            Ok("stloads_posting_stale")
+        }
+        "stloads_response_follow_up" | "response_follow_up" | "follow_up" => {
+            Ok("stloads_response_follow_up")
+        }
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_loadboard_issue",
+        )),
+    }
+}
+
+fn validate_task_loadboard_retry_action(value: &str) -> Result<&'static str, Response> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "retry_publish" | "publish" | "retry_stloads_publish" => Ok("retry_publish"),
+        "retry_sync" | "sync" | "retry_stloads_sync" => Ok("retry_sync"),
+        "requeue" | "requeue_stloads" | "retry_requeue" => Ok("requeue"),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_loadboard_retry_action",
+        )),
+    }
+}
+
+fn task_loadboard_task_title(
+    loadboard: &TaskLoadboardRecord,
+    issue_kind: &str,
+    explicit_title: Option<&str>,
+) -> String {
+    if let Some(title) = explicit_title
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return title.to_string();
+    }
+    let label = match issue_kind {
+        "stloads_publish_failed" => "Retry failed STLoads publish",
+        "stloads_sync_mismatch" => "Reconcile STLoads sync mismatch",
+        "stloads_posting_rejected" => "Resolve rejected STLoads posting",
+        "stloads_posting_stale" => "Refresh stale STLoads posting",
+        "stloads_response_follow_up" => "Follow up on STLoads response",
+        _ => "Resolve STLoads loadboard issue",
+    };
+    let record_label = loadboard
+        .remote_record_id
+        .as_deref()
+        .unwrap_or("local loadboard record");
+    format!("{label}: {record_label}")
+}
+
 fn task_due_filter_token(value: &str) -> Option<&'static str> {
     match value
         .trim()
@@ -10762,6 +11858,82 @@ fn task_workload_route_target(owner: Option<&str>, queue: Option<&str>, priority
     } else {
         let _owner_route_prefix = TASK_WORKLOAD_OWNER_ROUTE_PREFIX;
         format!("/tasks?{}", params.join("&"))
+    }
+}
+
+fn task_service_level_widget_route_target(id: &str, filter_value: Option<&str>) -> String {
+    match id {
+        "overdue_tasks" => "/tasks?due=overdue".to_string(),
+        "due_today_tasks" => "/tasks?due=today".to_string(),
+        "unassigned_high_priority_tasks" => "/tasks?priority=high&owner=unassigned".to_string(),
+        "escalated_tasks" => "/tasks?escalation=escalated".to_string(),
+        "blocked_tasks" => "/tasks?status=blocked".to_string(),
+        "queue_backlog" => format!(
+            "/tasks?queue={}",
+            task_url_component(filter_value.unwrap_or("unassigned"))
+        ),
+        _ => "/tasks".to_string(),
+    }
+}
+
+fn validate_task_bulk_review_action(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "assign" | "bulk_assign" => Some("assign"),
+        "status" | "bulk_status" | "change_status" => Some("status"),
+        "priority" | "bulk_priority" | "change_priority" => Some("priority"),
+        "queue" | "bulk_queue" | "change_queue" => Some("queue"),
+        "due_date" | "due" | "bulk_due_date" | "change_due_date" => Some("due_date"),
+        "escalate" | "bulk_escalate" | "escalation" => Some("escalate"),
+        _ => None,
+    }
+}
+
+fn task_bulk_review_warning_codes(
+    action: &str,
+    queues: &[String],
+    related_entity_types: &[String],
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if queues.len() > 1 {
+        warnings.push("cross_queue_bulk_action".to_string());
+    }
+    if related_entity_types.len() > 1 {
+        warnings.push("cross_entity_bulk_action".to_string());
+    }
+    match action {
+        "status" => warnings.push("bulk_status_change".to_string()),
+        "due_date" => warnings.push("bulk_due_date_change".to_string()),
+        "queue" => warnings.push("bulk_queue_change".to_string()),
+        "escalate" => warnings.push("bulk_escalation_change".to_string()),
+        _ => {}
+    }
+    warnings
+}
+
+fn task_bulk_review_requires_confirmation(
+    action: &str,
+    warnings: &[String],
+    affected_count: i64,
+) -> bool {
+    affected_count > 10
+        || matches!(action, "status" | "due_date" | "queue" | "escalate")
+        || warnings.iter().any(|warning| {
+            matches!(
+                warning.as_str(),
+                "cross_queue_bulk_action" | "cross_entity_bulk_action"
+            )
+        })
+}
+
+fn task_bulk_review_mutation_route(action: &str) -> &'static str {
+    match action {
+        "priority" => "PATCH /api/tasks/bulk/priority",
+        _ => "POST /api/dashboard/bulk",
     }
 }
 
@@ -12457,6 +13629,125 @@ mod tests {
     }
 
     #[test]
+    fn task_service_level_widgets_return_backend_counts_and_filter_routes() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let widget_docs = include_str!("../../../docs/tasks-service-level-widgets.md");
+
+        for expected in [
+            "\"/service-level-widgets\"",
+            "get(get_task_service_level_widgets)",
+            "struct TaskServiceLevelWidgetResponse",
+            "struct TaskServiceLevelWidget",
+            "async fn get_task_service_level_widgets",
+            "TaskPermission::Read",
+            "tasks.company_name = $1",
+            "overdue_tasks",
+            "due_today_tasks",
+            "unassigned_high_priority_tasks",
+            "escalated_tasks",
+            "blocked_tasks",
+            "queue_backlog",
+            "task_service_level_widget_route_target",
+            "/tasks?due=overdue",
+            "/tasks?due=today",
+            "/tasks?priority=high",
+            "/tasks?escalation=escalated",
+            "/tasks?status=blocked",
+            "/tasks?queue=",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task service-level widget source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks service-level dashboard widgets",
+            "GET /api/tasks/service-level-widgets",
+            "Show overdue tasks, due-today tasks, unassigned high-priority tasks, escalated tasks, blocked tasks, and queue backlog",
+            "Drive widgets from backend aggregates",
+            "Link each widget to a filtered task view",
+            "Hide widgets the user cannot access",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                widget_docs.contains(expected),
+                "missing task service-level widget doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks service-level dashboard widgets:"));
+        assert!(route_docs.contains("GET /api/tasks/service-level-widgets"));
+        assert!(route_docs.contains("docs/tasks-service-level-widgets.md"));
+        assert!(route_docs.contains("overdue tasks, due-today tasks, unassigned high-priority tasks, escalated tasks, blocked tasks, and queue backlog"));
+    }
+
+    #[test]
+    fn task_bulk_action_review_summarizes_risk_requires_confirmation_and_routes_results() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let review_docs = include_str!("../../../docs/tasks-bulk-action-review.md");
+
+        for expected in [
+            "\"/bulk/review\"",
+            "post(review_task_bulk_action)",
+            "struct TaskBulkReviewRequest",
+            "struct TaskBulkReviewResponse",
+            "struct TaskBulkReviewItem",
+            "async fn review_task_bulk_action",
+            "TaskPermission::Bulk",
+            "validate_task_bulk_review_action(",
+            "task_bulk_review_warning_codes(",
+            "task_bulk_review_requires_confirmation(",
+            "affected_count",
+            "queues",
+            "related_entity_types",
+            "per_task",
+            "high_risk",
+            "requires_confirmation",
+            "cross_queue_bulk_action",
+            "cross_entity_bulk_action",
+            "bulk_due_date_change",
+            "bulk_status_change",
+            "POST /api/dashboard/bulk",
+            "PATCH /api/tasks/bulk/priority",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task bulk review source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks bulk action review step",
+            "POST /api/tasks/bulk/review",
+            "Show affected task count before bulk assign, status, priority, queue, due date, or escalation changes",
+            "Warn when selected tasks cross queues or related entity types",
+            "Require confirmation for high-risk bulk changes",
+            "Return per-task success and failure results",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                review_docs.contains(expected),
+                "missing task bulk review doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks bulk action review step:"));
+        assert!(route_docs.contains("POST /api/tasks/bulk/review"));
+        assert!(route_docs.contains("POST /api/dashboard/bulk"));
+        assert!(route_docs.contains("PATCH /api/tasks/bulk/priority"));
+        assert!(route_docs.contains("docs/tasks-bulk-action-review.md"));
+    }
+
+    #[test]
     fn task_assignment_rules_route_new_tasks_authorize_changes_audit_and_fallback() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -13614,6 +14905,105 @@ mod tests {
         assert!(route_docs.contains("POST /api/tasks/tracking/:tracking_event_id/sync"));
         assert!(route_docs.contains("backend/migrations/0049_task_tracking_links.sql"));
         assert!(route_docs.contains("docs/tasks-tracking-workflow.md"));
+    }
+
+    #[test]
+    fn task_loadboard_workflow_links_stloads_records_retries_eligible_actions_and_audits() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let docs = include_str!("../../../docs/tasks-loadboard-workflow.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0050_task_loadboard_links.sql");
+
+        for expected in [
+            "\"/loadboard/:loadboard_event_id/tasks\"",
+            "get(list_loadboard_tasks).post(create_loadboard_task)",
+            "\"/loadboard/:loadboard_event_id/retry\"",
+            "post(retry_loadboard_task_action)",
+            "struct TaskLoadboardRecord",
+            "struct TaskLoadboardLinkRecord",
+            "struct TaskLoadboardTaskRequest",
+            "struct TaskLoadboardTasksResponse",
+            "struct TaskLoadboardRetryRequest",
+            "struct TaskLoadboardRetryResponse",
+            "fetch_task_loadboard_record(",
+            "validate_task_loadboard_issue_kind(",
+            "validate_task_loadboard_retry_action(",
+            "insert_task_loadboard_link(",
+            "record_task_loadboard_retry_action(",
+            "write_task_loadboard_link_audit(",
+            "task_loadboard_link_audit_event(",
+            "task_loadboard_task_created",
+            "task_loadboard_link_created",
+            "task_loadboard_retry_requested",
+            "task_loadboard_action_audited",
+            "stloads_publish_failed",
+            "stloads_sync_mismatch",
+            "stloads_posting_rejected",
+            "stloads_posting_stale",
+            "stloads_response_follow_up",
+            "invalid_task_loadboard_issue",
+            "invalid_task_loadboard_retry_action",
+            "task_loadboard_cross_company_forbidden",
+            "task_loadboard_retry_not_eligible",
+            "TaskPermission::Create",
+            "TaskPermission::Update",
+            "TaskPermission::Read",
+            "SEARCH_LOADS",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task loadboard workflow source {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists task_loadboard_links",
+            "loadboard_event_id uuid not null references load_events(id)",
+            "load_id uuid not null references loads(id)",
+            "task_id uuid not null references tasks(id)",
+            "company_name text not null",
+            "issue_kind text not null",
+            "remote_record_id text",
+            "retry_action text",
+            "retry_requested_at timestamptz",
+            "retry_requested_by_user_id uuid references users(id)",
+            "resolved_at timestamptz",
+            "task_loadboard_links_company_event_idx",
+            "task_loadboard_links_company_task_idx",
+            "task_loadboard_links_retry_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing task loadboard workflow migration {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks loadboard workflow integration",
+            "GET /api/tasks/loadboard/:loadboard_event_id/tasks",
+            "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+            "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+            "Create tasks for failed STLoads publish, sync mismatch, posting rejection, stale posting, and loadboard response follow-up",
+            "Link tasks to the loadboard posting or STLoads sync record",
+            "Retry eligible loadboard actions from authorized task actions",
+            "Audit all loadboard task actions",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing task loadboard workflow doc {expected}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks loadboard workflow integration:"));
+        assert!(route_docs.contains("GET /api/tasks/loadboard/:loadboard_event_id/tasks"));
+        assert!(route_docs.contains("POST /api/tasks/loadboard/:loadboard_event_id/tasks"));
+        assert!(route_docs.contains("POST /api/tasks/loadboard/:loadboard_event_id/retry"));
+        assert!(route_docs.contains("backend/migrations/0050_task_loadboard_links.sql"));
+        assert!(route_docs.contains("docs/tasks-loadboard-workflow.md"));
     }
 
     #[test]

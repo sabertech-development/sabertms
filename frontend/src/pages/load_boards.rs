@@ -9,6 +9,22 @@ const STLOADS_WEBHOOK_EVENTS_ROUTE: &str = "/api/loadboard/stloads/events?limit=
 const LOAD_BOARDS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOAD_BOARD_CREATE_TASK_ROUTE: &str = "/api/dashboard/actions/create-task";
 
+fn load_board_loads_page_route(cursor: Option<usize>) -> String {
+    let mut route = LOAD_BOARDS_ROUTE.to_string();
+    if let Some(cursor) = cursor {
+        route.push_str(&format!("&cursor={cursor}"));
+    }
+    route
+}
+
+fn load_board_webhook_events_page_route(cursor: Option<usize>) -> String {
+    let mut route = STLOADS_WEBHOOK_EVENTS_ROUTE.to_string();
+    if let Some(cursor) = cursor {
+        route.push_str(&format!("&cursor={cursor}"));
+    }
+    route
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct LoadBoardListResponse {
     loads: Vec<LoadBoardLoad>,
@@ -29,6 +45,7 @@ struct LoadBoardSessionUser {
 #[derive(Clone, Debug, Deserialize)]
 struct StloadsWebhookEventsResponse {
     events: Vec<StloadsWebhookEvent>,
+    next_cursor: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -95,6 +112,38 @@ struct LoadBoardFollowUpTaskAction {
     csrf_header: (&'static str, &'static str),
     idempotency_header: (&'static str, String),
     payload: LoadBoardFollowUpTaskPayload,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct LoadBoardFilterFlags {
+    needs_action: bool,
+    booked: bool,
+    not_synced: bool,
+    rate_missing: bool,
+    documents_missing: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct LoadBoardFilters {
+    search: String,
+    board_status: String,
+    customer: String,
+    lane: String,
+    equipment: String,
+    posted_by: String,
+    failure_type: String,
+    date_from: String,
+    date_to: String,
+    sort: String,
+    flags: LoadBoardFilterFlags,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardSavedView {
+    id: &'static str,
+    label: &'static str,
+    view: LoadBoardView,
+    filters: LoadBoardFilters,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +251,8 @@ pub fn LoadBoardsPage() -> impl IntoView {
     let permissions = create_rw_signal(Vec::<String>::new());
     let selected_id = create_rw_signal(None::<String>);
     let selected_view = create_rw_signal(LoadBoardView::All);
+    let filters = create_rw_signal(LoadBoardFilters::default());
+    let selected_saved_view = create_rw_signal("all-handoffs".to_string());
     let loading = create_rw_signal(true);
     let webhook_loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
@@ -209,6 +260,9 @@ pub fn LoadBoardsPage() -> impl IntoView {
     let selected_events_error = create_rw_signal(None::<String>);
     let action_message = create_rw_signal(None::<String>);
     let next_cursor = create_rw_signal(None::<usize>);
+    let loading_more = create_rw_signal(false);
+    let webhook_next_cursor = create_rw_signal(None::<usize>);
+    let webhook_loading_more = create_rw_signal(false);
     let refresh_tick = create_rw_signal(0usize);
     let auth_navigate = navigate.clone();
 
@@ -232,7 +286,10 @@ pub fn LoadBoardsPage() -> impl IntoView {
         error.set(None);
         let auth_navigate = auth_navigate.clone();
         spawn_local(async move {
-            match Request::get(LOAD_BOARDS_ROUTE).send().await {
+            match Request::get(&load_board_loads_page_route(None))
+                .send()
+                .await
+            {
                 Ok(response) if response.ok() => {
                     match response.json::<LoadBoardListResponse>().await {
                         Ok(payload) => {
@@ -302,10 +359,16 @@ pub fn LoadBoardsPage() -> impl IntoView {
         webhook_error.set(None);
         let webhook_auth_navigate = webhook_auth_navigate.clone();
         spawn_local(async move {
-            match Request::get(STLOADS_WEBHOOK_EVENTS_ROUTE).send().await {
+            match Request::get(&load_board_webhook_events_page_route(None))
+                .send()
+                .await
+            {
                 Ok(response) if response.ok() => {
                     match response.json::<StloadsWebhookEventsResponse>().await {
-                        Ok(payload) => webhook_events.set(payload.events),
+                        Ok(payload) => {
+                            webhook_next_cursor.set(payload.next_cursor);
+                            webhook_events.set(payload.events);
+                        }
                         Err(_) => webhook_error.set(Some("Webhook events unavailable".to_string())),
                     }
                 }
@@ -324,10 +387,22 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
     let visible_loads = create_memo(move |_| {
         let current = selected_view.get();
-        loads
+        let filters = filters.get();
+        load_board_apply_filters(
+            loads
+                .get()
+                .into_iter()
+                .filter(|load| current.includes(load))
+                .collect::<Vec<_>>(),
+            &filters,
+        )
+    });
+    let visible_webhook_events = create_memo(move |_| {
+        let query = filters.get().search;
+        webhook_events
             .get()
             .into_iter()
-            .filter(|load| current.includes(load))
+            .filter(|event| load_board_webhook_event_matches_search(event, &query))
             .collect::<Vec<_>>()
     });
 
@@ -365,6 +440,24 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
             <section class="loadboards-layout">
                 <section class="loadboards-panel">
+                    <nav class="loadboards-saved-views" aria-label="Load board saved views">
+                        {builtin_load_board_saved_views().into_iter().map(|saved_view| {
+                            let saved_id = saved_view.id.to_string();
+                            let saved_id_for_class = saved_id.clone();
+                            let saved_view_for_click = saved_view.clone();
+                            view! {
+                                <button
+                                    type="button"
+                                    class:active=move || selected_saved_view.get() == saved_id_for_class
+                                    on:click=move |_| {
+                                        selected_view.set(saved_view_for_click.view);
+                                        filters.set(saved_view_for_click.filters.clone());
+                                        selected_saved_view.set(saved_id.clone());
+                                    }
+                                >{saved_view.label}</button>
+                            }
+                        }).collect_view()}
+                    </nav>
                     <nav class="loadboards-tabs" aria-label="Load board views">
                         {LoadBoardView::all().into_iter().map(|view_id| {
                             let count = if view_id == LoadBoardView::WebhookEvents {
@@ -376,7 +469,10 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class:active=move || selected_view.get() == view_id
-                                    on:click=move |_| selected_view.set(view_id)
+                                    on:click=move |_| {
+                                        selected_view.set(view_id);
+                                        selected_saved_view.set("custom".to_string());
+                                    }
                                 >
                                     <span>{view_id.label()}</span>
                                     <strong>{count}</strong>
@@ -388,21 +484,35 @@ pub fn LoadBoardsPage() -> impl IntoView {
                     <div class="loadboards-panel-header">
                         <h2>{move || selected_view.get().label()}</h2>
                         <span>{move || if selected_view.get() == LoadBoardView::WebhookEvents {
-                            load_board_webhook_page_state(webhook_loading.get(), webhook_events.get().len())
+                            load_board_webhook_page_state(webhook_loading.get(), visible_webhook_events.get().len(), webhook_next_cursor.get())
                         } else {
                             load_board_page_state(loading.get(), visible_loads.get().len(), next_cursor.get())
                         }}</span>
                     </div>
+                    {load_board_search_bar(filters)}
 
                     {move || if selected_view.get() == LoadBoardView::WebhookEvents {
-                        load_board_webhook_events_table(
-                            webhook_loading.get(),
-                            webhook_events.get(),
-                            webhook_error.get(),
-                            permissions.get(),
-                            action_message,
-                            refresh_tick,
-                        )
+                        view! { <></> }.into_view()
+                    } else {
+                        load_board_filter_bar(filters)
+                    }}
+
+                    {move || if selected_view.get() == LoadBoardView::WebhookEvents {
+                        view! {
+                            {load_board_webhook_events_table(
+                                webhook_loading.get(),
+                                visible_webhook_events.get(),
+                                webhook_error.get(),
+                                permissions.get(),
+                                action_message,
+                                refresh_tick,
+                            )}
+                            {load_board_webhook_load_more_controls(
+                                webhook_loading_more,
+                                webhook_next_cursor,
+                                webhook_events,
+                            )}
+                        }.into_view()
                     } else {
                         view! {
                             <div class="loadboards-table-scroll">
@@ -433,6 +543,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                     </tbody>
                                 </table>
                             </div>
+                            {load_board_load_more_controls(
+                                loading_more,
+                                next_cursor,
+                                loads,
+                            )}
                         }.into_view()
                     }}
                 </section>
@@ -541,6 +656,254 @@ fn load_board_rows(
         .into_view()
 }
 
+fn load_board_load_more_controls(
+    loading_more: RwSignal<bool>,
+    next_cursor: RwSignal<Option<usize>>,
+    loads: RwSignal<Vec<LoadBoardLoad>>,
+) -> View {
+    view! {
+        <div class="loadboards-pagination">
+            <button
+                type="button"
+                disabled=move || loading_more.get() || next_cursor.get().is_none()
+                on:click=move |_| {
+                    let Some(cursor) = next_cursor.get_untracked() else {
+                        return;
+                    };
+                    loading_more.set(true);
+                    spawn_local(async move {
+                        match Request::get(&load_board_loads_page_route(Some(cursor))).send().await {
+                            Ok(response) if response.ok() => {
+                                match response.json::<LoadBoardListResponse>().await {
+                                    Ok(payload) => {
+                                        next_cursor.set(payload.next_cursor);
+                                        loads.update(|current| {
+                                            *current = merge_load_board_pages(
+                                                std::mem::take(current),
+                                                payload.loads,
+                                            );
+                                        });
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                        loading_more.set(false);
+                    });
+                }
+            >{move || if loading_more.get() { "Loading" } else if next_cursor.get().is_some() { "Load more" } else { "All records loaded" }}</button>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_filter_bar(filters: RwSignal<LoadBoardFilters>) -> View {
+    view! {
+        <section class="loadboards-filter-bar" aria-label="Load board filters">
+            <select
+                aria-label="Board status"
+                prop:value=move || filters.get().board_status
+                on:change=move |event| filters.update(|next| next.board_status = event_target_value(&event))
+            >
+                <option value="">"Any status"</option>
+                <option value="Ready to post">"Ready to post"</option>
+                <option value="Waiting for STLoads">"Waiting for STLoads"</option>
+                <option value="Posted">"Posted"</option>
+                <option value="Booked on STLoads">"Booked on STLoads"</option>
+                <option value="Push failed">"Push failed"</option>
+                <option value="Withdrawn">"Withdrawn"</option>
+                <option value="Closed">"Closed"</option>
+            </select>
+            <input
+                type="search"
+                aria-label="Customer"
+                placeholder="Customer"
+                prop:value=move || filters.get().customer
+                on:input=move |event| filters.update(|next| next.customer = event_target_value(&event))
+            />
+            <input
+                type="search"
+                aria-label="Lane"
+                placeholder="Lane"
+                prop:value=move || filters.get().lane
+                on:input=move |event| filters.update(|next| next.lane = event_target_value(&event))
+            />
+            <input
+                type="search"
+                aria-label="Equipment"
+                placeholder="Equipment"
+                prop:value=move || filters.get().equipment
+                on:input=move |event| filters.update(|next| next.equipment = event_target_value(&event))
+            />
+            <input
+                type="search"
+                aria-label="Posted by"
+                placeholder="Posted by"
+                prop:value=move || filters.get().posted_by
+                on:input=move |event| filters.update(|next| next.posted_by = event_target_value(&event))
+            />
+            <select
+                aria-label="Failure type"
+                prop:value=move || filters.get().failure_type
+                on:change=move |event| filters.update(|next| next.failure_type = event_target_value(&event))
+            >
+                <option value="">"Any failure"</option>
+                <option value="webhook">"Webhook"</option>
+                <option value="reject">"Rejected"</option>
+                <option value="duplicate">"Duplicate"</option>
+                <option value="credential">"Credential"</option>
+                <option value="timeout">"Timeout"</option>
+                <option value="validation">"Validation"</option>
+            </select>
+            <input
+                type="date"
+                aria-label="Date from"
+                prop:value=move || filters.get().date_from
+                on:input=move |event| filters.update(|next| next.date_from = event_target_value(&event))
+            />
+            <input
+                type="date"
+                aria-label="Date to"
+                prop:value=move || filters.get().date_to
+                on:input=move |event| filters.update(|next| next.date_to = event_target_value(&event))
+            />
+            <select
+                aria-label="Sort load boards"
+                prop:value=move || filters.get().sort
+                on:change=move |event| filters.update(|next| next.sort = event_target_value(&event))
+            >
+                <option value="">"Current order"</option>
+                <option value="updated_desc">"Updated newest"</option>
+                <option value="updated_asc">"Updated oldest"</option>
+                <option value="posted_desc">"Posted newest"</option>
+                <option value="status_asc">"Status A-Z"</option>
+                <option value="customer_asc">"Customer A-Z"</option>
+                <option value="origin_asc">"Origin A-Z"</option>
+                <option value="destination_asc">"Destination A-Z"</option>
+                <option value="equipment_asc">"Equipment A-Z"</option>
+                <option value="failures_desc">"Most failures"</option>
+                <option value="retries_desc">"Most retries"</option>
+            </select>
+            <div class="loadboards-filter-flags">
+                {load_board_filter_checkbox(filters, "Needs action", |flags| &mut flags.needs_action)}
+                {load_board_filter_checkbox(filters, "Booked", |flags| &mut flags.booked)}
+                {load_board_filter_checkbox(filters, "Not synced", |flags| &mut flags.not_synced)}
+                {load_board_filter_checkbox(filters, "Rate missing", |flags| &mut flags.rate_missing)}
+                {load_board_filter_checkbox(filters, "Docs missing", |flags| &mut flags.documents_missing)}
+            </div>
+            <button
+                type="button"
+                class="loadboards-clear-filters"
+                disabled=move || filters.get() == LoadBoardFilters::default()
+                on:click=move |_| filters.set(LoadBoardFilters::default())
+            >"Clear"</button>
+        </section>
+    }
+    .into_view()
+}
+
+fn load_board_search_bar(filters: RwSignal<LoadBoardFilters>) -> View {
+    view! {
+        <section class="loadboards-search-bar" aria-label="Load board search">
+            <input
+                type="search"
+                aria-label="Search load boards"
+                placeholder="Search load, customer, lane, equipment, STLoads record, operator, failure"
+                prop:value=move || filters.get().search
+                on:input=move |event| filters.update(|next| next.search = event_target_value(&event))
+            />
+        </section>
+    }
+    .into_view()
+}
+
+fn builtin_load_board_saved_views() -> Vec<LoadBoardSavedView> {
+    vec![
+        load_board_saved_view("all-handoffs", "All Handoffs", LoadBoardView::All, ""),
+        load_board_saved_view(
+            "needs-action",
+            "Needs Action",
+            LoadBoardView::NeedsAction,
+            "",
+        ),
+        load_board_saved_view("failed-sync", "Failed Sync", LoadBoardView::SyncErrors, ""),
+        load_board_saved_view(
+            "queued",
+            "Queued",
+            LoadBoardView::PostingQueue,
+            "Waiting for STLoads",
+        ),
+        load_board_saved_view("posted", "Posted", LoadBoardView::Posted, "Posted"),
+        load_board_saved_view(
+            "booked",
+            "Booked",
+            LoadBoardView::Booked,
+            "Booked on STLoads",
+        ),
+        load_board_saved_view("withdrawn", "Withdrawn", LoadBoardView::Closed, "Withdrawn"),
+        load_board_saved_view("closed", "Closed", LoadBoardView::Closed, "Closed"),
+        load_board_saved_view(
+            "webhook-issues",
+            "Webhook Issues",
+            LoadBoardView::WebhookEvents,
+            "",
+        ),
+    ]
+}
+
+fn load_board_saved_view(
+    id: &'static str,
+    label: &'static str,
+    view: LoadBoardView,
+    board_status: &'static str,
+) -> LoadBoardSavedView {
+    LoadBoardSavedView {
+        id,
+        label,
+        view,
+        filters: LoadBoardFilters {
+            board_status: board_status.to_string(),
+            ..LoadBoardFilters::default()
+        },
+    }
+}
+
+fn load_board_saved_view_by_id(id: &str) -> LoadBoardSavedView {
+    builtin_load_board_saved_views()
+        .into_iter()
+        .find(|view| view.id == id)
+        .unwrap_or_else(|| builtin_load_board_saved_views().remove(0))
+}
+
+fn load_board_saved_view_route_contract(_view: &LoadBoardSavedView) -> &'static str {
+    "GET /api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"
+}
+
+fn load_board_filter_checkbox(
+    filters: RwSignal<LoadBoardFilters>,
+    label: &'static str,
+    field: fn(&mut LoadBoardFilterFlags) -> &mut bool,
+) -> View {
+    view! {
+        <label class="loadboards-filter-check">
+            <input
+                type="checkbox"
+                prop:checked=move || {
+                    let mut flags = filters.get().flags;
+                    *field(&mut flags)
+                }
+                on:change=move |event| {
+                    let checked = event_target_checked(&event);
+                    filters.update(|next| *field(&mut next.flags) = checked);
+                }
+            />
+            <span>{label}</span>
+        </label>
+    }
+    .into_view()
+}
+
 fn load_board_webhook_events_table(
     loading: bool,
     rows: Vec<StloadsWebhookEvent>,
@@ -575,6 +938,48 @@ fn load_board_webhook_events_table(
                     )}
                 </tbody>
             </table>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_webhook_load_more_controls(
+    loading_more: RwSignal<bool>,
+    next_cursor: RwSignal<Option<usize>>,
+    webhook_events: RwSignal<Vec<StloadsWebhookEvent>>,
+) -> View {
+    view! {
+        <div class="loadboards-pagination">
+            <button
+                type="button"
+                disabled=move || loading_more.get() || next_cursor.get().is_none()
+                on:click=move |_| {
+                    let Some(cursor) = next_cursor.get_untracked() else {
+                        return;
+                    };
+                    loading_more.set(true);
+                    spawn_local(async move {
+                        match Request::get(&load_board_webhook_events_page_route(Some(cursor))).send().await {
+                            Ok(response) if response.ok() => {
+                                match response.json::<StloadsWebhookEventsResponse>().await {
+                                    Ok(payload) => {
+                                        next_cursor.set(payload.next_cursor);
+                                        webhook_events.update(|current| {
+                                            *current = merge_load_board_webhook_event_pages(
+                                                std::mem::take(current),
+                                                payload.events,
+                                            );
+                                        });
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                        loading_more.set(false);
+                    });
+                }
+            >{move || if loading_more.get() { "Loading" } else if next_cursor.get().is_some() { "Load more" } else { "All events loaded" }}</button>
         </div>
     }
     .into_view()
@@ -1237,7 +1642,12 @@ fn load_board_can_push_to_stloads(load: &LoadBoardLoad, permissions: &[String]) 
 fn load_board_has_stloads_permission(permissions: &[String]) -> bool {
     load_board_has_permission(
         permissions,
-        &["loads.stloads", "loads.admin", "search.loads", "search.admin"],
+        &[
+            "loads.stloads",
+            "loads.admin",
+            "search.loads",
+            "search.admin",
+        ],
     )
 }
 
@@ -1665,6 +2075,268 @@ impl BlankOption for Option<&str> {
     }
 }
 
+fn load_board_apply_filters(
+    loads: Vec<LoadBoardLoad>,
+    filters: &LoadBoardFilters,
+) -> Vec<LoadBoardLoad> {
+    let filtered = loads
+        .into_iter()
+        .filter(|load| load_board_matches_filters(load, filters))
+        .collect();
+    load_board_apply_sort(filtered, &filters.sort)
+}
+
+fn merge_load_board_pages(
+    mut existing: Vec<LoadBoardLoad>,
+    incoming: Vec<LoadBoardLoad>,
+) -> Vec<LoadBoardLoad> {
+    for load in incoming {
+        if !existing.iter().any(|current| current.id == load.id) {
+            existing.push(load);
+        }
+    }
+    existing
+}
+
+fn merge_load_board_webhook_event_pages(
+    mut existing: Vec<StloadsWebhookEvent>,
+    incoming: Vec<StloadsWebhookEvent>,
+) -> Vec<StloadsWebhookEvent> {
+    for event in incoming {
+        if !existing.iter().any(|current| current.id == event.id) {
+            existing.push(event);
+        }
+    }
+    existing
+}
+
+fn load_board_matches_filters(load: &LoadBoardLoad, filters: &LoadBoardFilters) -> bool {
+    load_board_matches_search(load, &filters.search)
+        && load_board_filter_text_match(load_board_status_label(load), &filters.board_status)
+        && load_board_filter_text_match(
+            load.customer.as_deref().unwrap_or_default(),
+            &filters.customer,
+        )
+        && load_board_lane_matches(load, &filters.lane)
+        && load_board_filter_text_match(
+            load.equipment_requirements.as_deref().unwrap_or_default(),
+            &filters.equipment,
+        )
+        && load_board_filter_text_match(
+            load.owner.as_deref().unwrap_or_default(),
+            &filters.posted_by,
+        )
+        && load_board_failure_matches(load, &filters.failure_type)
+        && load_board_date_matches(load, &filters.date_from, &filters.date_to)
+        && load_board_flag_matches(load, &filters.flags)
+}
+
+fn load_board_matches_search(load: &LoadBoardLoad, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let search_text = [
+        load.id.as_str(),
+        load.load_number.as_str(),
+        load.status.as_str(),
+        load.customer.as_deref().unwrap_or_default(),
+        load.origin.as_deref().unwrap_or_default(),
+        load.destination.as_deref().unwrap_or_default(),
+        load.equipment_requirements.as_deref().unwrap_or_default(),
+        load.owner.as_deref().unwrap_or_default(),
+        load.carrier.as_deref().unwrap_or_default(),
+        load.stloads_state.as_deref().unwrap_or_default(),
+        load_board_status_label(load),
+        sync_error_reason(load),
+    ]
+    .join(" ")
+    .to_ascii_lowercase();
+    search_text.contains(&query)
+}
+
+fn load_board_webhook_event_matches_search(event: &StloadsWebhookEvent, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    [
+        event.id.as_str(),
+        event.load_id.as_str(),
+        event.load_number.as_str(),
+        event.status.as_str(),
+        event.result.as_str(),
+        event.message.as_str(),
+        event.remote_record_id.as_deref().unwrap_or_default(),
+        event.actor_email.as_deref().unwrap_or_default(),
+    ]
+    .join(" ")
+    .to_ascii_lowercase()
+    .contains(&query)
+}
+
+fn load_board_filter_text_match(value: &str, filter: &str) -> bool {
+    let filter = filter.trim().to_ascii_lowercase();
+    filter.is_empty() || value.to_ascii_lowercase().contains(&filter)
+}
+
+fn load_board_lane_matches(load: &LoadBoardLoad, lane: &str) -> bool {
+    let lane = lane.trim().to_ascii_lowercase();
+    if lane.is_empty() {
+        return true;
+    }
+    [
+        load.origin.as_deref().unwrap_or_default(),
+        load.destination.as_deref().unwrap_or_default(),
+    ]
+    .join(" ")
+    .to_ascii_lowercase()
+    .contains(&lane)
+}
+
+fn load_board_failure_matches(load: &LoadBoardLoad, failure_type: &str) -> bool {
+    let failure_type = failure_type.trim().to_ascii_lowercase();
+    if failure_type.is_empty() {
+        return true;
+    }
+    let state = load
+        .stloads_state
+        .as_deref()
+        .unwrap_or(&load.status)
+        .to_ascii_lowercase();
+    let reason = sync_error_reason(load).to_ascii_lowercase();
+    state.contains(&failure_type) || reason.contains(&failure_type)
+}
+
+fn load_board_date_matches(load: &LoadBoardLoad, date_from: &str, date_to: &str) -> bool {
+    let date = load.updated_at.get(0..10).unwrap_or_default();
+    let from = date_from.trim();
+    let to = date_to.trim();
+    (from.is_empty() || date >= from) && (to.is_empty() || date <= to)
+}
+
+fn load_board_flag_matches(load: &LoadBoardLoad, flags: &LoadBoardFilterFlags) -> bool {
+    (!flags.needs_action || load_board_needs_action(load))
+        && (!flags.booked || board_state_is(load, "booked"))
+        && (!flags.not_synced || board_state_is(load, "not_posted"))
+        && (!flags.rate_missing || load.rate.as_deref().is_none_or_blank())
+        && (!flags.documents_missing
+            || load.documents.as_deref().is_none_or_blank()
+            || readiness_label(load.documents.as_deref()) == "Needs review")
+}
+
+fn load_board_apply_sort(mut loads: Vec<LoadBoardLoad>, sort: &str) -> Vec<LoadBoardLoad> {
+    match sort.trim() {
+        "updated_desc" => loads.sort_by(load_board_updated_desc),
+        "updated_asc" => loads.sort_by(load_board_updated_asc),
+        "posted_desc" => loads.sort_by(load_board_posted_desc),
+        "status_asc" => loads.sort_by(|left, right| {
+            load_board_status_label(left)
+                .cmp(load_board_status_label(right))
+                .then_with(|| left.load_number.cmp(&right.load_number))
+        }),
+        "customer_asc" => loads.sort_by(|left, right| {
+            load_board_sort_text(left.customer.as_deref())
+                .cmp(&load_board_sort_text(right.customer.as_deref()))
+                .then_with(|| left.load_number.cmp(&right.load_number))
+        }),
+        "origin_asc" => loads.sort_by(|left, right| {
+            load_board_sort_text(left.origin.as_deref())
+                .cmp(&load_board_sort_text(right.origin.as_deref()))
+                .then_with(|| left.load_number.cmp(&right.load_number))
+        }),
+        "destination_asc" => loads.sort_by(|left, right| {
+            load_board_sort_text(left.destination.as_deref())
+                .cmp(&load_board_sort_text(right.destination.as_deref()))
+                .then_with(|| left.load_number.cmp(&right.load_number))
+        }),
+        "equipment_asc" => loads.sort_by(|left, right| {
+            load_board_sort_text(left.equipment_requirements.as_deref())
+                .cmp(&load_board_sort_text(
+                    right.equipment_requirements.as_deref(),
+                ))
+                .then_with(|| left.load_number.cmp(&right.load_number))
+        }),
+        "failures_desc" => loads.sort_by(|left, right| {
+            load_board_failure_count(right)
+                .cmp(&load_board_failure_count(left))
+                .then_with(|| load_board_updated_desc(left, right))
+        }),
+        "retries_desc" => loads.sort_by(|left, right| {
+            load_board_retry_count(right)
+                .cmp(&load_board_retry_count(left))
+                .then_with(|| load_board_updated_desc(left, right))
+        }),
+        _ => {}
+    }
+    loads
+}
+
+fn load_board_updated_desc(left: &LoadBoardLoad, right: &LoadBoardLoad) -> std::cmp::Ordering {
+    right
+        .updated_at
+        .cmp(&left.updated_at)
+        .then_with(|| left.load_number.cmp(&right.load_number))
+}
+
+fn load_board_updated_asc(left: &LoadBoardLoad, right: &LoadBoardLoad) -> std::cmp::Ordering {
+    left.updated_at
+        .cmp(&right.updated_at)
+        .then_with(|| left.load_number.cmp(&right.load_number))
+}
+
+fn load_board_posted_desc(left: &LoadBoardLoad, right: &LoadBoardLoad) -> std::cmp::Ordering {
+    load_board_posted_sort_value(right)
+        .cmp(&load_board_posted_sort_value(left))
+        .then_with(|| load_board_updated_desc(left, right))
+}
+
+fn load_board_posted_sort_value(load: &LoadBoardLoad) -> &str {
+    match normalized_board_state(load.stloads_state.as_deref(), &load.status) {
+        "queued" | "posted" | "booked" | "withdrawn" | "closed" | "failed" => &load.updated_at,
+        _ => "",
+    }
+}
+
+fn load_board_sort_text(value: Option<&str>) -> String {
+    value.unwrap_or_default().trim().to_ascii_lowercase()
+}
+
+fn load_board_failure_count(load: &LoadBoardLoad) -> usize {
+    let state = load
+        .stloads_state
+        .as_deref()
+        .unwrap_or(&load.status)
+        .to_ascii_lowercase();
+    let reason = sync_error_reason(load).to_ascii_lowercase();
+    [
+        "webhook",
+        "reject",
+        "duplicate",
+        "credential",
+        "auth",
+        "timeout",
+        "network",
+        "unavailable",
+        "validation",
+        "failed",
+        "error",
+    ]
+    .into_iter()
+    .filter(|needle| state.contains(needle) || reason.contains(needle))
+    .count()
+}
+
+fn load_board_retry_count(load: &LoadBoardLoad) -> usize {
+    let state = load
+        .stloads_state
+        .as_deref()
+        .unwrap_or(&load.status)
+        .to_ascii_lowercase();
+    let reason = sync_error_reason(load).to_ascii_lowercase();
+    usize::from(state.contains("retry") || reason.contains("retry"))
+}
+
 fn load_board_next_action(load: &LoadBoardLoad) -> &'static str {
     match normalized_board_state(load.stloads_state.as_deref(), &load.status) {
         "failed" => "Retry available",
@@ -1814,9 +2486,15 @@ fn load_board_page_state(
     }
 }
 
-fn load_board_webhook_page_state(loading: bool, count: usize) -> String {
+fn load_board_webhook_page_state(
+    loading: bool,
+    count: usize,
+    next_cursor: Option<usize>,
+) -> String {
     if loading {
         "Loading".to_string()
+    } else if next_cursor.is_some() {
+        format!("{count} shown")
     } else {
         format!("{count} events")
     }
@@ -2071,7 +2749,11 @@ mod tests {
             "loadboards-status loadboards-status-warning"
         );
         assert_eq!(load_board_webhook_retry_state(&event), "Not needed");
-        assert_eq!(load_board_webhook_page_state(false, 1), "1 events");
+        assert_eq!(load_board_webhook_page_state(false, 1, None), "1 events");
+        assert_eq!(
+            load_board_webhook_page_state(false, 75, Some(75)),
+            "75 shown"
+        );
     }
 
     #[test]
@@ -2276,6 +2958,294 @@ mod tests {
             load_board_follow_up_reason_for_load(&unresolved_sync, &[]),
             "Unresolved STLoads sync"
         );
+    }
+
+    #[test]
+    fn advanced_filters_match_status_customer_lane_equipment_owner_failure_and_dates() {
+        let mut posted = load_with_state(Some("posted"));
+        posted.customer = Some("Acme Foods".to_string());
+        posted.origin = Some("Dallas, TX".to_string());
+        posted.destination = Some("Atlanta, GA".to_string());
+        posted.equipment_requirements = Some("Dry van".to_string());
+        posted.owner = Some("pat@saber.test".to_string());
+        posted.updated_at = "2026-05-25T12:00:00Z".to_string();
+
+        let mut failed = load_with_state(Some("credential_error"));
+        failed.customer = Some("Northwind".to_string());
+        failed.origin = Some("Austin, TX".to_string());
+        failed.destination = Some("Miami, FL".to_string());
+        failed.equipment_requirements = Some("Reefer".to_string());
+        failed.owner = Some("ops@saber.test".to_string());
+        failed.updated_at = "2026-05-24T09:00:00Z".to_string();
+
+        let filters = LoadBoardFilters {
+            search: "".to_string(),
+            board_status: "Posted".to_string(),
+            customer: "acme".to_string(),
+            lane: "atlanta".to_string(),
+            equipment: "dry".to_string(),
+            posted_by: "pat@".to_string(),
+            failure_type: "".to_string(),
+            date_from: "2026-05-25".to_string(),
+            date_to: "2026-05-25".to_string(),
+            sort: "".to_string(),
+            flags: LoadBoardFilterFlags::default(),
+        };
+
+        let filtered = load_board_apply_filters(vec![posted.clone(), failed.clone()], &filters);
+        assert_eq!(filtered, vec![posted]);
+
+        let failure_filters = LoadBoardFilters {
+            failure_type: "credential".to_string(),
+            ..LoadBoardFilters::default()
+        };
+        assert_eq!(
+            load_board_apply_filters(vec![failed.clone()], &failure_filters),
+            vec![failed]
+        );
+    }
+
+    #[test]
+    fn advanced_filter_flags_cover_needs_action_booked_not_synced_rate_and_documents() {
+        let booked = load_with_state(Some("booked"));
+        let not_synced = load_with_state(None);
+        let mut missing_rate = load_with_state(None);
+        missing_rate.rate = None;
+        let mut missing_documents = load_with_state(None);
+        missing_documents.documents = None;
+
+        assert!(load_board_matches_filters(
+            &booked,
+            &LoadBoardFilters {
+                flags: LoadBoardFilterFlags {
+                    booked: true,
+                    ..LoadBoardFilterFlags::default()
+                },
+                ..LoadBoardFilters::default()
+            }
+        ));
+        assert!(load_board_matches_filters(
+            &not_synced,
+            &LoadBoardFilters {
+                flags: LoadBoardFilterFlags {
+                    not_synced: true,
+                    ..LoadBoardFilterFlags::default()
+                },
+                ..LoadBoardFilters::default()
+            }
+        ));
+        assert!(load_board_matches_filters(
+            &missing_rate,
+            &LoadBoardFilters {
+                flags: LoadBoardFilterFlags {
+                    rate_missing: true,
+                    needs_action: true,
+                    ..LoadBoardFilterFlags::default()
+                },
+                ..LoadBoardFilters::default()
+            }
+        ));
+        assert!(load_board_matches_filters(
+            &missing_documents,
+            &LoadBoardFilters {
+                flags: LoadBoardFilterFlags {
+                    documents_missing: true,
+                    ..LoadBoardFilterFlags::default()
+                },
+                ..LoadBoardFilters::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn saved_views_cover_required_load_board_workflows() {
+        let views = builtin_load_board_saved_views();
+        let labels = views.iter().map(|view| view.label).collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec![
+                "All Handoffs",
+                "Needs Action",
+                "Failed Sync",
+                "Queued",
+                "Posted",
+                "Booked",
+                "Withdrawn",
+                "Closed",
+                "Webhook Issues",
+            ]
+        );
+
+        assert_eq!(
+            load_board_saved_view_by_id("failed-sync").view,
+            LoadBoardView::SyncErrors
+        );
+        assert_eq!(
+            load_board_saved_view_by_id("webhook-issues").view,
+            LoadBoardView::WebhookEvents
+        );
+    }
+
+    #[test]
+    fn saved_views_apply_specific_filters_without_new_routes() {
+        let withdrawn = load_board_saved_view_by_id("withdrawn");
+        let closed = load_board_saved_view_by_id("closed");
+        let queued = load_board_saved_view_by_id("queued");
+
+        assert_eq!(withdrawn.view, LoadBoardView::Closed);
+        assert_eq!(withdrawn.filters.board_status, "Withdrawn");
+        assert_eq!(closed.filters.board_status, "Closed");
+        assert_eq!(queued.filters.board_status, "Waiting for STLoads");
+        assert_eq!(
+            load_board_saved_view_route_contract(&queued),
+            "GET /api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"
+        );
+    }
+
+    #[test]
+    fn search_matches_load_number_customer_lane_equipment_operator_and_failure_copy() {
+        let mut load = load_with_state(Some("credential_error"));
+        load.load_number = "SBR-900".to_string();
+        load.customer = Some("Blue River".to_string());
+        load.origin = Some("Dallas, TX".to_string());
+        load.destination = Some("Denver, CO".to_string());
+        load.equipment_requirements = Some("Flatbed".to_string());
+        load.owner = Some("broker@saber.test".to_string());
+
+        for query in [
+            "SBR-900",
+            "blue river",
+            "denver",
+            "flatbed",
+            "broker@saber",
+            "credentials",
+        ] {
+            assert!(load_board_matches_search(&load, query), "query {query}");
+        }
+        assert!(!load_board_matches_search(&load, "reefer"));
+    }
+
+    #[test]
+    fn search_matches_stloads_webhook_record_id_operator_and_failure_message() {
+        let event = StloadsWebhookEvent {
+            id: "event-100".to_string(),
+            load_id: "load-100".to_string(),
+            load_number: "SBR-100".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Carrier rejected rate confirmation".to_string(),
+            remote_record_id: Some("stloads-789".to_string()),
+            actor_email: Some("carrier@saber.test".to_string()),
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        for query in ["SBR-100", "stloads-789", "carrier@saber", "rejected rate"] {
+            assert!(
+                load_board_webhook_event_matches_search(&event, query),
+                "query {query}"
+            );
+        }
+        assert!(!load_board_webhook_event_matches_search(
+            &event,
+            "missing docs"
+        ));
+    }
+
+    #[test]
+    fn load_board_sort_orders_by_updated_posted_status_lane_equipment_failures_and_retries() {
+        let mut first = load_with_state(Some("posted"));
+        first.load_number = "SBR-001".to_string();
+        first.customer = Some("Beta Foods".to_string());
+        first.origin = Some("Dallas, TX".to_string());
+        first.destination = Some("Denver, CO".to_string());
+        first.equipment_requirements = Some("Reefer".to_string());
+        first.updated_at = "2026-05-24T10:00:00Z".to_string();
+
+        let mut second = load_with_state(Some("credential_error retry_requested"));
+        second.load_number = "SBR-002".to_string();
+        second.customer = Some("Acme Foods".to_string());
+        second.origin = Some("Atlanta, GA".to_string());
+        second.destination = Some("Chicago, IL".to_string());
+        second.equipment_requirements = Some("Dry van".to_string());
+        second.updated_at = "2026-05-25T10:00:00Z".to_string();
+
+        let cases = [
+            ("updated_desc", vec!["SBR-002", "SBR-001"]),
+            ("updated_asc", vec!["SBR-001", "SBR-002"]),
+            ("posted_desc", vec!["SBR-002", "SBR-001"]),
+            ("status_asc", vec!["SBR-001", "SBR-002"]),
+            ("customer_asc", vec!["SBR-002", "SBR-001"]),
+            ("origin_asc", vec!["SBR-002", "SBR-001"]),
+            ("destination_asc", vec!["SBR-002", "SBR-001"]),
+            ("equipment_asc", vec!["SBR-002", "SBR-001"]),
+            ("failures_desc", vec!["SBR-002", "SBR-001"]),
+            ("retries_desc", vec!["SBR-002", "SBR-001"]),
+        ];
+
+        for (sort, expected) in cases {
+            let filters = LoadBoardFilters {
+                sort: sort.to_string(),
+                ..LoadBoardFilters::default()
+            };
+            let actual = load_board_apply_filters(vec![first.clone(), second.clone()], &filters)
+                .into_iter()
+                .map(|load| load.load_number)
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "sort {sort}");
+        }
+    }
+
+    #[test]
+    fn load_board_page_routes_include_bounded_limit_cursor_and_sort_contract() {
+        assert_eq!(
+            load_board_loads_page_route(None),
+            "/api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"
+        );
+        assert_eq!(
+            load_board_loads_page_route(Some(150)),
+            "/api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc&cursor=150"
+        );
+        assert_eq!(
+            load_board_webhook_events_page_route(None),
+            "/api/loadboard/stloads/events?limit=75"
+        );
+        assert_eq!(
+            load_board_webhook_events_page_route(Some(225)),
+            "/api/loadboard/stloads/events?limit=75&cursor=225"
+        );
+    }
+
+    #[test]
+    fn load_board_page_append_preserves_existing_rows_and_deduplicates_by_id() {
+        let first = load_with_state(Some("posted"));
+        let mut second = load_with_state(Some("booked"));
+        second.id = "load-2".to_string();
+        second.load_number = "SBR-002".to_string();
+
+        let merged =
+            merge_load_board_pages(vec![first.clone()], vec![first.clone(), second.clone()]);
+        assert_eq!(merged, vec![first, second]);
+
+        let first_event = StloadsWebhookEvent {
+            id: "event-1".to_string(),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-001".to_string(),
+            status: "Status update".to_string(),
+            result: "Processed".to_string(),
+            message: "Posted".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        let mut second_event = first_event.clone();
+        second_event.id = "event-2".to_string();
+
+        let merged_events = merge_load_board_webhook_event_pages(
+            vec![first_event.clone()],
+            vec![first_event.clone(), second_event.clone()],
+        );
+        assert_eq!(merged_events, vec![first_event, second_event]);
     }
 
     fn metric_value(metrics: &[LoadBoardMetric], label: &str) -> String {

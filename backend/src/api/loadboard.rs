@@ -516,6 +516,7 @@ pub struct LoadEventsResponse {
 pub struct StloadsWebhookEventsResponse {
     pub contract_version: String,
     pub events: Vec<StloadsWebhookEventRecord>,
+    pub next_cursor: Option<usize>,
     pub route: &'static str,
 }
 
@@ -1268,6 +1269,7 @@ pub struct LoadEventsQuery {
 #[derive(Debug, Deserialize)]
 pub struct StloadsWebhookEventsQuery {
     pub limit: Option<i64>,
+    pub cursor: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5177,6 +5179,8 @@ async fn list_stloads_webhook_events(
         Err(response) => return response,
     };
     let limit = query.limit.unwrap_or(75).clamp(1, 200);
+    let cursor = query.cursor.unwrap_or(0).clamp(0, 5000);
+    let fetch_limit = limit + 1;
 
     let rows = match sqlx::query_as::<_, RawStloadsWebhookEventRecord>(
         r#"
@@ -5226,11 +5230,12 @@ async fn list_stloads_webhook_events(
             )
           )
         order by load_events.created_at desc, load_events.id asc
-        limit $2
+        limit $2 offset $3
         "#,
     )
     .bind(company_name)
-    .bind(limit)
+    .bind(fetch_limit)
+    .bind(cursor)
     .fetch_all(db)
     .await
     {
@@ -5243,14 +5248,22 @@ async fn list_stloads_webhook_events(
         }
     };
 
+    let next_cursor = if rows.len() > limit as usize {
+        Some((cursor + limit).min(5000) as usize)
+    } else {
+        None
+    };
+
     let events = rows
         .into_iter()
+        .take(limit as usize)
         .map(stloads_webhook_event_record)
         .collect::<Vec<_>>();
 
     Json(StloadsWebhookEventsResponse {
         contract_version: loads_contract_version_string(),
         events,
+        next_cursor,
         route: "GET /api/loadboard/stloads/events",
     })
     .into_response()
