@@ -4,7 +4,11 @@ use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::KeyboardEvent;
 
 const LOAD_BOARDS_ROUTE: &str = "/api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc";
 const LOAD_BOARD_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
@@ -18,6 +22,9 @@ const LOAD_BOARD_LATENCY_WARNING_MINUTES: i64 = 30;
 const LOAD_BOARD_LATENCY_CRITICAL_MINUTES: i64 = 60;
 const LOAD_BOARD_FRESHNESS_STALE_MINUTES: i64 = 60;
 const LOAD_BOARD_FRESHNESS_CRITICAL_MINUTES: i64 = 120;
+const LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT: u16 = 380;
+const LOAD_BOARD_INSPECTOR_WIDTH_MIN: u16 = 320;
+const LOAD_BOARD_INSPECTOR_WIDTH_MAX: u16 = 520;
 
 fn load_board_loads_page_route(cursor: Option<usize>) -> String {
     let mut route = LOAD_BOARDS_ROUTE.to_string();
@@ -48,6 +55,8 @@ struct LoadBoardSessionResponse {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct LoadBoardSessionUser {
+    #[serde(default)]
+    email: Option<String>,
     #[serde(default)]
     company_name: Option<String>,
     #[serde(default)]
@@ -132,6 +141,27 @@ struct LoadBoardFollowUpTaskAction {
     payload: LoadBoardFollowUpTaskPayload,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoadBoardReconciliationTaskKind {
+    MissingRemoteRecord,
+    MissingLocalRecord,
+    StatusDrift,
+    DuplicateRemoteRecord,
+    FailedCloseWithdrawState,
+}
+
+impl LoadBoardReconciliationTaskKind {
+    fn task_reason(self) -> &'static str {
+        match self {
+            Self::MissingRemoteRecord => "STLoads record missing",
+            Self::MissingLocalRecord => "Saber load missing",
+            Self::StatusDrift => "Saber and STLoads status differ",
+            Self::DuplicateRemoteRecord => "Duplicate STLoads record",
+            Self::FailedCloseWithdrawState => "Close or withdraw failed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LoadBoardBulkRetryReview {
     selected: usize,
@@ -154,6 +184,13 @@ struct LoadBoardBulkWithdrawReview {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardBulkCloseReview {
+    selected: usize,
+    closeable: Vec<LoadBoardLoad>,
+    skipped: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct LoadBoardBulkExport {
     enabled: bool,
     url: String,
@@ -163,7 +200,7 @@ struct LoadBoardBulkExport {
     loading: bool,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 struct LoadBoardFilterFlags {
     needs_action: bool,
     booked: bool,
@@ -172,7 +209,7 @@ struct LoadBoardFilterFlags {
     documents_missing: bool,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 struct LoadBoardFilters {
     search: String,
     board_status: String,
@@ -199,6 +236,7 @@ struct LoadBoardSavedView {
 enum LoadBoardView {
     All,
     NeedsAction,
+    Reconciliation,
     PostingQueue,
     SyncErrors,
     WebhookEvents,
@@ -214,6 +252,133 @@ enum LoadBoardOperatorAction {
     Withdraw,
     Close,
     Requeue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardOptimisticSnapshot {
+    load_id: String,
+    previous: LoadBoardLoad,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardIcon {
+    Refresh,
+    Reset,
+    NewLoad,
+    Export,
+    Retry,
+    Open,
+    Filter,
+    Columns,
+    Inspector,
+    Task,
+    Queue,
+    Withdraw,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LoadBoardColumnId {
+    Select,
+    Load,
+    Status,
+    Customer,
+    Lane,
+    Schedule,
+    Equipment,
+    Carrier,
+    Rate,
+    BoardAction,
+    TriggeredBy,
+    Result,
+    LastSync,
+    Received,
+    Event,
+    StloadsRecord,
+    Task,
+    Retry,
+    Message,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LoadBoardDensity {
+    Compact,
+    #[default]
+    Standard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LoadBoardColumnPreference {
+    id: LoadBoardColumnId,
+    label: String,
+    required: bool,
+    visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardFilterChipId {
+    Search,
+    BoardStatus,
+    Customer,
+    Lane,
+    Equipment,
+    PostedBy,
+    FailureType,
+    DateFrom,
+    DateTo,
+    Sort,
+    NeedsAction,
+    Booked,
+    NotSynced,
+    RateMissing,
+    DocumentsMissing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardFilterChip {
+    id: LoadBoardFilterChipId,
+    label: String,
+    value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LoadBoardPreferences {
+    selected_saved_view: String,
+    filters: LoadBoardFilters,
+    density: LoadBoardDensity,
+    handoff_columns: Vec<LoadBoardColumnPreference>,
+    webhook_columns: Vec<LoadBoardColumnPreference>,
+    inspector_width_px: u16,
+    inspector_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardUrlState {
+    selected_saved_view: String,
+    selected_id: Option<String>,
+    filters: LoadBoardFilters,
+    cursor: Option<usize>,
+    webhook_cursor: Option<usize>,
+    inspector_open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardReconciliationAction {
+    AcceptStloadsState,
+    ResendSaberState,
+    MarkResolved,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardReconciliationActionPlan {
+    label: &'static str,
+    route: String,
+    note: &'static str,
+    idempotency_key: String,
+    enabled: bool,
+    disabled_reason: &'static str,
 }
 
 impl LoadBoardOperatorAction {
@@ -246,11 +411,34 @@ impl LoadBoardOperatorAction {
     }
 }
 
+fn load_board_operator_confirmation_message(
+    action: LoadBoardOperatorAction,
+    load: &LoadBoardLoad,
+) -> Option<String> {
+    match action {
+        LoadBoardOperatorAction::Withdraw => {
+            Some(format!("Withdraw {} from STLoads?", load.load_number))
+        }
+        LoadBoardOperatorAction::Close => Some(format!("Close {} on STLoads?", load.load_number)),
+        LoadBoardOperatorAction::Push | LoadBoardOperatorAction::Requeue => None,
+    }
+}
+
+fn load_board_confirm_message(message: Option<String>) -> bool {
+    let Some(message) = message else {
+        return true;
+    };
+    web_sys::window()
+        .and_then(|window| window.confirm_with_message(&message).ok())
+        .unwrap_or(false)
+}
+
 impl LoadBoardView {
-    fn all() -> [Self; 9] {
+    fn all() -> [Self; 10] {
         [
             Self::All,
             Self::NeedsAction,
+            Self::Reconciliation,
             Self::PostingQueue,
             Self::SyncErrors,
             Self::WebhookEvents,
@@ -265,6 +453,7 @@ impl LoadBoardView {
         match self {
             Self::All => "All",
             Self::NeedsAction => "Needs Action",
+            Self::Reconciliation => "Reconciliation",
             Self::PostingQueue => "Posting Queue",
             Self::SyncErrors => "Sync Errors",
             Self::WebhookEvents => "Webhook Events",
@@ -280,6 +469,7 @@ impl LoadBoardView {
         match self {
             Self::All => true,
             Self::NeedsAction => load_board_needs_action(load),
+            Self::Reconciliation => load_board_reconciliation_task_for_load(load, &[]).is_some(),
             Self::PostingQueue => load_board_in_posting_queue(load),
             Self::SyncErrors => load_board_has_sync_error(load),
             Self::WebhookEvents => false,
@@ -294,14 +484,17 @@ impl LoadBoardView {
 #[component]
 pub fn LoadBoardsPage() -> impl IntoView {
     let navigate = use_navigate();
+    let new_load_navigate = navigate.clone();
+    let initial_url_state = load_board_read_url_state();
     let loads = create_rw_signal(Vec::<LoadBoardLoad>::new());
     let webhook_events = create_rw_signal(Vec::<StloadsWebhookEvent>::new());
     let selected_events = create_rw_signal(Vec::<LoadBoardEvent>::new());
     let permissions = create_rw_signal(Vec::<String>::new());
     let selected_id = create_rw_signal(None::<String>);
     let selected_view = create_rw_signal(LoadBoardView::All);
-    let filters = create_rw_signal(LoadBoardFilters::default());
-    let selected_saved_view = create_rw_signal("all-handoffs".to_string());
+    let default_preferences = load_board_default_preferences();
+    let filters = create_rw_signal(default_preferences.filters.clone());
+    let selected_saved_view = create_rw_signal(default_preferences.selected_saved_view.clone());
     let loading = create_rw_signal(true);
     let refreshing = create_rw_signal(false);
     let webhook_loading = create_rw_signal(true);
@@ -318,8 +511,16 @@ pub fn LoadBoardsPage() -> impl IntoView {
     let selected_load_ids = create_rw_signal(Vec::<String>::new());
     let bulk_queueing = create_rw_signal(false);
     let bulk_withdrawing = create_rw_signal(false);
+    let bulk_closing = create_rw_signal(false);
     let selected_webhook_event_ids = create_rw_signal(Vec::<String>::new());
     let bulk_retrying = create_rw_signal(false);
+    let handoff_columns = create_rw_signal(default_preferences.handoff_columns);
+    let webhook_columns = create_rw_signal(default_preferences.webhook_columns);
+    let density = create_rw_signal(default_preferences.density);
+    let inspector_width = create_rw_signal(default_preferences.inspector_width_px);
+    let inspector_open = create_rw_signal(default_preferences.inspector_open);
+    let preferences_key = create_rw_signal(None::<String>);
+    let preferences_loaded = create_rw_signal(false);
     let refresh_tick = create_rw_signal(0usize);
     let session_checked = create_rw_signal(false);
     let read_denied = create_rw_signal(false);
@@ -329,6 +530,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
     create_effect(move |_| {
         let session_auth_navigate = session_auth_navigate.clone();
+        let route_state_for_session = initial_url_state.clone();
         spawn_local(async move {
             if let Ok(response) = Request::get(LOAD_BOARDS_SESSION_ROUTE).send().await {
                 if response.ok() {
@@ -336,6 +538,38 @@ pub fn LoadBoardsPage() -> impl IntoView {
                         Ok(session) => {
                             if let Some(user) = session.user {
                                 session_company.set(user.company_name.clone());
+                                let storage_key = load_board_preferences_storage_key(
+                                    user.email.as_deref(),
+                                    user.company_name.as_deref(),
+                                );
+                                if let Some(preferences) = load_board_read_preferences(&storage_key)
+                                {
+                                    let saved_view = load_board_saved_view_by_id(
+                                        &preferences.selected_saved_view,
+                                    );
+                                    selected_view.set(saved_view.view);
+                                    selected_saved_view.set(preferences.selected_saved_view);
+                                    filters.set(preferences.filters);
+                                    density.set(preferences.density);
+                                    handoff_columns.set(preferences.handoff_columns);
+                                    webhook_columns.set(preferences.webhook_columns);
+                                    inspector_width.set(preferences.inspector_width_px);
+                                    inspector_open.set(preferences.inspector_open);
+                                }
+                                if let Some(route_state) = route_state_for_session {
+                                    let saved_view = load_board_saved_view_by_id(
+                                        &route_state.selected_saved_view,
+                                    );
+                                    selected_view.set(saved_view.view);
+                                    selected_saved_view.set(route_state.selected_saved_view);
+                                    selected_id.set(route_state.selected_id);
+                                    filters.set(route_state.filters);
+                                    next_cursor.set(route_state.cursor);
+                                    webhook_next_cursor.set(route_state.webhook_cursor);
+                                    inspector_open.set(route_state.inspector_open);
+                                }
+                                preferences_key.set(Some(storage_key));
+                                preferences_loaded.set(true);
                                 let user_permissions = user.permissions;
                                 read_denied
                                     .set(!load_board_can_read_board_state(&user_permissions));
@@ -362,6 +596,40 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 session_checked.set(true);
             }
         });
+    });
+
+    create_effect(move |_| {
+        if !preferences_loaded.get() {
+            return;
+        }
+        let Some(key) = preferences_key.get() else {
+            return;
+        };
+        let preferences = LoadBoardPreferences {
+            selected_saved_view: selected_saved_view.get(),
+            filters: filters.get(),
+            density: density.get(),
+            handoff_columns: handoff_columns.get(),
+            webhook_columns: webhook_columns.get(),
+            inspector_width_px: load_board_normalize_inspector_width(inspector_width.get()),
+            inspector_open: inspector_open.get(),
+        };
+        load_board_write_preferences(&key, &preferences);
+    });
+
+    create_effect(move |_| {
+        if !preferences_loaded.get() {
+            return;
+        }
+        let state = LoadBoardUrlState {
+            selected_saved_view: selected_saved_view.get(),
+            selected_id: selected_id.get(),
+            filters: filters.get(),
+            cursor: next_cursor.get(),
+            webhook_cursor: webhook_next_cursor.get(),
+            inspector_open: inspector_open.get(),
+        };
+        load_board_write_url_state(&state);
     });
 
     create_effect(move |_| {
@@ -579,8 +847,18 @@ pub fn LoadBoardsPage() -> impl IntoView {
                     <h1>"Load Boards"</h1>
                 </div>
                 <div class="loadboards-header-actions">
-                    <button type="button" on:click=move |_| refresh_tick.update(|tick| *tick += 1)>"Refresh"</button>
-                    <a class="primary-action" href="/loads/new">"New Load"</a>
+                    <button type="button" on:click=move |_| refresh_tick.update(|tick| *tick += 1)>
+                        {load_board_icon_view(LoadBoardIcon::Refresh)}
+                        <span>"Refresh"</span>
+                    </button>
+                    <button
+                        class="primary-action"
+                        type="button"
+                        on:click=move |_| new_load_navigate("/loads/new", Default::default())
+                    >
+                        {load_board_icon_view(LoadBoardIcon::NewLoad)}
+                        <span>"New Load"</span>
+                    </button>
                 </div>
             </header>
 
@@ -621,21 +899,55 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 if load_board_degraded_state(loads.get().len(), error.get(), webhook_error.get()).is_some() {
                     None
                 } else {
-                    error.get().map(|message| view! { <div class="loadboards-alert">{message}</div> })
+                    error.get().map(|message| view! { <div class="loadboards-alert" role="alert">{message}</div> })
                 }
             }}
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                {move || {
+                    let selected_label = selected_load.get().map(|load| load.load_number);
+                    let action = action_message.get();
+                    let count = if selected_view.get() == LoadBoardView::WebhookEvents {
+                        visible_webhook_events.get().len()
+                    } else {
+                        visible_loads.get().len()
+                    };
+                    load_board_status_announcement(
+                        selected_view.get().label(),
+                        count,
+                        selected_label.as_deref(),
+                        action.as_deref(),
+                    )
+                }}
+            </div>
+            <div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true">
+                {move || {
+                    let board = error.get();
+                    let webhook = webhook_error.get();
+                    let inspector = selected_events_error.get();
+                    load_board_error_announcement(
+                        board.as_deref(),
+                        webhook.as_deref(),
+                        inspector.as_deref(),
+                    )
+                }}
+            </div>
 
-            <section class="loadboards-layout">
+            <section
+                class=move || load_board_layout_class(inspector_open.get())
+                style=move || load_board_layout_style(inspector_width.get())
+            >
                 <section class="loadboards-panel">
                     <nav class="loadboards-saved-views" aria-label="Load board saved views">
                         {builtin_load_board_saved_views().into_iter().map(|saved_view| {
                             let saved_id = saved_view.id.to_string();
                             let saved_id_for_class = saved_id.clone();
+                            let saved_id_for_pressed = saved_id.clone();
                             let saved_view_for_click = saved_view.clone();
                             view! {
                                 <button
                                     type="button"
                                     class:active=move || selected_saved_view.get() == saved_id_for_class
+                                    aria-pressed=move || (selected_saved_view.get() == saved_id_for_pressed).to_string()
                                     on:click=move |_| {
                                         selected_view.set(saved_view_for_click.view);
                                         filters.set(saved_view_for_click.filters.clone());
@@ -656,6 +968,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class:active=move || selected_view.get() == view_id
+                                    aria-pressed=move || (selected_view.get() == view_id).to_string()
                                     on:click=move |_| {
                                         selected_view.set(view_id);
                                         selected_saved_view.set("custom".to_string());
@@ -670,22 +983,57 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
                     <div class="loadboards-panel-header">
                         <h2>{move || selected_view.get().label()}</h2>
-                        <span>{move || if selected_view.get() == LoadBoardView::WebhookEvents {
-                            load_board_webhook_page_state(webhook_loading.get(), webhook_refreshing.get(), visible_webhook_events.get().len(), webhook_next_cursor.get())
-                        } else {
-                            load_board_page_state(loading.get(), refreshing.get(), visible_loads.get().len(), next_cursor.get())
-                        }}</span>
+                        <div class="loadboards-panel-status">
+                            <span>{move || if selected_view.get() == LoadBoardView::WebhookEvents {
+                                load_board_webhook_page_state(webhook_loading.get(), webhook_refreshing.get(), visible_webhook_events.get().len(), webhook_next_cursor.get())
+                            } else {
+                                load_board_page_state(loading.get(), refreshing.get(), visible_loads.get().len(), next_cursor.get())
+                            }}</span>
+                            <button
+                                type="button"
+                                class="loadboards-panel-toggle"
+                                aria-pressed=move || inspector_open.get().to_string()
+                                on:click=move |_| inspector_open.update(|open| *open = !*open)
+                            >
+                                {load_board_icon_view(LoadBoardIcon::Inspector)}
+                                <span>{move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="loadboards-panel-toggle"
+                                on:click=move |_| {
+                                    let reset = load_board_reset_preferences();
+                                    selected_saved_view.set(reset.selected_saved_view);
+                                    selected_view.set(LoadBoardView::All);
+                                    filters.set(reset.filters);
+                                    density.set(reset.density);
+                                    handoff_columns.set(reset.handoff_columns);
+                                    webhook_columns.set(reset.webhook_columns);
+                                    inspector_width.set(reset.inspector_width_px);
+                                    inspector_open.set(reset.inspector_open);
+                                    action_message.set(Some("Preferences reset".to_string()));
+                                }
+                            >
+                                {load_board_icon_view(LoadBoardIcon::Reset)}
+                                <span>"Reset"</span>
+                            </button>
+                        </div>
                     </div>
                     {load_board_search_bar(filters)}
 
                     {move || if selected_view.get() == LoadBoardView::WebhookEvents {
                         view! { <></> }.into_view()
                     } else {
-                        load_board_filter_bar(filters)
+                        load_board_filter_bar(filters, selected_saved_view)
                     }}
 
                     {move || if selected_view.get() == LoadBoardView::WebhookEvents {
                         view! {
+                            {load_board_density_controls(density)}
+                            {load_board_column_controls(
+                                "Webhook columns",
+                                webhook_columns,
+                            )}
                             {load_board_bulk_retry_controls(
                                 visible_webhook_events.get(),
                                 selected_webhook_event_ids,
@@ -704,6 +1052,8 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 action_message,
                                 refresh_tick,
                                 selected_webhook_event_ids,
+                                webhook_columns.get(),
+                                density.get(),
                             )}
                             {load_board_webhook_load_more_controls(
                                 webhook_loading_more,
@@ -714,6 +1064,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
                         }.into_view()
                     } else {
                         view! {
+                            {load_board_density_controls(density)}
+                            {load_board_column_controls(
+                                if selected_view.get() == LoadBoardView::SyncErrors { "Sync error columns" } else { "Handoff columns" },
+                                handoff_columns,
+                            )}
                             {load_board_bulk_export_controls(
                                 visible_loads.get(),
                                 filters.get(),
@@ -737,27 +1092,36 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 action_message,
                                 refresh_tick,
                             )}
+                            {load_board_bulk_close_controls(
+                                visible_loads.get(),
+                                selected_load_ids,
+                                bulk_closing,
+                                permissions.get(),
+                                action_message,
+                                refresh_tick,
+                            )}
                             <div class=move || load_board_table_shell_class(
                                 loads.get().len(),
                                 error.get(),
                                 webhook_error.get(),
                             )>
-                                <table class="loadboards-table">
+                                <table class=move || load_board_table_class(false, density.get())>
+                                    <caption class="sr-only">"Load board handoffs table"</caption>
                                     <thead>
                                         <tr>
-                                            <th>"Select"</th>
-                                            <th>"Load"</th>
-                                            <th>"Status"</th>
-                                            <th>"Customer"</th>
-                                            <th>"Lane"</th>
-                                            <th>"Schedule"</th>
-                                            <th>"Equipment"</th>
-                                            <th>"Carrier"</th>
-                                            <th>"Rate"</th>
-                                            <th>"Board Action"</th>
-                                            <th>"Triggered By"</th>
-                                            <th>"Result"</th>
-                                            <th>"Last Sync"</th>
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Select, "Select")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Load, "Load")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Status, "Status")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Customer, "Customer")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Lane, "Lane")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Schedule, "Schedule")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Equipment, "Equipment")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Carrier, "Carrier")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Rate, "Rate")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::BoardAction, "Board Action")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::TriggeredBy, "Triggered By")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::Result, "Result")}
+                                            {load_board_header_cell(&handoff_columns.get(), LoadBoardColumnId::LastSync, "Last Sync")}
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -771,6 +1135,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                             selected_id,
                                             selected_load_ids,
                                             permissions.get(),
+                                            handoff_columns.get(),
                                         )}
                                     </tbody>
                                 </table>
@@ -786,6 +1151,23 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 </section>
 
                 <aside class="loadboards-inspector" aria-label="Load board inspector">
+                    <div class="loadboards-inspector-preferences" aria-label="Inspector width">
+                        <button
+                            type="button"
+                            class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_MIN
+                            on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_MIN)
+                        >"Narrow"</button>
+                        <button
+                            type="button"
+                            class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT
+                            on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT)
+                        >"Standard"</button>
+                        <button
+                            type="button"
+                            class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_MAX
+                            on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_MAX)
+                        >"Wide"</button>
+                    </div>
                     {move || load_board_inspector(
                         selected_load.get(),
                         selected_events.get(),
@@ -794,6 +1176,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                         permissions.get(),
                         action_message,
                         refresh_tick,
+                        loads,
                     )}
                 </aside>
             </section>
@@ -842,11 +1225,13 @@ fn load_board_rows(
     selected_id_signal: RwSignal<Option<String>>,
     selected_load_ids: RwSignal<Vec<String>>,
     permissions: Vec<String>,
+    columns: Vec<LoadBoardColumnPreference>,
 ) -> View {
+    let colspan = load_board_visible_column_count(&columns).to_string();
     if loading {
         return view! {
             <tr>
-                <td colspan="13" class="loadboards-table-state">"Loading"</td>
+                <td colspan=colspan class="loadboards-table-state">"Loading"</td>
             </tr>
         }
         .into_view();
@@ -856,7 +1241,7 @@ fn load_board_rows(
         let empty_state = load_board_empty_state(view, source_count, &filters);
         return view! {
             <tr>
-                <td colspan="13" class="loadboards-table-state">
+                <td colspan=colspan class="loadboards-table-state">
                     <div class="loadboards-empty-state">
                         <strong>{empty_state.title}</strong>
                         <span>{empty_state.message}</span>
@@ -867,13 +1252,32 @@ fn load_board_rows(
         .into_view();
     }
 
+    let keyboard_rows = rows.clone();
+    let show_select = load_board_column_visible(&columns, LoadBoardColumnId::Select);
+    let show_load = load_board_column_visible(&columns, LoadBoardColumnId::Load);
+    let show_status = load_board_column_visible(&columns, LoadBoardColumnId::Status);
+    let show_customer = load_board_column_visible(&columns, LoadBoardColumnId::Customer);
+    let show_lane = load_board_column_visible(&columns, LoadBoardColumnId::Lane);
+    let show_schedule = load_board_column_visible(&columns, LoadBoardColumnId::Schedule);
+    let show_equipment = load_board_column_visible(&columns, LoadBoardColumnId::Equipment);
+    let show_carrier = load_board_column_visible(&columns, LoadBoardColumnId::Carrier);
+    let show_rate = load_board_column_visible(&columns, LoadBoardColumnId::Rate);
+    let show_board_action = load_board_column_visible(&columns, LoadBoardColumnId::BoardAction);
+    let show_triggered_by = load_board_column_visible(&columns, LoadBoardColumnId::TriggeredBy);
+    let show_result = load_board_column_visible(&columns, LoadBoardColumnId::Result);
+    let show_last_sync = load_board_column_visible(&columns, LoadBoardColumnId::LastSync);
     rows.into_iter()
         .map(|load| {
             let row_id = load.id.clone();
+            let row_key_id = load.id.clone();
+            let row_key_rows = keyboard_rows.clone();
+            let row_key_selected_id_signal = selected_id_signal;
+            let row_key_selected_load_ids = selected_load_ids;
             let selected = selected_id.as_ref().is_some_and(|id| id == &load.id);
             let can_select =
                 load_board_can_push_to_stloads(&load, &permissions)
                     || load_board_can_withdraw_from_stloads(&load, &permissions);
+            let can_key_select = can_select;
             let rate_label = rate_visibility_label_for_permissions(load.rate.as_deref(), &permissions);
             let checkbox_checked_id = load.id.clone();
             let checkbox_change_id = load.id.clone();
@@ -881,34 +1285,54 @@ fn load_board_rows(
                 <tr
                     class:loadboards-row-selected=move || selected
                     tabindex="0"
+                    aria-selected=load_board_row_aria_selected(selected)
                     on:click=move |_| selected_id_signal.set(Some(row_id.clone()))
+                    on:keydown=move |event: KeyboardEvent| {
+                        let key = event.key();
+                        if load_board_keyboard_selects_row(&key) {
+                            event.prevent_default();
+                            row_key_selected_id_signal.set(load_board_keyboard_target_load_id(
+                                &row_key_rows,
+                                Some(&row_key_id),
+                                &key,
+                            ));
+                        } else if key == " " && can_key_select {
+                            event.prevent_default();
+                            row_key_selected_load_ids.update(|ids| {
+                                let selected = !ids.iter().any(|id| id == &row_key_id);
+                                toggle_load_board_selected_id(ids, &row_key_id, selected);
+                            });
+                        }
+                    }
                 >
-                    <td class="loadboards-select-cell" on:click=|event| event.stop_propagation()>
-                        <input
-                            type="checkbox"
-                            aria-label=format!("Select {} for bulk action", load.load_number)
-                            disabled=!can_select
-                            prop:checked=move || selected_load_ids.get().iter().any(|id| id == &checkbox_checked_id)
-                            on:change=move |change_event| {
-                                let checked = event_target_checked(&change_event);
-                                selected_load_ids.update(|ids| {
-                                    toggle_load_board_selected_id(ids, &checkbox_change_id, checked);
-                                });
-                            }
-                        />
-                    </td>
-                    <td><a href=format!("/loads/{}", load.id.clone())>{load.load_number.clone()}</a></td>
-                    <td><span class=load_board_status_class(&load)>{load_board_status_label(&load)}</span></td>
-                    <td>{display_value(load.customer.as_deref())}</td>
-                    <td>{format!("{} -> {}", display_value(load.origin.as_deref()), display_value(load.destination.as_deref()))}</td>
-                    <td>{load_board_schedule(&load)}</td>
-                    <td>{display_value(load.equipment_requirements.as_deref())}</td>
-                    <td>{display_value(load.carrier.as_deref())}</td>
-                    <td>{rate_label}</td>
-                    <td>{load_board_action_state(&load)}</td>
-                    <td>{display_value(load.owner.as_deref())}</td>
-                    <td>{load_board_result_message(&load)}</td>
-                    <td>{compact_timestamp(&load.updated_at)}</td>
+                    {if show_select { view! {
+                        <td class="loadboards-select-cell" on:click=|event| event.stop_propagation()>
+                            <input
+                                type="checkbox"
+                                aria-label=format!("Select {} for bulk action", load.load_number)
+                                disabled=!can_select
+                                prop:checked=move || selected_load_ids.get().iter().any(|id| id == &checkbox_checked_id)
+                                on:change=move |change_event| {
+                                    let checked = event_target_checked(&change_event);
+                                    selected_load_ids.update(|ids| {
+                                        toggle_load_board_selected_id(ids, &checkbox_change_id, checked);
+                                    });
+                                }
+                            />
+                        </td>
+                    }.into_view() } else { view! {}.into_view() }}
+                    {if show_load { view! { <td><a href=format!("/loads/{}", load.id.clone())>{load.load_number.clone()}</a></td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_status { view! { <td><span class=load_board_status_class(&load)>{load_board_status_label(&load)}</span></td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_customer { view! { <td>{display_value(load.customer.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_lane { view! { <td>{format!("{} -> {}", display_value(load.origin.as_deref()), display_value(load.destination.as_deref()))}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_schedule { view! { <td>{load_board_schedule(&load)}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_equipment { view! { <td>{display_value(load.equipment_requirements.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_carrier { view! { <td>{display_value(load.carrier.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_rate { view! { <td>{rate_label}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_board_action { view! { <td>{load_board_action_state(&load)}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_triggered_by { view! { <td>{display_value(load.owner.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_result { view! { <td>{load_board_result_message(&load)}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_last_sync { view! { <td>{compact_timestamp(&load.updated_at)}</td> }.into_view() } else { view! {}.into_view() }}
                 </tr>
             }
         })
@@ -964,106 +1388,124 @@ fn load_board_load_more_controls(
     .into_view()
 }
 
-fn load_board_filter_bar(filters: RwSignal<LoadBoardFilters>) -> View {
+fn load_board_filter_bar(
+    filters: RwSignal<LoadBoardFilters>,
+    selected_saved_view: RwSignal<String>,
+) -> View {
     view! {
-        <section class="loadboards-filter-bar" aria-label="Load board filters">
-            <select
-                aria-label="Board status"
-                prop:value=move || filters.get().board_status
-                on:change=move |event| filters.update(|next| next.board_status = event_target_value(&event))
-            >
-                <option value="">"Any status"</option>
-                <option value="Ready to post">"Ready to post"</option>
-                <option value="Waiting for STLoads">"Waiting for STLoads"</option>
-                <option value="Posted">"Posted"</option>
-                <option value="Booked on STLoads">"Booked on STLoads"</option>
-                <option value="Push failed">"Push failed"</option>
-                <option value="Withdrawn">"Withdrawn"</option>
-                <option value="Closed">"Closed"</option>
-            </select>
-            <input
-                type="search"
-                aria-label="Customer"
-                placeholder="Customer"
-                prop:value=move || filters.get().customer
-                on:input=move |event| filters.update(|next| next.customer = event_target_value(&event))
-            />
-            <input
-                type="search"
-                aria-label="Lane"
-                placeholder="Lane"
-                prop:value=move || filters.get().lane
-                on:input=move |event| filters.update(|next| next.lane = event_target_value(&event))
-            />
-            <input
-                type="search"
-                aria-label="Equipment"
-                placeholder="Equipment"
-                prop:value=move || filters.get().equipment
-                on:input=move |event| filters.update(|next| next.equipment = event_target_value(&event))
-            />
-            <input
-                type="search"
-                aria-label="Posted by"
-                placeholder="Posted by"
-                prop:value=move || filters.get().posted_by
-                on:input=move |event| filters.update(|next| next.posted_by = event_target_value(&event))
-            />
-            <select
-                aria-label="Failure type"
-                prop:value=move || filters.get().failure_type
-                on:change=move |event| filters.update(|next| next.failure_type = event_target_value(&event))
-            >
-                <option value="">"Any failure"</option>
-                <option value="webhook">"Webhook"</option>
-                <option value="reject">"Rejected"</option>
-                <option value="duplicate">"Duplicate"</option>
-                <option value="credential">"Credential"</option>
-                <option value="timeout">"Timeout"</option>
-                <option value="validation">"Validation"</option>
-            </select>
-            <input
-                type="date"
-                aria-label="Date from"
-                prop:value=move || filters.get().date_from
-                on:input=move |event| filters.update(|next| next.date_from = event_target_value(&event))
-            />
-            <input
-                type="date"
-                aria-label="Date to"
-                prop:value=move || filters.get().date_to
-                on:input=move |event| filters.update(|next| next.date_to = event_target_value(&event))
-            />
-            <select
-                aria-label="Sort load boards"
-                prop:value=move || filters.get().sort
-                on:change=move |event| filters.update(|next| next.sort = event_target_value(&event))
-            >
-                <option value="">"Current order"</option>
-                <option value="updated_desc">"Updated newest"</option>
-                <option value="updated_asc">"Updated oldest"</option>
-                <option value="posted_desc">"Posted newest"</option>
-                <option value="status_asc">"Status A-Z"</option>
-                <option value="customer_asc">"Customer A-Z"</option>
-                <option value="origin_asc">"Origin A-Z"</option>
-                <option value="destination_asc">"Destination A-Z"</option>
-                <option value="equipment_asc">"Equipment A-Z"</option>
-                <option value="failures_desc">"Most failures"</option>
-                <option value="retries_desc">"Most retries"</option>
-            </select>
-            <div class="loadboards-filter-flags">
-                {load_board_filter_checkbox(filters, "Needs action", |flags| &mut flags.needs_action)}
-                {load_board_filter_checkbox(filters, "Booked", |flags| &mut flags.booked)}
-                {load_board_filter_checkbox(filters, "Not synced", |flags| &mut flags.not_synced)}
-                {load_board_filter_checkbox(filters, "Rate missing", |flags| &mut flags.rate_missing)}
-                {load_board_filter_checkbox(filters, "Docs missing", |flags| &mut flags.documents_missing)}
+        <section class="loadboards-filter-shell" aria-label="Load board filters">
+            <div class="loadboards-filter-bar">
+                <select
+                    aria-label="Board status"
+                    prop:value=move || filters.get().board_status
+                    on:change=move |event| filters.update(|next| next.board_status = event_target_value(&event))
+                >
+                    <option value="">"Any status"</option>
+                    <option value="Ready to post">"Ready to post"</option>
+                    <option value="Waiting for STLoads">"Waiting for STLoads"</option>
+                    <option value="Posted">"Posted"</option>
+                    <option value="Booked on STLoads">"Booked on STLoads"</option>
+                    <option value="Push failed">"Push failed"</option>
+                    <option value="Withdrawn">"Withdrawn"</option>
+                    <option value="Closed">"Closed"</option>
+                </select>
+                <input
+                    type="search"
+                    aria-label="Customer"
+                    placeholder="Customer"
+                    prop:value=move || filters.get().customer
+                    on:input=move |event| filters.update(|next| next.customer = event_target_value(&event))
+                />
+                <input
+                    type="search"
+                    aria-label="Lane"
+                    placeholder="Lane"
+                    prop:value=move || filters.get().lane
+                    on:input=move |event| filters.update(|next| next.lane = event_target_value(&event))
+                />
+                <input
+                    type="search"
+                    aria-label="Equipment"
+                    placeholder="Equipment"
+                    prop:value=move || filters.get().equipment
+                    on:input=move |event| filters.update(|next| next.equipment = event_target_value(&event))
+                />
+                <input
+                    type="search"
+                    aria-label="Posted by"
+                    placeholder="Posted by"
+                    prop:value=move || filters.get().posted_by
+                    on:input=move |event| filters.update(|next| next.posted_by = event_target_value(&event))
+                />
+                <select
+                    aria-label="Failure type"
+                    prop:value=move || filters.get().failure_type
+                    on:change=move |event| filters.update(|next| next.failure_type = event_target_value(&event))
+                >
+                    <option value="">"Any failure"</option>
+                    <option value="webhook">"Webhook"</option>
+                    <option value="reject">"Rejected"</option>
+                    <option value="duplicate">"Duplicate"</option>
+                    <option value="credential">"Credential"</option>
+                    <option value="timeout">"Timeout"</option>
+                    <option value="validation">"Validation"</option>
+                </select>
+                <input
+                    type="date"
+                    aria-label="Date from"
+                    prop:value=move || filters.get().date_from
+                    on:input=move |event| filters.update(|next| next.date_from = event_target_value(&event))
+                />
+                <input
+                    type="date"
+                    aria-label="Date to"
+                    prop:value=move || filters.get().date_to
+                    on:input=move |event| filters.update(|next| next.date_to = event_target_value(&event))
+                />
+                <select
+                    aria-label="Sort load boards"
+                    prop:value=move || filters.get().sort
+                    on:change=move |event| filters.update(|next| next.sort = event_target_value(&event))
+                >
+                    <option value="">"Current order"</option>
+                    <option value="updated_desc">"Updated newest"</option>
+                    <option value="updated_asc">"Updated oldest"</option>
+                    <option value="posted_desc">"Posted newest"</option>
+                    <option value="status_asc">"Status A-Z"</option>
+                    <option value="customer_asc">"Customer A-Z"</option>
+                    <option value="origin_asc">"Origin A-Z"</option>
+                    <option value="destination_asc">"Destination A-Z"</option>
+                    <option value="equipment_asc">"Equipment A-Z"</option>
+                    <option value="failures_desc">"Most failures"</option>
+                    <option value="retries_desc">"Most retries"</option>
+                </select>
+                <div class="loadboards-filter-flags">
+                    {load_board_filter_checkbox(filters, "Needs action", |flags| &mut flags.needs_action)}
+                    {load_board_filter_checkbox(filters, "Booked", |flags| &mut flags.booked)}
+                    {load_board_filter_checkbox(filters, "Not synced", |flags| &mut flags.not_synced)}
+                    {load_board_filter_checkbox(filters, "Rate missing", |flags| &mut flags.rate_missing)}
+                    {load_board_filter_checkbox(filters, "Docs missing", |flags| &mut flags.documents_missing)}
+                </div>
+                <button
+                    type="button"
+                    class="loadboards-clear-filters"
+                    disabled=move || filters.get() == LoadBoardFilters::default()
+                    on:click=move |_| {
+                        let current_view = selected_saved_view.get_untracked();
+                        let (next_filters, next_view) =
+                            load_board_clear_all_filters_preserving_saved_view(
+                                filters.get_untracked(),
+                                current_view,
+                            );
+                        filters.set(next_filters);
+                        selected_saved_view.set(next_view);
+                    }
+                >
+                    {load_board_icon_view(LoadBoardIcon::Filter)}
+                    <span>"Clear All"</span>
+                </button>
             </div>
-            <button
-                type="button"
-                class="loadboards-clear-filters"
-                disabled=move || filters.get() == LoadBoardFilters::default()
-                on:click=move |_| filters.set(LoadBoardFilters::default())
-            >"Clear"</button>
+            {load_board_filter_chip_bar(filters)}
         </section>
     }
     .into_view()
@@ -1084,6 +1526,42 @@ fn load_board_search_bar(filters: RwSignal<LoadBoardFilters>) -> View {
     .into_view()
 }
 
+fn load_board_filter_chip_bar(filters: RwSignal<LoadBoardFilters>) -> View {
+    view! {
+        {move || {
+            let chips = load_board_filter_chips(&filters.get());
+            if chips.is_empty() {
+                view! { <></> }.into_view()
+            } else {
+                view! {
+                    <div class="loadboards-filter-chips" aria-label="Active filters">
+                        {chips.into_iter().map(|chip| {
+                            let chip_id = chip.id;
+                            view! {
+                                <button
+                                    type="button"
+                                    class="loadboards-filter-chip"
+                                    aria-label=format!("Clear {} filter", chip.label)
+                                    on:click=move |_| {
+                                        filters.update(|next| {
+                                            load_board_clear_filter_chip(next, chip_id);
+                                        });
+                                    }
+                                >
+                                    <span>{chip.label}</span>
+                                    <strong>{chip.value}</strong>
+                                    <em aria-hidden="true">"x"</em>
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_view()
+            }
+        }}
+    }
+    .into_view()
+}
+
 fn builtin_load_board_saved_views() -> Vec<LoadBoardSavedView> {
     vec![
         load_board_saved_view("all-handoffs", "All Handoffs", LoadBoardView::All, ""),
@@ -1091,6 +1569,12 @@ fn builtin_load_board_saved_views() -> Vec<LoadBoardSavedView> {
             "needs-action",
             "Needs Action",
             LoadBoardView::NeedsAction,
+            "",
+        ),
+        load_board_saved_view(
+            "reconciliation",
+            "Reconciliation",
+            LoadBoardView::Reconciliation,
             "",
         ),
         load_board_saved_view("failed-sync", "Failed Sync", LoadBoardView::SyncErrors, ""),
@@ -1192,7 +1676,10 @@ fn load_board_bulk_export_controls(
                 target="_blank"
                 rel="noreferrer"
                 title=export.reason
-            >"Export filtered"</a>
+            >
+                {load_board_icon_view(LoadBoardIcon::Export)}
+                <span>"Export filtered"</span>
+            </a>
         </div>
     }
     .into_view()
@@ -1286,7 +1773,10 @@ fn load_board_bulk_queue_controls(
                         queueing.set(false);
                     });
                 }
-            >{move || load_board_bulk_queue_button_label(queueing.get())}</button>
+            >
+                {load_board_icon_view(LoadBoardIcon::Queue)}
+                <span>{move || load_board_bulk_queue_button_label(queueing.get())}</span>
+            </button>
         </div>
     }
     .into_view()
@@ -1384,7 +1874,111 @@ fn load_board_bulk_withdraw_controls(
                         withdrawing.set(false);
                     });
                 }
-            >{move || load_board_bulk_withdraw_button_label(withdrawing.get())}</button>
+            >
+                {load_board_icon_view(LoadBoardIcon::Withdraw)}
+                <span>{move || load_board_bulk_withdraw_button_label(withdrawing.get())}</span>
+            </button>
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_bulk_close_controls(
+    rows: Vec<LoadBoardLoad>,
+    selected_ids: RwSignal<Vec<String>>,
+    closing: RwSignal<bool>,
+    permissions: Vec<String>,
+    action_message: RwSignal<Option<String>>,
+    refresh_tick: RwSignal<usize>,
+) -> View {
+    let rows_for_click = rows.clone();
+    let rows_for_summary = rows.clone();
+    let rows_for_disabled = rows;
+    let permissions_for_click = permissions.clone();
+    let permissions_for_summary = permissions.clone();
+    let permissions_for_disabled = permissions;
+    view! {
+        <div class="loadboards-bulk-bar loadboards-bulk-bar-danger">
+            <div>
+                <strong>"Bulk close"</strong>
+                <span>{move || {
+                    let review = load_board_bulk_close_review(
+                        &rows_for_summary,
+                        &selected_ids.get(),
+                        &permissions_for_summary,
+                    );
+                    format!(
+                        "{} selected, {} eligible, {} skipped",
+                        review.selected,
+                        review.closeable.len(),
+                        review.skipped
+                    )
+                }}</span>
+            </div>
+            <button
+                type="button"
+                disabled=move || {
+                    closing.get()
+                        || load_board_bulk_close_review(
+                            &rows_for_disabled,
+                            &selected_ids.get(),
+                            &permissions_for_disabled,
+                        )
+                        .closeable
+                        .is_empty()
+                }
+                on:click=move |_| {
+                    let review = load_board_bulk_close_review(
+                        &rows_for_click,
+                        &selected_ids.get_untracked(),
+                        &permissions_for_click,
+                    );
+                    if closing.get_untracked() || review.closeable.is_empty() {
+                        action_message.set(Some("No loads ready to close".to_string()));
+                        return;
+                    }
+                    if !load_board_bulk_close_confirm(review.closeable.len(), review.skipped) {
+                        action_message.set(Some("Bulk close cancelled".to_string()));
+                        return;
+                    }
+                    closing.set(true);
+                    action_message.set(Some("Closing selected loads".to_string()));
+                    spawn_local(async move {
+                        let mut closed = 0usize;
+                        let mut failed = 0usize;
+                        for (index, load) in review.closeable.iter().enumerate() {
+                            let route = load_board_bulk_close_route(load);
+                            let idempotency_key = load_board_bulk_close_idempotency_key(load, index);
+                            let request = Request::post(&route)
+                                .header("x-sabertms-csrf", "loads.v1")
+                                .header("idempotency-key", &idempotency_key)
+                                .json(&serde_json::json!({
+                                    "note": load_board_bulk_close_audit_note(load)
+                                }));
+                            match request {
+                                Ok(request) => match request.send().await {
+                                    Ok(response) if response.ok() => closed += 1,
+                                    _ => failed += 1,
+                                },
+                                Err(_) => failed += 1,
+                            }
+                        }
+                        if closed > 0 {
+                            selected_ids.set(Vec::new());
+                            refresh_tick.update(|tick| *tick += 1);
+                        }
+                        action_message.set(Some(load_board_bulk_close_result_message(
+                            closed,
+                            failed,
+                            review.skipped,
+                        )));
+                        closing.set(false);
+                    });
+                }
+            >
+                {load_board_icon_view(LoadBoardIcon::Close)}
+                <span>{move || load_board_bulk_close_button_label(closing.get())}</span>
+            </button>
         </div>
     }
     .into_view()
@@ -1476,7 +2070,10 @@ fn load_board_bulk_retry_controls(
                         retrying.set(false);
                     });
                 }
-            >{move || load_board_bulk_retry_button_label(retrying.get())}</button>
+            >
+                {load_board_icon_view(LoadBoardIcon::Retry)}
+                <span>{move || load_board_bulk_retry_button_label(retrying.get())}</span>
+            </button>
         </div>
     }
     .into_view()
@@ -1492,21 +2089,24 @@ fn load_board_webhook_events_table(
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
     selected_ids: RwSignal<Vec<String>>,
+    columns: Vec<LoadBoardColumnPreference>,
+    density: LoadBoardDensity,
 ) -> View {
     view! {
         <div class="loadboards-table-scroll">
-            <table class="loadboards-table loadboards-webhook-table">
+            <table class=load_board_table_class(true, density)>
+                <caption class="sr-only">"STLoads webhook events table"</caption>
                 <thead>
                     <tr>
-                        <th>"Select"</th>
-                        <th>"Received"</th>
-                        <th>"Event"</th>
-                        <th>"Result"</th>
-                        <th>"Load"</th>
-                        <th>"STLoads Record"</th>
-                        <th>"Task"</th>
-                        <th>"Retry"</th>
-                        <th>"Message"</th>
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Select, "Select")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Received, "Received")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Event, "Event")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Result, "Result")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Load, "Load")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::StloadsRecord, "STLoads Record")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Task, "Task")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Retry, "Retry")}
+                        {load_board_header_cell(&columns, LoadBoardColumnId::Message, "Message")}
                     </tr>
                 </thead>
                 <tbody>
@@ -1520,6 +2120,7 @@ fn load_board_webhook_events_table(
                         action_message,
                         refresh_tick,
                         selected_ids,
+                        columns,
                     )}
                 </tbody>
             </table>
@@ -1586,11 +2187,13 @@ fn load_board_webhook_event_rows(
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
     selected_ids: RwSignal<Vec<String>>,
+    columns: Vec<LoadBoardColumnPreference>,
 ) -> View {
+    let colspan = load_board_visible_column_count(&columns).to_string();
     if loading {
         return view! {
             <tr>
-                <td colspan="9" class="loadboards-table-state">"Loading"</td>
+                <td colspan=colspan class="loadboards-table-state">"Loading"</td>
             </tr>
         }
         .into_view();
@@ -1599,7 +2202,7 @@ fn load_board_webhook_event_rows(
     if let Some(message) = error {
         return view! {
             <tr>
-                <td colspan="9" class="loadboards-table-state">{message}</td>
+                <td colspan=colspan class="loadboards-table-state">{message}</td>
             </tr>
         }
         .into_view();
@@ -1609,7 +2212,7 @@ fn load_board_webhook_event_rows(
         let empty_state = load_board_webhook_empty_state(source_count, &search_query);
         return view! {
             <tr>
-                <td colspan="9" class="loadboards-table-state">
+                <td colspan=colspan class="loadboards-table-state">
                     <div class="loadboards-empty-state">
                         <strong>{empty_state.title}</strong>
                         <span>{empty_state.message}</span>
@@ -1620,10 +2223,29 @@ fn load_board_webhook_event_rows(
         .into_view();
     }
 
+    let keyboard_rows = rows.clone();
+    let show_select = load_board_column_visible(&columns, LoadBoardColumnId::Select);
+    let show_received = load_board_column_visible(&columns, LoadBoardColumnId::Received);
+    let show_event = load_board_column_visible(&columns, LoadBoardColumnId::Event);
+    let show_result = load_board_column_visible(&columns, LoadBoardColumnId::Result);
+    let show_load = load_board_column_visible(&columns, LoadBoardColumnId::Load);
+    let show_stloads_record = load_board_column_visible(&columns, LoadBoardColumnId::StloadsRecord);
+    let show_task = load_board_column_visible(&columns, LoadBoardColumnId::Task);
+    let show_retry = load_board_column_visible(&columns, LoadBoardColumnId::Retry);
+    let show_message = load_board_column_visible(&columns, LoadBoardColumnId::Message);
     rows.into_iter()
         .map(|event| {
             let can_retry = load_board_webhook_event_retry_allowed(&event, &permissions);
+            let key_event = event.clone();
+            let key_permissions = permissions.clone();
+            let key_rows = keyboard_rows.clone();
+            let key_event_id = event.id.clone();
+            let selected_event_id = event.id.clone();
+            let selected_event_aria_id = event.id.clone();
+            let key_selected_ids = selected_ids;
             let task_enabled = load_board_can_create_follow_up_task(&permissions);
+            let retry_disabled_reason =
+                load_board_webhook_retry_disabled_reason(&event, &permissions);
             let retry_event = event.clone();
             let task_event = event.clone();
             let task_permissions = permissions.clone();
@@ -1635,12 +2257,34 @@ fn load_board_webhook_event_rows(
             let checkbox_checked_id = event.id.clone();
             let checkbox_change_id = event.id.clone();
             view! {
-                <tr>
-                    <td class="loadboards-select-cell">
+                <tr
+                    class:loadboards-row-selected=move || selected_ids.get().iter().any(|id| id == &selected_event_id)
+                    tabindex="0"
+                    aria-selected=move || load_board_row_aria_selected(selected_ids.get().iter().any(|id| id == &selected_event_aria_id))
+                    on:keydown=move |event: KeyboardEvent| {
+                        let key = event.key();
+                        if load_board_webhook_keyboard_can_toggle(&key_event, &key_permissions, &key) {
+                            event.prevent_default();
+                            key_selected_ids.update(|ids| {
+                                let selected = !ids.iter().any(|id| id == &key_event_id);
+                                toggle_load_board_selected_id(ids, &key_event_id, selected);
+                            });
+                        } else if matches!(key.as_str(), "ArrowDown" | "ArrowUp") {
+                            event.prevent_default();
+                            let _ = load_board_keyboard_target_webhook_event_id(
+                                &key_rows,
+                                Some(&key_event_id),
+                                &key,
+                            );
+                        }
+                    }
+                >
+                    {if show_select { view! { <td class="loadboards-select-cell">
                         <input
                             type="checkbox"
                             aria-label=format!("Select {} for retry", event.load_number)
                             disabled=!can_retry
+                            title=retry_disabled_reason
                             prop:checked=move || selected_ids.get().iter().any(|id| id == &checkbox_checked_id)
                             on:change=move |change_event| {
                                 let checked = event_target_checked(&change_event);
@@ -1649,23 +2293,24 @@ fn load_board_webhook_event_rows(
                                 });
                             }
                         />
-                    </td>
-                    <td>{compact_timestamp(&event.received_at)}</td>
-                    <td><span class=load_board_webhook_status_class(&event_status)>{event_status}</span></td>
-                    <td>{event_result}</td>
-                    <td><a href=format!("/loads/{}", event.load_id.clone())>{event.load_number.clone()}</a></td>
-                    <td>{load_board_remote_record_link(event.remote_record_id.as_deref())}</td>
-                    <td>{load_board_webhook_follow_up_task_button(
+                    </td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_received { view! { <td>{compact_timestamp(&event.received_at)}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_event { view! { <td><span class=load_board_webhook_status_class(&event_status)>{event_status}</span></td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_result { view! { <td>{event_result}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_load { view! { <td><a href=format!("/loads/{}", event.load_id.clone())>{event.load_number.clone()}</a></td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_stloads_record { view! { <td>{load_board_remote_record_link(event.remote_record_id.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_task { view! { <td>{load_board_webhook_follow_up_task_button(
                         task_event,
                         task_enabled,
                         task_permissions,
                         action_message,
-                    )}</td>
-                    <td>
+                    )}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_retry { view! { <td>
                         <button
                             type="button"
                             class="loadboards-inline-action"
                             disabled=!can_retry
+                            title=retry_disabled_reason
                             on:click=move |_| {
                                 if !can_retry {
                                     return;
@@ -1697,9 +2342,12 @@ fn load_board_webhook_event_rows(
                                     }
                                 });
                             }
-                        >{if can_retry { load_board_inline_retry_button_label(false) } else { load_board_webhook_retry_state(&event) }}</button>
-                    </td>
-                    <td>{event_message}</td>
+                        >
+                            {load_board_icon_view(LoadBoardIcon::Retry)}
+                            <span>{if can_retry { load_board_inline_retry_button_label(false) } else { retry_disabled_reason }}</span>
+                        </button>
+                    </td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_message { view! { <td>{event_message}</td> }.into_view() } else { view! {}.into_view() }}
                 </tr>
             }
         })
@@ -1715,6 +2363,7 @@ fn load_board_inspector(
     permissions: Vec<String>,
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
+    loads: RwSignal<Vec<LoadBoardLoad>>,
 ) -> View {
     let Some(load) = load else {
         return view! {
@@ -1739,9 +2388,32 @@ fn load_board_inspector(
                 <span class=load_board_status_class(&load)>{load_board_status_label(&load)}</span>
             </div>
             <div class="loadboards-inspector-actions">
-                <a href=format!("/loads/{}", load.id)>"Open Load"</a>
-                <a href=load_board_related_tasks_route(&load)>"Related Tasks"</a>
-                <a href=stloads_record_route target="_blank" rel="noreferrer">"Open STLoads"</a>
+                <a href=format!("/loads/{}", load.id)>
+                    {load_board_icon_view(LoadBoardIcon::Open)}
+                    <span>"Open Load"</span>
+                </a>
+                <a href=load_board_related_tasks_route(&load)>
+                    {load_board_icon_view(LoadBoardIcon::Task)}
+                    <span>"Related Tasks"</span>
+                </a>
+                <a href=stloads_record_route target="_blank" rel="noreferrer">
+                    {load_board_icon_view(LoadBoardIcon::Open)}
+                    <span>"Open STLoads"</span>
+                </a>
+                {[
+                    LoadBoardReconciliationAction::AcceptStloadsState,
+                    LoadBoardReconciliationAction::ResendSaberState,
+                    LoadBoardReconciliationAction::MarkResolved,
+                ].into_iter().map(|action| {
+                    load_board_reconciliation_action_button(
+                        action,
+                        &load,
+                        &events,
+                        &permissions,
+                        action_message,
+                        refresh_tick,
+                    )
+                }).collect_view()}
                 {load_board_follow_up_task_button(
                     load.clone(),
                     events.clone(),
@@ -1760,6 +2432,7 @@ fn load_board_inspector(
                         &permissions,
                         action_message,
                         refresh_tick,
+                        loads,
                     )
                 }).collect_view()}
             </div>
@@ -1960,7 +2633,10 @@ fn load_board_follow_up_task_button(
                     }
                 });
             }
-        >"Create Task"</button>
+        >
+            {load_board_icon_view(LoadBoardIcon::Task)}
+            <span>"Create Task"</span>
+        </button>
     }
     .into_view()
 }
@@ -2009,7 +2685,10 @@ fn load_board_webhook_follow_up_task_button(
                     }
                 });
             }
-        >"Create"</button>
+        >
+            {load_board_icon_view(LoadBoardIcon::Task)}
+            <span>"Create"</span>
+        </button>
     }
     .into_view()
 }
@@ -2059,6 +2738,7 @@ fn load_board_follow_up_task_available(load: &LoadBoardLoad, events: &[LoadBoard
     load_board_has_sync_error(load)
         || !publish_readiness_issues(load).is_empty()
         || load_board_has_unresolved_sync(load)
+        || load_board_reconciliation_task_for_load(load, events).is_some()
         || events.iter().any(load_board_event_is_carrier_response)
 }
 
@@ -2069,6 +2749,7 @@ fn load_board_webhook_follow_up_task_available(event: &StloadsWebhookEvent) -> b
         || result.contains("review")
         || result.contains("failed")
         || event.message.to_ascii_lowercase().contains("missing")
+        || load_board_reconciliation_task_for_webhook_event(event).is_some()
 }
 
 fn load_board_follow_up_reason_for_load(
@@ -2077,6 +2758,8 @@ fn load_board_follow_up_reason_for_load(
 ) -> &'static str {
     if events.iter().any(load_board_event_is_carrier_response) {
         "Carrier response needs review"
+    } else if let Some(kind) = load_board_reconciliation_task_for_load(load, events) {
+        kind.task_reason()
     } else if load_board_has_sync_error(load) {
         "STLoads sync needs review"
     } else if !publish_readiness_issues(load).is_empty() {
@@ -2094,6 +2777,8 @@ fn load_board_follow_up_reason_for_event(event: &StloadsWebhookEvent) -> &'stati
     let message = event.message.to_ascii_lowercase();
     if status.contains("carrier") || message.contains("carrier replied") {
         "Carrier response needs review"
+    } else if let Some(kind) = load_board_reconciliation_task_for_webhook_event(event) {
+        kind.task_reason()
     } else if message.contains("missing") || result.contains("validation") {
         "Missing load board data"
     } else if result.contains("review") || result.contains("failed") {
@@ -2113,6 +2798,116 @@ fn load_board_has_unresolved_sync(load: &LoadBoardLoad) -> bool {
         || state.contains("pending")
         || state.contains("queued")
         || state.contains("sync")
+}
+
+fn load_board_reconciliation_task_for_load(
+    load: &LoadBoardLoad,
+    events: &[LoadBoardEvent],
+) -> Option<LoadBoardReconciliationTaskKind> {
+    let mut haystack = format!(
+        "{} {}",
+        load.status,
+        load.stloads_state.as_deref().unwrap_or_default()
+    );
+    for event in events {
+        haystack.push(' ');
+        haystack.push_str(&event.event_type);
+        haystack.push(' ');
+        haystack.push_str(&event.category);
+        haystack.push(' ');
+        haystack.push_str(&event.event_data.to_string());
+    }
+    load_board_reconciliation_task_from_text(&haystack)
+}
+
+fn load_board_reconciliation_task_for_webhook_event(
+    event: &StloadsWebhookEvent,
+) -> Option<LoadBoardReconciliationTaskKind> {
+    let haystack = format!(
+        "{} {} {} {}",
+        event.status,
+        event.result,
+        event.message,
+        event.remote_record_id.as_deref().unwrap_or_default()
+    );
+    load_board_reconciliation_task_from_text(&haystack)
+}
+
+fn load_board_reconciliation_task_from_text(
+    value: &str,
+) -> Option<LoadBoardReconciliationTaskKind> {
+    let normalized = value.to_ascii_lowercase().replace(['_', '-'], " ");
+    if load_board_text_contains_any(
+        &normalized,
+        &[
+            "duplicate remote",
+            "duplicate stloads",
+            "remote duplicate",
+            "stloads duplicate",
+            "duplicate provider",
+        ],
+    ) {
+        return Some(LoadBoardReconciliationTaskKind::DuplicateRemoteRecord);
+    }
+    if load_board_text_contains_any(
+        &normalized,
+        &[
+            "failed close",
+            "close failed",
+            "failed withdraw",
+            "withdraw failed",
+            "failed close withdraw",
+            "close or withdraw failed",
+        ],
+    ) {
+        return Some(LoadBoardReconciliationTaskKind::FailedCloseWithdrawState);
+    }
+    if load_board_text_contains_any(
+        &normalized,
+        &[
+            "status drift",
+            "state drift",
+            "status mismatch",
+            "state mismatch",
+            "state differs",
+            "status differs",
+            "saber load board state differs",
+        ],
+    ) {
+        return Some(LoadBoardReconciliationTaskKind::StatusDrift);
+    }
+    if load_board_text_contains_any(
+        &normalized,
+        &[
+            "missing local",
+            "local missing",
+            "saber load missing",
+            "missing saber load",
+            "unknown local load",
+            "local record not found",
+        ],
+    ) {
+        return Some(LoadBoardReconciliationTaskKind::MissingLocalRecord);
+    }
+    if load_board_text_contains_any(
+        &normalized,
+        &[
+            "missing remote",
+            "remote missing",
+            "missing stloads",
+            "stloads missing",
+            "stloads record missing",
+            "remote record not found",
+            "stloads record not found",
+        ],
+    ) {
+        return Some(LoadBoardReconciliationTaskKind::MissingRemoteRecord);
+    }
+    None
+}
+
+fn load_board_text_contains_any(value: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| value.contains(needle))
 }
 
 fn load_board_event_is_carrier_response(event: &LoadBoardEvent) -> bool {
@@ -2183,12 +2978,212 @@ fn load_board_stloads_record_route(events: &[LoadBoardEvent]) -> String {
     }
 }
 
+impl LoadBoardReconciliationAction {
+    fn plan(
+        self,
+        load: &LoadBoardLoad,
+        events: &[LoadBoardEvent],
+        permissions: &[String],
+    ) -> LoadBoardReconciliationActionPlan {
+        let has_permission = load_board_has_stloads_permission(permissions)
+            || load_board_can_create_follow_up_task(permissions);
+        let reconciliation_event_id = load_board_reconciliation_event_id(events);
+        let has_reconciliation = load_board_reconciliation_task_for_load(load, events).is_some()
+            || reconciliation_event_id.is_some();
+        let label = self.label();
+        let note = self.note();
+        let route = match self {
+            Self::AcceptStloadsState => reconciliation_event_id
+                .as_ref()
+                .map(|id| format!("/api/loadboard/stloads/errors/{id}/dismiss"))
+                .unwrap_or_default(),
+            Self::ResendSaberState => LoadBoardOperatorAction::Requeue.route(&load.id),
+            Self::MarkResolved => reconciliation_event_id
+                .as_ref()
+                .map(|id| format!("/api/loadboard/stloads/errors/{id}/resolve"))
+                .unwrap_or_default(),
+        };
+        let enabled = has_permission
+            && has_reconciliation
+            && match self {
+                Self::AcceptStloadsState | Self::MarkResolved => reconciliation_event_id.is_some(),
+                Self::ResendSaberState => {
+                    load_board_action_enabled(LoadBoardOperatorAction::Requeue, load, permissions)
+                        || load_board_reconciliation_task_for_load(load, events).is_some()
+                }
+            };
+        LoadBoardReconciliationActionPlan {
+            label,
+            route,
+            note,
+            idempotency_key: load_board_reconciliation_action_idempotency_key(
+                self,
+                load,
+                reconciliation_event_id.as_deref(),
+            ),
+            enabled,
+            disabled_reason: if !has_permission {
+                "Not permitted"
+            } else if !has_reconciliation {
+                "No reconciliation review"
+            } else if matches!(self, Self::AcceptStloadsState | Self::MarkResolved)
+                && reconciliation_event_id.is_none()
+            {
+                "No reconciliation event"
+            } else {
+                "Ready"
+            },
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AcceptStloadsState => "Accept STLoads State",
+            Self::ResendSaberState => "Resend Saber State",
+            Self::MarkResolved => "Mark Resolved",
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            Self::AcceptStloadsState => "Operator accepted STLoads as the load board state.",
+            Self::ResendSaberState => "Operator resent Saber state to STLoads for reconciliation.",
+            Self::MarkResolved => "Operator marked the reconciliation review resolved.",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::AcceptStloadsState => "accept-stloads-state",
+            Self::ResendSaberState => "resend-saber-state",
+            Self::MarkResolved => "mark-resolved",
+        }
+    }
+
+    fn success_message(self) -> &'static str {
+        match self {
+            Self::AcceptStloadsState => "STLoads state accepted",
+            Self::ResendSaberState => "Saber state queued",
+            Self::MarkResolved => "Reconciliation marked resolved",
+        }
+    }
+
+    fn confirmation_message(self, load_number: &str) -> Option<String> {
+        match self {
+            Self::AcceptStloadsState => {
+                Some(format!("Accept STLoads as current for {load_number}?"))
+            }
+            Self::ResendSaberState => {
+                Some(format!("Resend Saber state to STLoads for {load_number}?"))
+            }
+            Self::MarkResolved => Some(format!("Mark reconciliation resolved for {load_number}?")),
+        }
+    }
+}
+
+fn load_board_reconciliation_action_button(
+    action: LoadBoardReconciliationAction,
+    load: &LoadBoardLoad,
+    events: &[LoadBoardEvent],
+    permissions: &[String],
+    action_message: RwSignal<Option<String>>,
+    refresh_tick: RwSignal<usize>,
+) -> View {
+    let plan = action.plan(load, events, permissions);
+    let button_label = plan.label;
+    let disabled_reason = plan.disabled_reason;
+    let load_number = load.load_number.clone();
+    view! {
+        <button
+            type="button"
+            disabled=!plan.enabled
+            title=disabled_reason
+            on:click=move |_| {
+                if !plan.enabled {
+                    return;
+                }
+                if !load_board_confirm_message(action.confirmation_message(&load_number)) {
+                    action_message.set(Some("Action cancelled".to_string()));
+                    return;
+                }
+                let plan = plan.clone();
+                spawn_local(async move {
+                    action_message.set(Some(format!("Submitting {}", plan.label)));
+                    let request = Request::post(&plan.route)
+                        .header("x-sabertms-csrf", "loads.v1")
+                        .header("idempotency-key", &plan.idempotency_key)
+                        .json(&serde_json::json!({ "note": plan.note }));
+                    match request {
+                        Ok(request) => match request.send().await {
+                            Ok(response) if response.ok() => {
+                                action_message.set(Some(action.success_message().to_string()));
+                                refresh_tick.update(|tick| *tick += 1);
+                            }
+                            Ok(response) => {
+                                action_message.set(Some(load_board_reconciliation_action_error_message(response.status())));
+                            }
+                            Err(_) => action_message.set(Some("Backend unavailable".to_string())),
+                        },
+                        Err(_) => action_message.set(Some("Backend unavailable".to_string())),
+                    }
+                });
+            }
+        >
+            {load_board_icon_view(LoadBoardIcon::Inspector)}
+            <span>{button_label}</span>
+        </button>
+    }
+    .into_view()
+}
+
+fn load_board_reconciliation_action_error_message(status: u16) -> String {
+    match status {
+        401 | 403 => "Not permitted".to_string(),
+        404 => "Reconciliation record not found".to_string(),
+        409 => "Refresh before trying again".to_string(),
+        429 => "Try again shortly".to_string(),
+        500..=599 => "Backend unavailable".to_string(),
+        _ => "Reconciliation action failed".to_string(),
+    }
+}
+
+fn load_board_reconciliation_event_id(events: &[LoadBoardEvent]) -> Option<String> {
+    events
+        .iter()
+        .find(|event| load_board_event_is_reconciliation_review(event))
+        .map(|event| event.id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
+fn load_board_event_is_reconciliation_review(event: &LoadBoardEvent) -> bool {
+    let text = format!(
+        "{} {} {}",
+        event.event_type, event.category, event.event_data
+    );
+    event.event_type == "load_reconciliation_failed"
+        || load_board_reconciliation_task_from_text(&text).is_some()
+}
+
+fn load_board_reconciliation_action_idempotency_key(
+    action: LoadBoardReconciliationAction,
+    load: &LoadBoardLoad,
+    event_id: Option<&str>,
+) -> String {
+    format!(
+        "loadboards-reconciliation-{}-{}-{}",
+        action.id(),
+        load_board_idempotency_token(&load.id),
+        load_board_idempotency_token(event_id.unwrap_or("load"))
+    )
+}
+
 fn load_board_operator_action_button(
     action: LoadBoardOperatorAction,
     load: &LoadBoardLoad,
     permissions: &[String],
     action_message: RwSignal<Option<String>>,
     refresh_tick: RwSignal<usize>,
+    loads: RwSignal<Vec<LoadBoardLoad>>,
 ) -> View {
     let enabled = load_board_action_enabled(action, load, permissions);
     let reason = load_board_action_disabled_reason(action, load, permissions);
@@ -2203,8 +3198,17 @@ fn load_board_operator_action_button(
                     return;
                 }
                 let load = load.clone();
+                if !load_board_confirm_message(load_board_operator_confirmation_message(action, &load)) {
+                    action_message.set(Some(format!("{} cancelled", action.label())));
+                    return;
+                }
                 spawn_local(async move {
                     action_message.set(Some(format!("Queueing {}", action.label())));
+                    let mut optimistic_snapshot = None;
+                    loads.update(|rows| {
+                        optimistic_snapshot =
+                            load_board_apply_safe_optimistic_action(rows, &load.id, action);
+                    });
                     let route = action.route(&load.id);
                     let idempotency_key = load_board_action_idempotency_key(&load, action);
                     let payload = load_board_action_payload(&load, action);
@@ -2215,6 +3219,11 @@ fn load_board_operator_action_button(
                     let request = match request {
                         Ok(request) => request.send().await,
                         Err(_) => {
+                            if let Some(snapshot) = optimistic_snapshot.take() {
+                                loads.update(|rows| {
+                                    load_board_rollback_safe_optimistic_action(rows, snapshot);
+                                });
+                            }
                             action_message.set(Some("Backend unavailable".to_string()));
                             return;
                         }
@@ -2225,6 +3234,11 @@ fn load_board_operator_action_button(
                             refresh_tick.update(|tick| *tick += 1);
                         }
                         Ok(response) => {
+                            if let Some(snapshot) = optimistic_snapshot.take() {
+                                loads.update(|rows| {
+                                    load_board_rollback_safe_optimistic_action(rows, snapshot);
+                                });
+                            }
                             let status = response.status();
                             action_message.set(Some(load_board_action_error_message(status, action)));
                             if load_board_action_response_requires_refresh(status) {
@@ -2232,14 +3246,76 @@ fn load_board_operator_action_button(
                             }
                         }
                         Err(_) => {
+                            if let Some(snapshot) = optimistic_snapshot.take() {
+                                loads.update(|rows| {
+                                    load_board_rollback_safe_optimistic_action(rows, snapshot);
+                                });
+                            }
                             action_message.set(Some("Backend unavailable".to_string()));
                         }
                     }
                 });
             }
-        >{action.label()}</button>
+        >
+            {load_board_icon_view(match action {
+                LoadBoardOperatorAction::Push => LoadBoardIcon::Queue,
+                LoadBoardOperatorAction::Withdraw => LoadBoardIcon::Withdraw,
+                LoadBoardOperatorAction::Close => LoadBoardIcon::Close,
+                LoadBoardOperatorAction::Requeue => LoadBoardIcon::Retry,
+            })}
+            <span>{action.label()}</span>
+            {if enabled {
+                view! {}.into_view()
+            } else {
+                view! { <small>{reason}</small> }.into_view()
+            }}
+        </button>
     }
     .into_view()
+}
+
+fn load_board_apply_safe_optimistic_action(
+    loads: &mut [LoadBoardLoad],
+    load_id: &str,
+    action: LoadBoardOperatorAction,
+) -> Option<LoadBoardOptimisticSnapshot> {
+    let load = loads.iter_mut().find(|load| load.id == load_id)?;
+    let preview_state = load_board_safe_optimistic_state(load, action)?;
+    let previous = load.clone();
+    load.stloads_state = Some(preview_state.to_string());
+    Some(LoadBoardOptimisticSnapshot {
+        load_id: previous.id.clone(),
+        previous,
+    })
+}
+
+fn load_board_rollback_safe_optimistic_action(
+    loads: &mut [LoadBoardLoad],
+    snapshot: LoadBoardOptimisticSnapshot,
+) -> bool {
+    let Some(load) = loads.iter_mut().find(|load| load.id == snapshot.load_id) else {
+        return false;
+    };
+    *load = snapshot.previous;
+    true
+}
+
+fn load_board_safe_optimistic_state(
+    load: &LoadBoardLoad,
+    action: LoadBoardOperatorAction,
+) -> Option<&'static str> {
+    let state = normalized_board_state(load.stloads_state.as_deref(), &load.status);
+    match action {
+        LoadBoardOperatorAction::Push if matches!(state, "ready" | "not_posted") => Some("queued"),
+        LoadBoardOperatorAction::Withdraw if matches!(state, "queued" | "posted") => {
+            Some("withdrawn")
+        }
+        LoadBoardOperatorAction::Close if matches!(state, "posted" | "booked") => Some("closed"),
+        LoadBoardOperatorAction::Requeue if matches!(state, "failed" | "withdrawn") => {
+            Some("queued")
+        }
+        _ => None,
+    }
 }
 
 fn load_board_action_enabled(
@@ -2259,23 +3335,45 @@ fn load_board_action_disabled_reason(
     load: &LoadBoardLoad,
     permissions: &[String],
 ) -> String {
+    load_board_action_disabled_reason_at(action, load, permissions, browser_utc_now())
+}
+
+fn load_board_action_disabled_reason_at(
+    action: LoadBoardOperatorAction,
+    load: &LoadBoardLoad,
+    permissions: &[String],
+    now: DateTime<Utc>,
+) -> String {
     if !load_board_has_action_permission(action, permissions) {
         return "Not permitted".to_string();
     }
+    if load.id.trim().is_empty() || load.load_number.trim().is_empty() {
+        return "Missing load data".to_string();
+    }
+    if load_board_stloads_unavailable(load) {
+        return "STLoads unavailable".to_string();
+    }
     let state = normalized_board_state(load.stloads_state.as_deref(), &load.status);
+    if matches!(
+        load_board_freshness_label_at(load, now).as_str(),
+        label if label.starts_with("Refresh required")
+    ) && !matches!(state, "ready" | "not_posted")
+    {
+        return "Refresh required".to_string();
+    }
     match action {
         LoadBoardOperatorAction::Push => load_board_push_disabled_reason(load, permissions),
         LoadBoardOperatorAction::Withdraw => match state {
             "queued" | "posted" => "Ready".to_string(),
             "booked" => "Booked loads cannot be withdrawn here".to_string(),
             "withdrawn" => "Already withdrawn".to_string(),
-            "closed" => "Closed".to_string(),
+            "closed" => "Already closed".to_string(),
             _ => "Not posted".to_string(),
         },
         LoadBoardOperatorAction::Close => match state {
             "posted" | "booked" => "Ready".to_string(),
             "closed" => "Already closed".to_string(),
-            "withdrawn" => "Withdrawn".to_string(),
+            "withdrawn" => "Already withdrawn".to_string(),
             _ => "Not posted".to_string(),
         },
         LoadBoardOperatorAction::Requeue => match state {
@@ -2285,6 +3383,18 @@ fn load_board_action_disabled_reason(
             _ => "No failed handoff".to_string(),
         },
     }
+}
+
+fn load_board_stloads_unavailable(load: &LoadBoardLoad) -> bool {
+    let text = format!(
+        "{} {}",
+        load.stloads_state.as_deref().unwrap_or_default(),
+        load.status
+    )
+    .to_ascii_lowercase();
+    text.contains("stloads unavailable")
+        || text.contains("stloads_unavailable")
+        || text.contains("provider unavailable")
 }
 
 fn load_board_can_push_to_stloads(load: &LoadBoardLoad, permissions: &[String]) -> bool {
@@ -2519,15 +3629,9 @@ fn load_board_bulk_withdraw_confirmation_message(eligible: usize, skipped: usize
 }
 
 fn load_board_bulk_withdraw_confirm(eligible: usize, skipped: usize) -> bool {
-    web_sys::window()
-        .and_then(|window| {
-            window
-                .confirm_with_message(&load_board_bulk_withdraw_confirmation_message(
-                    eligible, skipped,
-                ))
-                .ok()
-        })
-        .unwrap_or(false)
+    load_board_confirm_message(Some(load_board_bulk_withdraw_confirmation_message(
+        eligible, skipped,
+    )))
 }
 
 fn load_board_bulk_withdraw_idempotency_key(load: &LoadBoardLoad, index: usize) -> String {
@@ -2572,6 +3676,91 @@ fn load_board_bulk_withdraw_result_message(
     }
     if parts.is_empty() {
         "No loads ready to withdraw".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
+fn load_board_bulk_close_review(
+    loads: &[LoadBoardLoad],
+    selected_ids: &[String],
+    permissions: &[String],
+) -> LoadBoardBulkCloseReview {
+    let closeable = selected_ids
+        .iter()
+        .filter_map(|id| loads.iter().find(|load| &load.id == id))
+        .filter(|load| load_board_action_enabled(LoadBoardOperatorAction::Close, load, permissions))
+        .cloned()
+        .collect::<Vec<_>>();
+    LoadBoardBulkCloseReview {
+        selected: selected_ids.len(),
+        skipped: selected_ids.len().saturating_sub(closeable.len()),
+        closeable,
+    }
+}
+
+fn load_board_bulk_close_route(load: &LoadBoardLoad) -> String {
+    LoadBoardOperatorAction::Close.route(&load.id)
+}
+
+fn load_board_bulk_close_audit_note(load: &LoadBoardLoad) -> String {
+    format!("bulk close from load boards for {}", load.load_number)
+}
+
+fn load_board_bulk_close_confirmation_message(eligible: usize, skipped: usize) -> String {
+    if skipped > 0 {
+        format!(
+            "Close {eligible} selected loads on STLoads? {skipped} selected loads will be skipped."
+        )
+    } else {
+        format!("Close {eligible} selected loads on STLoads?")
+    }
+}
+
+fn load_board_bulk_close_confirm(eligible: usize, skipped: usize) -> bool {
+    load_board_confirm_message(Some(load_board_bulk_close_confirmation_message(
+        eligible, skipped,
+    )))
+}
+
+fn load_board_bulk_close_idempotency_key(load: &LoadBoardLoad, index: usize) -> String {
+    let timestamp = js_sys::Date::now() as u64;
+    load_board_bulk_close_idempotency_key_with_timestamp(load, index, timestamp)
+}
+
+fn load_board_bulk_close_idempotency_key_with_timestamp(
+    load: &LoadBoardLoad,
+    index: usize,
+    timestamp: u64,
+) -> String {
+    format!("loadboard-bulk-close:{}:{index}:{timestamp}", load.id)
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn load_board_bulk_close_result_message(closed: usize, failed: usize, skipped: usize) -> String {
+    let mut parts = Vec::new();
+    if load_board_partial_failure_label(closed, failed) == "Partial failure" {
+        parts.push("Partial failure".to_string());
+    }
+    if closed > 0 {
+        parts.push(format!("Closed {closed} on STLoads"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    if parts.is_empty() {
+        "No loads ready to close".to_string()
     } else {
         parts.join("; ")
     }
@@ -2963,6 +4152,169 @@ fn load_board_filters_active(filters: &LoadBoardFilters) -> bool {
         || filters.flags.documents_missing
 }
 
+fn load_board_filter_chips(filters: &LoadBoardFilters) -> Vec<LoadBoardFilterChip> {
+    let mut chips = Vec::new();
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::Search,
+        "Search",
+        &filters.search,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::BoardStatus,
+        "Status",
+        &filters.board_status,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::Customer,
+        "Customer",
+        &filters.customer,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::Lane,
+        "Lane",
+        &filters.lane,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::Equipment,
+        "Equipment",
+        &filters.equipment,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::PostedBy,
+        "Posted by",
+        &filters.posted_by,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::FailureType,
+        "Failure",
+        &filters.failure_type,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::DateFrom,
+        "From",
+        &filters.date_from,
+    );
+    load_board_push_filter_chip(
+        &mut chips,
+        LoadBoardFilterChipId::DateTo,
+        "To",
+        &filters.date_to,
+    );
+    if !filters.sort.trim().is_empty() {
+        chips.push(LoadBoardFilterChip {
+            id: LoadBoardFilterChipId::Sort,
+            label: "Sort".to_string(),
+            value: load_board_sort_label(&filters.sort).to_string(),
+        });
+    }
+    if filters.flags.needs_action {
+        chips.push(load_board_on_filter_chip(
+            LoadBoardFilterChipId::NeedsAction,
+            "Needs action",
+        ));
+    }
+    if filters.flags.booked {
+        chips.push(load_board_on_filter_chip(
+            LoadBoardFilterChipId::Booked,
+            "Booked",
+        ));
+    }
+    if filters.flags.not_synced {
+        chips.push(load_board_on_filter_chip(
+            LoadBoardFilterChipId::NotSynced,
+            "Not synced",
+        ));
+    }
+    if filters.flags.rate_missing {
+        chips.push(load_board_on_filter_chip(
+            LoadBoardFilterChipId::RateMissing,
+            "Rate missing",
+        ));
+    }
+    if filters.flags.documents_missing {
+        chips.push(load_board_on_filter_chip(
+            LoadBoardFilterChipId::DocumentsMissing,
+            "Docs missing",
+        ));
+    }
+    chips
+}
+
+fn load_board_push_filter_chip(
+    chips: &mut Vec<LoadBoardFilterChip>,
+    id: LoadBoardFilterChipId,
+    label: &str,
+    value: &str,
+) {
+    let value = value.trim();
+    if !value.is_empty() {
+        chips.push(LoadBoardFilterChip {
+            id,
+            label: label.to_string(),
+            value: value.to_string(),
+        });
+    }
+}
+
+fn load_board_on_filter_chip(id: LoadBoardFilterChipId, label: &str) -> LoadBoardFilterChip {
+    LoadBoardFilterChip {
+        id,
+        label: label.to_string(),
+        value: "On".to_string(),
+    }
+}
+
+fn load_board_clear_filter_chip(filters: &mut LoadBoardFilters, chip: LoadBoardFilterChipId) {
+    match chip {
+        LoadBoardFilterChipId::Search => filters.search.clear(),
+        LoadBoardFilterChipId::BoardStatus => filters.board_status.clear(),
+        LoadBoardFilterChipId::Customer => filters.customer.clear(),
+        LoadBoardFilterChipId::Lane => filters.lane.clear(),
+        LoadBoardFilterChipId::Equipment => filters.equipment.clear(),
+        LoadBoardFilterChipId::PostedBy => filters.posted_by.clear(),
+        LoadBoardFilterChipId::FailureType => filters.failure_type.clear(),
+        LoadBoardFilterChipId::DateFrom => filters.date_from.clear(),
+        LoadBoardFilterChipId::DateTo => filters.date_to.clear(),
+        LoadBoardFilterChipId::Sort => filters.sort.clear(),
+        LoadBoardFilterChipId::NeedsAction => filters.flags.needs_action = false,
+        LoadBoardFilterChipId::Booked => filters.flags.booked = false,
+        LoadBoardFilterChipId::NotSynced => filters.flags.not_synced = false,
+        LoadBoardFilterChipId::RateMissing => filters.flags.rate_missing = false,
+        LoadBoardFilterChipId::DocumentsMissing => filters.flags.documents_missing = false,
+    }
+}
+
+fn load_board_clear_all_filters_preserving_saved_view(
+    _filters: LoadBoardFilters,
+    selected_saved_view: String,
+) -> (LoadBoardFilters, String) {
+    (LoadBoardFilters::default(), selected_saved_view)
+}
+
+fn load_board_sort_label(sort: &str) -> &'static str {
+    match sort.trim() {
+        "updated_desc" => "Updated newest",
+        "updated_asc" => "Updated oldest",
+        "posted_desc" => "Posted newest",
+        "status_asc" => "Status A-Z",
+        "customer_asc" => "Customer A-Z",
+        "origin_asc" => "Origin A-Z",
+        "destination_asc" => "Destination A-Z",
+        "equipment_asc" => "Equipment A-Z",
+        "failures_desc" => "Most failures",
+        "retries_desc" => "Most retries",
+        _ => "Current order",
+    }
+}
+
 fn load_board_empty_state(
     view: LoadBoardView,
     source_count: usize,
@@ -2979,6 +4331,10 @@ fn load_board_empty_state(
         LoadBoardView::PostingQueue => LoadBoardEmptyState {
             title: "No queued posts",
             message: "Loads waiting for STLoads appear here after an operator queues a handoff.",
+        },
+        LoadBoardView::Reconciliation => LoadBoardEmptyState {
+            title: "No reconciliation review",
+            message: "Missing, duplicate, drifted, or failed close and withdraw records appear here.",
         },
         LoadBoardView::SyncErrors | LoadBoardView::Failed => LoadBoardEmptyState {
             title: "No sync errors",
@@ -4427,6 +5783,14 @@ fn load_board_bulk_withdraw_button_label(loading: bool) -> &'static str {
     }
 }
 
+fn load_board_bulk_close_button_label(loading: bool) -> &'static str {
+    if loading {
+        "Closing"
+    } else {
+        "Close selected"
+    }
+}
+
 fn load_board_bulk_retry_button_label(loading: bool) -> &'static str {
     if loading {
         "Retrying"
@@ -4458,6 +5822,19 @@ fn load_board_webhook_retry_state(event: &StloadsWebhookEvent) -> &'static str {
         "Retry"
     } else {
         "Not needed"
+    }
+}
+
+fn load_board_webhook_retry_disabled_reason(
+    event: &StloadsWebhookEvent,
+    permissions: &[String],
+) -> &'static str {
+    if !load_board_can_retry_failed_sync(permissions) {
+        "Not permitted"
+    } else if load_board_webhook_retry_state(event) != "Retry" {
+        "Not retryable"
+    } else {
+        "Ready"
     }
 }
 
@@ -4504,6 +5881,754 @@ fn toggle_load_board_selected_id(ids: &mut Vec<String>, id: &str, selected: bool
     } else {
         ids.retain(|existing| existing != id);
     }
+}
+
+fn load_board_keyboard_selects_row(key: &str) -> bool {
+    matches!(key, "Enter" | "ArrowDown" | "ArrowUp" | "Escape")
+}
+
+fn load_board_keyboard_target_load_id(
+    rows: &[LoadBoardLoad],
+    current_id: Option<&str>,
+    key: &str,
+) -> Option<String> {
+    load_board_keyboard_target_id(
+        rows.iter()
+            .map(|load| load.id.as_str())
+            .collect::<Vec<_>>()
+            .as_slice(),
+        current_id,
+        key,
+    )
+}
+
+fn load_board_keyboard_target_webhook_event_id(
+    rows: &[StloadsWebhookEvent],
+    current_id: Option<&str>,
+    key: &str,
+) -> Option<String> {
+    load_board_keyboard_target_id(
+        rows.iter()
+            .map(|event| event.id.as_str())
+            .collect::<Vec<_>>()
+            .as_slice(),
+        current_id,
+        key,
+    )
+}
+
+fn load_board_keyboard_target_id(
+    row_ids: &[&str],
+    current_id: Option<&str>,
+    key: &str,
+) -> Option<String> {
+    if row_ids.is_empty() || key == "Escape" {
+        return None;
+    }
+
+    let current_index = current_id.and_then(|id| row_ids.iter().position(|row_id| *row_id == id));
+    if current_index.is_none() {
+        return row_ids.first().map(|id| (*id).to_string());
+    }
+    let current_index = current_index.unwrap_or(0);
+    let target_index = match key {
+        "ArrowDown" => (current_index + 1).min(row_ids.len().saturating_sub(1)),
+        "ArrowUp" => current_index.saturating_sub(1),
+        "Enter" => current_index,
+        _ => return current_id.map(str::to_string),
+    };
+
+    row_ids.get(target_index).map(|id| (*id).to_string())
+}
+
+fn load_board_webhook_keyboard_can_toggle(
+    event: &StloadsWebhookEvent,
+    permissions: &[String],
+    key: &str,
+) -> bool {
+    matches!(key, " " | "Spacebar") && load_board_webhook_event_retry_allowed(event, permissions)
+}
+
+fn load_board_accessibility_contract() -> Vec<&'static str> {
+    vec![
+        "Load board handoffs table",
+        "STLoads webhook events table",
+        "polite status announcements",
+        "assertive error announcements",
+        "selected row state",
+        "focus-visible controls",
+    ]
+}
+
+fn load_board_dark_theme_visual_contract() -> Vec<&'static str> {
+    vec![
+        "square enterprise tabs",
+        "high contrast borders",
+        "operator status chips",
+        "restrained focus states",
+        "no playful pill treatment",
+    ]
+}
+
+fn load_board_icon_contract() -> Vec<LoadBoardIcon> {
+    vec![
+        LoadBoardIcon::Refresh,
+        LoadBoardIcon::Reset,
+        LoadBoardIcon::NewLoad,
+        LoadBoardIcon::Export,
+        LoadBoardIcon::Retry,
+        LoadBoardIcon::Open,
+        LoadBoardIcon::Filter,
+        LoadBoardIcon::Columns,
+        LoadBoardIcon::Inspector,
+        LoadBoardIcon::Task,
+        LoadBoardIcon::Queue,
+        LoadBoardIcon::Withdraw,
+        LoadBoardIcon::Close,
+    ]
+}
+
+fn load_board_icon_symbol(icon: LoadBoardIcon) -> &'static str {
+    match icon {
+        LoadBoardIcon::Refresh => "↻",
+        LoadBoardIcon::Reset => "R",
+        LoadBoardIcon::NewLoad => "+",
+        LoadBoardIcon::Export => "⇩",
+        LoadBoardIcon::Retry => "↻",
+        LoadBoardIcon::Open => "↗",
+        LoadBoardIcon::Filter => "⌕",
+        LoadBoardIcon::Columns => "▥",
+        LoadBoardIcon::Inspector => "i",
+        LoadBoardIcon::Task => "!",
+        LoadBoardIcon::Queue => "↑",
+        LoadBoardIcon::Withdraw => "−",
+        LoadBoardIcon::Close => "×",
+    }
+}
+
+fn load_board_icon_label(icon: LoadBoardIcon) -> &'static str {
+    match icon {
+        LoadBoardIcon::Refresh => "Refresh",
+        LoadBoardIcon::Reset => "Reset",
+        LoadBoardIcon::NewLoad => "New load",
+        LoadBoardIcon::Export => "Export",
+        LoadBoardIcon::Retry => "Retry",
+        LoadBoardIcon::Open => "Open",
+        LoadBoardIcon::Filter => "Filter",
+        LoadBoardIcon::Columns => "Columns",
+        LoadBoardIcon::Inspector => "Inspector",
+        LoadBoardIcon::Task => "Task",
+        LoadBoardIcon::Queue => "Queue",
+        LoadBoardIcon::Withdraw => "Withdraw",
+        LoadBoardIcon::Close => "Close",
+    }
+}
+
+fn load_board_icon_view(icon: LoadBoardIcon) -> View {
+    view! {
+        <span
+            class="loadboards-action-icon"
+            aria-hidden="true"
+            title=load_board_icon_label(icon)
+        >
+            {load_board_icon_symbol(icon)}
+        </span>
+    }
+    .into_view()
+}
+
+impl LoadBoardDensity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Standard => "Standard",
+        }
+    }
+
+    fn class_name(self) -> &'static str {
+        match self {
+            Self::Compact => "loadboards-density-compact",
+            Self::Standard => "loadboards-density-standard",
+        }
+    }
+}
+
+fn load_board_density_contract() -> Vec<&'static str> {
+    vec![
+        LoadBoardDensity::Compact.label(),
+        LoadBoardDensity::Standard.label(),
+    ]
+}
+
+fn load_board_table_class(webhook: bool, density: LoadBoardDensity) -> String {
+    if webhook {
+        format!(
+            "loadboards-table loadboards-webhook-table {}",
+            density.class_name()
+        )
+    } else {
+        format!("loadboards-table {}", density.class_name())
+    }
+}
+
+fn load_board_density_controls(density: RwSignal<LoadBoardDensity>) -> View {
+    view! {
+        <div class="loadboards-density-toggle" aria-label="Load board table density">
+            {[LoadBoardDensity::Compact, LoadBoardDensity::Standard].into_iter().map(|mode| {
+                view! {
+                    <button
+                        type="button"
+                        class:active=move || density.get() == mode
+                        aria-pressed=move || (density.get() == mode).to_string()
+                        on:click=move |_| density.set(mode)
+                    >
+                        {mode.label()}
+                    </button>
+                }
+            }).collect_view()}
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_layout_class(inspector_open: bool) -> &'static str {
+    if inspector_open {
+        "loadboards-layout"
+    } else {
+        "loadboards-layout loadboards-inspector-closed"
+    }
+}
+
+fn load_board_layout_style(width: u16) -> String {
+    format!(
+        "--loadboards-inspector-width: {}px;",
+        load_board_normalize_inspector_width(width)
+    )
+}
+
+fn load_board_default_preferences() -> LoadBoardPreferences {
+    LoadBoardPreferences {
+        selected_saved_view: "all-handoffs".to_string(),
+        filters: LoadBoardFilters::default(),
+        density: LoadBoardDensity::default(),
+        handoff_columns: load_board_handoff_column_preferences(),
+        webhook_columns: load_board_webhook_column_preferences(),
+        inspector_width_px: LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT,
+        inspector_open: true,
+    }
+}
+
+fn load_board_reset_preferences() -> LoadBoardPreferences {
+    load_board_default_preferences()
+}
+
+fn load_board_default_url_state() -> LoadBoardUrlState {
+    let defaults = load_board_default_preferences();
+    LoadBoardUrlState {
+        selected_saved_view: defaults.selected_saved_view,
+        selected_id: None,
+        filters: defaults.filters,
+        cursor: None,
+        webhook_cursor: None,
+        inspector_open: defaults.inspector_open,
+    }
+}
+
+fn load_board_url_state_to_query(state: &LoadBoardUrlState) -> String {
+    let mut params = Vec::<(String, String)>::new();
+    let defaults = load_board_default_url_state();
+    load_board_push_url_param(
+        &mut params,
+        "view",
+        &state.selected_saved_view,
+        &defaults.selected_saved_view,
+    );
+    if let Some(selected_id) = state.selected_id.as_deref() {
+        load_board_push_url_param(&mut params, "selected", selected_id, "");
+    }
+    load_board_push_url_param(
+        &mut params,
+        "q",
+        &state.filters.search,
+        &defaults.filters.search,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "status",
+        &state.filters.board_status,
+        &defaults.filters.board_status,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "customer",
+        &state.filters.customer,
+        &defaults.filters.customer,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "lane",
+        &state.filters.lane,
+        &defaults.filters.lane,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "equipment",
+        &state.filters.equipment,
+        &defaults.filters.equipment,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "posted_by",
+        &state.filters.posted_by,
+        &defaults.filters.posted_by,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "failure",
+        &state.filters.failure_type,
+        &defaults.filters.failure_type,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "from",
+        &state.filters.date_from,
+        &defaults.filters.date_from,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "to",
+        &state.filters.date_to,
+        &defaults.filters.date_to,
+    );
+    load_board_push_url_param(
+        &mut params,
+        "sort",
+        &state.filters.sort,
+        &defaults.filters.sort,
+    );
+    if state.filters.flags.needs_action {
+        params.push(("needs_action".to_string(), "1".to_string()));
+    }
+    if state.filters.flags.booked {
+        params.push(("booked".to_string(), "1".to_string()));
+    }
+    if state.filters.flags.not_synced {
+        params.push(("not_synced".to_string(), "1".to_string()));
+    }
+    if state.filters.flags.rate_missing {
+        params.push(("rate_missing".to_string(), "1".to_string()));
+    }
+    if state.filters.flags.documents_missing {
+        params.push(("docs_missing".to_string(), "1".to_string()));
+    }
+    if let Some(cursor) = state.cursor {
+        params.push(("cursor".to_string(), cursor.to_string()));
+    }
+    if let Some(cursor) = state.webhook_cursor {
+        params.push(("webhook_cursor".to_string(), cursor.to_string()));
+    }
+    if state.inspector_open != defaults.inspector_open {
+        params.push((
+            "inspector".to_string(),
+            if state.inspector_open {
+                "open"
+            } else {
+                "closed"
+            }
+            .to_string(),
+        ));
+    }
+    params
+        .into_iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                urlencoding::encode(&key),
+                urlencoding::encode(&value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn load_board_url_state_from_query(query: &str) -> Option<LoadBoardUrlState> {
+    let query = query.trim().trim_start_matches('?');
+    let mut values = HashMap::<String, String>::new();
+    for pair in query.split('&').filter(|part| !part.trim().is_empty()) {
+        let mut pieces = pair.splitn(2, '=');
+        let Some(key) = pieces.next() else {
+            continue;
+        };
+        let value = pieces.next().unwrap_or_default();
+        let key = urlencoding::decode(key).ok()?.into_owned();
+        let value = urlencoding::decode(value).ok()?.into_owned();
+        values.insert(key, value);
+    }
+    let mut state = load_board_default_url_state();
+    if let Some(value) = load_board_take_url_value(&values, "view") {
+        state.selected_saved_view = value;
+    }
+    state.selected_id = load_board_take_url_value(&values, "selected");
+    state.filters.search = load_board_take_url_value(&values, "q").unwrap_or_default();
+    state.filters.board_status = load_board_take_url_value(&values, "status").unwrap_or_default();
+    state.filters.customer = load_board_take_url_value(&values, "customer").unwrap_or_default();
+    state.filters.lane = load_board_take_url_value(&values, "lane").unwrap_or_default();
+    state.filters.equipment = load_board_take_url_value(&values, "equipment").unwrap_or_default();
+    state.filters.posted_by = load_board_take_url_value(&values, "posted_by").unwrap_or_default();
+    state.filters.failure_type = load_board_take_url_value(&values, "failure").unwrap_or_default();
+    state.filters.date_from = load_board_take_url_value(&values, "from").unwrap_or_default();
+    state.filters.date_to = load_board_take_url_value(&values, "to").unwrap_or_default();
+    state.filters.sort = load_board_take_url_value(&values, "sort").unwrap_or_default();
+    state.filters.flags.needs_action = load_board_url_bool(&values, "needs_action");
+    state.filters.flags.booked = load_board_url_bool(&values, "booked");
+    state.filters.flags.not_synced = load_board_url_bool(&values, "not_synced");
+    state.filters.flags.rate_missing = load_board_url_bool(&values, "rate_missing");
+    state.filters.flags.documents_missing = load_board_url_bool(&values, "docs_missing");
+    state.cursor =
+        load_board_take_url_value(&values, "cursor").and_then(|value| value.parse().ok());
+    state.webhook_cursor =
+        load_board_take_url_value(&values, "webhook_cursor").and_then(|value| value.parse().ok());
+    if let Some(value) = load_board_take_url_value(&values, "inspector") {
+        state.inspector_open = value != "closed" && value != "0" && value != "false";
+    }
+    Some(state)
+}
+
+fn load_board_push_url_param(
+    params: &mut Vec<(String, String)>,
+    key: &str,
+    value: &str,
+    default: &str,
+) {
+    let value = value.trim();
+    if !value.is_empty() && value != default {
+        params.push((key.to_string(), value.to_string()));
+    }
+}
+
+fn load_board_take_url_value(values: &HashMap<String, String>, key: &str) -> Option<String> {
+    values
+        .get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn load_board_url_bool(values: &HashMap<String, String>, key: &str) -> bool {
+    values
+        .get(key)
+        .map(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_board_read_url_state() -> Option<LoadBoardUrlState> {
+    let search = web_sys::window()?.location().search().ok()?;
+    load_board_url_state_from_query(&search)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_board_read_url_state() -> Option<LoadBoardUrlState> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_board_write_url_state(state: &LoadBoardUrlState) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let query = load_board_url_state_to_query(state);
+    let path = window
+        .location()
+        .pathname()
+        .unwrap_or_else(|_| "/load-boards".to_string());
+    let next_url = if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{query}")
+    };
+    if let Ok(history) = window.history() {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&next_url));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_board_write_url_state(state: &LoadBoardUrlState) {
+    let _ = load_board_url_state_to_query(state);
+}
+
+fn load_board_preferences_storage_value(preferences: &LoadBoardPreferences) -> String {
+    serde_json::to_string(preferences).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn load_board_preferences_from_storage(raw: &str) -> Option<LoadBoardPreferences> {
+    let mut preferences = serde_json::from_str::<LoadBoardPreferences>(raw).ok()?;
+    preferences.inspector_width_px =
+        load_board_normalize_inspector_width(preferences.inspector_width_px);
+    preferences.handoff_columns = load_board_merge_column_preferences(
+        load_board_handoff_column_preferences(),
+        preferences.handoff_columns,
+    );
+    preferences.webhook_columns = load_board_merge_column_preferences(
+        load_board_webhook_column_preferences(),
+        preferences.webhook_columns,
+    );
+    Some(preferences)
+}
+
+fn load_board_preferences_storage_key(
+    user_email: Option<&str>,
+    company_name: Option<&str>,
+) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+        .or_else(|| {
+            company_name
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| {
+                    value
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+                        .collect::<String>()
+                        .split('-')
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("-")
+                })
+        })
+        .unwrap_or_else(|| "workspace".to_string());
+    format!("sabertms-loadboards-preferences-{user}")
+}
+
+fn load_board_normalize_inspector_width(width: u16) -> u16 {
+    width.clamp(
+        LOAD_BOARD_INSPECTOR_WIDTH_MIN,
+        LOAD_BOARD_INSPECTOR_WIDTH_MAX,
+    )
+}
+
+fn load_board_merge_column_preferences(
+    defaults: Vec<LoadBoardColumnPreference>,
+    stored: Vec<LoadBoardColumnPreference>,
+) -> Vec<LoadBoardColumnPreference> {
+    defaults
+        .into_iter()
+        .map(|mut column| {
+            if let Some(saved) = stored.iter().find(|saved| saved.id == column.id) {
+                column.visible = saved.visible || column.required;
+            }
+            column
+        })
+        .collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_board_read_preferences(key: &str) -> Option<LoadBoardPreferences> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .and_then(|raw| load_board_preferences_from_storage(&raw))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_board_read_preferences(_key: &str) -> Option<LoadBoardPreferences> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_board_write_preferences(key: &str, preferences: &LoadBoardPreferences) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &load_board_preferences_storage_value(preferences));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_board_write_preferences(_key: &str, preferences: &LoadBoardPreferences) {
+    let _ = load_board_preferences_storage_value(preferences);
+}
+
+fn load_board_handoff_column_preferences() -> Vec<LoadBoardColumnPreference> {
+    vec![
+        load_board_column(LoadBoardColumnId::Select, "Select", true),
+        load_board_column(LoadBoardColumnId::Load, "Load", true),
+        load_board_column(LoadBoardColumnId::Status, "Status", true),
+        load_board_column(LoadBoardColumnId::Customer, "Customer", false),
+        load_board_column(LoadBoardColumnId::Lane, "Lane", false),
+        load_board_column(LoadBoardColumnId::Schedule, "Schedule", false),
+        load_board_column(LoadBoardColumnId::Equipment, "Equipment", false),
+        load_board_column(LoadBoardColumnId::Carrier, "Carrier", false),
+        load_board_column(LoadBoardColumnId::Rate, "Rate", false),
+        load_board_column(LoadBoardColumnId::BoardAction, "Board Action", false),
+        load_board_column(LoadBoardColumnId::TriggeredBy, "Triggered By", false),
+        load_board_column(LoadBoardColumnId::Result, "Result", false),
+        load_board_column(LoadBoardColumnId::LastSync, "Last Sync", false),
+    ]
+}
+
+fn load_board_webhook_column_preferences() -> Vec<LoadBoardColumnPreference> {
+    vec![
+        load_board_column(LoadBoardColumnId::Select, "Select", true),
+        load_board_column(LoadBoardColumnId::Received, "Received", false),
+        load_board_column(LoadBoardColumnId::Event, "Event", true),
+        load_board_column(LoadBoardColumnId::Result, "Result", false),
+        load_board_column(LoadBoardColumnId::Load, "Load", true),
+        load_board_column(LoadBoardColumnId::StloadsRecord, "STLoads Record", false),
+        load_board_column(LoadBoardColumnId::Task, "Task", false),
+        load_board_column(LoadBoardColumnId::Retry, "Retry", false),
+        load_board_column(LoadBoardColumnId::Message, "Message", false),
+    ]
+}
+
+fn load_board_column(
+    id: LoadBoardColumnId,
+    label: &'static str,
+    required: bool,
+) -> LoadBoardColumnPreference {
+    LoadBoardColumnPreference {
+        id,
+        label: label.to_string(),
+        required,
+        visible: true,
+    }
+}
+
+fn load_board_column_visible(columns: &[LoadBoardColumnPreference], id: LoadBoardColumnId) -> bool {
+    columns
+        .iter()
+        .find(|column| column.id == id)
+        .is_none_or(|column| column.visible || column.required)
+}
+
+fn load_board_column_can_toggle(
+    columns: &[LoadBoardColumnPreference],
+    id: LoadBoardColumnId,
+) -> bool {
+    columns
+        .iter()
+        .find(|column| column.id == id)
+        .is_some_and(|column| !column.required)
+}
+
+fn load_board_toggle_column(columns: &mut [LoadBoardColumnPreference], id: LoadBoardColumnId) {
+    if let Some(column) = columns.iter_mut().find(|column| column.id == id) {
+        if !column.required {
+            column.visible = !column.visible;
+        }
+    }
+}
+
+fn load_board_visible_column_count(columns: &[LoadBoardColumnPreference]) -> usize {
+    columns
+        .iter()
+        .filter(|column| column.visible || column.required)
+        .count()
+        .max(1)
+}
+
+fn load_board_header_cell(
+    columns: &[LoadBoardColumnPreference],
+    id: LoadBoardColumnId,
+    label: &'static str,
+) -> View {
+    if load_board_column_visible(columns, id) {
+        view! { <th scope="col">{label}</th> }.into_view()
+    } else {
+        view! {}.into_view()
+    }
+}
+
+fn load_board_column_controls(
+    label: &'static str,
+    columns: RwSignal<Vec<LoadBoardColumnPreference>>,
+) -> View {
+    view! {
+        <details class="loadboards-column-menu">
+            <summary>
+                {load_board_icon_view(LoadBoardIcon::Columns)}
+                <span>{label}</span>
+            </summary>
+            <div>
+                {move || columns.get().into_iter().map(|column| {
+                    let column_id = column.id;
+                    let can_toggle = !column.required;
+                    view! {
+                        <button
+                            type="button"
+                            class:active-column=column.visible || column.required
+                            disabled=!can_toggle
+                            title=if column.required { "Required column" } else { "Toggle column" }
+                            on:click=move |_| {
+                                columns.update(|next| load_board_toggle_column(next, column_id));
+                            }
+                        >
+                            <span>{column.label}</span>
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+        </details>
+    }
+    .into_view()
+}
+
+fn load_board_row_aria_selected(selected: bool) -> &'static str {
+    if selected {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+fn load_board_status_announcement(
+    view_label: &str,
+    visible_count: usize,
+    selected_load: Option<&str>,
+    action_message: Option<&str>,
+) -> String {
+    let mut parts = vec![format!(
+        "{} view, {} {}",
+        view_label,
+        visible_count,
+        if visible_count == 1 {
+            "record"
+        } else {
+            "records"
+        }
+    )];
+    if let Some(selected_load) = selected_load
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Selected load {selected_load}"));
+    }
+    if let Some(action_message) = action_message
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(action_message.to_string());
+    }
+    parts.join(". ")
+}
+
+fn load_board_error_announcement(
+    board_error: Option<&str>,
+    webhook_error: Option<&str>,
+    inspector_error: Option<&str>,
+) -> String {
+    [board_error, webhook_error, inspector_error]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 fn load_board_bulk_retry_idempotency_key(event: &StloadsWebhookEvent, index: usize) -> String {
@@ -5477,6 +7602,42 @@ mod tests {
     }
 
     #[test]
+    fn optimistic_operator_actions_update_one_row_and_restore_exact_prior_state() {
+        let posted = load_with_state(Some("posted"));
+        let untouched = LoadBoardLoad {
+            id: "load-2".to_string(),
+            load_number: "SBR-2".to_string(),
+            ..load_with_state(Some("not_posted"))
+        };
+        let mut loads = vec![posted.clone(), untouched.clone()];
+
+        let snapshot = load_board_apply_safe_optimistic_action(
+            &mut loads,
+            &posted.id,
+            LoadBoardOperatorAction::Withdraw,
+        )
+        .expect("posted load can be optimistically withdrawn");
+
+        assert_eq!(snapshot.load_id, posted.id);
+        assert_eq!(snapshot.previous, posted);
+        assert_eq!(loads[0].stloads_state.as_deref(), Some("withdrawn"));
+        assert_eq!(loads[0].status, "entered");
+        assert_eq!(loads[1], untouched);
+        assert_eq!(
+            loads
+                .iter()
+                .find(|load| load.id == snapshot.load_id)
+                .map(load_board_status_label),
+            Some("Withdrawn")
+        );
+
+        assert!(load_board_rollback_safe_optimistic_action(
+            &mut loads, snapshot
+        ));
+        assert_eq!(loads, vec![posted, untouched]);
+    }
+
+    #[test]
     fn permission_gates_cover_board_read_mutations_retries_export_and_financial_fields() {
         let ready = load_with_state(None);
         let posted = load_with_state(Some("posted"));
@@ -5943,6 +8104,88 @@ mod tests {
     }
 
     #[test]
+    fn follow_up_task_reason_covers_stloads_reconciliation_task_types() {
+        let mut missing_remote = load_with_state(Some("stloads_record_missing"));
+        missing_remote.status = "covered".to_string();
+
+        let missing_local = StloadsWebhookEvent {
+            id: "event-missing-local".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "remote-only".to_string(),
+            load_number: "SBR-remote".to_string(),
+            status: "STLoads status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Missing Saber load for STLoads record".to_string(),
+            remote_record_id: Some("stloads-remote-1".to_string()),
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        let duplicate_remote = LoadBoardEvent {
+            id: "event-duplicate".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            event_type: "load_reconciliation_failed".to_string(),
+            category: "stloads".to_string(),
+            actor_email: None,
+            event_data: serde_json::json!({
+                "code": "duplicate_remote_record",
+                "message": "Duplicate STLoads record found"
+            }),
+            backend_timestamp: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        let status_drift = LoadBoardEvent {
+            id: "event-status-drift".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            event_type: "load_reconciliation_failed".to_string(),
+            category: "stloads".to_string(),
+            actor_email: None,
+            event_data: serde_json::json!({
+                "code": "stloads_state_mismatch",
+                "message": "Saber load board state differs from the latest STLoads state"
+            }),
+            backend_timestamp: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        let failed_close = StloadsWebhookEvent {
+            id: "event-failed-close".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Close failed".to_string(),
+            result: "Failed".to_string(),
+            message: "Failed close request from Saber TMS".to_string(),
+            remote_record_id: Some("stloads-1".to_string()),
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        assert_eq!(
+            load_board_follow_up_reason_for_load(&missing_remote, &[]),
+            "STLoads record missing"
+        );
+        assert_eq!(
+            load_board_follow_up_reason_for_event(&missing_local),
+            "Saber load missing"
+        );
+        assert_eq!(
+            load_board_follow_up_reason_for_load(
+                &load_with_state(Some("posted")),
+                &[duplicate_remote]
+            ),
+            "Duplicate STLoads record"
+        );
+        assert_eq!(
+            load_board_follow_up_reason_for_load(&load_with_state(Some("posted")), &[status_drift]),
+            "Saber and STLoads status differ"
+        );
+        assert_eq!(
+            load_board_follow_up_reason_for_event(&failed_close),
+            "Close or withdraw failed"
+        );
+    }
+
+    #[test]
     fn advanced_filters_match_status_customer_lane_equipment_owner_failure_and_dates() {
         let mut posted = load_with_state(Some("posted"));
         posted.customer = Some("Acme Foods".to_string());
@@ -6049,6 +8292,7 @@ mod tests {
             vec![
                 "All Handoffs",
                 "Needs Action",
+                "Reconciliation",
                 "Failed Sync",
                 "Queued",
                 "Posted",
@@ -6059,6 +8303,10 @@ mod tests {
             ]
         );
 
+        assert_eq!(
+            load_board_saved_view_by_id("reconciliation").view,
+            LoadBoardView::Reconciliation
+        );
         assert_eq!(
             load_board_saved_view_by_id("failed-sync").view,
             LoadBoardView::SyncErrors
@@ -6083,6 +8331,60 @@ mod tests {
             load_board_saved_view_route_contract(&queued),
             "GET /api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"
         );
+    }
+
+    #[test]
+    fn reconciliation_view_filters_records_needing_operator_review() {
+        assert!(LoadBoardView::Reconciliation
+            .includes(&load_with_state(Some("duplicate_remote_record"))));
+        assert!(LoadBoardView::Reconciliation
+            .includes(&load_with_state(Some("stloads_state_mismatch"))));
+        assert!(LoadBoardView::Reconciliation.includes(&load_with_state(Some("failed_withdraw"))));
+        assert!(!LoadBoardView::Reconciliation.includes(&load_with_state(Some("posted"))));
+    }
+
+    #[test]
+    fn reconciliation_actions_use_plain_english_labels_and_existing_routes() {
+        let load = load_with_state(Some("stloads_state_mismatch"));
+        let events = vec![LoadBoardEvent {
+            id: "00000000-0000-0000-0000-000000000601".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            event_type: "load_reconciliation_failed".to_string(),
+            category: "stloads".to_string(),
+            actor_email: None,
+            event_data: serde_json::json!({
+                "code": "stloads_state_mismatch",
+                "message": "Saber load board state differs from the latest STLoads state"
+            }),
+            backend_timestamp: "2026-05-25T10:00:00Z".to_string(),
+        }];
+        let permissions = vec!["loads.stloads".to_string()];
+
+        let accept =
+            LoadBoardReconciliationAction::AcceptStloadsState.plan(&load, &events, &permissions);
+        let resend =
+            LoadBoardReconciliationAction::ResendSaberState.plan(&load, &events, &permissions);
+        let resolved =
+            LoadBoardReconciliationAction::MarkResolved.plan(&load, &events, &permissions);
+
+        assert_eq!(accept.label, "Accept STLoads State");
+        assert_eq!(
+            accept.route,
+            "/api/loadboard/stloads/errors/00000000-0000-0000-0000-000000000601/dismiss"
+        );
+        assert_eq!(resend.label, "Resend Saber State");
+        assert_eq!(
+            resend.route,
+            "/api/loadboard/stloads/requeue?load_id=load-1"
+        );
+        assert_eq!(resolved.label, "Mark Resolved");
+        assert_eq!(
+            resolved.route,
+            "/api/loadboard/stloads/errors/00000000-0000-0000-0000-000000000601/resolve"
+        );
+        assert!(accept.enabled);
+        assert!(resend.enabled);
+        assert!(resolved.enabled);
     }
 
     #[test]
@@ -6312,6 +8614,487 @@ mod tests {
         toggle_load_board_selected_id(&mut selected, "event-1", false);
 
         assert_eq!(selected, vec!["event-2".to_string()]);
+    }
+
+    #[test]
+    fn keyboard_navigation_moves_between_load_board_rows() {
+        let mut first = load_with_state(Some("posted"));
+        first.id = "load-1".to_string();
+        let mut second = load_with_state(Some("failed"));
+        second.id = "load-2".to_string();
+        let mut third = load_with_state(Some("queued"));
+        third.id = "load-3".to_string();
+        let rows = vec![first, second, third];
+
+        assert_eq!(
+            load_board_keyboard_target_load_id(&rows, Some("load-1"), "ArrowDown"),
+            Some("load-2".to_string())
+        );
+        assert_eq!(
+            load_board_keyboard_target_load_id(&rows, Some("load-2"), "ArrowUp"),
+            Some("load-1".to_string())
+        );
+        assert_eq!(
+            load_board_keyboard_target_load_id(&rows, Some("load-3"), "ArrowDown"),
+            Some("load-3".to_string())
+        );
+        assert_eq!(
+            load_board_keyboard_target_load_id(&rows, None, "ArrowDown"),
+            Some("load-1".to_string())
+        );
+        assert_eq!(
+            load_board_keyboard_target_load_id(&rows, Some("load-1"), "Enter"),
+            Some("load-1".to_string())
+        );
+        assert_eq!(
+            load_board_keyboard_target_load_id(&rows, Some("load-1"), "Escape"),
+            None
+        );
+    }
+
+    #[test]
+    fn keyboard_navigation_toggles_retryable_webhook_events_only() {
+        let retryable = StloadsWebhookEvent {
+            id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-001".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Timeout retry available".to_string(),
+            remote_record_id: Some("stloads-1".to_string()),
+            actor_email: Some("ops@saber.test".to_string()),
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        let accepted = StloadsWebhookEvent {
+            id: "event-2".to_string(),
+            result: "Processed".to_string(),
+            message: "Accepted".to_string(),
+            ..retryable.clone()
+        };
+        let permissions = vec!["loads.stloads".to_string()];
+
+        assert_eq!(
+            load_board_keyboard_target_webhook_event_id(
+                &[retryable.clone(), accepted.clone()],
+                Some("event-1"),
+                "ArrowDown"
+            ),
+            Some("event-2".to_string())
+        );
+        assert!(load_board_webhook_keyboard_can_toggle(
+            &retryable,
+            &permissions,
+            " "
+        ));
+        assert!(!load_board_webhook_keyboard_can_toggle(
+            &accepted,
+            &permissions,
+            " "
+        ));
+        assert!(!load_board_webhook_keyboard_can_toggle(
+            &retryable,
+            &[],
+            "Enter"
+        ));
+    }
+
+    #[test]
+    fn accessibility_contract_names_tables_live_regions_and_selection() {
+        let contract = load_board_accessibility_contract();
+
+        assert!(contract.contains(&"Load board handoffs table"));
+        assert!(contract.contains(&"STLoads webhook events table"));
+        assert!(contract.contains(&"polite status announcements"));
+        assert!(contract.contains(&"assertive error announcements"));
+        assert_eq!(load_board_row_aria_selected(true), "true");
+        assert_eq!(load_board_row_aria_selected(false), "false");
+        assert_eq!(
+            load_board_status_announcement("Failed", 4, Some("SBR-1"), Some("Retry queued")),
+            "Failed view, 4 records. Selected load SBR-1. Retry queued"
+        );
+        assert_eq!(
+            load_board_error_announcement(
+                Some("Backend unavailable"),
+                None,
+                Some("Inspector unavailable")
+            ),
+            "Backend unavailable. Inspector unavailable"
+        );
+    }
+
+    #[test]
+    fn dark_theme_visual_contract_stays_professional_and_legible() {
+        let contract = load_board_dark_theme_visual_contract();
+
+        assert!(contract.contains(&"square enterprise tabs"));
+        assert!(contract.contains(&"high contrast borders"));
+        assert!(contract.contains(&"operator status chips"));
+        assert!(contract.contains(&"restrained focus states"));
+        assert!(contract.contains(&"no playful pill treatment"));
+    }
+
+    #[test]
+    fn load_board_icon_contract_covers_operator_controls() {
+        let contract = load_board_icon_contract();
+
+        assert!(contract.contains(&LoadBoardIcon::Refresh));
+        assert!(contract.contains(&LoadBoardIcon::Export));
+        assert!(contract.contains(&LoadBoardIcon::Retry));
+        assert!(contract.contains(&LoadBoardIcon::Open));
+        assert!(contract.contains(&LoadBoardIcon::Filter));
+        assert!(contract.contains(&LoadBoardIcon::Columns));
+        assert!(contract.contains(&LoadBoardIcon::Inspector));
+        assert_eq!(load_board_icon_symbol(LoadBoardIcon::Refresh), "↻");
+        assert_eq!(load_board_icon_label(LoadBoardIcon::Export), "Export");
+    }
+
+    #[test]
+    fn load_board_column_preferences_cover_handoffs_sync_errors_and_webhooks() {
+        let handoffs = load_board_handoff_column_preferences();
+        let webhooks = load_board_webhook_column_preferences();
+
+        assert!(handoffs
+            .iter()
+            .any(|column| column.id == LoadBoardColumnId::Result));
+        assert!(handoffs
+            .iter()
+            .any(|column| column.id == LoadBoardColumnId::LastSync));
+        assert!(webhooks
+            .iter()
+            .any(|column| column.id == LoadBoardColumnId::Message));
+        assert!(webhooks
+            .iter()
+            .any(|column| column.id == LoadBoardColumnId::Retry));
+        assert!(load_board_column_visible(
+            &handoffs,
+            LoadBoardColumnId::Load
+        ));
+        assert!(!load_board_column_can_toggle(
+            &handoffs,
+            LoadBoardColumnId::Select
+        ));
+
+        let mut next = handoffs.clone();
+        load_board_toggle_column(&mut next, LoadBoardColumnId::Carrier);
+        assert!(!load_board_column_visible(
+            &next,
+            LoadBoardColumnId::Carrier
+        ));
+        load_board_toggle_column(&mut next, LoadBoardColumnId::Select);
+        assert!(load_board_column_visible(&next, LoadBoardColumnId::Select));
+        assert_eq!(load_board_visible_column_count(&next), handoffs.len() - 1);
+    }
+
+    #[test]
+    fn load_board_density_preference_maps_to_operator_table_classes() {
+        assert_eq!(LoadBoardDensity::default(), LoadBoardDensity::Standard);
+        assert_eq!(LoadBoardDensity::Compact.label(), "Compact");
+        assert_eq!(LoadBoardDensity::Standard.label(), "Standard");
+        assert_eq!(
+            load_board_table_class(false, LoadBoardDensity::Compact),
+            "loadboards-table loadboards-density-compact"
+        );
+        assert_eq!(
+            load_board_table_class(true, LoadBoardDensity::Standard),
+            "loadboards-table loadboards-webhook-table loadboards-density-standard"
+        );
+        assert_eq!(load_board_density_contract(), vec!["Compact", "Standard"]);
+    }
+
+    #[test]
+    fn load_board_preferences_are_user_scoped_and_round_trip_storage() {
+        let mut filters = LoadBoardFilters {
+            search: "carrier".to_string(),
+            sort: "customer_asc".to_string(),
+            ..LoadBoardFilters::default()
+        };
+        filters.flags.booked = true;
+        let mut handoff_columns = load_board_handoff_column_preferences();
+        load_board_toggle_column(&mut handoff_columns, LoadBoardColumnId::Carrier);
+        let preferences = LoadBoardPreferences {
+            selected_saved_view: "booked".to_string(),
+            filters,
+            density: LoadBoardDensity::Compact,
+            handoff_columns,
+            webhook_columns: load_board_webhook_column_preferences(),
+            inspector_width_px: 440,
+            inspector_open: false,
+        };
+
+        let encoded = load_board_preferences_storage_value(&preferences);
+        let restored = load_board_preferences_from_storage(&encoded).unwrap();
+
+        assert_eq!(restored.selected_saved_view, "booked");
+        assert_eq!(restored.filters.search, "carrier");
+        assert_eq!(restored.filters.sort, "customer_asc");
+        assert!(restored.filters.flags.booked);
+        assert_eq!(restored.density, LoadBoardDensity::Compact);
+        assert!(!load_board_column_visible(
+            &restored.handoff_columns,
+            LoadBoardColumnId::Carrier
+        ));
+        assert_eq!(restored.inspector_width_px, 440);
+        assert!(!restored.inspector_open);
+        assert_eq!(
+            load_board_preferences_storage_key(
+                Some(" Operator@SaberTechLogistics.com "),
+                Some("Saber Logistics")
+            ),
+            "sabertms-loadboards-preferences-operator@sabertechlogistics.com"
+        );
+        assert_eq!(
+            load_board_preferences_storage_key(None, Some(" Saber Logistics ")),
+            "sabertms-loadboards-preferences-saber-logistics"
+        );
+        assert_eq!(load_board_layout_class(true), "loadboards-layout");
+        assert_eq!(
+            load_board_layout_class(false),
+            "loadboards-layout loadboards-inspector-closed"
+        );
+        assert_eq!(
+            load_board_layout_style(900),
+            "--loadboards-inspector-width: 520px;"
+        );
+    }
+
+    #[test]
+    fn load_board_reset_preferences_restores_production_defaults() {
+        let reset = load_board_reset_preferences();
+
+        assert_eq!(reset.selected_saved_view, "all-handoffs");
+        assert_eq!(reset.filters, LoadBoardFilters::default());
+        assert_eq!(reset.density, LoadBoardDensity::default());
+        assert_eq!(
+            reset.handoff_columns,
+            load_board_handoff_column_preferences()
+        );
+        assert_eq!(
+            reset.webhook_columns,
+            load_board_webhook_column_preferences()
+        );
+        assert_eq!(reset.inspector_width_px, LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT);
+        assert!(reset.inspector_open);
+    }
+
+    #[test]
+    fn load_board_url_state_round_trips_route_safe_operator_state() {
+        let mut filters = LoadBoardFilters {
+            search: "ACME & Dallas".to_string(),
+            board_status: "failed".to_string(),
+            customer: "ACME Logistics".to_string(),
+            lane: "Dallas > Austin".to_string(),
+            equipment: "Van 53".to_string(),
+            posted_by: "ops@saber.test".to_string(),
+            failure_type: "credential".to_string(),
+            date_from: "2026-05-01".to_string(),
+            date_to: "2026-05-26".to_string(),
+            sort: "customer_asc".to_string(),
+            ..LoadBoardFilters::default()
+        };
+        filters.flags.needs_action = true;
+        filters.flags.not_synced = true;
+        let state = LoadBoardUrlState {
+            selected_saved_view: "failed-sync".to_string(),
+            selected_id: Some("load 42".to_string()),
+            filters,
+            cursor: Some(150),
+            webhook_cursor: Some(225),
+            inspector_open: false,
+        };
+
+        let query = load_board_url_state_to_query(&state);
+        assert!(query.contains("q=ACME%20%26%20Dallas"));
+        assert!(query.contains("selected=load%2042"));
+
+        let restored = load_board_url_state_from_query(&query).unwrap();
+        assert_eq!(restored.selected_saved_view, "failed-sync");
+        assert_eq!(restored.selected_id.as_deref(), Some("load 42"));
+        assert_eq!(restored.filters.search, "ACME & Dallas");
+        assert_eq!(restored.filters.lane, "Dallas > Austin");
+        assert_eq!(restored.filters.sort, "customer_asc");
+        assert!(restored.filters.flags.needs_action);
+        assert!(restored.filters.flags.not_synced);
+        assert_eq!(restored.cursor, Some(150));
+        assert_eq!(restored.webhook_cursor, Some(225));
+        assert!(!restored.inspector_open);
+    }
+
+    #[test]
+    fn load_board_filter_chips_clear_individual_filters_and_all_without_saved_view_reset() {
+        let mut filters = LoadBoardFilters {
+            search: "Dallas".to_string(),
+            board_status: "Push failed".to_string(),
+            customer: "ACME".to_string(),
+            sort: "updated_desc".to_string(),
+            ..LoadBoardFilters::default()
+        };
+        filters.flags.needs_action = true;
+
+        let chips = load_board_filter_chips(&filters);
+        assert_eq!(
+            chips
+                .iter()
+                .map(|chip| (chip.label.as_str(), chip.value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Search", "Dallas"),
+                ("Status", "Push failed"),
+                ("Customer", "ACME"),
+                ("Sort", "Updated newest"),
+                ("Needs action", "On")
+            ]
+        );
+
+        let mut cleared_one = filters.clone();
+        load_board_clear_filter_chip(&mut cleared_one, LoadBoardFilterChipId::Customer);
+        assert!(cleared_one.customer.is_empty());
+        assert_eq!(cleared_one.search, "Dallas");
+        assert!(cleared_one.flags.needs_action);
+
+        let selected_saved_view = "failed-sync".to_string();
+        let cleared_all = load_board_clear_all_filters_preserving_saved_view(
+            filters,
+            selected_saved_view.clone(),
+        );
+        assert_eq!(cleared_all.0, LoadBoardFilters::default());
+        assert_eq!(cleared_all.1, selected_saved_view);
+    }
+
+    #[test]
+    fn load_board_confirmation_copy_covers_destructive_actions() {
+        let load = load_with_state(Some("posted"));
+
+        assert_eq!(
+            load_board_operator_confirmation_message(LoadBoardOperatorAction::Withdraw, &load),
+            Some("Withdraw SBR-1 from STLoads?".to_string())
+        );
+        assert_eq!(
+            load_board_operator_confirmation_message(LoadBoardOperatorAction::Close, &load),
+            Some("Close SBR-1 on STLoads?".to_string())
+        );
+        assert_eq!(
+            load_board_operator_confirmation_message(LoadBoardOperatorAction::Push, &load),
+            None
+        );
+        assert_eq!(
+            load_board_bulk_withdraw_confirmation_message(2, 1),
+            "Withdraw 2 selected loads from STLoads? 1 selected loads will be skipped."
+        );
+        assert_eq!(
+            load_board_bulk_close_confirmation_message(3, 0),
+            "Close 3 selected loads on STLoads?"
+        );
+        assert_eq!(
+            LoadBoardReconciliationAction::AcceptStloadsState.confirmation_message("SBR-100"),
+            Some("Accept STLoads as current for SBR-100?".to_string())
+        );
+        assert_eq!(
+            LoadBoardReconciliationAction::ResendSaberState.confirmation_message("SBR-100"),
+            Some("Resend Saber state to STLoads for SBR-100?".to_string())
+        );
+        assert_eq!(
+            LoadBoardReconciliationAction::MarkResolved.confirmation_message("SBR-100"),
+            Some("Mark reconciliation resolved for SBR-100?".to_string())
+        );
+    }
+
+    #[test]
+    fn load_board_disabled_reasons_cover_operator_blockers() {
+        let permissions = vec!["loads.stloads".to_string()];
+        let now = DateTime::parse_from_rfc3339("2026-05-25T13:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut missing = load_with_state(Some("posted"));
+        missing.id.clear();
+        let mut stale = load_with_state(Some("posted"));
+        stale.updated_at = "2026-05-25T11:00:00Z".to_string();
+        let unavailable = load_with_state(Some("stloads_unavailable"));
+
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Withdraw,
+                &load_with_state(Some("posted")),
+                &[],
+                now,
+            ),
+            "Not permitted"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Withdraw,
+                &missing,
+                &permissions,
+                now,
+            ),
+            "Missing load data"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Push,
+                &load_with_state(Some("posted")),
+                &permissions,
+                now,
+            ),
+            "Already posted"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Close,
+                &load_with_state(Some("withdrawn")),
+                &permissions,
+                now,
+            ),
+            "Already withdrawn"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Close,
+                &load_with_state(Some("closed")),
+                &permissions,
+                now,
+            ),
+            "Already closed"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Withdraw,
+                &stale,
+                &permissions,
+                now,
+            ),
+            "Refresh required"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Push,
+                &unavailable,
+                &permissions,
+                now,
+            ),
+            "STLoads unavailable"
+        );
+
+        let event = StloadsWebhookEvent {
+            id: "event-1".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Posted".to_string(),
+            result: "Processed".to_string(),
+            message: "Accepted".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        assert_eq!(
+            load_board_webhook_retry_disabled_reason(&event, &permissions),
+            "Not retryable"
+        );
+        assert_eq!(
+            load_board_webhook_retry_disabled_reason(&event, &[]),
+            "Not permitted"
+        );
     }
 
     fn metric_value(metrics: &[LoadBoardMetric], label: &str) -> String {

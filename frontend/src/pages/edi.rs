@@ -353,6 +353,16 @@ struct EdiTenderRecord {
     #[serde(default)]
     auto_accept_blockers: Vec<String>,
     #[serde(default)]
+    auto_accept_rule_route: Option<String>,
+    #[serde(default)]
+    auto_accept_execution_route: Option<String>,
+    #[serde(default)]
+    auto_accept_execution_state: Option<String>,
+    #[serde(default)]
+    auto_accept_audit_state: Option<String>,
+    #[serde(default)]
+    auto_accept_rules: Vec<EdiTenderAutoAcceptRuleRecord>,
+    #[serde(default)]
     rate: Option<String>,
     #[serde(default)]
     expected_revenue: Option<String>,
@@ -842,6 +852,44 @@ struct EdiTenderCapacityRule {
 
 impl EdiTenderCapacityRule {
     fn from_record(record: EdiTenderCapacityRuleRecord) -> Self {
+        Self {
+            category: title_case_token(&record.category),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            blocking: record.blocking,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderAutoAcceptRuleRecord {
+    category: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    blocking: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderAutoAcceptRule {
+    category: String,
+    state: String,
+    detail: String,
+    blocking: bool,
+}
+
+impl EdiTenderAutoAcceptRule {
+    fn from_record(record: EdiTenderAutoAcceptRuleRecord) -> Self {
         Self {
             category: title_case_token(&record.category),
             state: record
@@ -1520,6 +1568,11 @@ struct EdiTenderRow {
     accessorials: Vec<String>,
     special_instructions: String,
     auto_accept_blockers: Vec<String>,
+    auto_accept_rule_route: String,
+    auto_accept_execution_route: String,
+    auto_accept_execution_state: String,
+    auto_accept_audit_state: String,
+    auto_accept_rules: Vec<EdiTenderAutoAcceptRule>,
     rate: String,
     expected_revenue: String,
     fuel_surcharge: String,
@@ -1771,6 +1824,31 @@ impl EdiTenderRow {
                 .into_iter()
                 .map(|value| display_text(&value))
                 .filter(|value| value != "-")
+                .collect(),
+            auto_accept_rule_route: record
+                .auto_accept_rule_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            auto_accept_execution_route: record
+                .auto_accept_execution_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            auto_accept_execution_state: record
+                .auto_accept_execution_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            auto_accept_audit_state: record
+                .auto_accept_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            auto_accept_rules: record
+                .auto_accept_rules
+                .into_iter()
+                .map(EdiTenderAutoAcceptRule::from_record)
                 .collect(),
             rate: record
                 .rate
@@ -3265,11 +3343,9 @@ fn edi_row_matches_saved_filter(row: &EdiTenderRow, filter: &str) -> bool {
         "new_tenders" => edi_text_has_any(&row.status, &["received", "new"]),
         "pending_review" => edi_text_has_any(&row.status, &["pending", "review", "hold"]),
         "auto_accept" => {
-            edi_text_has_any(&row.status, &["received", "new"])
-                && edi_text_has_any(&row.pricing, &["ready", "approved"])
-                && edi_text_has_any(&row.capacity, &["ready", "available", "approved"])
-                && edi_text_has_any(&row.conflict, &["clear", "none"])
-                && !edi_text_has_any(&row.edi_api, &["failed", "error", "rejected"])
+            edi_auto_accept_base_eligible(row)
+                && !edi_auto_accept_has_blockers(row)
+                && edi_text_has_any(&row.status, &["received", "new"])
         }
         "needs_pricing" => edi_text_has_any(&row.pricing, &["needs", "required", "review"]),
         "needs_capacity" => edi_text_has_any(&row.capacity, &["needs", "required", "review"]),
@@ -3280,6 +3356,20 @@ fn edi_row_matches_saved_filter(row: &EdiTenderRow, filter: &str) -> bool {
         "duplicate_conflict" => !edi_text_has_any(&row.conflict, &["clear", "none", "-"]),
         _ => true,
     }
+}
+
+fn edi_auto_accept_base_eligible(row: &EdiTenderRow) -> bool {
+    edi_text_has_any(&row.status, &["received", "new", "auto accept"])
+        && edi_text_has_any(&row.pricing, &["ready", "approved"])
+        && edi_text_has_any(&row.capacity, &["ready", "available", "approved"])
+        && edi_text_has_any(&row.conflict, &["clear", "none"])
+        && !edi_text_has_any(&row.edi_api, &["failed", "error", "rejected"])
+}
+
+fn edi_auto_accept_has_blockers(row: &EdiTenderRow) -> bool {
+    !row.auto_accept_blockers.is_empty()
+        || row.auto_accept_rules.iter().any(|rule| rule.blocking)
+        || edi_text_has_any(&row.auto_accept_execution_state, &["blocked", "failed"])
 }
 
 fn edi_text_has_any(value: &str, needles: &[&str]) -> bool {
@@ -4654,6 +4744,105 @@ fn edi_redact_audit_detail(detail: &str) -> String {
     display_text(value.trim())
 }
 
+fn edi_auto_accept_rule_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    accept: &EdiTenderAcceptAction,
+) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text(
+            "Auto Accept",
+            &display_summary_value(&row.auto_accept_execution_state),
+        ),
+        EdiInspectorRow::text(
+            "Auto Accept Guard",
+            &edi_auto_accept_guard_value(row, accept),
+        ),
+    ];
+
+    if row.auto_accept_rule_route.trim().is_empty() || row.auto_accept_rule_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Rules Route", "Missing"));
+    } else if edi_can_manage_auto_accept_rules(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Rules Route",
+            "Open",
+            &row.auto_accept_rule_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Rules Route", "Restricted"));
+    }
+
+    if row.auto_accept_execution_route.trim().is_empty()
+        || row.auto_accept_execution_route.trim() == "-"
+    {
+        rows.push(EdiInspectorRow::text("Execute Route", "Missing"));
+    } else {
+        rows.push(EdiInspectorRow::link(
+            "Execute Route",
+            "Open",
+            &row.auto_accept_execution_route,
+        ));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Auto Accept Audit",
+        &display_summary_value(&row.auto_accept_audit_state),
+    ));
+
+    if row.auto_accept_rules.is_empty() {
+        rows.push(EdiInspectorRow::text("Auto Accept Rule", "Missing"));
+    } else {
+        rows.extend(row.auto_accept_rules.iter().map(edi_auto_accept_rule_row));
+    }
+
+    rows
+}
+
+fn edi_auto_accept_rule_row(rule: &EdiTenderAutoAcceptRule) -> EdiInspectorRow {
+    let blocker = if rule.blocking {
+        "blocking"
+    } else {
+        "advisory"
+    };
+    EdiInspectorRow {
+        label: display_summary_value(&rule.category),
+        value: format!(
+            "{} / {} / {}",
+            display_summary_value(&rule.state),
+            blocker,
+            display_summary_value(&rule.detail)
+        ),
+        href: None,
+        action: None,
+    }
+}
+
+fn edi_auto_accept_guard_value(row: &EdiTenderRow, accept: &EdiTenderAcceptAction) -> String {
+    let mut blockers = accept
+        .blockers
+        .iter()
+        .map(|blocker| blocker.to_string())
+        .collect::<Vec<_>>();
+    blockers.extend(row.auto_accept_blockers.iter().cloned());
+    blockers.extend(
+        row.auto_accept_rules
+            .iter()
+            .filter(|rule| rule.blocking)
+            .map(|rule| display_summary_value(&rule.category)),
+    );
+    if blockers.is_empty() {
+        "None".to_string()
+    } else {
+        blockers.join(", ")
+    }
+}
+
+fn edi_can_manage_auto_accept_rules(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.auto_accept_rules")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
 fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
     let accept = edi_accept_tender_action(row, permissions);
     let accept_blockers = if accept.blockers.is_empty() {
@@ -4754,7 +4943,7 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
         lifecycle_actions.join(", ")
     };
 
-    let rows = vec![
+    let mut rows = vec![
         EdiInspectorRow::action(
             accept.label,
             "Accept",
@@ -5418,6 +5607,15 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
             ),
         ),
     ];
+
+    let auto_accept_insert_at = rows
+        .iter()
+        .position(|action_row| action_row.label == "Reject")
+        .unwrap_or(rows.len());
+    rows.splice(
+        auto_accept_insert_at..auto_accept_insert_at,
+        edi_auto_accept_rule_rows(row, permissions, &accept),
+    );
 
     rows.into_iter()
         .filter(|action_row| edi_tender_action_row_is_lifecycle_legal(action_row, &row.status))
@@ -8235,6 +8433,20 @@ mod tests {
             accessorials: vec!["Liftgate".to_string()],
             special_instructions: Some("Maintain seal".to_string()),
             auto_accept_blockers: vec!["Temperature requirement".to_string()],
+            auto_accept_rule_route: Some(
+                "/api/loadboard/loads/tenders/auto-accept-rules".to_string(),
+            ),
+            auto_accept_execution_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/auto-accept".to_string(),
+            ),
+            auto_accept_execution_state: Some("blocked".to_string()),
+            auto_accept_audit_state: Some("recorded".to_string()),
+            auto_accept_rules: vec![EdiTenderAutoAcceptRuleRecord {
+                category: "customer".to_string(),
+                state: Some("passed".to_string()),
+                detail: Some("Customer allows auto-accept".to_string()),
+                blocking: false,
+            }],
             rate: Some("2450.00".to_string()),
             expected_revenue: Some("2900.00".to_string()),
             fuel_surcharge: Some("350.00".to_string()),
@@ -8483,6 +8695,25 @@ mod tests {
         assert_eq!(
             row.auto_accept_blockers,
             vec!["Temperature requirement".to_string()]
+        );
+        assert_eq!(
+            row.auto_accept_rule_route,
+            "/api/loadboard/loads/tenders/auto-accept-rules"
+        );
+        assert_eq!(
+            row.auto_accept_execution_route,
+            "/api/loadboard/loads/tenders/tender-123/auto-accept"
+        );
+        assert_eq!(row.auto_accept_execution_state, "Blocked");
+        assert_eq!(row.auto_accept_audit_state, "Recorded");
+        assert_eq!(
+            row.auto_accept_rules,
+            vec![EdiTenderAutoAcceptRule {
+                category: "Customer".to_string(),
+                state: "Passed".to_string(),
+                detail: "Customer allows auto-accept".to_string(),
+                blocking: false,
+            }]
         );
         assert_eq!(row.rate, "2450.00");
         assert_eq!(row.expected_revenue, "2900.00");
@@ -8733,6 +8964,17 @@ mod tests {
                 conflict: "Clear".to_string(),
                 edi_api: "Parsed".to_string(),
                 response_deadline: "2099-05-25 13:00".to_string(),
+                ..test_edi_row()
+            },
+            EdiTenderRow {
+                tender_id: "blocked-auto-1".to_string(),
+                status: "Received".to_string(),
+                pricing: "Ready".to_string(),
+                capacity: "Ready".to_string(),
+                conflict: "Clear".to_string(),
+                edi_api: "Parsed".to_string(),
+                response_deadline: "2099-05-25 13:00".to_string(),
+                auto_accept_blockers: vec!["Lane rule failed".to_string()],
                 ..test_edi_row()
             },
             EdiTenderRow {
@@ -10944,6 +11186,25 @@ mod tests {
             capacity: "Ready".to_string(),
             conflict: "Clear".to_string(),
             related_load: "-".to_string(),
+            auto_accept_rule_route: "/api/loadboard/loads/tenders/auto-accept-rules".to_string(),
+            auto_accept_execution_route: "/api/loadboard/loads/tenders/T-900/auto-accept"
+                .to_string(),
+            auto_accept_execution_state: "Eligible".to_string(),
+            auto_accept_audit_state: "Recorded".to_string(),
+            auto_accept_rules: vec![
+                EdiTenderAutoAcceptRule {
+                    category: "Customer".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Customer profile allows auto-accept".to_string(),
+                    blocking: false,
+                },
+                EdiTenderAutoAcceptRule {
+                    category: "Margin".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Margin threshold satisfied".to_string(),
+                    blocking: false,
+                },
+            ],
             ..test_edi_row()
         };
 
@@ -10968,6 +11229,42 @@ mod tests {
         assert_eq!(action.audit_failure, "customer_tender_accept_failed");
         assert!(action.blockers.is_empty());
         assert!(action.enabled);
+
+        let auto_accept_rows =
+            edi_auto_accept_rule_rows(&eligible, &["loads.auto_accept_rules".to_string()], &action);
+        let rendered = auto_accept_rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&("Auto Accept", "Eligible", None)));
+        assert!(rendered.contains(&(
+            "Rules Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/auto-accept-rules")
+        )));
+        assert!(rendered.contains(&(
+            "Execute Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/T-900/auto-accept")
+        )));
+        assert!(rendered.contains(&("Auto Accept Audit", "Recorded", None)));
+        assert!(rendered.contains(&("Auto Accept Guard", "None", None)));
+        assert!(rendered.contains(&(
+            "Customer",
+            "Passed / advisory / Customer profile allows auto-accept",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Margin",
+            "Passed / advisory / Margin threshold satisfied",
+            None
+        )));
+
+        let restricted_rows = edi_auto_accept_rule_rows(&eligible, &[], &action);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Rules Route" && row.value == "Restricted"));
+
         let rows = edi_tender_action_rows(&eligible, &["loads.create".to_string()]);
         assert_eq!(rows[0].label, "Accept");
         assert_eq!(rows[0].value, "Accept");
@@ -11016,7 +11313,7 @@ mod tests {
             capacity: "Needs Capacity".to_string(),
             conflict: "Duplicate Conflict".to_string(),
             related_load: "LD-900".to_string(),
-            ..eligible
+            ..eligible.clone()
         };
         let blocked_action = edi_accept_tender_action(&blocked, &["loads.create".to_string()]);
         assert!(!blocked_action.enabled);
@@ -11033,6 +11330,30 @@ mod tests {
                 "related_load"
             ]
         );
+
+        let rule_blocked = EdiTenderRow {
+            auto_accept_execution_state: "Blocked".to_string(),
+            auto_accept_blockers: vec!["Partner rule failed".to_string()],
+            auto_accept_rules: vec![EdiTenderAutoAcceptRule {
+                category: "Partner".to_string(),
+                state: "Blocked".to_string(),
+                detail: "Trading partner disallows auto-accept".to_string(),
+                blocking: true,
+            }],
+            ..eligible.clone()
+        };
+        let rule_blocked_accept =
+            edi_accept_tender_action(&rule_blocked, &["loads.create".to_string()]);
+        let blocked_rows = edi_auto_accept_rule_rows(
+            &rule_blocked,
+            &["loads.auto_accept_rules".to_string()],
+            &rule_blocked_accept,
+        );
+        assert!(blocked_rows.iter().any(|row| {
+            row.label == "Auto Accept Guard"
+                && row.value.contains("Partner rule failed")
+                && row.value.contains("Partner")
+        }));
     }
 
     #[test]
@@ -11224,7 +11545,7 @@ mod tests {
             status: "Accepted".to_string(),
             response_deadline: "Expired".to_string(),
             related_load: "LD-901".to_string(),
-            ..eligible
+            ..eligible.clone()
         };
         let blocked_action = edi_reject_tender_action(
             &blocked,
@@ -12509,6 +12830,11 @@ mod tests {
             accessorials: Vec::new(),
             special_instructions: "-".to_string(),
             auto_accept_blockers: Vec::new(),
+            auto_accept_rule_route: "-".to_string(),
+            auto_accept_execution_route: "-".to_string(),
+            auto_accept_execution_state: "-".to_string(),
+            auto_accept_audit_state: "-".to_string(),
+            auto_accept_rules: Vec::new(),
             rate: "-".to_string(),
             expected_revenue: "-".to_string(),
             fuel_surcharge: "-".to_string(),

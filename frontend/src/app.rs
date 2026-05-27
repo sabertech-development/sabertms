@@ -350,6 +350,7 @@ fn ShellRoutes() -> impl IntoView {
 #[component]
 fn TopCommand() -> impl IntoView {
     let navigate = use_navigate();
+    let top_new_load_navigate = navigate.clone();
     let location = use_location();
     let global_query = create_rw_signal(String::new());
     let preview_results = create_rw_signal(Vec::<TopSearchResult>::new());
@@ -610,7 +611,13 @@ fn TopCommand() -> impl IntoView {
             </div>
             <div class="top-actions">
                 <button>"Refresh"</button>
-                <a class="primary-action" href="/loads/new">"New Load"</a>
+                <button
+                    class="primary-action"
+                    type="button"
+                    on:click=move |_| top_new_load_navigate("/loads/new", Default::default())
+                >
+                    "New Load"
+                </button>
             </div>
         </header>
     }
