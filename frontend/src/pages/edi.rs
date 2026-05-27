@@ -67,8 +67,8 @@ const EDI_TENDER_TABLE_COLUMNS: &[EdiTenderTableColumn] = &[
     EdiTenderTableColumn::open("equipment", "Equip", 130),
     EdiTenderTableColumn::open("weight", "Weight", 120),
     EdiTenderTableColumn::open("commodity", "Commodity", 170),
-    EdiTenderTableColumn::restricted("rate", "Rate", 120, "loads.accounting"),
-    EdiTenderTableColumn::restricted("margin", "Margin", 120, "loads.accounting"),
+    EdiTenderTableColumn::restricted("rate", "Rate", 120, "loads.tenders.pricing"),
+    EdiTenderTableColumn::restricted("margin", "Margin", 120, "loads.tenders.margin"),
     EdiTenderTableColumn::open("capacity", "Capacity", 140),
     EdiTenderTableColumn::open("pricing", "Pricing", 130),
     EdiTenderTableColumn::open("conflict", "Conflict", 140),
@@ -4551,7 +4551,8 @@ fn edi_command_bar_controls() -> &'static [EdiCommandControl] {
 
 fn edi_command_permissions(permissions: &[String]) -> EdiCommandPermissions {
     EdiCommandPermissions {
-        can_export: edi_has_permission(permissions, "loads.export")
+        can_export: edi_has_permission(permissions, "loads.tenders.export")
+            || edi_has_permission(permissions, "loads.export")
             || edi_has_permission(permissions, "search.export"),
         can_create_task: edi_can_create_tender_task(permissions),
     }
@@ -5005,7 +5006,8 @@ fn edi_pricing_revenue_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<E
 }
 
 fn edi_can_request_pricing_review(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.pricing_review")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
         || edi_can_accept_tender(permissions)
@@ -5014,7 +5016,9 @@ fn edi_can_request_pricing_review(permissions: &[String]) -> bool {
 fn edi_pricing_review_route_row(row: &EdiTenderRow, permissions: &[String]) -> EdiInspectorRow {
     if row.pricing_review_route.trim().is_empty() || row.pricing_review_route.trim() == "-" {
         EdiInspectorRow::text("Review", "Missing")
-    } else if edi_can_request_pricing_review(permissions) {
+    } else if edi_can_request_pricing_review(permissions)
+        || row.pricing_review_route.starts_with("/edi?")
+    {
         EdiInspectorRow::link("Review", "Open", &row.pricing_review_route)
     } else {
         EdiInspectorRow::text("Review", "Restricted")
@@ -5336,7 +5340,9 @@ fn edi_capacity_check_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Ed
 
     if row.capacity_review_route.trim().is_empty() || row.capacity_review_route.trim() == "-" {
         rows.push(EdiInspectorRow::text("Review", "Missing"));
-    } else if edi_can_request_capacity_review(permissions) {
+    } else if edi_can_request_capacity_review(permissions)
+        || row.capacity_review_route.starts_with("/edi?")
+    {
         rows.push(EdiInspectorRow::link(
             "Review",
             "Open",
@@ -5416,7 +5422,8 @@ fn edi_can_view_capacity_task(permissions: &[String]) -> bool {
 }
 
 fn edi_can_request_capacity_review(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.capacity_review")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
         || edi_can_accept_tender(permissions)
@@ -5531,7 +5538,8 @@ fn edi_duplicate_candidate_summary(candidate: &EdiTenderDuplicateCandidate) -> S
 }
 
 fn edi_can_resolve_duplicate_conflict(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.duplicate_resolution")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
 }
@@ -5685,7 +5693,8 @@ fn edi_dead_letter_route_row(
 }
 
 fn edi_can_manage_dead_letters(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.admin")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
         || edi_has_permission(permissions, "edi.dead_letter")
@@ -5756,7 +5765,8 @@ fn edi_payload_replay_result(row: &EdiTenderRow) -> String {
 }
 
 fn edi_can_replay_payloads(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.admin")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
         || edi_has_permission(permissions, "edi.replay")
@@ -5932,7 +5942,10 @@ fn edi_parse_failure_route_row(row: &EdiTenderRow) -> EdiInspectorRow {
 }
 
 fn edi_can_view_parsed_payload(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.read") || edi_has_permission(permissions, "search.read")
+    edi_has_permission(permissions, "loads.tenders.payload")
+        || edi_has_permission(permissions, "loads.tenders.read")
+        || edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
 }
 
 fn edi_parsed_control_numbers_value(control_numbers: &[String]) -> String {
@@ -5964,7 +5977,8 @@ fn edi_parsed_field_row(field: &EdiTenderParsedField) -> EdiInspectorRow {
 }
 
 fn edi_can_view_raw_payload(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.raw_payload")
+    edi_has_permission(permissions, "loads.tenders.raw_payload")
+        || edi_has_permission(permissions, "loads.raw_payload")
         || edi_has_permission(permissions, "edi.raw_payload")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
@@ -6729,19 +6743,22 @@ fn edi_auto_reject_guard_value(row: &EdiTenderRow, reject: &EdiTenderRejectActio
 }
 
 fn edi_can_manage_auto_accept_rules(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.auto_accept_rules")
+    edi_has_permission(permissions, "loads.tenders.rules")
+        || edi_has_permission(permissions, "loads.auto_accept_rules")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
 }
 
 fn edi_can_manage_auto_reject_rules(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.auto_reject_rules")
+    edi_has_permission(permissions, "loads.tenders.rules")
+        || edi_has_permission(permissions, "loads.auto_reject_rules")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
 }
 
 fn edi_can_manage_tender_handling_rules(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.tender_rules")
+    edi_has_permission(permissions, "loads.tenders.rules")
+        || edi_has_permission(permissions, "loads.tender_rules")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
 }
@@ -8392,7 +8409,7 @@ fn edi_create_load_from_tender_action(
     permissions: &[String],
 ) -> EdiTenderCreateLoadAction {
     let mut blockers = Vec::new();
-    let can_create = edi_can_accept_tender(permissions);
+    let can_create = edi_can_create_load_from_tender(permissions);
 
     if !can_create {
         blockers.push("permission");
@@ -8437,8 +8454,14 @@ fn edi_create_load_from_tender_action(
     }
 }
 
+fn edi_can_create_load_from_tender(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.tenders.load_creation")
+        || edi_can_accept_tender(permissions)
+}
+
 fn edi_can_accept_tender(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.create")
+    edi_has_permission(permissions, "loads.tenders.accept")
+        || edi_has_permission(permissions, "loads.create")
         || edi_has_permission(permissions, "search.loads")
 }
 
@@ -8447,11 +8470,15 @@ fn edi_can_request_change_tender(permissions: &[String]) -> bool {
 }
 
 fn edi_can_hold_tender(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions)
+    edi_has_permission(permissions, "loads.tenders.hold")
+        || edi_has_permission(permissions, "loads.update")
+        || edi_can_accept_tender(permissions)
 }
 
 fn edi_can_assign_tender_owner(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions)
+    edi_has_permission(permissions, "loads.tenders.assign")
+        || edi_has_permission(permissions, "loads.update")
+        || edi_can_accept_tender(permissions)
 }
 
 fn edi_can_link_existing_load(permissions: &[String]) -> bool {
@@ -8459,7 +8486,8 @@ fn edi_can_link_existing_load(permissions: &[String]) -> bool {
 }
 
 fn edi_can_retry_failed_response(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.retry")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "edi.retry")
 }
@@ -8487,7 +8515,7 @@ fn edi_can_admin_internal_notes(permissions: &[String]) -> bool {
 }
 
 fn edi_can_reject_tender(permissions: &[String]) -> bool {
-    edi_can_accept_tender(permissions)
+    edi_has_permission(permissions, "loads.tenders.reject") || edi_can_accept_tender(permissions)
 }
 
 fn edi_hold_status_valid(status: &str) -> bool {
@@ -8495,7 +8523,7 @@ fn edi_hold_status_valid(status: &str) -> bool {
 }
 
 fn edi_normalize_hold_reason(reason: &str) -> Option<String> {
-    edi_normalize_reject_reason_code(reason)
+    edi_normalize_assignment_reason(reason)
 }
 
 fn edi_normalize_hold_owner(owner: &str) -> Option<String> {
@@ -9201,7 +9229,8 @@ fn edi_validation_response_state(row: &EdiTenderRow) -> String {
 }
 
 fn edi_can_correct_validation_errors(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.update")
+    edi_has_permission(permissions, "loads.tenders.validation_correction")
+        || edi_has_permission(permissions, "loads.update")
         || edi_has_permission(permissions, "loads.admin")
 }
 
@@ -9556,15 +9585,20 @@ fn edi_restricted_instruction_value(value: &str, permissions: &[String]) -> Stri
 }
 
 fn edi_can_view_restricted_instructions(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.read") || edi_has_permission(permissions, "search.read")
+    edi_has_permission(permissions, "loads.tenders.read")
+        || edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
 }
 
 fn edi_can_view_partner_details(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.read") || edi_has_permission(permissions, "search.read")
+    edi_has_permission(permissions, "loads.tenders.read")
+        || edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
 }
 
 fn edi_can_open_partner_config(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.admin")
+    edi_has_permission(permissions, "loads.tenders.partner_admin")
+        || edi_has_permission(permissions, "loads.admin")
 }
 
 fn edi_tender_summary_rows(
@@ -10236,14 +10270,35 @@ fn edi_tender_severity_class(row: &EdiTenderRow) -> &'static str {
 fn edi_has_permission(permissions: &[String], permission: &str) -> bool {
     permissions.iter().any(|candidate| {
         candidate == permission
+            || candidate == "loads.tenders.admin"
             || candidate == "loads.admin"
             || candidate == "search.admin"
             || (permission == "loads.accounting" && candidate == "search.accounting")
+            || (permission == "loads.tenders.read"
+                && matches!(
+                    candidate.as_str(),
+                    "loads.read" | "search.read" | "search.loads"
+                ))
+            || (permission == "loads.tenders.payload"
+                && matches!(
+                    candidate.as_str(),
+                    "loads.read" | "search.read" | "search.loads"
+                ))
+            || (permission == "loads.tenders.raw_payload"
+                && matches!(candidate.as_str(), "loads.raw_payload" | "edi.raw_payload"))
+            || (permission == "loads.tenders.pricing"
+                && matches!(candidate.as_str(), "loads.accounting" | "search.accounting"))
+            || (permission == "loads.tenders.margin"
+                && matches!(candidate.as_str(), "loads.accounting" | "search.accounting"))
+            || (permission == "loads.tenders.export"
+                && matches!(candidate.as_str(), "loads.export" | "search.export"))
     })
 }
 
 fn edi_can_view_financials(permissions: &[String]) -> bool {
-    edi_has_permission(permissions, "loads.accounting")
+    edi_has_permission(permissions, "loads.tenders.pricing")
+        || edi_has_permission(permissions, "loads.tenders.margin")
+        || edi_has_permission(permissions, "loads.accounting")
 }
 
 fn edi_row_cell(row: &EdiTenderRow, column: EdiTenderTableColumn) -> View {
@@ -11836,6 +11891,183 @@ mod tests {
         assert!(rule_rows
             .iter()
             .any(|row| row.label == "Rules Route" && row.value == "Restricted"));
+    }
+
+    #[test]
+    fn edi_tender_specific_permissions_gate_each_control_family() {
+        let row = EdiTenderRow {
+            tender_id: "T-SPECIFIC".to_string(),
+            status: "Pending Review".to_string(),
+            pricing: "Pricing Required".to_string(),
+            rate: "2450.00".to_string(),
+            margin: "18%".to_string(),
+            pricing_review_route: "/api/loadboard/loads/tenders/T-SPECIFIC/pricing-review"
+                .to_string(),
+            capacity: "Capacity Required".to_string(),
+            capacity_review_route: "/api/loadboard/loads/tenders/T-SPECIFIC/capacity-review"
+                .to_string(),
+            conflict: "Duplicate".to_string(),
+            duplicate_resolution_route:
+                "/api/loadboard/loads/tenders/T-SPECIFIC/duplicate-resolution".to_string(),
+            validation: "Validation Failed".to_string(),
+            validation_route: "/api/loadboard/loads/tenders/T-SPECIFIC/validation-resolution"
+                .to_string(),
+            validation_errors: vec![EdiTenderValidationIssue {
+                code: "missing_weight".to_string(),
+                field: "weight".to_string(),
+                message: "Weight is required".to_string(),
+                segment: "L5".to_string(),
+                blocking: true,
+                correction_route: "/api/loadboard/loads/tenders/T-SPECIFIC/validation-resolution"
+                    .to_string(),
+            }],
+            edi_api: "Response Failed".to_string(),
+            response_retry_route: "/api/loadboard/loads/tenders/T-SPECIFIC/retry-response"
+                .to_string(),
+            response_retry_state: "Ready".to_string(),
+            response_retry_rate_limit_state: "Available".to_string(),
+            hold_route: "/api/loadboard/loads/tenders/T-SPECIFIC/hold".to_string(),
+            assign_owner_route: "/api/loadboard/loads/tenders/T-SPECIFIC/owner".to_string(),
+            load_creation_route: "/api/loadboard/loads/tenders/T-SPECIFIC/create-load".to_string(),
+            raw_payload: "ISA*00*SECRET~".to_string(),
+            handling_rule_route: "/api/loadboard/loads/tenders/auto-reject-rules".to_string(),
+            partner_config_route: "/api/loadboard/loads/tenders/partners/stloads/config"
+                .to_string(),
+            ..test_edi_row()
+        };
+
+        assert!(edi_has_permission(
+            &["loads.tenders.admin".to_string()],
+            "loads.tenders.read"
+        ));
+        assert!(
+            edi_visible_table_columns(&["loads.tenders.pricing".to_string()])
+                .iter()
+                .any(|column| column.id == "rate")
+        );
+        assert!(
+            edi_visible_table_columns(&["loads.tenders.margin".to_string()])
+                .iter()
+                .any(|column| column.id == "margin")
+        );
+        assert_eq!(
+            edi_tender_export_action(
+                &EdiCommandFilters::default(),
+                &["loads.tenders.export".to_string()],
+                1,
+            )
+            .disabled_reason,
+            None
+        );
+        assert!(
+            edi_payload_rows(&row, &["loads.tenders.raw_payload".to_string()])
+                .iter()
+                .any(|payload_row| payload_row.label == "Raw" && payload_row.value != "Restricted")
+        );
+        assert!(
+            edi_pricing_revenue_rows(&row, &["loads.tenders.pricing_review".to_string()])
+                .iter()
+                .any(|pricing_row| pricing_row.label == "Review"
+                    && pricing_row.value != "Restricted")
+        );
+        assert!(
+            edi_capacity_check_rows(&row, &["loads.tenders.capacity_review".to_string()])
+                .iter()
+                .any(|capacity_row| capacity_row.label == "Review"
+                    && capacity_row.value != "Restricted")
+        );
+        assert!(edi_duplicate_conflict_rows(
+            &row,
+            &["loads.tenders.duplicate_resolution".to_string()],
+        )
+        .iter()
+        .any(
+            |duplicate_row| duplicate_row.label == "Resolve" && duplicate_row.value != "Restricted"
+        ));
+        assert!(edi_validation_error_rows(
+            &row,
+            &["loads.tenders.validation_correction".to_string()],
+        )
+        .iter()
+        .any(|validation_row| validation_row.label == "Validate Route"
+            && validation_row.value != "Restricted"));
+        let eligible = EdiTenderRow {
+            status: "Received".to_string(),
+            response_deadline: "2099-05-25 13:45".to_string(),
+            time_remaining: "2h".to_string(),
+            pricing: "Ready".to_string(),
+            capacity: "Ready".to_string(),
+            conflict: "Clear".to_string(),
+            validation: "Valid".to_string(),
+            validation_errors: Vec::new(),
+            related_load: "-".to_string(),
+            ..row.clone()
+        };
+        assert!(edi_accept_tender_action(&eligible, &["loads.tenders.accept".to_string()]).enabled);
+        assert!(
+            edi_reject_tender_action(
+                &eligible,
+                &["loads.tenders.reject".to_string()],
+                "customer_declined",
+                None
+            )
+            .enabled
+        );
+        assert!(
+            edi_hold_tender_action(
+                &eligible,
+                &["loads.tenders.hold".to_string()],
+                "customer_declined",
+                "ops@sabertms.com",
+            )
+            .enabled
+        );
+        assert!(
+            edi_assign_owner_action(
+                &eligible,
+                &["loads.tenders.assign".to_string()],
+                "ops@sabertms.com",
+                None,
+            )
+            .enabled
+        );
+        assert!(
+            edi_failed_response_retry_action(
+                &EdiTenderRow {
+                    edi_api: "Response Failed".to_string(),
+                    validation: "Valid".to_string(),
+                    validation_errors: Vec::new(),
+                    ..eligible.clone()
+                },
+                &["loads.tenders.retry".to_string()],
+            )
+            .enabled
+        );
+        assert!(
+            edi_create_load_from_tender_action(
+                &EdiTenderRow {
+                    status: "Accepted".to_string(),
+                    pricing: "Ready".to_string(),
+                    capacity: "Ready".to_string(),
+                    load_creation_state: "Ready".to_string(),
+                    related_load: "-".to_string(),
+                    ..eligible.clone()
+                },
+                &["loads.tenders.load_creation".to_string()],
+            )
+            .enabled
+        );
+        assert!(
+            edi_lane_customer_rule_rows(&row, &["loads.tenders.rules".to_string()])
+                .iter()
+                .any(|rule_row| rule_row.value != "Restricted")
+        );
+        assert!(
+            edi_customer_partner_rows(&row, &["loads.tenders.partner_admin".to_string()])
+                .iter()
+                .any(|partner_row| partner_row.label == "Config"
+                    && partner_row.value != "Restricted")
+        );
     }
 
     #[test]

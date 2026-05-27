@@ -21,6 +21,13 @@ const DEFAULT_LOADS_WRITE_BURST: u32 = 60;
 const DEFAULT_LOADS_BULK_BURST: u32 = 20;
 const DEFAULT_LOADS_EXPORT_BURST: u32 = 12;
 const DEFAULT_LOADS_STLOADS_BURST: u32 = 40;
+const DEFAULT_LOADS_TENDER_READ_BURST: u32 = 180;
+const DEFAULT_LOADS_TENDER_WRITE_BURST: u32 = 60;
+const DEFAULT_LOADS_TENDER_PAYLOAD_BURST: u32 = 60;
+const DEFAULT_LOADS_TENDER_EXPORT_BURST: u32 = 12;
+const DEFAULT_LOADS_TENDER_RETRY_BURST: u32 = 20;
+const DEFAULT_LOADS_TENDER_RULES_BURST: u32 = 30;
+const DEFAULT_LOADS_TENDER_REPLAY_BURST: u32 = 20;
 const DEFAULT_TASKS_READ_BURST: u32 = 180;
 const DEFAULT_TASKS_WRITE_BURST: u32 = 60;
 const DEFAULT_TASKS_COMMENT_BURST: u32 = 80;
@@ -46,6 +53,13 @@ pub enum RateLimitTier {
     LoadsBulk,
     LoadsExport,
     LoadsStloads,
+    LoadsTenderRead,
+    LoadsTenderWrite,
+    LoadsTenderPayload,
+    LoadsTenderExport,
+    LoadsTenderRetry,
+    LoadsTenderRules,
+    LoadsTenderReplay,
     TasksRead,
     TasksWrite,
     TasksComment,
@@ -73,6 +87,13 @@ impl RateLimitTier {
             Self::LoadsBulk => "loads_bulk",
             Self::LoadsExport => "loads_export",
             Self::LoadsStloads => "loads_stloads",
+            Self::LoadsTenderRead => "loads_tender_read",
+            Self::LoadsTenderWrite => "loads_tender_write",
+            Self::LoadsTenderPayload => "loads_tender_payload",
+            Self::LoadsTenderExport => "loads_tender_export",
+            Self::LoadsTenderRetry => "loads_tender_retry",
+            Self::LoadsTenderRules => "loads_tender_rules",
+            Self::LoadsTenderReplay => "loads_tender_replay",
             Self::TasksRead => "tasks_read",
             Self::TasksWrite => "tasks_write",
             Self::TasksComment => "tasks_comment",
@@ -166,6 +187,13 @@ impl RateLimiter {
             RateLimitTier::LoadsBulk => DEFAULT_LOADS_BULK_BURST,
             RateLimitTier::LoadsExport => DEFAULT_LOADS_EXPORT_BURST,
             RateLimitTier::LoadsStloads => DEFAULT_LOADS_STLOADS_BURST,
+            RateLimitTier::LoadsTenderRead => DEFAULT_LOADS_TENDER_READ_BURST,
+            RateLimitTier::LoadsTenderWrite => DEFAULT_LOADS_TENDER_WRITE_BURST,
+            RateLimitTier::LoadsTenderPayload => DEFAULT_LOADS_TENDER_PAYLOAD_BURST,
+            RateLimitTier::LoadsTenderExport => DEFAULT_LOADS_TENDER_EXPORT_BURST,
+            RateLimitTier::LoadsTenderRetry => DEFAULT_LOADS_TENDER_RETRY_BURST,
+            RateLimitTier::LoadsTenderRules => DEFAULT_LOADS_TENDER_RULES_BURST,
+            RateLimitTier::LoadsTenderReplay => DEFAULT_LOADS_TENDER_REPLAY_BURST,
             RateLimitTier::TasksRead => DEFAULT_TASKS_READ_BURST,
             RateLimitTier::TasksWrite => DEFAULT_TASKS_WRITE_BURST,
             RateLimitTier::TasksComment => DEFAULT_TASKS_COMMENT_BURST,
@@ -250,6 +278,13 @@ mod tests {
             RateLimitTier::LoadsBulk,
             RateLimitTier::LoadsExport,
             RateLimitTier::LoadsStloads,
+            RateLimitTier::LoadsTenderRead,
+            RateLimitTier::LoadsTenderWrite,
+            RateLimitTier::LoadsTenderPayload,
+            RateLimitTier::LoadsTenderExport,
+            RateLimitTier::LoadsTenderRetry,
+            RateLimitTier::LoadsTenderRules,
+            RateLimitTier::LoadsTenderReplay,
         ];
 
         for tier in tiers {

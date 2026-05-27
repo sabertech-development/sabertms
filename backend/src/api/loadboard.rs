@@ -1,4 +1,5 @@
 use axum::{
+    body::{Body, Bytes},
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -6,11 +7,13 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
 use std::{
     collections::{HashMap, HashSet},
+    convert::Infallible,
     time::Instant,
 };
 use uuid::Uuid;
@@ -29,12 +32,45 @@ use crate::{
 };
 
 const LOADS_EXPORT_MAX_ROWS: i64 = 1000;
+const CUSTOMER_TENDER_EXPORT_MAX_ROWS: i64 = 1000;
+const CUSTOMER_TENDER_EXPORT_COLUMNS: &[&str] = &[
+    "tender_id",
+    "source",
+    "customer",
+    "trading_partner",
+    "state",
+    "origin",
+    "destination",
+    "pickup_at",
+    "delivery_at",
+    "load_id",
+    "updated_at",
+];
+const CUSTOMER_TENDER_EXPORT_RESTRICTED_FIELDS: &[&str] = &[
+    "raw_payload",
+    "parsed_payload",
+    "payload",
+    "contacts",
+    "contact_email",
+    "contact_phone",
+    "rate",
+    "pricing",
+    "margin",
+    "revenue",
+    "cost",
+    "accessorials",
+    "financial",
+    "notes",
+];
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 const LOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LOADS_CSRF_TOKEN: &str = "loads.v1";
 const LOADS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const LOADS_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const LOADS_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+// Stored snapshot marker: "storage": "search_audit_log"
+const LOAD_BOARD_PRE_ACTION_SNAPSHOT_STORAGE: &str = "search_audit_log";
+const LOADBOARDS_STLOADS_EMERGENCY_STOP_ENV: &str = "LOADBOARDS_STLOADS_EMERGENCY_STOP";
 const LOADS_READ: &str = "loads.read";
 const LOADS_CREATE: &str = "loads.create";
 const LOADS_UPDATE: &str = "loads.update";
@@ -46,6 +82,28 @@ const LOADS_DOCUMENTS: &str = "loads.documents";
 const LOADS_STLOADS: &str = "loads.stloads";
 const LOADS_ADMIN: &str = "loads.admin";
 const LOADS_OVERRIDE: &str = "loads.override";
+const LOADS_TENDER_READ: &str = "loads.tenders.read";
+const LOADS_TENDER_RAW_PAYLOAD: &str = "loads.tenders.raw_payload";
+const LOADS_TENDER_PAYLOAD: &str = "loads.tenders.payload";
+#[allow(dead_code)]
+const LOADS_TENDER_PRICING: &str = "loads.tenders.pricing";
+#[allow(dead_code)]
+const LOADS_TENDER_MARGIN: &str = "loads.tenders.margin";
+const LOADS_TENDER_CREATE: &str = "loads.tenders.create";
+const LOADS_TENDER_ACCEPT: &str = "loads.tenders.accept";
+const LOADS_TENDER_REJECT: &str = "loads.tenders.reject";
+const LOADS_TENDER_HOLD: &str = "loads.tenders.hold";
+const LOADS_TENDER_ASSIGN: &str = "loads.tenders.assign";
+const LOADS_TENDER_PRICING_REVIEW: &str = "loads.tenders.pricing_review";
+const LOADS_TENDER_CAPACITY_REVIEW: &str = "loads.tenders.capacity_review";
+const LOADS_TENDER_DUPLICATE_RESOLUTION: &str = "loads.tenders.duplicate_resolution";
+const LOADS_TENDER_VALIDATION_CORRECTION: &str = "loads.tenders.validation_correction";
+const LOADS_TENDER_RETRY: &str = "loads.tenders.retry";
+const LOADS_TENDER_LOAD_CREATION: &str = "loads.tenders.load_creation";
+const LOADS_TENDER_RULES: &str = "loads.tenders.rules";
+const LOADS_TENDER_PARTNER_ADMIN: &str = "loads.tenders.partner_admin";
+const LOADS_TENDER_EXPORT: &str = "loads.tenders.export";
+const LOADS_TENDER_ADMIN: &str = "loads.tenders.admin";
 
 fn loads_contract_version_string() -> String {
     LOADS_CONTRACT_VERSION.to_string()
@@ -86,6 +144,13 @@ enum LoadsRateLimitBucket {
     Bulk,
     Export,
     Stloads,
+    TenderRead,
+    TenderWrite,
+    TenderPayload,
+    TenderExport,
+    TenderRetry,
+    TenderRules,
+    TenderReplay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,7 +184,23 @@ pub fn loadboard_routes() -> Router<AppState> {
             post(receive_stloads_status_webhook),
         )
         .route("/stloads/health", get(get_stloads_operational_health))
+        .route(
+            "/stloads/emergency-stop/audit",
+            get(get_stloads_emergency_stop_audit),
+        )
+        .route(
+            "/stloads/backfill/import",
+            post(import_stloads_backfill_records),
+        )
+        .route(
+            "/stloads/backfill/import/validate",
+            post(validate_stloads_backfill_import_records),
+        )
         .route("/stloads/handoffs/:id", get(get_stloads_handoff))
+        .route(
+            "/stloads/handoffs/:id/diagnostics/export",
+            get(export_stloads_support_diagnostics),
+        )
         .route("/stloads/handoffs", get(list_stloads_handoffs))
         .route("/stloads/events", get(list_stloads_webhook_events))
         .route("/loads/export", get(export_loads))
@@ -579,7 +660,7 @@ pub struct StloadsWebhookEventsResponse {
     pub route: &'static str,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct StloadsWebhookEventRecord {
     pub id: Uuid,
     pub load_id: Uuid,
@@ -606,6 +687,8 @@ pub struct StloadsOperationalHealthResponse {
     pub last_webhook_at: Option<DateTime<Utc>>,
     pub oldest_queued_handoff_at: Option<DateTime<Utc>>,
     pub failed_event_count: i64,
+    pub emergency_stop_enabled: bool,
+    pub emergency_stop_message: Option<&'static str>,
     pub route: &'static str,
 }
 
@@ -668,6 +751,7 @@ pub struct StloadsHandoffDetailResponse {
     pub summary: StloadsHandoffReadModel,
     pub timeline: Vec<StloadsHandoffTimelineEntry>,
     pub retry_history: Vec<StloadsHandoffTimelineEntry>,
+    pub message_handoffs: Vec<StloadsCarrierMessageHandoff>,
     pub related_load: StloadsHandoffRelatedLoad,
     pub related_tasks: Vec<StloadsHandoffRelatedTask>,
     pub technical_metadata: Option<StloadsHandoffTechnicalMetadata>,
@@ -703,6 +787,109 @@ pub struct StloadsHandoffRelatedTask {
     pub route_target: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsCarrierMessageHandoff {
+    pub message_id: String,
+    pub message_label: String,
+    pub load_id: Uuid,
+    pub load_route: String,
+    pub carrier_name: Option<String>,
+    pub carrier_route: Option<String>,
+    pub task_id: Option<Uuid>,
+    pub task_route: Option<String>,
+    pub unread: bool,
+    pub assigned_operator: Option<String>,
+    pub received_at: DateTime<Utc>,
+    pub route_target: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StloadsCarrierMessageHandoffFilters {
+    pub unread: bool,
+    pub needs_response: bool,
+    pub carrier_response: bool,
+    pub internal_follow_up: bool,
+    pub load_id: Option<Uuid>,
+    pub failed_processing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardDuplicateCandidate {
+    pub saber_load_id: Uuid,
+    pub load_number: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub customer_reference: Option<String>,
+    pub pickup_window: Option<String>,
+    pub delivery_window: Option<String>,
+    pub stloads_provider_record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardDuplicateDetection {
+    pub is_duplicate: bool,
+    pub key: String,
+    pub match_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardPreActionEvidence {
+    pub route: String,
+    pub action: String,
+    pub visible_status: String,
+    pub validation_state: String,
+    pub selected_records: Vec<String>,
+    pub confirmation_text: Option<String>,
+    pub operator_id: String,
+    pub company: String,
+    pub timestamp: DateTime<Utc>,
+    pub correlation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardPreActionSnapshot {
+    pub storage: &'static str,
+    pub kind: &'static str,
+    pub event: &'static str,
+    pub route: String,
+    pub action: String,
+    pub visible_status: String,
+    pub validation_state: String,
+    pub selected_records: Vec<String>,
+    pub confirmation_text: Option<String>,
+    pub operator_id: String,
+    pub company: String,
+    pub timestamp: String,
+    pub correlation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardEmergencyStopDecision {
+    pub blocked: bool,
+    pub code: &'static str,
+    pub message: &'static str,
+    pub route: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardEmergencyStopAuditEntry {
+    pub actor_user_id: String,
+    pub actor_email: String,
+    pub company: String,
+    pub reason: String,
+    pub enabled_state: bool,
+    pub disabled_state: bool,
+    pub timestamp: DateTime<Utc>,
+    pub correlation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardEmergencyStopAuditResponse {
+    pub contract_version: String,
+    pub entries: Vec<LoadBoardEmergencyStopAuditEntry>,
+    pub route: &'static str,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct StloadsHandoffTechnicalMetadata {
     pub event_count: usize,
@@ -710,6 +897,128 @@ pub struct StloadsHandoffTechnicalMetadata {
     pub latest_event_type: Option<String>,
     pub latest_remote_record_id: Option<String>,
     pub source: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LoadBoardSupportDiagnosticsBundle {
+    pub contract_version: String,
+    pub handoff_id: Uuid,
+    pub load_id: Uuid,
+    pub provider_record_id: Option<String>,
+    pub correlation_ids: Vec<String>,
+    pub timestamps: LoadBoardSupportDiagnosticsTimestamps,
+    pub retry_trail: Vec<LoadBoardSupportDiagnosticsRetryEntry>,
+    pub redacted_request_metadata: serde_json::Value,
+    pub redacted_response_metadata: serde_json::Value,
+    pub current_state: String,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LoadBoardSupportDiagnosticsExportResponse {
+    pub contract_version: String,
+    pub export_id: Uuid,
+    pub expires_at: DateTime<Utc>,
+    pub bundle: LoadBoardSupportDiagnosticsBundle,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardSupportDiagnosticsTimestamps {
+    pub first_event_at: Option<DateTime<Utc>>,
+    pub latest_event_at: Option<DateTime<Utc>>,
+    pub generated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardSupportDiagnosticsRetryEntry {
+    pub event_id: Uuid,
+    pub result: String,
+    pub message: String,
+    pub occurred_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StloadsBackfillImportAction {
+    Link,
+    Reconcile,
+    ExternalOnly,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportRecord {
+    pub remote_record_id: String,
+    pub action: StloadsBackfillImportAction,
+    #[serde(default)]
+    pub load_id: Option<Uuid>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub carrier: Option<String>,
+    #[serde(default)]
+    pub customer: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub observed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportRequest {
+    pub records: Vec<StloadsBackfillImportRecord>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub import_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportResult {
+    pub remote_record_id: String,
+    pub action: StloadsBackfillImportAction,
+    pub load_id: Option<Uuid>,
+    pub state: &'static str,
+    pub route_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportPlan {
+    pub link_count: usize,
+    pub reconcile_count: usize,
+    pub external_only_count: usize,
+    pub results: Vec<StloadsBackfillImportResult>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportResponse {
+    pub contract_version: String,
+    pub accepted_count: usize,
+    pub linked_count: usize,
+    pub reconciled_count: usize,
+    pub external_only_count: usize,
+    pub dry_run: bool,
+    pub results: Vec<StloadsBackfillImportResult>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportValidationError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsBackfillImportValidationResponse {
+    pub contract_version: String,
+    pub valid: bool,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub validation_only: bool,
+    pub errors: Vec<StloadsBackfillImportValidationError>,
+    pub route: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1547,11 +1856,21 @@ pub struct LoadExportQuery {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PushStloadsQuery {
     pub load_id: Uuid,
+    pub approved_repost: Option<bool>,
+    pub repost_approval_id: Option<String>,
+    pub visible_status: Option<String>,
+    pub validation_state: Option<String>,
+    pub selected_records: Option<String>,
+    pub confirmation_text: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct StloadsLoadActionQuery {
     pub load_id: Uuid,
+    pub visible_status: Option<String>,
+    pub validation_state: Option<String>,
+    pub selected_records: Option<String>,
+    pub confirmation_text: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -1634,6 +1953,14 @@ impl StloadsSyncErrorAction {
 struct StloadsSyncErrorActionRequest {
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    visible_status: Option<String>,
+    #[serde(default)]
+    validation_state: Option<String>,
+    #[serde(default)]
+    selected_records: Option<String>,
+    #[serde(default)]
+    confirmation_text: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -1769,6 +2096,10 @@ pub struct BulkLoadsRequest {
     pub status: Option<String>,
     pub owner_email: Option<String>,
     pub expected_updated_at_by_id: Option<HashMap<String, String>>,
+    pub visible_status: Option<String>,
+    pub validation_state: Option<String>,
+    pub selected_records: Option<Vec<String>>,
+    pub confirmation_text: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -1851,13 +2182,14 @@ pub struct CustomerTenderIntakeRequest {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CustomerTenderDecisionRequest {
     pub load_number: Option<String>,
     pub notes: Option<String>,
+    pub expected_updated_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CustomerTenderCommandRequest {
     pub notes: Option<String>,
     pub owner: Option<String>,
@@ -1866,7 +2198,7 @@ pub struct CustomerTenderCommandRequest {
     pub expected_updated_at: Option<String>,
 }
 
-#[derive(Debug, Serialize, FromRow, PartialEq)]
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
 pub struct CustomerTenderRecord {
     pub id: Uuid,
     pub source: String,
@@ -2116,7 +2448,20 @@ async fn push_stloads_load(
     headers: HeaderMap,
     Query(query): Query<PushStloadsQuery>,
 ) -> Response {
-    enqueue_stloads_load(state, headers, query, StloadsQueueAction::Push).await
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    enqueue_stloads_load(state, headers, query, StloadsQueueAction::Push, user, true).await
 }
 
 async fn queue_stloads_load(
@@ -2124,7 +2469,20 @@ async fn queue_stloads_load(
     headers: HeaderMap,
     Query(query): Query<PushStloadsQuery>,
 ) -> Response {
-    enqueue_stloads_load(state, headers, query, StloadsQueueAction::Queue).await
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    enqueue_stloads_load(state, headers, query, StloadsQueueAction::Queue, user, true).await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2163,19 +2521,41 @@ impl StloadsQueueAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StloadsDuplicatePostingAction {
+    Push,
+    Queue,
+    Requeue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StloadsDuplicatePostingDecision {
+    Allowed,
+    AllowedExplicitRequeue,
+    AllowedApprovedRepost,
+    Blocked,
+}
+
 async fn enqueue_stloads_load(
     state: AppState,
     headers: HeaderMap,
     query: PushStloadsQuery,
     action: StloadsQueueAction,
+    user: AuthUser,
+    rate_limit_checked: bool,
 ) -> Response {
     let started = Instant::now();
-    let user = match require_user(&state, &headers).await {
-        Ok(user) => user,
-        Err(response) => return response,
-    };
-
     if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if !rate_limit_checked
+        && !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await
+    {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    if let Err(response) = load_board_emergency_stop_guard(action.permission_route()) {
         return response;
     }
 
@@ -2203,6 +2583,18 @@ async fn enqueue_stloads_load(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    let pre_action_evidence = load_board_pre_action_evidence_for_load(
+        action.permission_route(),
+        load_board_pre_action_evidence_for_route(action.permission_route()).unwrap_or("queue"),
+        &user,
+        company_name,
+        &headers,
+        query.load_id,
+        query.visible_status.as_deref(),
+        query.validation_state.as_deref(),
+        query.selected_records.as_deref(),
+        query.confirmation_text.clone(),
+    );
 
     let idempotency =
         match loads_idempotency_claim(db, &user, &headers, action.permission_route(), &query).await
@@ -2211,10 +2603,6 @@ async fn enqueue_stloads_load(
             Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
             Err(response) => return response,
         };
-
-    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
-        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
-    }
 
     let load_exists = match sqlx::query_scalar::<_, bool>(
         "select exists(select 1 from loads where id = $1 and company_name = $2)",
@@ -2230,6 +2618,48 @@ async fn enqueue_stloads_load(
 
     if !load_exists {
         return api_error(StatusCode::NOT_FOUND, "load_not_found");
+    }
+
+    let active_post_state = match stloads_active_post_state_for_load(db, query.load_id).await {
+        Ok(state) => state,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_duplicate_post_check_failed",
+            )
+        }
+    };
+    let duplicate_decision = stloads_duplicate_posting_decision(
+        active_post_state.as_deref(),
+        match action {
+            StloadsQueueAction::Push => StloadsDuplicatePostingAction::Push,
+            StloadsQueueAction::Queue => StloadsDuplicatePostingAction::Queue,
+        },
+        query.approved_repost.unwrap_or(false),
+        query.repost_approval_id.as_deref(),
+    );
+    if duplicate_decision == StloadsDuplicatePostingDecision::Blocked {
+        let _ = write_search_audit(
+            db,
+            load_route_audit_event(
+                &user,
+                &headers,
+                action.permission_route(),
+                "stloads_duplicate_posting_blocked",
+                Some(query.load_id),
+                1,
+                started,
+                false,
+                serde_json::json!({
+                    "operation": action.operation(),
+                    "active_stloads_state": active_post_state,
+                    "duplicate_stloads_post_blocked": true,
+                    "pre_action_evidence": load_board_pre_action_evidence_audit_event(&pre_action_evidence),
+                }),
+            ),
+        )
+        .await;
+        return api_error(StatusCode::CONFLICT, "duplicate_stloads_post_blocked");
     }
 
     let _ = write_search_audit(
@@ -2251,7 +2681,8 @@ async fn enqueue_stloads_load(
             serde_json::json!({ "push_status": "not_queued" }),
             serde_json::json!({
                 "push_status": "queued",
-                "loadboard_source_id": "stloads"
+                "loadboard_source_id": "stloads",
+                "pre_action_evidence": load_board_pre_action_evidence_audit_event(&pre_action_evidence),
             }),
         ),
     )
@@ -2381,6 +2812,10 @@ async fn mutate_stloads_load_action(
         return response;
     }
 
+    if let Err(response) = load_board_emergency_stop_guard(action.route()) {
+        return response;
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -2393,6 +2828,18 @@ async fn mutate_stloads_load_action(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    let pre_action_evidence = load_board_pre_action_evidence_for_load(
+        action.route(),
+        load_board_pre_action_evidence_for_route(action.route()).unwrap_or(action.action()),
+        &user,
+        company_name,
+        &headers,
+        query.load_id,
+        query.visible_status.as_deref(),
+        query.validation_state.as_deref(),
+        query.selected_records.as_deref(),
+        query.confirmation_text.clone(),
+    );
 
     let idempotency =
         match loads_idempotency_claim(db, &user, &headers, action.route(), &query).await {
@@ -2425,7 +2872,8 @@ async fn mutate_stloads_load_action(
             serde_json::json!({
                 "stloads_action": action.action(),
                 "push_status": action.status(),
-                "loadboard_source_id": "stloads"
+                "loadboard_source_id": "stloads",
+                "pre_action_evidence": load_board_pre_action_evidence_audit_event(&pre_action_evidence),
             }),
         ),
     )
@@ -2479,6 +2927,2179 @@ async fn mutate_stloads_load_action(
     }
 
     (StatusCode::ACCEPTED, Json(response)).into_response()
+}
+
+async fn stloads_active_post_state_for_load(
+    db: &PgPool,
+    load_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"
+        select nullif(lower(coalesce(
+            load_events.event_data->>'normalized_status',
+            load_events.event_data->>'status',
+            load_events.event_data->>'push_status',
+            load_events.event_data->>'loadboard_status',
+            load_events.event_data->>'stloads_state',
+            load_events.event_type
+        )), '') as active_state
+        from load_events
+        where load_events.load_id = $1
+          and (
+            load_events.event_type ilike '%stloads%'
+            or coalesce(load_events.event_data->>'source', '') = 'stloads'
+            or coalesce(load_events.event_data->>'loadboard_source_id', '') = 'stloads'
+          )
+        order by load_events.created_at desc, load_events.id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .fetch_optional(db)
+    .await
+    .map(|value| value.flatten())
+}
+
+fn stloads_duplicate_posting_decision(
+    active_post_state: Option<&str>,
+    action: StloadsDuplicatePostingAction,
+    approved_repost: bool,
+    repost_approval_id: Option<&str>,
+) -> StloadsDuplicatePostingDecision {
+    if action == StloadsDuplicatePostingAction::Requeue {
+        return StloadsDuplicatePostingDecision::AllowedExplicitRequeue;
+    }
+
+    if approved_repost && repost_approval_id.is_some_and(|value| !value.trim().is_empty()) {
+        return StloadsDuplicatePostingDecision::AllowedApprovedRepost;
+    }
+
+    if stloads_state_is_active_post(active_post_state) {
+        return StloadsDuplicatePostingDecision::Blocked;
+    }
+
+    StloadsDuplicatePostingDecision::Allowed
+}
+
+fn stloads_state_is_active_post(state: Option<&str>) -> bool {
+    let Some(state) = state.map(str::trim).filter(|state| !state.is_empty()) else {
+        return false;
+    };
+    let state = state.to_ascii_lowercase();
+    matches!(
+        state.as_str(),
+        "queued"
+            | "pending"
+            | "posting"
+            | "waiting"
+            | "waiting for stloads"
+            | "posted"
+            | "published"
+            | "accepted"
+            | "synced"
+            | "booked"
+            | "covered"
+            | "carrier booked"
+            | "carrier_booked"
+    )
+}
+
+fn load_board_duplicate_detection(
+    first: &LoadBoardDuplicateCandidate,
+    second: &LoadBoardDuplicateCandidate,
+) -> LoadBoardDuplicateDetection {
+    let first_key = load_board_duplicate_key(first);
+    let second_key = load_board_duplicate_key(second);
+    let mut match_fields = Vec::new();
+
+    if first.saber_load_id == second.saber_load_id {
+        match_fields.push("saber_load_id");
+    }
+    if normalized_duplicate_text(first.load_number.as_deref())
+        == normalized_duplicate_text(second.load_number.as_deref())
+    {
+        match_fields.push("load_number");
+    }
+    if load_board_duplicate_lane(first) == load_board_duplicate_lane(second) {
+        match_fields.push("lane");
+    }
+    if normalized_duplicate_text(first.customer_reference.as_deref())
+        == normalized_duplicate_text(second.customer_reference.as_deref())
+    {
+        match_fields.push("customer_reference");
+    }
+    if load_board_duplicate_window_bucket(first.pickup_window.as_deref())
+        == load_board_duplicate_window_bucket(second.pickup_window.as_deref())
+    {
+        match_fields.push("pickup_window");
+    }
+    if load_board_duplicate_window_bucket(first.delivery_window.as_deref())
+        == load_board_duplicate_window_bucket(second.delivery_window.as_deref())
+    {
+        match_fields.push("delivery_window");
+    }
+    if normalized_duplicate_text(first.stloads_provider_record_id.as_deref())
+        == normalized_duplicate_text(second.stloads_provider_record_id.as_deref())
+    {
+        match_fields.push("stloads_provider_record_id");
+    }
+
+    LoadBoardDuplicateDetection {
+        is_duplicate: first_key == second_key,
+        key: first_key,
+        match_fields,
+    }
+}
+
+fn load_board_duplicate_key(candidate: &LoadBoardDuplicateCandidate) -> String {
+    [
+        normalized_duplicate_text(candidate.load_number.as_deref()).unwrap_or_default(),
+        load_board_duplicate_lane(candidate).unwrap_or_default(),
+        normalized_duplicate_text(candidate.customer_reference.as_deref()).unwrap_or_default(),
+        load_board_duplicate_window_bucket(candidate.pickup_window.as_deref())
+            .map(|bucket| bucket.to_string())
+            .unwrap_or_default(),
+        load_board_duplicate_window_bucket(candidate.delivery_window.as_deref())
+            .map(|bucket| bucket.to_string())
+            .unwrap_or_default(),
+        normalized_duplicate_text(candidate.stloads_provider_record_id.as_deref())
+            .unwrap_or_default(),
+    ]
+    .join("|")
+}
+
+fn load_board_duplicate_lane(candidate: &LoadBoardDuplicateCandidate) -> Option<String> {
+    let origin = normalized_duplicate_text(candidate.origin.as_deref())?;
+    let destination = normalized_duplicate_text(candidate.destination.as_deref())?;
+    Some(format!("{origin}>{destination}"))
+}
+
+fn load_board_duplicate_window_bucket(value: Option<&str>) -> Option<i64> {
+    let value = value?;
+    if let Ok(timestamp) = value.parse::<DateTime<Utc>>() {
+        return Some(timestamp.timestamp() / 3600);
+    }
+    duplicate_time_bucket(value)
+}
+
+fn load_board_pre_action_evidence(
+    route: &str,
+    action: &str,
+    visible_status: impl Into<String>,
+    validation_state: impl Into<String>,
+    selected_records: Vec<String>,
+    confirmation_text: Option<String>,
+    operator_id: Uuid,
+    company: &str,
+    timestamp: DateTime<Utc>,
+    correlation_id: Option<&str>,
+) -> LoadBoardPreActionEvidence {
+    LoadBoardPreActionEvidence {
+        route: route.to_string(),
+        action: action.to_string(),
+        visible_status: visible_status.into(),
+        validation_state: validation_state.into(),
+        selected_records,
+        confirmation_text,
+        operator_id: operator_id.to_string(),
+        company: company.to_string(),
+        timestamp,
+        correlation_id: correlation_id.map(str::to_string),
+    }
+}
+
+fn load_board_selected_records_from_csv(
+    load_id: Uuid,
+    selected_records: Option<&str>,
+) -> Vec<String> {
+    selected_records
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .take(100)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|records| !records.is_empty())
+        .unwrap_or_else(|| vec![load_id.to_string()])
+}
+
+fn load_board_pre_action_evidence_for_load(
+    route: &str,
+    action: &str,
+    user: &AuthUser,
+    company_name: &str,
+    headers: &HeaderMap,
+    load_id: Uuid,
+    visible_status: Option<&str>,
+    validation_state: Option<&str>,
+    selected_records: Option<&str>,
+    confirmation_text: Option<String>,
+) -> LoadBoardPreActionEvidence {
+    load_board_pre_action_evidence(
+        route,
+        action,
+        visible_status
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Not provided"),
+        validation_state
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Not provided"),
+        load_board_selected_records_from_csv(load_id, selected_records),
+        confirmation_text
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        user.id,
+        company_name,
+        Utc::now(),
+        correlation_id_from_headers(headers).as_deref(),
+    )
+}
+
+fn load_board_pre_action_evidence_for_bulk(
+    user: &AuthUser,
+    company_name: &str,
+    headers: &HeaderMap,
+    request: &BulkLoadsRequest,
+    load_ids: &[Uuid],
+) -> LoadBoardPreActionEvidence {
+    let selected_records = request
+        .selected_records
+        .clone()
+        .filter(|records| !records.is_empty())
+        .unwrap_or_else(|| load_ids.iter().take(100).map(Uuid::to_string).collect());
+    load_board_pre_action_evidence(
+        "POST /api/loadboard/loads/bulk",
+        "bulk",
+        request
+            .visible_status
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Not provided"),
+        request
+            .validation_state
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Not provided"),
+        selected_records,
+        request
+            .confirmation_text
+            .as_ref()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        user.id,
+        company_name,
+        Utc::now(),
+        correlation_id_from_headers(headers).as_deref(),
+    )
+}
+
+fn load_board_pre_action_evidence_for_route(route: &str) -> Option<&'static str> {
+    let route = route.trim();
+    if route.contains("/api/loadboard/stloads/push") {
+        Some("push")
+    } else if route.contains("/api/loadboard/stloads/queue") {
+        Some("queue")
+    } else if route.contains("/api/loadboard/stloads/withdraw") {
+        Some("withdraw")
+    } else if route.contains("/api/loadboard/stloads/close") {
+        Some("close")
+    } else if route.contains("/api/loadboard/stloads/requeue") {
+        Some("requeue")
+    } else if route.contains("/api/loadboard/stloads/errors/:id/retry")
+        || route.contains("/api/loadboard/stloads/errors/") && route.ends_with("/retry")
+    {
+        Some("retry")
+    } else if route.contains("/api/loadboard/stloads/errors/:id/resolve")
+        || route.contains("/api/loadboard/stloads/errors/") && route.ends_with("/resolve")
+    {
+        Some("resolve")
+    } else if route.contains("/api/loadboard/stloads/errors/:id/dismiss")
+        || route.contains("/api/loadboard/stloads/errors/") && route.ends_with("/dismiss")
+    {
+        Some("dismiss")
+    } else if route.contains("/api/loadboard/loads/bulk") {
+        Some("bulk")
+    } else {
+        None
+    }
+}
+
+fn load_board_pre_action_snapshot(evidence: &LoadBoardPreActionEvidence) -> serde_json::Value {
+    let snapshot = LoadBoardPreActionSnapshot {
+        storage: LOAD_BOARD_PRE_ACTION_SNAPSHOT_STORAGE,
+        kind: "loadboard_pre_action_snapshot",
+        event: "loadboard_pre_action_evidence_captured",
+        route: evidence.route.clone(),
+        action: evidence.action.clone(),
+        visible_status: evidence.visible_status.clone(),
+        validation_state: evidence.validation_state.clone(),
+        selected_records: evidence
+            .selected_records
+            .iter()
+            .take(100)
+            .cloned()
+            .collect(),
+        confirmation_text: evidence.confirmation_text.clone(),
+        operator_id: evidence.operator_id.clone(),
+        company: evidence.company.clone(),
+        timestamp: evidence.timestamp.to_rfc3339(),
+        correlation_id: evidence.correlation_id.clone(),
+    };
+
+    redact_load_audit_value(
+        serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
+    )
+}
+
+fn load_board_pre_action_evidence_audit_event(
+    evidence: &LoadBoardPreActionEvidence,
+) -> serde_json::Value {
+    let snapshot = load_board_pre_action_snapshot(evidence);
+    serde_json::json!({
+        "event": "loadboard_pre_action_evidence_captured",
+        "route": evidence.route,
+        "action": evidence.action,
+        "visible_status": snapshot["visible_status"].clone(),
+        "validation_state": snapshot["validation_state"].clone(),
+        "selected_records": snapshot["selected_records"].clone(),
+        "confirmation_text": snapshot["confirmation_text"].clone(),
+        "operator_id": evidence.operator_id,
+        "company": evidence.company,
+        "timestamp": evidence.timestamp.to_rfc3339(),
+        "correlation_id": evidence.correlation_id,
+        "pre_action_snapshot": snapshot,
+    })
+}
+
+fn load_board_stloads_emergency_stop_enabled() -> bool {
+    load_board_emergency_stop_env_enabled(
+        std::env::var(LOADBOARDS_STLOADS_EMERGENCY_STOP_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn load_board_emergency_stop_env_enabled(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "enabled" | "on" | "yes")
+    )
+}
+
+fn load_board_emergency_stop_decision(
+    emergency_stop_enabled: bool,
+    route: &str,
+) -> LoadBoardEmergencyStopDecision {
+    let blocked = emergency_stop_enabled && load_board_emergency_stop_blocks_route(route);
+    LoadBoardEmergencyStopDecision {
+        blocked,
+        code: if blocked {
+            "loadboards_emergency_stop_enabled"
+        } else {
+            "loadboards_emergency_stop_not_enabled"
+        },
+        message: if blocked {
+            "Load board outbound actions are paused."
+        } else {
+            "Load board outbound actions are available."
+        },
+        route: route.to_string(),
+    }
+}
+
+fn load_board_emergency_stop_blocks_route(route: &str) -> bool {
+    [
+        "POST /api/loadboard/stloads/push?load_id={load_id}",
+        "POST /api/loadboard/stloads/queue?load_id={load_id}",
+        "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+        "POST /api/loadboard/stloads/close?load_id={load_id}",
+        "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+        "POST /api/loadboard/stloads/errors/:id/retry",
+        "POST /api/loadboard/stloads/errors/:id/resolve",
+        "POST /api/loadboard/stloads/errors/:id/dismiss",
+        "POST /api/loadboard/loads/bulk",
+    ]
+    .contains(&route)
+}
+
+fn load_board_emergency_stop_guard(route: &str) -> Result<(), Response> {
+    let decision =
+        load_board_emergency_stop_decision(load_board_stloads_emergency_stop_enabled(), route);
+    if decision.blocked {
+        let body = serde_json::json!({
+            "error": decision.code,
+            "message": decision.message,
+            "route": decision.route,
+            "retryable": false
+        });
+        return Err((StatusCode::LOCKED, Json(body)).into_response());
+    }
+
+    Ok(())
+}
+
+fn load_board_emergency_stop_audit_entry(
+    user: &AuthUser,
+    reason: &str,
+    enabled_state: bool,
+    timestamp: DateTime<Utc>,
+    correlation_id: Option<&str>,
+) -> LoadBoardEmergencyStopAuditEntry {
+    LoadBoardEmergencyStopAuditEntry {
+        actor_user_id: user.id.to_string(),
+        actor_email: user.email.clone(),
+        company: user
+            .company_name
+            .clone()
+            .unwrap_or_else(|| "Unscoped".to_string()),
+        reason: reason.to_string(),
+        enabled_state,
+        disabled_state: !enabled_state,
+        timestamp,
+        correlation_id: correlation_id.map(str::to_string),
+    }
+}
+
+fn load_board_emergency_stop_audit_payload(
+    entry: &LoadBoardEmergencyStopAuditEntry,
+) -> serde_json::Value {
+    redact_load_audit_value(serde_json::json!({
+        "event": "loadboards_emergency_stop_audit",
+        "actor_user_id": entry.actor_user_id,
+        "actor_email": entry.actor_email,
+        "company": entry.company,
+        "reason": entry.reason,
+        "enabled_state": entry.enabled_state,
+        "disabled_state": entry.disabled_state,
+        "timestamp": entry.timestamp,
+        "correlation_id": entry.correlation_id,
+    }))
+}
+
+fn load_board_stloads_backfill_import_plan(
+    request: &StloadsBackfillImportRequest,
+) -> StloadsBackfillImportPlan {
+    let mut link_count = 0;
+    let mut reconcile_count = 0;
+    let mut external_only_count = 0;
+    let results = request
+        .records
+        .iter()
+        .map(|record| {
+            let state = match record.action {
+                StloadsBackfillImportAction::Link => {
+                    link_count += 1;
+                    "linked"
+                }
+                StloadsBackfillImportAction::Reconcile => {
+                    reconcile_count += 1;
+                    "reconciled"
+                }
+                StloadsBackfillImportAction::ExternalOnly => {
+                    external_only_count += 1;
+                    "external_only"
+                }
+            };
+            StloadsBackfillImportResult {
+                remote_record_id: record.remote_record_id.clone(),
+                action: record.action,
+                load_id: record.load_id,
+                state,
+                route_target: record.load_id.map(|id| format!("/loads/{id}")),
+            }
+        })
+        .collect();
+
+    StloadsBackfillImportPlan {
+        link_count,
+        reconcile_count,
+        external_only_count,
+        results,
+    }
+}
+
+fn load_board_stloads_backfill_import_event_type(
+    action: StloadsBackfillImportAction,
+) -> &'static str {
+    match action {
+        StloadsBackfillImportAction::Link => "stloads_backfill_linked",
+        StloadsBackfillImportAction::Reconcile => "stloads_backfill_reconciled",
+        StloadsBackfillImportAction::ExternalOnly => "stloads_backfill_external_only",
+    }
+}
+
+fn load_board_stloads_backfill_import_record_payload(
+    company_name: &str,
+    record: &StloadsBackfillImportRecord,
+    import_reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> serde_json::Value {
+    redact_load_audit_value(serde_json::json!({
+        "company": company_name,
+        "operation": "stloads_backfill_import",
+        "remote_record_id": record.remote_record_id,
+        "action": record.action,
+        "status": record.status,
+        "carrier": record.carrier,
+        "customer": record.customer,
+        "reason": record.reason,
+        "import_reason": import_reason,
+        "correlation_id": correlation_id,
+        "source": "stloads",
+    }))
+}
+
+fn load_board_stloads_backfill_import_audit_payload(
+    company_name: &str,
+    request: &StloadsBackfillImportRequest,
+    plan: &StloadsBackfillImportPlan,
+) -> serde_json::Value {
+    redact_load_audit_value(serde_json::json!({
+        "company": company_name,
+        "operation": "stloads_backfill_import",
+        "route": "POST /api/loadboard/stloads/backfill/import",
+        "record_count": request.records.len(),
+        "link_count": plan.link_count,
+        "reconcile_count": plan.reconcile_count,
+        "external_only_count": plan.external_only_count,
+        "dry_run": request.dry_run,
+        "import_reason": request.import_reason,
+        "remote_record_ids": request.records.iter().map(|record| record.remote_record_id.as_str()).collect::<Vec<_>>(),
+    }))
+}
+
+fn validate_stloads_backfill_import_records_for_request(
+    request: &StloadsBackfillImportRequest,
+    now: DateTime<Utc>,
+) -> StloadsBackfillImportValidationResponse {
+    let mut errors = Vec::new();
+    let mut remote_record_ids: HashMap<String, usize> = HashMap::new();
+    let mut load_links: HashMap<Uuid, usize> = HashMap::new();
+
+    if request.records.is_empty() {
+        errors.push(stloads_backfill_validation_error(
+            1,
+            "records",
+            "missing_backfill_records",
+        ));
+    }
+
+    for (index, record) in request.records.iter().enumerate() {
+        let row_number = index + 1;
+        let remote_record_key = normalized_duplicate_text(Some(record.remote_record_id.as_str()));
+        match remote_record_key {
+            Some(key) => {
+                if remote_record_ids.insert(key, row_number).is_some() {
+                    errors.push(stloads_backfill_validation_error(
+                        row_number,
+                        "remote_record_id",
+                        "duplicate_remote_record_id",
+                    ));
+                }
+            }
+            None => errors.push(stloads_backfill_validation_error(
+                row_number,
+                "remote_record_id",
+                "missing_remote_record_id",
+            )),
+        }
+
+        if let Some(load_id) = record.load_id {
+            if load_links.insert(load_id, row_number).is_some() {
+                errors.push(stloads_backfill_validation_error(
+                    row_number,
+                    "load_id",
+                    "duplicate_saber_load_link",
+                ));
+            }
+        } else if !matches!(record.action, StloadsBackfillImportAction::ExternalOnly) {
+            errors.push(stloads_backfill_validation_error(
+                row_number,
+                "load_id",
+                "missing_saber_load_link",
+            ));
+        }
+
+        if !stloads_backfill_status_supported(record.status.as_deref()) {
+            errors.push(stloads_backfill_validation_error(
+                row_number,
+                "status",
+                "unsupported_stloads_status",
+            ));
+        }
+
+        if !matches!(record.action, StloadsBackfillImportAction::ExternalOnly)
+            && record
+                .carrier
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+        {
+            errors.push(stloads_backfill_validation_error(
+                row_number,
+                "carrier",
+                "missing_carrier_data",
+            ));
+        }
+
+        if record
+            .customer
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            errors.push(stloads_backfill_validation_error(
+                row_number,
+                "customer",
+                "missing_customer_data",
+            ));
+        }
+
+        if stloads_backfill_record_stale(record, now) {
+            errors.push(stloads_backfill_validation_error(
+                row_number,
+                "observed_at",
+                "stale_stloads_record",
+            ));
+        }
+    }
+
+    let rejected_rows: HashSet<usize> = errors.iter().map(|error| error.row_number).collect();
+    let rejected_count = rejected_rows.len();
+    let accepted_count = request.records.len().saturating_sub(rejected_count);
+
+    StloadsBackfillImportValidationResponse {
+        contract_version: loads_contract_version_string(),
+        valid: errors.is_empty(),
+        accepted_count,
+        rejected_count,
+        created_count: 0,
+        validation_only: true,
+        errors,
+        route: "POST /api/loadboard/stloads/backfill/import/validate",
+    }
+}
+
+fn stloads_backfill_status_supported(status: Option<&str>) -> bool {
+    let Some(status) = status.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "queued" | "posted" | "booked" | "withdrawn" | "closed" | "failed" | "needs_action"
+    )
+}
+
+fn stloads_backfill_record_stale(record: &StloadsBackfillImportRecord, now: DateTime<Utc>) -> bool {
+    if record
+        .status
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|status| status.eq_ignore_ascii_case("stale"))
+    {
+        return true;
+    }
+
+    record
+        .observed_at
+        .is_some_and(|observed_at| now.signed_duration_since(observed_at).num_days() > 180)
+}
+
+fn stloads_backfill_validation_error(
+    row_number: usize,
+    field: &str,
+    code: &str,
+) -> StloadsBackfillImportValidationError {
+    StloadsBackfillImportValidationError {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
+fn load_board_stloads_backfill_validation_audit_payload(
+    company_name: &str,
+    request: &StloadsBackfillImportRequest,
+    response: &StloadsBackfillImportValidationResponse,
+) -> serde_json::Value {
+    redact_load_audit_value(serde_json::json!({
+        "company": company_name,
+        "operation": "stloads_backfill_import_validate",
+        "route": "POST /api/loadboard/stloads/backfill/import/validate",
+        "record_count": request.records.len(),
+        "accepted_count": response.accepted_count,
+        "rejected_count": response.rejected_count,
+        "error_count": response.errors.len(),
+        "created_count": response.created_count,
+        "validation_only": true,
+        "remote_record_ids": request.records.iter().map(|record| record.remote_record_id.as_str()).collect::<Vec<_>>(),
+    }))
+}
+
+fn load_board_support_diagnostics_bundle(
+    handoff_id: Uuid,
+    summary: &StloadsHandoffReadModel,
+    timeline: &[StloadsHandoffTimelineEntry],
+    retry_history: &[StloadsHandoffTimelineEntry],
+    request_metadata: serde_json::Value,
+    response_metadata: serde_json::Value,
+    generated_at: DateTime<Utc>,
+) -> LoadBoardSupportDiagnosticsBundle {
+    let first_event_at = timeline.iter().map(|entry| entry.occurred_at).min();
+    let latest_event_at = timeline.iter().map(|entry| entry.occurred_at).max();
+    let redacted_request_metadata = redact_load_audit_value(request_metadata);
+    let redacted_response_metadata = redact_load_audit_value(response_metadata);
+    let correlation_ids = load_board_support_diagnostics_correlation_ids(&[
+        &redacted_request_metadata,
+        &redacted_response_metadata,
+    ]);
+
+    LoadBoardSupportDiagnosticsBundle {
+        contract_version: loads_contract_version_string(),
+        handoff_id,
+        load_id: summary.load_id,
+        provider_record_id: summary.remote_record_id.clone(),
+        correlation_ids,
+        timestamps: LoadBoardSupportDiagnosticsTimestamps {
+            first_event_at,
+            latest_event_at,
+            generated_at,
+        },
+        retry_trail: retry_history
+            .iter()
+            .map(|entry| LoadBoardSupportDiagnosticsRetryEntry {
+                event_id: entry.id,
+                result: entry.result.clone(),
+                message: entry.message.clone(),
+                occurred_at: entry.occurred_at,
+            })
+            .collect(),
+        redacted_request_metadata,
+        redacted_response_metadata,
+        current_state: summary.handoff_state.clone(),
+        route: "GET /api/loadboard/stloads/handoffs/:id",
+    }
+}
+
+fn load_board_support_diagnostics_correlation_ids(
+    metadata_values: &[&serde_json::Value],
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for value in metadata_values {
+        if let Some(id) = value
+            .get("correlation_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            ids.push(id.to_string());
+        }
+
+        if let Some(values) = value
+            .get("correlation_ids")
+            .and_then(serde_json::Value::as_array)
+        {
+            for id in values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                ids.push(id.to_string());
+            }
+        }
+    }
+
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn load_board_support_diagnostics_export_response(
+    bundle: LoadBoardSupportDiagnosticsBundle,
+    generated_at: DateTime<Utc>,
+) -> LoadBoardSupportDiagnosticsExportResponse {
+    LoadBoardSupportDiagnosticsExportResponse {
+        contract_version: loads_contract_version_string(),
+        export_id: Uuid::new_v4(),
+        expires_at: generated_at + chrono::Duration::hours(24),
+        bundle,
+        route: "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+    }
+}
+
+fn load_board_operator_state_taxonomy() -> Vec<&'static str> {
+    vec![
+        "Ready",
+        "Needs review",
+        "Waiting",
+        "Posted",
+        "Booked",
+        "Failed",
+        "Retry available",
+        "Withdrawn",
+        "Closed",
+        "Stale",
+        "Disabled",
+    ]
+}
+
+fn load_board_operator_state_label(value: &str) -> &'static str {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "" | "ready" | "ready_to_post" | "not_posted" | "clear" => "Ready",
+        "needs_review" | "needs_action" | "review" | "held" | "mismatch" | "drift" => {
+            "Needs review"
+        }
+        "waiting" | "queued" | "pending" | "posting" | "waiting_for_stloads" => "Waiting",
+        "posted" | "published" | "accepted" | "synced" => "Posted",
+        "booked" | "covered" | "carrier_booked" | "assigned" => "Booked",
+        "failed" | "error" | "sync_error" | "rejected" | "push_failed" => "Failed",
+        "retry_available" | "retryable" | "retry_later" => "Retry available",
+        "withdrawn" | "withdraw_queued" | "removed" => "Withdrawn",
+        "closed" | "complete" | "completed" => "Closed",
+        "stale" | "out_of_order" | "expired" => "Stale",
+        "disabled" | "not_permitted" | "not_eligible" | "emergency_stop" => "Disabled",
+        _ => "Needs review",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardLegalComplianceControls {
+    externally_shareable_fields: Vec<&'static str>,
+    approval_required_fields: Vec<&'static str>,
+    never_published_fields: Vec<&'static str>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_legal_compliance_controls() -> LoadBoardLegalComplianceControls {
+    LoadBoardLegalComplianceControls {
+        externally_shareable_fields: vec![
+            "load number",
+            "origin city and state",
+            "destination city and state",
+            "equipment type",
+            "weight",
+            "pickup window",
+            "delivery window",
+            "public contact method",
+        ],
+        approval_required_fields: vec![
+            "exact pickup address",
+            "exact delivery address",
+            "visible rate",
+            "customer name",
+            "commodity details",
+            "hazmat details",
+            "temperature requirements",
+            "accessorial instructions",
+        ],
+        never_published_fields: vec![
+            "customer contract text",
+            "internal rate math",
+            "margin",
+            "carrier cost",
+            "private notes",
+            "credentials",
+            "tokens",
+            "raw provider payloads",
+            "legal notes",
+            "claim strategy",
+        ],
+        audit_events: vec![
+            "loadboard_external_share_allowed",
+            "loadboard_external_share_approval_required",
+            "loadboard_external_share_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardPostingApprovalEvidenceSection {
+    name: &'static str,
+    required_evidence: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardPostingApprovalEvidenceRequirements {
+    sections: Vec<LoadBoardPostingApprovalEvidenceSection>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_posting_approval_evidence_requirements(
+) -> LoadBoardPostingApprovalEvidenceRequirements {
+    LoadBoardPostingApprovalEvidenceRequirements {
+        sections: vec![
+            LoadBoardPostingApprovalEvidenceSection {
+                name: "customer details",
+                required_evidence: vec![
+                    "customer posting policy",
+                    "customer disclosure approval",
+                    "customer contact approval",
+                ],
+            },
+            LoadBoardPostingApprovalEvidenceSection {
+                name: "lane details",
+                required_evidence: vec![
+                    "origin visibility",
+                    "destination visibility",
+                    "pickup window visibility",
+                    "delivery window visibility",
+                ],
+            },
+            LoadBoardPostingApprovalEvidenceSection {
+                name: "rate details",
+                required_evidence: vec![
+                    "rate visibility policy",
+                    "rate approval reference",
+                    "minimum visible rate approval",
+                ],
+            },
+            LoadBoardPostingApprovalEvidenceSection {
+                name: "equipment details",
+                required_evidence: vec![
+                    "equipment type",
+                    "equipment posting approval",
+                    "special handling approval",
+                ],
+            },
+            LoadBoardPostingApprovalEvidenceSection {
+                name: "document visibility",
+                required_evidence: vec![
+                    "public document list",
+                    "restricted document review",
+                    "document redaction confirmation",
+                ],
+            },
+        ],
+        audit_events: vec![
+            "loadboard_posting_approval_evidence_recorded",
+            "loadboard_posting_approval_evidence_missing",
+            "loadboard_posting_approval_evidence_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardLegalHoldBehavior {
+    hold_triggers: Vec<&'static str>,
+    blocked_actions: Vec<&'static str>,
+    required_evidence: Vec<&'static str>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_legal_hold_behavior() -> LoadBoardLegalHoldBehavior {
+    LoadBoardLegalHoldBehavior {
+        hold_triggers: vec![
+            "disputed loads",
+            "disputed postings",
+            "carrier disputes",
+            "customer disputes",
+            "regulator-reviewed load board records",
+        ],
+        blocked_actions: vec![
+            "publish",
+            "queue",
+            "requeue",
+            "withdraw",
+            "close",
+            "bulk publish",
+            "retention cleanup",
+            "hard delete",
+        ],
+        required_evidence: vec![
+            "hold reason",
+            "hold owner",
+            "hold source",
+            "affected load id",
+            "affected STLoads record",
+            "review reference",
+            "release reason",
+        ],
+        audit_events: vec![
+            "loadboard_legal_hold_applied",
+            "loadboard_legal_hold_blocked_action",
+            "loadboard_legal_hold_released",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardTenderToBoardRules {
+    private_tender_sources: Vec<&'static str>,
+    customer_contract_blocks: Vec<&'static str>,
+    blocked_actions: Vec<&'static str>,
+    required_evidence: Vec<&'static str>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_tender_to_board_rules() -> LoadBoardTenderToBoardRules {
+    LoadBoardTenderToBoardRules {
+        private_tender_sources: vec![
+            "customer tender",
+            "EDI tender",
+            "API tender",
+            "email tender",
+        ],
+        customer_contract_blocks: vec![
+            "no public board exposure",
+            "private tender only",
+            "customer approval required",
+            "masked lane required",
+            "no visible rate",
+        ],
+        blocked_actions: vec!["publish", "queue", "requeue", "bulk publish"],
+        required_evidence: vec![
+            "tender source",
+            "customer contract rule",
+            "public exposure decision",
+            "approval reference",
+            "masked posting profile",
+        ],
+        audit_events: vec![
+            "loadboard_tender_to_board_allowed",
+            "loadboard_tender_to_board_approval_required",
+            "loadboard_tender_to_board_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardTenderSourceIndicator {
+    key: &'static str,
+    label: &'static str,
+    operator_label: &'static str,
+    route_family: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardTenderSourceIndicators {
+    sources: Vec<LoadBoardTenderSourceIndicator>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_tender_source_indicators() -> LoadBoardTenderSourceIndicators {
+    LoadBoardTenderSourceIndicators {
+        sources: vec![
+            LoadBoardTenderSourceIndicator {
+                key: "customer_tender",
+                label: "customer tender",
+                operator_label: "Customer tender",
+                route_family: "GET /api/loadboard/loads/tenders",
+            },
+            LoadBoardTenderSourceIndicator {
+                key: "edi_tender",
+                label: "EDI tender",
+                operator_label: "EDI tender",
+                route_family: "GET /api/loadboard/loads/tenders",
+            },
+            LoadBoardTenderSourceIndicator {
+                key: "manual_load",
+                label: "manual load",
+                operator_label: "Manual load",
+                route_family: "GET /api/loadboard/loads",
+            },
+            LoadBoardTenderSourceIndicator {
+                key: "imported_load",
+                label: "imported load",
+                operator_label: "Imported load",
+                route_family: "GET /api/loadboard/loads",
+            },
+            LoadBoardTenderSourceIndicator {
+                key: "recovered_load",
+                label: "recovered load",
+                operator_label: "Recovered load",
+                route_family: "GET /api/loadboard/loads",
+            },
+            LoadBoardTenderSourceIndicator {
+                key: "stloads_origin",
+                label: "STLoads-origin record",
+                operator_label: "STLoads-origin record",
+                route_family: "GET /api/loadboard/stloads/handoffs",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_tender_source_recorded",
+            "loadboard_tender_source_corrected",
+            "loadboard_tender_source_missing",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCustomerPostingProfile {
+    key: &'static str,
+    label: &'static str,
+    default_action: &'static str,
+    restricted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCustomerPostingProfiles {
+    profiles: Vec<LoadBoardCustomerPostingProfile>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_customer_specific_posting_profiles() -> LoadBoardCustomerPostingProfiles {
+    LoadBoardCustomerPostingProfiles {
+        profiles: vec![
+            LoadBoardCustomerPostingProfile {
+                key: "full_detail",
+                label: "full detail posting",
+                default_action: "allow",
+                restricted_fields: Vec::new(),
+            },
+            LoadBoardCustomerPostingProfile {
+                key: "masked_pickup_delivery",
+                label: "masked pickup/delivery",
+                default_action: "mask",
+                restricted_fields: vec!["exact pickup", "exact delivery"],
+            },
+            LoadBoardCustomerPostingProfile {
+                key: "masked_customer",
+                label: "masked customer",
+                default_action: "mask",
+                restricted_fields: vec!["customer name", "customer contact"],
+            },
+            LoadBoardCustomerPostingProfile {
+                key: "no_visible_rate",
+                label: "no visible rate",
+                default_action: "mask",
+                restricted_fields: vec!["visible rate", "rate math", "margin"],
+            },
+            LoadBoardCustomerPostingProfile {
+                key: "approval_required",
+                label: "approval-required posting",
+                default_action: "approval_required",
+                restricted_fields: vec!["public board exposure", "unapproved details"],
+            },
+            LoadBoardCustomerPostingProfile {
+                key: "no_public_board",
+                label: "no-public-board posting",
+                default_action: "block",
+                restricted_fields: vec!["public board exposure"],
+            },
+        ],
+        audit_events: vec![
+            "loadboard_customer_posting_profile_applied",
+            "loadboard_customer_posting_profile_approval_required",
+            "loadboard_customer_posting_profile_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCustomerPostingProfileEnforcement {
+    enforced_routes: Vec<&'static str>,
+    required_gates: Vec<&'static str>,
+    failure_codes: Vec<&'static str>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_customer_posting_profile_enforcement() -> LoadBoardCustomerPostingProfileEnforcement {
+    LoadBoardCustomerPostingProfileEnforcement {
+        enforced_routes: vec![
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+        ],
+        required_gates: vec![
+            "profile lookup",
+            "restricted field masking",
+            "approval status check",
+            "no-public-board block",
+            "audit before handoff",
+        ],
+        failure_codes: vec![
+            "customer_posting_profile_missing",
+            "customer_posting_profile_approval_required",
+            "customer_posting_profile_public_board_blocked",
+            "customer_posting_profile_template_blocked",
+        ],
+        audit_events: vec![
+            "loadboard_customer_posting_profile_enforced",
+            "loadboard_customer_posting_profile_enforcement_blocked",
+            "loadboard_customer_posting_profile_template_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardLaneConfidentialityRules {
+    masked_fields: Vec<&'static str>,
+    reveal_states: Vec<&'static str>,
+    masked_until_states: Vec<&'static str>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_lane_confidentiality_rules() -> LoadBoardLaneConfidentialityRules {
+    LoadBoardLaneConfidentialityRules {
+        masked_fields: vec!["exact pickup address", "exact delivery address"],
+        reveal_states: vec![
+            "carrier approved",
+            "carrier booked",
+            "dispatched",
+            "manager approved address release",
+        ],
+        masked_until_states: vec![
+            "not posted",
+            "queued",
+            "posted",
+            "carrier interested",
+            "needs review",
+        ],
+        audit_events: vec![
+            "loadboard_lane_confidentiality_applied",
+            "loadboard_lane_confidentiality_released",
+            "loadboard_lane_confidentiality_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardLocationVisibilityOption {
+    key: &'static str,
+    label: &'static str,
+    allowed_before_booking: bool,
+    includes_exact_address: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardLocationVisibilityOptions {
+    options: Vec<LoadBoardLocationVisibilityOption>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_location_visibility_options() -> LoadBoardLocationVisibilityOptions {
+    LoadBoardLocationVisibilityOptions {
+        options: vec![
+            LoadBoardLocationVisibilityOption {
+                key: "city_state",
+                label: "city/state only",
+                allowed_before_booking: true,
+                includes_exact_address: false,
+            },
+            LoadBoardLocationVisibilityOption {
+                key: "city_state_zip",
+                label: "city/state/zip",
+                allowed_before_booking: true,
+                includes_exact_address: false,
+            },
+            LoadBoardLocationVisibilityOption {
+                key: "approximate_pickup_area",
+                label: "approximate pickup area",
+                allowed_before_booking: true,
+                includes_exact_address: false,
+            },
+            LoadBoardLocationVisibilityOption {
+                key: "approximate_delivery_area",
+                label: "approximate delivery area",
+                allowed_before_booking: true,
+                includes_exact_address: false,
+            },
+            LoadBoardLocationVisibilityOption {
+                key: "full_address_after_booking",
+                label: "full address after booking",
+                allowed_before_booking: false,
+                includes_exact_address: true,
+            },
+        ],
+        audit_events: vec![
+            "loadboard_location_visibility_applied",
+            "loadboard_location_visibility_restricted",
+            "loadboard_location_visibility_released_after_booking",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCapacityStrategy {
+    key: &'static str,
+    label: &'static str,
+    next_action: &'static str,
+    requires_approval: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCapacityStrategyWorkflow {
+    strategies: Vec<LoadBoardCapacityStrategy>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_capacity_strategy_workflow() -> LoadBoardCapacityStrategyWorkflow {
+    LoadBoardCapacityStrategyWorkflow {
+        strategies: vec![
+            LoadBoardCapacityStrategy {
+                key: "preferred_carrier_first",
+                label: "preferred carrier first",
+                next_action: "offer preferred carriers",
+                requires_approval: false,
+            },
+            LoadBoardCapacityStrategy {
+                key: "internal_carrier_pool_first",
+                label: "internal carrier pool first",
+                next_action: "offer internal carrier pool",
+                requires_approval: false,
+            },
+            LoadBoardCapacityStrategy {
+                key: "spot_post_after_timeout",
+                label: "spot-post after timeout",
+                next_action: "post after configured timeout",
+                requires_approval: false,
+            },
+            LoadBoardCapacityStrategy {
+                key: "public_board_after_approval",
+                label: "public board after approval",
+                next_action: "request approval before public posting",
+                requires_approval: true,
+            },
+            LoadBoardCapacityStrategy {
+                key: "no_public_board",
+                label: "no-public-board loads",
+                next_action: "block public board posting",
+                requires_approval: false,
+            },
+        ],
+        audit_events: vec![
+            "loadboard_capacity_strategy_selected",
+            "loadboard_capacity_strategy_advanced",
+            "loadboard_capacity_strategy_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCapacityStrategyTimingRule {
+    label: &'static str,
+    from_state: &'static str,
+    to_state: &'static str,
+    threshold_minutes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCapacityStrategyTimingRules {
+    rules: Vec<LoadBoardCapacityStrategyTimingRule>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_capacity_strategy_timing_rules() -> LoadBoardCapacityStrategyTimingRules {
+    LoadBoardCapacityStrategyTimingRules {
+        rules: vec![
+            LoadBoardCapacityStrategyTimingRule {
+                label: "preferred carrier timeout",
+                from_state: "preferred carrier coverage",
+                to_state: "internal carrier pool",
+                threshold_minutes: Some(60),
+            },
+            LoadBoardCapacityStrategyTimingRule {
+                label: "internal carrier pool timeout",
+                from_state: "internal carrier pool",
+                to_state: "spot-post eligible",
+                threshold_minutes: Some(120),
+            },
+            LoadBoardCapacityStrategyTimingRule {
+                label: "spot-post timeout",
+                from_state: "spot-post eligible",
+                to_state: "STLoads posting eligible",
+                threshold_minutes: Some(180),
+            },
+            LoadBoardCapacityStrategyTimingRule {
+                label: "approval window",
+                from_state: "approval required",
+                to_state: "STLoads posting eligible",
+                threshold_minutes: Some(240),
+            },
+            LoadBoardCapacityStrategyTimingRule {
+                label: "no-public-board block",
+                from_state: "no-public-board loads",
+                to_state: "blocked from STLoads posting",
+                threshold_minutes: None,
+            },
+        ],
+        audit_events: vec![
+            "loadboard_capacity_timing_waiting",
+            "loadboard_capacity_timing_advanced",
+            "loadboard_capacity_timing_blocked",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardManagerApprovalAction {
+    label: &'static str,
+    next_state: &'static str,
+    requires_reason: bool,
+    allows_stloads_handoff: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardManagerApprovalActions {
+    actions: Vec<LoadBoardManagerApprovalAction>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_manager_approval_actions() -> LoadBoardManagerApprovalActions {
+    LoadBoardManagerApprovalActions {
+        actions: vec![
+            LoadBoardManagerApprovalAction {
+                label: "approve",
+                next_state: "Approved",
+                requires_reason: false,
+                allows_stloads_handoff: true,
+            },
+            LoadBoardManagerApprovalAction {
+                label: "reject",
+                next_state: "Rejected",
+                requires_reason: true,
+                allows_stloads_handoff: false,
+            },
+            LoadBoardManagerApprovalAction {
+                label: "request changes",
+                next_state: "Changes requested",
+                requires_reason: true,
+                allows_stloads_handoff: false,
+            },
+            LoadBoardManagerApprovalAction {
+                label: "expire approval",
+                next_state: "Expired",
+                requires_reason: false,
+                allows_stloads_handoff: false,
+            },
+        ],
+        audit_events: vec![
+            "loadboard_manager_approval_approved",
+            "loadboard_manager_approval_rejected",
+            "loadboard_manager_approval_changes_requested",
+            "loadboard_manager_approval_expired",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardReputationProtectionCheck {
+    label: &'static str,
+    protected_area: &'static str,
+    action: &'static str,
+    failure_code: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardReputationProtectionChecks {
+    checks: Vec<LoadBoardReputationProtectionCheck>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_reputation_protection_checks() -> LoadBoardReputationProtectionChecks {
+    LoadBoardReputationProtectionChecks {
+        checks: vec![
+            LoadBoardReputationProtectionCheck {
+                label: "stale loads",
+                protected_area: "load freshness",
+                action: "block",
+                failure_code: "loadboard_reputation_stale_load",
+            },
+            LoadBoardReputationProtectionCheck {
+                label: "duplicate loads",
+                protected_area: "duplicate prevention",
+                action: "block",
+                failure_code: "loadboard_reputation_duplicate_load",
+            },
+            LoadBoardReputationProtectionCheck {
+                label: "bad rates",
+                protected_area: "rate quality",
+                action: "block",
+                failure_code: "loadboard_reputation_bad_rate",
+            },
+            LoadBoardReputationProtectionCheck {
+                label: "impossible appointment windows",
+                protected_area: "appointment integrity",
+                action: "block",
+                failure_code: "loadboard_reputation_impossible_appointment_window",
+            },
+            LoadBoardReputationProtectionCheck {
+                label: "incomplete equipment",
+                protected_area: "equipment requirements",
+                action: "block",
+                failure_code: "loadboard_reputation_incomplete_equipment",
+            },
+            LoadBoardReputationProtectionCheck {
+                label: "incomplete contact details",
+                protected_area: "carrier contactability",
+                action: "block",
+                failure_code: "loadboard_reputation_incomplete_contact_details",
+            },
+            LoadBoardReputationProtectionCheck {
+                label: "invalid lane data",
+                protected_area: "lane quality",
+                action: "block",
+                failure_code: "loadboard_reputation_invalid_lane_data",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_reputation_check_passed",
+            "loadboard_reputation_check_blocked",
+            "loadboard_reputation_check_review_required",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCarrierEngagementMetric {
+    label: &'static str,
+    source: &'static str,
+    unit: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardCarrierEngagementAnalytics {
+    metrics: Vec<LoadBoardCarrierEngagementMetric>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_carrier_engagement_analytics() -> LoadBoardCarrierEngagementAnalytics {
+    LoadBoardCarrierEngagementAnalytics {
+        metrics: vec![
+            LoadBoardCarrierEngagementMetric {
+                label: "views",
+                source: "carrier view events",
+                unit: "count",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "offers",
+                source: "carrier response events",
+                unit: "count",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "messages",
+                source: "carrier message events",
+                unit: "count",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "response time",
+                source: "carrier response events",
+                unit: "minutes",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "accepted rate versus posted rate",
+                source: "posted rate and accepted offer",
+                unit: "currency delta",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "rejected offers",
+                source: "carrier response events",
+                unit: "count",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "expired offers",
+                source: "carrier response events",
+                unit: "count",
+            },
+            LoadBoardCarrierEngagementMetric {
+                label: "lane response quality",
+                source: "lane engagement rollup",
+                unit: "quality score",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_carrier_engagement_view_recorded",
+            "loadboard_carrier_engagement_offer_recorded",
+            "loadboard_carrier_engagement_message_recorded",
+            "loadboard_carrier_engagement_rollup_refreshed",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardBoardPerformanceMetric {
+    label: &'static str,
+    source: &'static str,
+    unit: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardBoardPerformanceAnalytics {
+    metrics: Vec<LoadBoardBoardPerformanceMetric>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_board_performance_analytics() -> LoadBoardBoardPerformanceAnalytics {
+    LoadBoardBoardPerformanceAnalytics {
+        metrics: vec![
+            LoadBoardBoardPerformanceMetric {
+                label: "lane performance",
+                source: "lane posting and booking rollups",
+                unit: "quality score",
+            },
+            LoadBoardBoardPerformanceMetric {
+                label: "time to cover",
+                source: "posted and booked events",
+                unit: "minutes",
+            },
+            LoadBoardBoardPerformanceMetric {
+                label: "failed post rate",
+                source: "handoff failure events",
+                unit: "percent",
+            },
+            LoadBoardBoardPerformanceMetric {
+                label: "repost rate",
+                source: "requeue and repost events",
+                unit: "percent",
+            },
+            LoadBoardBoardPerformanceMetric {
+                label: "withdrawal rate",
+                source: "withdrawn posting events",
+                unit: "percent",
+            },
+            LoadBoardBoardPerformanceMetric {
+                label: "booking quality",
+                source: "booking and exception outcomes",
+                unit: "quality score",
+            },
+            LoadBoardBoardPerformanceMetric {
+                label: "provider response latency",
+                source: "provider request timings",
+                unit: "milliseconds",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_board_performance_rollup_started",
+            "loadboard_board_performance_rollup_refreshed",
+            "loadboard_board_performance_rollup_failed",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardDisputeEvidenceSnapshotPoint {
+    label: &'static str,
+    trigger: &'static str,
+    storage: &'static str,
+    fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardDisputeEvidenceSnapshots {
+    points: Vec<LoadBoardDisputeEvidenceSnapshotPoint>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_dispute_evidence_snapshots() -> LoadBoardDisputeEvidenceSnapshots {
+    LoadBoardDisputeEvidenceSnapshots {
+        points: vec![
+            LoadBoardDisputeEvidenceSnapshotPoint {
+                label: "carrier view",
+                trigger: "posted details viewed",
+                storage: "search_audit_log and load_events",
+                fields: vec![
+                    "posted details",
+                    "carrier identity",
+                    "visible rate",
+                    "lane details",
+                    "timestamp",
+                ],
+            },
+            LoadBoardDisputeEvidenceSnapshotPoint {
+                label: "carrier offer",
+                trigger: "offer received",
+                storage: "search_audit_log and load_events",
+                fields: vec![
+                    "posted details",
+                    "offer amount",
+                    "carrier identity",
+                    "message context",
+                    "timestamp",
+                ],
+            },
+            LoadBoardDisputeEvidenceSnapshotPoint {
+                label: "carrier acceptance",
+                trigger: "offer accepted",
+                storage: "search_audit_log and load_events",
+                fields: vec![
+                    "posted details",
+                    "accepted offer",
+                    "carrier identity",
+                    "booking context",
+                    "timestamp",
+                ],
+            },
+            LoadBoardDisputeEvidenceSnapshotPoint {
+                label: "withdrawal",
+                trigger: "posting withdrawn",
+                storage: "search_audit_log and load_events",
+                fields: vec![
+                    "posted details",
+                    "withdrawal reason",
+                    "prior board state",
+                    "operator",
+                    "timestamp",
+                ],
+            },
+            LoadBoardDisputeEvidenceSnapshotPoint {
+                label: "close",
+                trigger: "posting closed",
+                storage: "search_audit_log and load_events",
+                fields: vec![
+                    "posted details",
+                    "close reason",
+                    "prior board state",
+                    "operator",
+                    "timestamp",
+                ],
+            },
+            LoadBoardDisputeEvidenceSnapshotPoint {
+                label: "dispute creation",
+                trigger: "dispute opened",
+                storage: "search_audit_log and load_events",
+                fields: vec![
+                    "posted details",
+                    "prior board state",
+                    "dispute reason",
+                    "related task",
+                    "timestamp",
+                ],
+            },
+        ],
+        audit_events: vec![
+            "loadboard_dispute_snapshot_recorded",
+            "loadboard_dispute_snapshot_missing",
+            "loadboard_dispute_snapshot_redacted",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardOutboundStloadsSecurityControl {
+    label: &'static str,
+    enforcement_point: &'static str,
+    failure_code: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardOutboundStloadsSecurityControls {
+    controls: Vec<LoadBoardOutboundStloadsSecurityControl>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_outbound_stloads_security_controls() -> LoadBoardOutboundStloadsSecurityControls {
+    LoadBoardOutboundStloadsSecurityControls {
+        controls: vec![
+            LoadBoardOutboundStloadsSecurityControl {
+                label: "allowlisted base URL",
+                enforcement_point: "before request build",
+                failure_code: "stloads_base_url_not_allowed",
+            },
+            LoadBoardOutboundStloadsSecurityControl {
+                label: "SSRF protection",
+                enforcement_point: "before DNS or socket use",
+                failure_code: "stloads_ssrf_blocked",
+            },
+            LoadBoardOutboundStloadsSecurityControl {
+                label: "request timeout",
+                enforcement_point: "during outbound request",
+                failure_code: "stloads_request_timeout",
+            },
+            LoadBoardOutboundStloadsSecurityControl {
+                label: "payload size limits",
+                enforcement_point: "before request send",
+                failure_code: "stloads_payload_too_large",
+            },
+            LoadBoardOutboundStloadsSecurityControl {
+                label: "response size limits",
+                enforcement_point: "while reading provider response",
+                failure_code: "stloads_response_too_large",
+            },
+            LoadBoardOutboundStloadsSecurityControl {
+                label: "redacted logging",
+                enforcement_point: "before audit or log write",
+                failure_code: "stloads_log_redaction_required",
+            },
+        ],
+        audit_events: vec![
+            "stloads_outbound_security_checked",
+            "stloads_outbound_security_blocked",
+            "stloads_outbound_log_redacted",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardWebhookSecurityControl {
+    label: &'static str,
+    enforcement_point: &'static str,
+    failure_code: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardWebhookSecurityControls {
+    controls: Vec<LoadBoardWebhookSecurityControl>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_webhook_security_controls() -> LoadBoardWebhookSecurityControls {
+    LoadBoardWebhookSecurityControls {
+        controls: vec![
+            LoadBoardWebhookSecurityControl {
+                label: "signature verification",
+                enforcement_point: "before payload trust",
+                failure_code: "stloads_webhook_signature_invalid",
+            },
+            LoadBoardWebhookSecurityControl {
+                label: "timestamp tolerance",
+                enforcement_point: "before replay check",
+                failure_code: "stloads_webhook_timestamp_out_of_tolerance",
+            },
+            LoadBoardWebhookSecurityControl {
+                label: "replay protection",
+                enforcement_point: "before event persistence",
+                failure_code: "stloads_webhook_replay_blocked",
+            },
+            LoadBoardWebhookSecurityControl {
+                label: "payload size limits",
+                enforcement_point: "before payload parse",
+                failure_code: "stloads_webhook_payload_too_large",
+            },
+            LoadBoardWebhookSecurityControl {
+                label: "event id deduplication",
+                enforcement_point: "before state mutation",
+                failure_code: "stloads_webhook_event_duplicate",
+            },
+            LoadBoardWebhookSecurityControl {
+                label: "malformed payload rejection",
+                enforcement_point: "before event persistence",
+                failure_code: "stloads_webhook_payload_malformed",
+            },
+        ],
+        audit_events: vec![
+            "stloads_webhook_security_checked",
+            "stloads_webhook_security_blocked",
+            "stloads_webhook_security_duplicate_ignored",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardOperationalOverrideGate {
+    label: &'static str,
+    enforcement_point: &'static str,
+    failure_code: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardOperationalOverrideWorkflow {
+    gates: Vec<LoadBoardOperationalOverrideGate>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_operational_override_workflow() -> LoadBoardOperationalOverrideWorkflow {
+    LoadBoardOperationalOverrideWorkflow {
+        gates: vec![
+            LoadBoardOperationalOverrideGate {
+                label: "required reason",
+                enforcement_point: "before override record",
+                failure_code: "loadboard_override_reason_required",
+            },
+            LoadBoardOperationalOverrideGate {
+                label: "permission checks",
+                enforcement_point: "before override action",
+                failure_code: "loadboard_override_permission_required",
+            },
+            LoadBoardOperationalOverrideGate {
+                label: "optional dual approval",
+                enforcement_point: "before high-risk override activation",
+                failure_code: "loadboard_override_dual_approval_required",
+            },
+            LoadBoardOperationalOverrideGate {
+                label: "override expiry",
+                enforcement_point: "before protected action reuse",
+                failure_code: "loadboard_override_expired",
+            },
+            LoadBoardOperationalOverrideGate {
+                label: "visible override state",
+                enforcement_point: "before operator response",
+                failure_code: "loadboard_override_state_hidden",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_override_requested",
+            "loadboard_override_approved",
+            "loadboard_override_rejected",
+            "loadboard_override_expired",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardDangerousOverrideControl {
+    label: &'static str,
+    failure_code: &'static str,
+    default_action: &'static str,
+    requires_dual_approval: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardDangerousOverrideControls {
+    controls: Vec<LoadBoardDangerousOverrideControl>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_dangerous_override_controls() -> LoadBoardDangerousOverrideControls {
+    LoadBoardDangerousOverrideControls {
+        controls: vec![
+            LoadBoardDangerousOverrideControl {
+                label: "blocked carrier acceptance",
+                failure_code: "loadboard_dangerous_override_blocked_carrier_acceptance",
+                default_action: "block",
+                requires_dual_approval: true,
+            },
+            LoadBoardDangerousOverrideControl {
+                label: "low-margin posting",
+                failure_code: "loadboard_dangerous_override_low_margin_posting",
+                default_action: "block",
+                requires_dual_approval: true,
+            },
+            LoadBoardDangerousOverrideControl {
+                label: "restricted customer posting",
+                failure_code: "loadboard_dangerous_override_restricted_customer_posting",
+                default_action: "block",
+                requires_dual_approval: true,
+            },
+            LoadBoardDangerousOverrideControl {
+                label: "public posting of private tender loads",
+                failure_code: "loadboard_dangerous_override_private_tender_public_post",
+                default_action: "block",
+                requires_dual_approval: true,
+            },
+            LoadBoardDangerousOverrideControl {
+                label: "stale load reposting",
+                failure_code: "loadboard_dangerous_override_stale_load_repost",
+                default_action: "block",
+                requires_dual_approval: true,
+            },
+        ],
+        audit_events: vec![
+            "loadboard_dangerous_override_blocked",
+            "loadboard_dangerous_override_dual_approval_requested",
+            "loadboard_dangerous_override_approved",
+            "loadboard_dangerous_override_denied",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardNotificationRule {
+    label: &'static str,
+    kind: &'static str,
+    default_recipient: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardNotificationRules {
+    rules: Vec<LoadBoardNotificationRule>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_notification_rules() -> LoadBoardNotificationRules {
+    LoadBoardNotificationRules {
+        rules: vec![
+            LoadBoardNotificationRule {
+                label: "posted load offer",
+                kind: "loadboard_posted_load_offer",
+                default_recipient: "load owner",
+            },
+            LoadBoardNotificationRule {
+                label: "carrier message",
+                kind: "loadboard_carrier_message",
+                default_recipient: "dispatcher",
+            },
+            LoadBoardNotificationRule {
+                label: "booking",
+                kind: "loadboard_booking",
+                default_recipient: "load owner",
+            },
+            LoadBoardNotificationRule {
+                label: "failure",
+                kind: "loadboard_failure",
+                default_recipient: "dispatcher",
+            },
+            LoadBoardNotificationRule {
+                label: "stale status",
+                kind: "loadboard_stale_status",
+                default_recipient: "dispatcher",
+            },
+            LoadBoardNotificationRule {
+                label: "webhook error",
+                kind: "loadboard_webhook_error",
+                default_recipient: "support",
+            },
+            LoadBoardNotificationRule {
+                label: "approval request",
+                kind: "loadboard_approval_request",
+                default_recipient: "manager",
+            },
+            LoadBoardNotificationRule {
+                label: "approval decision",
+                kind: "loadboard_approval_decision",
+                default_recipient: "load owner",
+            },
+            LoadBoardNotificationRule {
+                label: "reconciliation issue",
+                kind: "loadboard_reconciliation_issue",
+                default_recipient: "support",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_notification_rule_matched",
+            "loadboard_notification_queued",
+            "loadboard_notification_suppressed",
+            "loadboard_notification_failed",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardNotificationPreference {
+    recipient_role: &'static str,
+    enabled_kinds: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardNotificationPreferences {
+    preferences: Vec<LoadBoardNotificationPreference>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_notification_preferences() -> LoadBoardNotificationPreferences {
+    LoadBoardNotificationPreferences {
+        preferences: vec![
+            LoadBoardNotificationPreference {
+                recipient_role: "dispatcher",
+                enabled_kinds: vec![
+                    "loadboard_carrier_message",
+                    "loadboard_failure",
+                    "loadboard_stale_status",
+                    "loadboard_reconciliation_issue",
+                ],
+            },
+            LoadBoardNotificationPreference {
+                recipient_role: "load owner",
+                enabled_kinds: vec![
+                    "loadboard_posted_load_offer",
+                    "loadboard_booking",
+                    "loadboard_approval_decision",
+                    "loadboard_reconciliation_issue",
+                ],
+            },
+            LoadBoardNotificationPreference {
+                recipient_role: "manager",
+                enabled_kinds: vec![
+                    "loadboard_approval_request",
+                    "loadboard_approval_decision",
+                    "loadboard_dangerous_override_requested",
+                ],
+            },
+            LoadBoardNotificationPreference {
+                recipient_role: "accounting",
+                enabled_kinds: vec![
+                    "loadboard_booking",
+                    "loadboard_reconciliation_issue",
+                    "loadboard_failure",
+                ],
+            },
+            LoadBoardNotificationPreference {
+                recipient_role: "admin",
+                enabled_kinds: vec![
+                    "loadboard_failure",
+                    "loadboard_webhook_error",
+                    "loadboard_reconciliation_issue",
+                    "loadboard_dangerous_override_requested",
+                ],
+            },
+            LoadBoardNotificationPreference {
+                recipient_role: "support",
+                enabled_kinds: vec![
+                    "loadboard_webhook_error",
+                    "loadboard_failure",
+                    "loadboard_reconciliation_issue",
+                ],
+            },
+        ],
+        audit_events: vec![
+            "loadboard_notification_preferences_read",
+            "loadboard_notification_preferences_updated",
+            "loadboard_notification_preferences_suppressed",
+        ],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardDataFreshnessState {
+    label: &'static str,
+    operator_state: &'static str,
+    severity: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadBoardDataFreshnessContract {
+    states: Vec<LoadBoardDataFreshnessState>,
+    audit_events: Vec<&'static str>,
+}
+
+fn load_board_data_freshness_contract() -> LoadBoardDataFreshnessContract {
+    LoadBoardDataFreshnessContract {
+        states: vec![
+            LoadBoardDataFreshnessState {
+                label: "fresh",
+                operator_state: "Current",
+                severity: "normal",
+            },
+            LoadBoardDataFreshnessState {
+                label: "stale",
+                operator_state: "Refresh needed",
+                severity: "medium",
+            },
+            LoadBoardDataFreshnessState {
+                label: "delayed",
+                operator_state: "Delayed",
+                severity: "medium",
+            },
+            LoadBoardDataFreshnessState {
+                label: "out of sync",
+                operator_state: "Review mismatch",
+                severity: "high",
+            },
+            LoadBoardDataFreshnessState {
+                label: "failed",
+                operator_state: "Failed",
+                severity: "high",
+            },
+            LoadBoardDataFreshnessState {
+                label: "unknown",
+                operator_state: "Unknown",
+                severity: "medium",
+            },
+            LoadBoardDataFreshnessState {
+                label: "provider unavailable",
+                operator_state: "STLoads unavailable",
+                severity: "critical",
+            },
+        ],
+        audit_events: vec![
+            "loadboard_freshness_evaluated",
+            "loadboard_freshness_changed",
+            "loadboard_freshness_unavailable",
+        ],
+    }
 }
 
 async fn list_stloads_sync_errors(
@@ -2710,6 +5331,10 @@ async fn mutate_stloads_sync_error(
         return response;
     }
 
+    if let Err(response) = load_board_emergency_stop_guard(action.route()) {
+        return response;
+    }
+
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
@@ -2756,13 +5381,28 @@ async fn mutate_stloads_sync_error(
         return api_error(StatusCode::CONFLICT, "stloads_sync_error_not_retryable");
     }
 
-    let event_data = stloads_sync_error_action_event_data(
+    let pre_action_evidence = load_board_pre_action_evidence_for_load(
+        route,
+        load_board_pre_action_evidence_for_route(route).unwrap_or(action.action()),
+        &user,
+        company_name,
+        &headers,
+        record.load_id,
+        request.visible_status.as_deref(),
+        request.validation_state.as_deref(),
+        request.selected_records.as_deref(),
+        request.confirmation_text.clone(),
+    );
+    let pre_action_snapshot = load_board_pre_action_snapshot(&pre_action_evidence);
+
+    let mut event_data = stloads_sync_error_action_event_data(
         company_name,
         route,
         action,
         correlation_id_from_headers(&headers).as_deref(),
         &record,
     );
+    event_data["pre_action_snapshot"] = pre_action_snapshot.clone();
 
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
@@ -2808,7 +5448,8 @@ async fn mutate_stloads_sync_error(
                 serde_json::json!({
                     "push_status": "queued",
                     "loadboard_source_id": "stloads",
-                    "source_error_event_id": error_event_id
+                    "source_error_event_id": error_event_id,
+                    "pre_action_snapshot": pre_action_snapshot
                 }),
             ),
         )
@@ -2834,6 +5475,8 @@ async fn mutate_stloads_sync_error(
         ("error_event_id", Some(error_event_id.to_string().as_str())),
         ("load_id", Some(record.load_id.to_string().as_str())),
     ]);
+    let mut audit_filters = audit_filters;
+    audit_filters["pre_action_snapshot"] = load_board_pre_action_snapshot(&pre_action_evidence);
     let _ = write_search_audit(
         db,
         load_route_audit_event(
@@ -4614,9 +7257,14 @@ async fn bulk_loads(
         Err(response) => return response,
     };
     let expected_updated_at_by_id =
-        bulk_expected_updated_at_by_id(request.expected_updated_at_by_id);
+        bulk_expected_updated_at_by_id(request.expected_updated_at_by_id.clone());
 
     let operation = normalize_bulk_load_operation(&request.operation);
+    if operation.as_deref() != Some("export") {
+        if let Err(response) = load_board_emergency_stop_guard("POST /api/loadboard/loads/bulk") {
+            return response;
+        }
+    }
     let response = match operation.as_deref() {
         Some("status") => {
             if let Err(response) = load_require_bulk_operation_permission(&user, "status") {
@@ -4753,7 +7401,16 @@ async fn bulk_loads(
                 "changed": response.changed,
                 "failed": response.failed,
                 "skipped": response.skipped,
-                "partial_failures": response.partial_failures
+                "partial_failures": response.partial_failures,
+                "pre_action_evidence": load_board_pre_action_evidence_audit_event(
+                    &load_board_pre_action_evidence_for_bulk(
+                        &user,
+                        company_name,
+                        &headers,
+                        &request,
+                        &load_ids,
+                    )
+                )
             }),
         ),
     )
@@ -4851,7 +7508,7 @@ async fn list_customer_tenders(
         return response;
     }
 
-    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TenderRead).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
@@ -4965,6 +7622,7 @@ async fn list_customer_tenders(
         Ok(mut tenders) => {
             let next_cursor = page_window.next_cursor(tenders.len());
             tenders.truncate(page_window.limit);
+            let tenders = redact_customer_tender_records_for_user(tenders, &user);
             Json(CustomerTenderListResponse {
                 tenders,
                 next_cursor,
@@ -4997,7 +7655,7 @@ async fn create_customer_tender(
     if let Err(response) = load_require_permission(&user, "POST /api/loadboard/loads/tenders") {
         return response;
     }
-    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TenderWrite).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
@@ -5124,7 +7782,7 @@ async fn get_customer_tender(
         &state,
         &headers,
         "GET /api/loadboard/loads/tenders/:tender_id",
-        LoadsRateLimitBucket::Read,
+        LoadsRateLimitBucket::TenderRead,
     )
     .await
     {
@@ -5135,6 +7793,7 @@ async fn get_customer_tender(
         Ok(tender) => tender,
         Err(response) => return response,
     };
+    let tender = redact_customer_tender_record_for_user(tender, &user);
 
     Json(CustomerTenderDetailResponse {
         contract_version: loads_contract_version_string(),
@@ -5153,7 +7812,7 @@ async fn get_customer_tender_events(
         &state,
         &headers,
         "GET /api/loadboard/loads/tenders/:tender_id/events",
-        LoadsRateLimitBucket::Read,
+        LoadsRateLimitBucket::TenderRead,
     )
     .await
     {
@@ -5431,7 +8090,7 @@ async fn export_customer_tenders(
         &state,
         &headers,
         "GET /api/loadboard/loads/tenders/export",
-        LoadsRateLimitBucket::Export,
+        LoadsRateLimitBucket::TenderExport,
     )
     .await
     {
@@ -5508,7 +8167,7 @@ async fn export_customer_tenders(
           and ($17::text is null or coalesce(notes, '') ilike '%' || $17 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $17 || '%')
           and ($18::text is null or coalesce(source, '') ilike '%' || $18 || '%' or coalesce(notes, '') ilike '%' || $18 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $18 || '%')
         order by {order_by}
-        limit 1000
+        limit $19
         "#
     ))
     .bind(&company_name)
@@ -5529,6 +8188,7 @@ async fn export_customer_tenders(
     .bind(filters.duplicate_state.as_deref())
     .bind(filters.validation_state.as_deref())
     .bind(filters.edi_api_state.as_deref())
+    .bind(CUSTOMER_TENDER_EXPORT_MAX_ROWS)
     .fetch_all(db)
     .await
     {
@@ -5555,7 +8215,11 @@ async fn export_customer_tenders(
             serde_json::json!({
                 "partner": query.partner,
                 "row_count": tenders.len(),
-                "filters": customer_tender_filter_audit_data(&filters)
+                "max_rows": CUSTOMER_TENDER_EXPORT_MAX_ROWS,
+                "columns": CUSTOMER_TENDER_EXPORT_COLUMNS,
+                "restricted_fields": CUSTOMER_TENDER_EXPORT_RESTRICTED_FIELDS,
+                "restricted_fields_excluded": true,
+                "filters": redact_customer_tender_audit_value(customer_tender_filter_audit_data(&filters))
             }),
         ),
     )
@@ -5568,21 +8232,10 @@ async fn export_customer_tenders(
         );
     }
 
-    let csv = customer_tenders_csv(&tenders);
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/csv; charset=utf-8"),
-            ),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"saber-edi-tenders.csv\""),
-            ),
-        ],
-        csv,
+    customer_tender_streaming_csv_response(
+        customer_tenders_csv_chunks(tenders),
+        "saber-edi-tenders.csv",
     )
-        .into_response()
 }
 
 async fn list_customer_tender_partner_health(
@@ -5631,7 +8284,7 @@ async fn get_customer_tender_dashboard(
         &state,
         &headers,
         "GET /api/loadboard/loads/tenders/dashboard",
-        LoadsRateLimitBucket::Read,
+        LoadsRateLimitBucket::TenderRead,
     )
     .await
     {
@@ -5726,7 +8379,7 @@ async fn decide_customer_tender(
     if let Err(response) = load_require_permission(&user, route) {
         return response;
     }
-    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TenderWrite).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
@@ -5763,6 +8416,28 @@ async fn decide_customer_tender(
     if !customer_tender_partner_is_in_scope(&partner_scope, &tender.trading_partner) {
         return api_error(StatusCode::FORBIDDEN, "customer_tender_partner_forbidden");
     }
+    let idempotency_payload = serde_json::json!({
+        "tender_id": tender_id,
+        "trading_partner": &tender.trading_partner,
+        "request": &request,
+        "creates_load": creates_load,
+        "event_type": event_type,
+        "retryable_routes": [
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject"
+        ]
+    });
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+    if let Err(response) =
+        customer_tender_concurrency_guard(request.expected_updated_at.as_deref(), tender.updated_at)
+    {
+        return response;
+    }
     if !matches!(tender.state.as_str(), "received" | "pending" | "review") {
         return api_error(StatusCode::CONFLICT, "customer_tender_already_decided");
     }
@@ -5785,11 +8460,12 @@ async fn decide_customer_tender(
     };
     let next_state = if creates_load { "accepted" } else { "rejected" };
 
-    if sqlx::query(
+    match sqlx::query(
         r#"
         update customer_tenders
         set state = $4, load_id = $5, notes = coalesce($6, notes), updated_by = $3, updated_at = now()
         where id = $1 and company_name = $2
+          and updated_at = $7
         "#,
     )
     .bind(tender_id)
@@ -5798,15 +8474,22 @@ async fn decide_customer_tender(
     .bind(next_state)
     .bind(load_id)
     .bind(note.as_deref())
+    .bind(tender.updated_at)
     .execute(db)
     .await
-    .is_err()
     {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "customer_tender_decision_failed",
-        );
+        Ok(result) if result.rows_affected() == 0 => {
+            return customer_tender_concurrency_conflict(tender.updated_at)
+        }
+        Ok(_) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer_tender_decision_failed",
+            )
+        }
     }
+    ;
 
     if write_search_audit(
         db,
@@ -5830,7 +8513,8 @@ async fn decide_customer_tender(
                 None,
                 serde_json::json!({
                     "load_id": load_id,
-                    "state": next_state
+                    "state": next_state,
+                    "expected_updated_at": request.expected_updated_at
                 }),
             ),
         ),
@@ -5844,13 +8528,23 @@ async fn decide_customer_tender(
         );
     }
 
-    Json(CustomerTenderMutationResponse {
+    let response = CustomerTenderMutationResponse {
         tender_id,
         state: next_state.to_string(),
         load_id,
         route,
-    })
-    .into_response()
+    };
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    Json(response).into_response()
 }
 
 async fn get_load_preferences(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -7029,6 +9723,253 @@ async fn get_stloads_operational_health(
     Json(response).into_response()
 }
 
+async fn get_stloads_emergency_stop_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) =
+        load_require_permission(&user, "GET /api/loadboard/stloads/emergency-stop/audit")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let _company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let entry = load_board_emergency_stop_audit_entry(
+        &user,
+        "Current emergency stop state reviewed",
+        load_board_stloads_emergency_stop_enabled(),
+        Utc::now(),
+        correlation_id_from_headers(&headers).as_deref(),
+    );
+    let audit_payload = load_board_emergency_stop_audit_payload(&entry);
+    let _ = write_search_audit(
+        db,
+        load_read_audit_event(
+            &user,
+            &headers,
+            "GET /api/loadboard/stloads/emergency-stop/audit",
+            "loadboards_emergency_stop_audit",
+            None::<Uuid>,
+            1,
+            started,
+            true,
+            audit_payload,
+        ),
+    )
+    .await;
+
+    Json(LoadBoardEmergencyStopAuditResponse {
+        contract_version: loads_contract_version_string(),
+        entries: vec![entry],
+        route: "GET /api/loadboard/stloads/emergency-stop/audit",
+    })
+    .into_response()
+}
+
+async fn import_stloads_backfill_records(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StloadsBackfillImportRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) =
+        load_require_permission(&user, "POST /api/loadboard/stloads/backfill/import")
+    {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Bulk).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let idempotency = match loads_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/loadboard/stloads/backfill/import",
+        &request,
+    )
+    .await
+    {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let plan = load_board_stloads_backfill_import_plan(&request);
+    if !request.dry_run {
+        for record in &request.records {
+            if let Some(load_id) = record.load_id {
+                match load_exists_for_company(db, load_id, company_name).await {
+                    Ok(true) => {}
+                    Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+                    Err(_) => {
+                        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed")
+                    }
+                }
+                if insert_load_event_for_pool(
+                    db,
+                    load_id,
+                    load_board_stloads_backfill_import_event_type(record.action),
+                    user.id,
+                    load_board_stloads_backfill_import_record_payload(
+                        company_name,
+                        record,
+                        request.import_reason.as_deref(),
+                        correlation_id_from_headers(&headers).as_deref(),
+                    ),
+                )
+                .await
+                .is_err()
+                {
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "stloads_backfill_import_failed",
+                    );
+                }
+            }
+        }
+    }
+
+    let audit_payload =
+        load_board_stloads_backfill_import_audit_payload(company_name, &request, &plan);
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/stloads/backfill/import",
+            "stloads_backfill_import",
+            None::<Uuid>,
+            plan.results.len(),
+            started,
+            true,
+            audit_payload,
+        ),
+    )
+    .await;
+
+    let response = StloadsBackfillImportResponse {
+        contract_version: loads_contract_version_string(),
+        accepted_count: plan.results.len(),
+        linked_count: plan.link_count,
+        reconciled_count: plan.reconcile_count,
+        external_only_count: plan.external_only_count,
+        dry_run: request.dry_run,
+        results: plan.results,
+        route: "POST /api/loadboard/stloads/backfill/import",
+    };
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+async fn validate_stloads_backfill_import_records(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StloadsBackfillImportRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/stloads/backfill/import/validate",
+    ) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Bulk).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let response = validate_stloads_backfill_import_records_for_request(&request, Utc::now());
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/stloads/backfill/import/validate",
+            "stloads_backfill_import_validate",
+            None::<Uuid>,
+            response.accepted_count,
+            started,
+            response.valid,
+            load_board_stloads_backfill_validation_audit_payload(company_name, &request, &response),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_backfill_validation_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
 async fn get_stloads_handoff(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -7156,6 +10097,124 @@ async fn get_stloads_handoff(
         ),
     )
     .await;
+
+    Json(response).into_response()
+}
+
+async fn export_stloads_support_diagnostics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(
+        &user,
+        "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+    ) {
+        return response;
+    }
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Export).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let load = match stloads_handoff_load_for_company(db, company_name, id).await {
+        Ok(Some(load)) => load,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "stloads_handoff_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_diagnostics_export_query_failed",
+            );
+        }
+    };
+
+    let events = match stloads_handoff_events_for_load_detail(db, id).await {
+        Ok(events) => events,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_diagnostics_export_query_failed",
+            );
+        }
+    };
+
+    let summary = stloads_handoff_read_model(&load, &events);
+    let timeline = events
+        .iter()
+        .map(stloads_handoff_timeline_entry)
+        .collect::<Vec<_>>();
+    let retry_history = timeline
+        .iter()
+        .filter(|entry| stloads_handoff_timeline_entry_is_retry(entry))
+        .cloned()
+        .collect::<Vec<_>>();
+    let latest_event = events.iter().max_by_key(|event| event.received_at);
+    let generated_at = Utc::now();
+    let bundle = load_board_support_diagnostics_bundle(
+        id,
+        &summary,
+        &timeline,
+        &retry_history,
+        serde_json::json!({
+            "handoff_id": id,
+            "route": "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "load_number": load.load_number.clone(),
+            "correlation_id": correlation_id_from_headers(&headers),
+        }),
+        serde_json::json!({
+            "latest_event_id": latest_event.map(|event| event.id),
+            "latest_event_type": latest_event.map(|event| event.event_type.as_str()),
+            "provider_record_id": latest_event.and_then(|event| event.remote_record_id.as_deref()),
+            "current_state": summary.handoff_state.clone(),
+        }),
+        generated_at,
+    );
+    let response = load_board_support_diagnostics_export_response(bundle, generated_at);
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "loadboards_support_diagnostics_export",
+            Some(id),
+            1,
+            started,
+            true,
+            redact_load_audit_value(serde_json::json!({
+                "export_id": response.export_id,
+                "expires_at": response.expires_at,
+                "handoff_id": id,
+                "load_id": response.bundle.load_id,
+                "provider_record_id": response.bundle.provider_record_id,
+                "correlation_ids": response.bundle.correlation_ids,
+            })),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_diagnostics_export_audit_failed",
+        );
+    }
 
     Json(response).into_response()
 }
@@ -13766,56 +16825,56 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_read",
+            permission: LOADS_TENDER_READ,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/:tender_id",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_read",
+            permission: LOADS_TENDER_READ,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/:tender_id/events",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_read",
+            permission: LOADS_TENDER_READ,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
-            action: "view_raw_payload",
-            permission: LOADS_RAW_PAYLOAD,
+            action: "tender_raw_payload",
+            permission: LOADS_TENDER_RAW_PAYLOAD,
             legacy_permissions: &["search.admin"],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_payload",
+            permission: LOADS_TENDER_PAYLOAD,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/export",
-            action: "export",
-            permission: LOADS_EXPORT,
+            action: "tender_export",
+            permission: LOADS_TENDER_EXPORT,
             legacy_permissions: &["search.export"],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/partners/health",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_partner_admin",
+            permission: LOADS_TENDER_PARTNER_ADMIN,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_partner_admin",
+            permission: LOADS_TENDER_PARTNER_ADMIN,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tenders/dashboard",
-            action: "read",
-            permission: LOADS_READ,
+            action: "tender_read",
+            permission: LOADS_TENDER_READ,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
@@ -13928,63 +16987,81 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders",
-            action: "create",
-            permission: LOADS_CREATE,
+            action: "tender_create",
+            permission: LOADS_TENDER_CREATE,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/accept",
-            action: "create",
-            permission: LOADS_CREATE,
+            action: "tender_accept",
+            permission: LOADS_TENDER_ACCEPT,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/reject",
-            action: "create",
-            permission: LOADS_CREATE,
+            action: "tender_reject",
+            permission: LOADS_TENDER_REJECT,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/hold",
-            action: "update",
-            permission: LOADS_UPDATE,
+            action: "tender_hold",
+            permission: LOADS_TENDER_HOLD,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/owner",
-            action: "update",
-            permission: LOADS_UPDATE,
+            action: "tender_assign",
+            permission: LOADS_TENDER_ASSIGN,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
-            action: "update",
-            permission: LOADS_UPDATE,
-            legacy_permissions: &[SEARCH_LOADS],
+            action: "tender_pricing_review",
+            permission: LOADS_TENDER_PRICING_REVIEW,
+            legacy_permissions: &[SEARCH_LOADS, SEARCH_ACCOUNTING],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
-            action: "update",
-            permission: LOADS_UPDATE,
+            action: "tender_capacity_review",
+            permission: LOADS_TENDER_CAPACITY_REVIEW,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
-            action: "update",
-            permission: LOADS_UPDATE,
+            action: "tender_duplicate_resolution",
+            permission: LOADS_TENDER_DUPLICATE_RESOLUTION,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
-            action: "update",
-            permission: LOADS_UPDATE,
+            action: "tender_validation_correction",
+            permission: LOADS_TENDER_VALIDATION_CORRECTION,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
-            action: "update",
-            permission: LOADS_UPDATE,
+            action: "tender_retry",
+            permission: LOADS_TENDER_RETRY,
             legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            action: "tender_load_creation",
+            permission: LOADS_TENDER_LOAD_CREATION,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/auto-reject-rules",
+            action: "tender_rules",
+            permission: LOADS_TENDER_RULES,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/replay",
+            action: "tender_replay",
+            permission: LOADS_TENDER_ADMIN,
+            legacy_permissions: &["search.admin"],
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/templates",
@@ -14251,6 +17328,24 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/stloads/emergency-stop/audit",
+            action: "loadboards_emergency_stop_audit",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/backfill/import",
+            action: "stloads_backfill_import",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/stloads/backfill/import/validate",
+            action: "stloads_backfill_import_validate",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/stloads/handoffs",
             action: "read_stloads_handoffs",
             permission: LOADS_STLOADS,
@@ -14261,6 +17356,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             action: "read_stloads_handoff",
             permission: LOADS_STLOADS,
             legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            action: "loadboards_support_diagnostics_export",
+            permission: LOADS_ADMIN,
+            legacy_permissions: &["search.admin"],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/stloads/errors",
@@ -14316,11 +17417,20 @@ fn load_permission_route(route: &str) -> Option<&'static LoadsPermissionPolicyRo
 fn load_user_has_policy_permission(user: &AuthUser, policy: &LoadsPermissionPolicyRoute) -> bool {
     has_permission(user, LOADS_ADMIN)
         || has_permission(user, "search.admin")
+        || (load_policy_is_customer_tender(policy) && has_permission(user, LOADS_TENDER_ADMIN))
         || has_permission(user, policy.permission)
         || policy
             .legacy_permissions
             .iter()
             .any(|permission| has_permission(user, permission))
+}
+
+fn load_policy_is_customer_tender(policy: &LoadsPermissionPolicyRoute) -> bool {
+    policy.route.starts_with("GET /api/loadboard/loads/tenders")
+        || policy
+            .route
+            .starts_with("POST /api/loadboard/loads/tenders")
+        || policy.permission.starts_with("loads.tenders.")
 }
 
 fn load_require_permission(user: &AuthUser, route: &str) -> Result<(), Response> {
@@ -14564,6 +17674,9 @@ fn stloads_operational_health_response(
         last_webhook_at: raw.last_webhook_at,
         oldest_queued_handoff_at: raw.oldest_queued_handoff_at,
         failed_event_count: raw.failed_event_count,
+        emergency_stop_enabled: load_board_stloads_emergency_stop_enabled(),
+        emergency_stop_message: load_board_stloads_emergency_stop_enabled()
+            .then_some("Load board outbound actions are paused."),
         route: "GET /api/loadboard/stloads/health",
     }
 }
@@ -15487,7 +18600,8 @@ async fn run_customer_tender_command(
     if let Err(response) = load_require_permission(&user, route) {
         return response;
     }
-    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+    let rate_limit_bucket = customer_tender_command_rate_limit_bucket(route);
+    if !loads_check_rate_limit(&state, &user, rate_limit_bucket).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
     let Some(db) = &state.db else {
@@ -15501,15 +18615,32 @@ async fn run_customer_tender_command(
         Ok(tender) => tender,
         Err(response) => return response,
     };
-    if request
-        .expected_updated_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_some()
-        && !load_mutation_is_current(request.expected_updated_at.as_deref(), tender.updated_at)
+    let idempotency_payload = serde_json::json!({
+        "tender_id": tender_id,
+        "trading_partner": &tender.trading_partner,
+        "request": &request,
+        "operation": operation,
+        "target_state": target_state,
+        "retryable_routes": [
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response"
+        ]
+    });
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+    if let Err(response) =
+        customer_tender_concurrency_guard(request.expected_updated_at.as_deref(), tender.updated_at)
     {
-        return load_concurrency_conflict();
+        return response;
     }
     let note = match optional_clean_tracking_text(
         request.notes.as_deref().or(request.reason.as_deref()),
@@ -15545,6 +18676,7 @@ async fn run_customer_tender_command(
                 updated_by = $4,
                 updated_at = now()
             where id = $1 and company_name = $5
+              and updated_at = $6
             returning state
             "#,
         )
@@ -15553,11 +18685,12 @@ async fn run_customer_tender_command(
         .bind(note.as_deref())
         .bind(user.id)
         .bind(company_name)
+        .bind(tender.updated_at)
         .fetch_optional(db)
         .await
         {
             Ok(Some(state)) => state,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "customer_tender_not_found"),
+            Ok(None) => return customer_tender_concurrency_conflict(tender.updated_at),
             Err(_) => {
                 return api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -15607,14 +18740,40 @@ async fn run_customer_tender_command(
         );
     }
 
-    Json(CustomerTenderActionResponse {
+    let response = CustomerTenderActionResponse {
         contract_version: loads_contract_version_string(),
         tender_id,
         state,
         action: operation,
         route,
-    })
-    .into_response()
+    };
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+fn customer_tender_command_rate_limit_bucket(route: &str) -> LoadsRateLimitBucket {
+    if route == "POST /api/loadboard/loads/tenders/:tender_id/retry-response" {
+        LoadsRateLimitBucket::TenderRetry
+    } else {
+        LoadsRateLimitBucket::TenderWrite
+    }
+}
+
+#[allow(dead_code)]
+fn customer_tender_planned_rate_limit_buckets() -> [LoadsRateLimitBucket; 2] {
+    [
+        LoadsRateLimitBucket::TenderRules,
+        LoadsRateLimitBucket::TenderReplay,
+    ]
 }
 
 async fn customer_tender_payload_response(
@@ -15628,7 +18787,7 @@ async fn customer_tender_payload_response(
         state,
         headers,
         route,
-        LoadsRateLimitBucket::Read,
+        LoadsRateLimitBucket::TenderPayload,
     )
     .await
     {
@@ -15679,7 +18838,7 @@ async fn customer_tender_partner_health_response(
         state,
         headers,
         route,
-        LoadsRateLimitBucket::Read,
+        LoadsRateLimitBucket::TenderRead,
     )
     .await
     {
@@ -15757,24 +18916,12 @@ async fn customer_tender_partner_health_response(
     .into_response()
 }
 
-fn customer_tenders_csv(tenders: &[CustomerTenderRecord]) -> String {
-    let mut rows = vec![[
-        "tender_id",
-        "source",
-        "customer",
-        "trading_partner",
-        "state",
-        "origin",
-        "destination",
-        "pickup_at",
-        "delivery_at",
-        "rate",
-        "load_id",
-        "updated_at",
-    ]
-    .join(",")];
-    rows.extend(tenders.iter().map(|tender| {
-        [
+fn customer_tenders_csv_chunks(tenders: Vec<CustomerTenderRecord>) -> Vec<String> {
+    let mut chunks = Vec::with_capacity(tenders.len() + 1);
+    chunks.push(format!("{}\n", CUSTOMER_TENDER_EXPORT_COLUMNS.join(",")));
+
+    for tender in tenders {
+        let mut row = [
             csv_cell(&tender.id.to_string()),
             csv_cell(&tender.source),
             csv_cell(&tender.customer),
@@ -15784,13 +18931,35 @@ fn customer_tenders_csv(tenders: &[CustomerTenderRecord]) -> String {
             csv_cell(&tender.destination),
             csv_cell(&tender.pickup_at.to_rfc3339()),
             csv_cell(&tender.delivery_at.to_rfc3339()),
-            csv_optional(tender.rate.as_deref()),
             csv_optional(tender.load_id.map(|id| id.to_string()).as_deref()),
             csv_cell(&tender.updated_at.to_rfc3339()),
         ]
-        .join(",")
-    }));
-    rows.join("\n")
+        .join(",");
+        row.push('\n');
+        chunks.push(row);
+    }
+
+    chunks
+}
+
+fn customer_tender_streaming_csv_response(chunks: Vec<String>, filename: &str) -> Response {
+    let disposition = format!("attachment; filename=\"{}\"", filename);
+    let disposition = HeaderValue::from_str(&disposition).unwrap_or_else(|_| {
+        HeaderValue::from_static("attachment; filename=\"saber-edi-tenders.csv\"")
+    });
+    let csv_stream = stream::iter(
+        chunks
+            .into_iter()
+            .map(|chunk| Ok::<Bytes, Infallible>(Bytes::from(chunk))),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+
+    (headers, Body::from_stream(csv_stream)).into_response()
 }
 
 async fn create_load_from_customer_tender(
@@ -16186,6 +19355,46 @@ fn load_mutation_is_current(
 
 fn load_concurrency_conflict() -> Response {
     api_error(StatusCode::CONFLICT, "load_updated_by_another_user")
+}
+
+fn customer_tender_concurrency_guard(
+    expected_updated_at: Option<&str>,
+    current_updated_at: DateTime<Utc>,
+) -> Result<(), Response> {
+    let Some(expected_updated_at) = expected_updated_at
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "customer_tender_concurrency_required",
+        ));
+    };
+    let Ok(expected_updated_at) = expected_updated_at.parse::<DateTime<Utc>>() else {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "customer_tender_concurrency_required",
+        ));
+    };
+
+    if expected_updated_at != current_updated_at {
+        return Err(customer_tender_concurrency_conflict(current_updated_at));
+    }
+
+    Ok(())
+}
+
+fn customer_tender_concurrency_conflict(current_updated_at: DateTime<Utc>) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({
+            "error": "customer_tender_updated_by_another_user",
+            "conflict_state": "superseded_by_update",
+            "current_updated_at": current_updated_at,
+            "refresh_route": "GET /api/loadboard/loads/tenders/:tender_id"
+        })),
+    )
+        .into_response()
 }
 
 fn optional_uuid_csv(raw_ids: Option<&str>) -> Result<Option<Vec<Uuid>>, Response> {
@@ -19445,6 +22654,163 @@ fn can_view_load_profitability(user: &AuthUser) -> bool {
         || has_permission(user, "search.admin")
 }
 
+fn can_view_customer_tender_pricing(user: &AuthUser) -> bool {
+    has_permission(user, LOADS_TENDER_PRICING)
+        || has_permission(user, LOADS_TENDER_ADMIN)
+        || can_view_customer_tender_margin(user)
+        || can_view_load_profitability(user)
+}
+
+fn can_view_customer_tender_margin(user: &AuthUser) -> bool {
+    has_permission(user, LOADS_TENDER_MARGIN)
+        || has_permission(user, LOADS_TENDER_ADMIN)
+        || has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn redact_customer_tender_records_for_user(
+    tenders: Vec<CustomerTenderRecord>,
+    user: &AuthUser,
+) -> Vec<CustomerTenderRecord> {
+    tenders
+        .into_iter()
+        .map(|tender| redact_customer_tender_record_for_user(tender, user))
+        .collect()
+}
+
+fn redact_customer_tender_record_for_user(
+    mut tender: CustomerTenderRecord,
+    user: &AuthUser,
+) -> CustomerTenderRecord {
+    if !can_view_customer_tender_pricing(user) {
+        tender.rate = None;
+    }
+    if let Some(notes) = tender.notes.as_deref() {
+        if customer_tender_text_is_sensitive(notes) {
+            tender.notes = Some("[redacted]".to_string());
+        }
+    }
+    tender
+}
+
+fn redact_customer_tender_audit_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(value) => {
+            if customer_tender_text_is_sensitive(&value) {
+                serde_json::Value::String("[redacted]".to_string())
+            } else {
+                serde_json::Value::String(value.chars().take(256).collect())
+            }
+        }
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values
+                .into_iter()
+                .map(redact_customer_tender_audit_value)
+                .collect(),
+        ),
+        serde_json::Value::Object(values) => serde_json::Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    if customer_tender_audit_key_is_sensitive(&key) {
+                        (key, serde_json::Value::String("[redacted]".to_string()))
+                    } else {
+                        (key, redact_customer_tender_audit_value(value))
+                    }
+                })
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
+fn customer_tender_text_is_sensitive(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    if customer_tender_value_is_safe_state_token(&value) {
+        return false;
+    }
+    load_audit_text_is_sensitive(&value)
+        || [
+            "raw_payload",
+            "parsed_payload",
+            "isa*",
+            "gs*",
+            "secret",
+            "credential",
+            "password",
+            "token=",
+            "api key",
+            "api_key",
+            "contact",
+            "email",
+            "@",
+            "phone",
+            "555-",
+            "rate ",
+            "rate=",
+            "$",
+            "pricing",
+            "margin",
+            "revenue",
+            "cost",
+            "accessorial",
+            "financial",
+            "restricted instruction",
+            "private instruction",
+        ]
+        .into_iter()
+        .any(|needle| value.contains(needle))
+}
+
+fn customer_tender_audit_key_is_sensitive(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    load_audit_text_is_sensitive(&key)
+        || [
+            "raw_payload",
+            "parsed_payload",
+            "payload_body",
+            "partner_contact",
+            "contact",
+            "email",
+            "phone",
+            "rate",
+            "margin",
+            "revenue",
+            "cost",
+            "accessorial",
+            "financial",
+        ]
+        .into_iter()
+        .any(|needle| key.contains(needle))
+}
+
+fn customer_tender_value_is_safe_state_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+        && (value.ends_with("_pricing")
+            || value.contains("pricing_")
+            || value.ends_with("_review")
+            || matches!(
+                value,
+                "accepted"
+                    | "rejected"
+                    | "new"
+                    | "received"
+                    | "pending"
+                    | "pending_review"
+                    | "needs_pricing"
+                    | "pricing_required"
+                    | "capacity_required"
+                    | "duplicate_conflict"
+                    | "validation_failed"
+                    | "ready"
+                    | "failed"
+            ))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoadSensitiveClassification {
     Operational,
@@ -20542,6 +23908,7 @@ fn stloads_handoff_detail_response(
         summary,
         timeline,
         retry_history,
+        message_handoffs: stloads_carrier_message_handoffs(load, events, &related_tasks),
         related_load: StloadsHandoffRelatedLoad {
             load_id: load.id,
             load_number: load.load_number.clone(),
@@ -20558,6 +23925,137 @@ fn stloads_handoff_detail_response(
         }),
         route: "GET /api/loadboard/stloads/handoffs/:id",
     }
+}
+
+fn stloads_carrier_message_handoffs(
+    load: &LoadRecord,
+    events: &[StloadsWebhookEventRecord],
+    related_tasks: &[StloadsHandoffRelatedTask],
+) -> Vec<StloadsCarrierMessageHandoff> {
+    events
+        .iter()
+        .filter(|event| stloads_event_is_carrier_message(event))
+        .map(|event| {
+            let task = related_tasks
+                .iter()
+                .find(|task| stloads_task_is_message_follow_up(task))
+                .or_else(|| related_tasks.first());
+            StloadsCarrierMessageHandoff {
+                message_id: event.id.to_string(),
+                message_label: stloads_operator_message_label(event),
+                load_id: load.id,
+                load_route: format!("/loads/{}", load.id),
+                carrier_name: load.carrier.clone(),
+                carrier_route: load
+                    .carrier
+                    .as_deref()
+                    .map(|carrier| format!("/carriers?search={}", loadboard_query_value(carrier))),
+                task_id: task.map(|task| task.task_id),
+                task_route: task.map(|task| task.route_target.clone()),
+                unread: stloads_carrier_message_is_unread(event),
+                assigned_operator: task
+                    .and_then(|task| task.owner.clone())
+                    .or_else(|| load.owner.clone()),
+                received_at: event.received_at,
+                route_target: format!("/load-boards/stloads/{}", load.id),
+            }
+        })
+        .collect()
+}
+
+fn stloads_filter_carrier_message_handoffs(
+    handoffs: &[StloadsCarrierMessageHandoff],
+    filters: &StloadsCarrierMessageHandoffFilters,
+) -> Vec<StloadsCarrierMessageHandoff> {
+    handoffs
+        .iter()
+        .filter(|handoff| {
+            (!filters.unread || handoff.unread)
+                && (!filters.needs_response || stloads_message_needs_response(handoff))
+                && (!filters.carrier_response || stloads_message_is_carrier_response(handoff))
+                && (!filters.internal_follow_up || stloads_message_is_internal_follow_up(handoff))
+                && filters
+                    .load_id
+                    .map(|load_id| handoff.load_id == load_id)
+                    .unwrap_or(true)
+                && (!filters.failed_processing || stloads_message_failed_processing(handoff))
+        })
+        .cloned()
+        .collect()
+}
+
+fn stloads_event_is_carrier_message(event: &StloadsWebhookEventRecord) -> bool {
+    let haystack = format!(
+        "{} {} {} {}",
+        event.event_type, event.status, event.result, event.message
+    )
+    .to_ascii_lowercase();
+    haystack.contains("carrier message")
+        || haystack.contains("carrier_message")
+        || haystack.contains("message received")
+        || haystack.contains("needs response")
+}
+
+fn stloads_message_needs_response(handoff: &StloadsCarrierMessageHandoff) -> bool {
+    let haystack = stloads_message_filter_text(handoff);
+    haystack.contains("needs")
+        || haystack.contains("response")
+        || haystack.contains("reply")
+        || haystack.contains("asked")
+}
+
+fn stloads_message_is_carrier_response(handoff: &StloadsCarrierMessageHandoff) -> bool {
+    handoff.carrier_name.is_some() && !stloads_message_is_internal_follow_up(handoff)
+}
+
+fn stloads_message_is_internal_follow_up(handoff: &StloadsCarrierMessageHandoff) -> bool {
+    let haystack = stloads_message_filter_text(handoff);
+    haystack.contains("internal") || handoff.carrier_name.is_none()
+}
+
+fn stloads_message_failed_processing(handoff: &StloadsCarrierMessageHandoff) -> bool {
+    let haystack = stloads_message_filter_text(handoff);
+    haystack.contains("failed")
+        || haystack.contains("error")
+        || haystack.contains("processing")
+        || handoff.task_route.is_none()
+}
+
+fn stloads_message_filter_text(handoff: &StloadsCarrierMessageHandoff) -> String {
+    format!(
+        "{} {} {} {}",
+        handoff.message_label,
+        handoff.carrier_name.as_deref().unwrap_or_default(),
+        handoff.assigned_operator.as_deref().unwrap_or_default(),
+        handoff.task_route.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase()
+}
+
+fn stloads_task_is_message_follow_up(task: &StloadsHandoffRelatedTask) -> bool {
+    let haystack = format!("{} {}", task.title, task.status).to_ascii_lowercase();
+    haystack.contains("message") || haystack.contains("response") || haystack.contains("carrier")
+}
+
+fn stloads_carrier_message_is_unread(event: &StloadsWebhookEventRecord) -> bool {
+    let haystack =
+        format!("{} {} {}", event.status, event.result, event.message).to_ascii_lowercase();
+    !(haystack.contains("read")
+        || haystack.contains("resolved")
+        || haystack.contains("closed")
+        || haystack.contains("dismissed"))
+}
+
+fn stloads_operator_message_label(event: &StloadsWebhookEventRecord) -> String {
+    if event.message.trim().is_empty() {
+        "Carrier message received".to_string()
+    } else {
+        event.message.clone()
+    }
+}
+
+fn loadboard_query_value(value: &str) -> String {
+    value.trim().replace(' ', "%20")
 }
 
 fn stloads_handoff_timeline_entry(
@@ -20909,6 +24407,13 @@ fn loads_rate_limit_tier(bucket: LoadsRateLimitBucket) -> RateLimitTier {
         LoadsRateLimitBucket::Bulk => RateLimitTier::LoadsBulk,
         LoadsRateLimitBucket::Export => RateLimitTier::LoadsExport,
         LoadsRateLimitBucket::Stloads => RateLimitTier::LoadsStloads,
+        LoadsRateLimitBucket::TenderRead => RateLimitTier::LoadsTenderRead,
+        LoadsRateLimitBucket::TenderWrite => RateLimitTier::LoadsTenderWrite,
+        LoadsRateLimitBucket::TenderPayload => RateLimitTier::LoadsTenderPayload,
+        LoadsRateLimitBucket::TenderExport => RateLimitTier::LoadsTenderExport,
+        LoadsRateLimitBucket::TenderRetry => RateLimitTier::LoadsTenderRetry,
+        LoadsRateLimitBucket::TenderRules => RateLimitTier::LoadsTenderRules,
+        LoadsRateLimitBucket::TenderReplay => RateLimitTier::LoadsTenderReplay,
     }
 }
 
@@ -20919,6 +24424,13 @@ fn loads_rate_limit_label(bucket: LoadsRateLimitBucket) -> &'static str {
         LoadsRateLimitBucket::Bulk => "bulk",
         LoadsRateLimitBucket::Export => "export",
         LoadsRateLimitBucket::Stloads => "stloads",
+        LoadsRateLimitBucket::TenderRead => "tender_read",
+        LoadsRateLimitBucket::TenderWrite => "tender_write",
+        LoadsRateLimitBucket::TenderPayload => "tender_payload",
+        LoadsRateLimitBucket::TenderExport => "tender_export",
+        LoadsRateLimitBucket::TenderRetry => "tender_retry",
+        LoadsRateLimitBucket::TenderRules => "tender_rules",
+        LoadsRateLimitBucket::TenderReplay => "tender_replay",
     }
 }
 
@@ -26356,6 +29868,21 @@ mod tests {
                     LOADS_UPDATE,
                     LOADS_EXPORT,
                     LOADS_RAW_PAYLOAD,
+                    LOADS_TENDER_READ,
+                    LOADS_TENDER_RAW_PAYLOAD,
+                    LOADS_TENDER_PAYLOAD,
+                    LOADS_TENDER_CREATE,
+                    LOADS_TENDER_ACCEPT,
+                    LOADS_TENDER_REJECT,
+                    LOADS_TENDER_HOLD,
+                    LOADS_TENDER_ASSIGN,
+                    LOADS_TENDER_PRICING_REVIEW,
+                    LOADS_TENDER_CAPACITY_REVIEW,
+                    LOADS_TENDER_DUPLICATE_RESOLUTION,
+                    LOADS_TENDER_VALIDATION_CORRECTION,
+                    LOADS_TENDER_RETRY,
+                    LOADS_TENDER_PARTNER_ADMIN,
+                    LOADS_TENDER_EXPORT,
                 ]
                 .contains(&policy.permission),
                 "unexpected EDI tender permission for route {route}"
@@ -26376,6 +29903,181 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing EDI tender backend route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_permission_policy_uses_edi_specific_route_permissions_and_docs() {
+        let route_permissions = [
+            (
+                "GET /api/loadboard/loads/tenders",
+                "tender_read",
+                LOADS_TENDER_READ,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id",
+                "tender_read",
+                LOADS_TENDER_READ,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/events",
+                "tender_read",
+                LOADS_TENDER_READ,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+                "tender_raw_payload",
+                LOADS_TENDER_RAW_PAYLOAD,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+                "tender_payload",
+                LOADS_TENDER_PAYLOAD,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/export",
+                "tender_export",
+                LOADS_TENDER_EXPORT,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/partners/health",
+                "tender_partner_admin",
+                LOADS_TENDER_PARTNER_ADMIN,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
+                "tender_partner_admin",
+                LOADS_TENDER_PARTNER_ADMIN,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/dashboard",
+                "tender_read",
+                LOADS_TENDER_READ,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders",
+                "tender_create",
+                LOADS_TENDER_CREATE,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+                "tender_accept",
+                LOADS_TENDER_ACCEPT,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/reject",
+                "tender_reject",
+                LOADS_TENDER_REJECT,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/hold",
+                "tender_hold",
+                LOADS_TENDER_HOLD,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/owner",
+                "tender_assign",
+                LOADS_TENDER_ASSIGN,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+                "tender_pricing_review",
+                LOADS_TENDER_PRICING_REVIEW,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+                "tender_capacity_review",
+                LOADS_TENDER_CAPACITY_REVIEW,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+                "tender_duplicate_resolution",
+                LOADS_TENDER_DUPLICATE_RESOLUTION,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+                "tender_validation_correction",
+                LOADS_TENDER_VALIDATION_CORRECTION,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+                "tender_retry",
+                LOADS_TENDER_RETRY,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+                "tender_load_creation",
+                LOADS_TENDER_LOAD_CREATION,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/auto-reject-rules",
+                "tender_rules",
+                LOADS_TENDER_RULES,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/replay",
+                "tender_replay",
+                LOADS_TENDER_ADMIN,
+            ),
+        ];
+
+        for (route, action, permission) in route_permissions {
+            let policy = load_permission_route(route)
+                .unwrap_or_else(|| panic!("missing tender permission policy for {route}"));
+            assert_eq!(policy.action, action, "wrong action for {route}");
+            assert_eq!(
+                policy.permission, permission,
+                "wrong permission for {route}"
+            );
+            assert!(load_user_has_policy_permission(
+                &user(vec![permission]),
+                policy
+            ));
+            assert!(
+                !load_user_has_policy_permission(&user(vec![LOADS_TENDER_READ]), policy)
+                    || permission == LOADS_TENDER_READ
+            );
+        }
+
+        let admin_policy =
+            load_permission_route("POST /api/loadboard/loads/tenders/:tender_id/replay")
+                .expect("planned replay permission policy");
+        assert!(load_user_has_policy_permission(
+            &user(vec![LOADS_TENDER_ADMIN]),
+            admin_policy
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec![LOADS_TENDER_RETRY]),
+            admin_policy
+        ));
+
+        let docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "EDI tender permissions policy",
+            "loads.tenders.read",
+            "loads.tenders.raw_payload",
+            "loads.tenders.pricing",
+            "loads.tenders.margin",
+            "loads.tenders.accept",
+            "loads.tenders.reject",
+            "loads.tenders.hold",
+            "loads.tenders.assign",
+            "loads.tenders.pricing_review",
+            "loads.tenders.capacity_review",
+            "loads.tenders.duplicate_resolution",
+            "loads.tenders.validation_correction",
+            "loads.tenders.retry",
+            "loads.tenders.load_creation",
+            "loads.tenders.rules",
+            "loads.tenders.partner_admin",
+            "loads.tenders.export",
+            "loads.tenders.admin",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing EDI tender permission documentation {required}"
             );
         }
     }
@@ -26515,6 +30217,94 @@ mod tests {
     }
 
     #[test]
+    fn customer_tender_database_indexes_cover_filter_sort_and_hot_queue_routes() {
+        let migration = include_str!("../../migrations/0055_customer_tender_query_indexes.sql");
+
+        for column in [
+            "response_deadline_at",
+            "owner",
+            "pickup_window_start",
+            "pickup_window_end",
+            "delivery_window_start",
+            "delivery_window_end",
+            "lane",
+            "mode",
+            "equipment",
+            "validation_state",
+            "pricing_state",
+            "capacity_state",
+            "duplicate_state",
+            "edi_api_state",
+        ] {
+            assert!(
+                migration.contains(&format!("add column if not exists {column}")),
+                "missing idempotent customer_tenders column {column}"
+            );
+        }
+
+        for index in [
+            "customer_tenders_company_customer_idx",
+            "customer_tenders_company_trading_partner_idx",
+            "customer_tenders_company_status_deadline_idx",
+            "customer_tenders_company_owner_idx",
+            "customer_tenders_company_pickup_window_idx",
+            "customer_tenders_company_delivery_window_idx",
+            "customer_tenders_company_lane_mode_equipment_idx",
+            "customer_tenders_company_validation_state_idx",
+            "customer_tenders_company_pricing_state_idx",
+            "customer_tenders_company_capacity_state_idx",
+            "customer_tenders_company_duplicate_state_idx",
+            "customer_tenders_company_edi_api_state_idx",
+            "customer_tenders_company_updated_idx",
+            "customer_tenders_new_idx",
+            "customer_tenders_expiring_soon_idx",
+            "customer_tenders_failed_response_idx",
+            "customer_tenders_validation_failed_idx",
+            "customer_tenders_duplicate_conflict_idx",
+            "customer_tenders_pricing_required_idx",
+            "customer_tenders_capacity_required_idx",
+        ] {
+            assert!(
+                migration.contains(&format!("create index if not exists {index}")),
+                "missing customer_tenders query index {index}"
+            );
+        }
+
+        for predicate in [
+            "where state in ('received', 'pending', 'review')",
+            "where response_deadline_at is not null",
+            "where edi_api_state in ('response_failed', 'failed', 'error')",
+            "where validation_state in ('validation_failed', 'failed', 'invalid')",
+            "where duplicate_state in ('duplicate_conflict', 'conflict', 'possible_duplicate')",
+            "where pricing_state in ('pricing_required', 'needs_pricing', 'required')",
+            "where capacity_state in ('capacity_required', 'needs_capacity', 'required')",
+        ] {
+            assert!(
+                migration.contains(predicate),
+                "missing customer_tenders partial index predicate {predicate}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender database indexes",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/export",
+            "0055_customer_tender_query_indexes.sql",
+            "customer_tenders_company_status_deadline_idx",
+            "customer_tenders_expiring_soon_idx",
+            "customer_tenders_failed_response_idx",
+            "query plan expectation",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing EDI tender index route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn customer_tender_event_contract_is_stable_tenant_scoped_and_documented() {
         let source = include_str!("loadboard.rs");
         for required in [
@@ -26606,6 +30396,381 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing customer tender event route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_idempotency_guards_retryable_mutations_and_replays_json() {
+        let source = include_str!("loadboard.rs");
+        for (function, route) in [
+            (
+                "async fn decide_customer_tender",
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            ),
+            (
+                "async fn run_customer_tender_command",
+                "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            ),
+        ] {
+            let start = source
+                .find(function)
+                .expect("missing tender mutation function");
+            let section = &source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())];
+            assert!(
+                section.contains("loads_idempotency_claim("),
+                "{function} must reserve idempotency before tender side effects"
+            );
+            assert!(
+                section.contains("loads_store_idempotency_json("),
+                "{function} must store a replay response"
+            );
+            assert!(
+                section.contains(route),
+                "{function} missing tender idempotency route {route}"
+            );
+        }
+
+        for required in [
+            "CustomerTenderDecisionRequest",
+            "CustomerTenderCommandRequest",
+            "LOADS_IDEMPOTENCY_HEADER",
+            "loads_idempotency_required",
+            "loads_idempotency_conflict",
+            "loads_idempotency_in_progress",
+            "loads_idempotency_store_failed",
+            "x-sabertms-idempotency-replay",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer tender idempotency contract {required}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender idempotency",
+            "idempotency-key",
+            "x-sabertms-idempotency-replay",
+            "loads_idempotency_required",
+            "loads_idempotency_conflict",
+            "loads_idempotency_in_progress",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/dashboard/actions/create-task",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing customer tender idempotency route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_concurrency_requires_updated_at_guards_before_side_effects() {
+        let source = include_str!("loadboard.rs");
+        for required in [
+            "pub expected_updated_at: Option<String>",
+            "customer_tender_updated_by_another_user",
+            "customer_tender_concurrency_required",
+            "superseded_by_update",
+            "expected_updated_at",
+            "updated_at = $7",
+            "and updated_at = $7",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer tender concurrency contract {required}"
+            );
+        }
+
+        let decision_start = source
+            .find("async fn decide_customer_tender")
+            .expect("missing tender decision function");
+        let decision_section = &source[decision_start
+            ..source[decision_start..]
+                .find("\nasync fn ")
+                .map(|idx| decision_start + idx)
+                .unwrap_or(source.len())];
+        assert!(
+            decision_section.find("customer_tender_concurrency_guard(")
+                < decision_section.find("create_load_from_customer_tender("),
+            "accept/reject must reject stale tenders before load creation side effects"
+        );
+        assert!(
+            decision_section.contains("customer_tender_concurrency_guard("),
+            "accept/reject must enforce expected_updated_at"
+        );
+
+        let command_start = source
+            .find("async fn run_customer_tender_command")
+            .expect("missing tender command function");
+        let command_section = &source[command_start
+            ..source[command_start..]
+                .find("\nasync fn ")
+                .map(|idx| command_start + idx)
+                .unwrap_or(source.len())];
+        assert!(
+            command_section.contains("customer_tender_concurrency_guard("),
+            "hold/owner/review/duplicate/validation/retry commands must enforce expected_updated_at"
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender concurrency control",
+            "expected_updated_at",
+            "customer_tender_concurrency_required",
+            "customer_tender_updated_by_another_user",
+            "superseded_by_update",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing customer tender concurrency route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_csrf_protects_mutations_and_exempts_safe_reads() {
+        let source = include_str!("loadboard.rs");
+
+        for (function, route) in [
+            (
+                "create_customer_tender",
+                "POST /api/loadboard/loads/tenders",
+            ),
+            (
+                "decide_customer_tender",
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            ),
+            (
+                "decide_customer_tender",
+                "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            ),
+            (
+                "run_customer_tender_command",
+                "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            ),
+        ] {
+            let start = source
+                .find(&format!("async fn {function}"))
+                .unwrap_or_else(|| panic!("missing tender mutation function {function}"));
+            let section = &source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())];
+            assert!(
+                section.contains("loads_require_csrf(&headers)"),
+                "{function} must require CSRF for {route}"
+            );
+            assert!(
+                section
+                    .find("loads_require_csrf(&headers)")
+                    .expect("missing tender CSRF guard")
+                    < section
+                        .find("loads_idempotency_claim(")
+                        .unwrap_or(section.len()),
+                "{function} must reject missing CSRF before idempotency or side effects"
+            );
+        }
+
+        for function in [
+            "list_customer_tenders",
+            "get_customer_tender",
+            "get_customer_tender_events",
+            "get_customer_tender_raw_payload",
+            "get_customer_tender_parsed_payload",
+            "export_customer_tenders",
+            "get_customer_tender_partner_health",
+            "get_customer_tender_dashboard",
+        ] {
+            let start = source
+                .find(&format!("async fn {function}"))
+                .unwrap_or_else(|| panic!("missing tender safe-read function {function}"));
+            let section = &source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())];
+            assert!(
+                !section.contains("loads_require_csrf(&headers)"),
+                "{function} is a safe tender read and must stay CSRF-exempt"
+            );
+        }
+
+        let mut headers = HeaderMap::new();
+        assert!(loads_require_csrf(&headers).is_err());
+        headers.insert(LOADS_CSRF_HEADER, HeaderValue::from_static("wrong-token"));
+        assert!(loads_require_csrf(&headers).is_err());
+        headers.insert(
+            LOADS_CSRF_HEADER,
+            HeaderValue::from_static(LOADS_CSRF_TOKEN),
+        );
+        assert!(loads_require_csrf(&headers).is_ok());
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender CSRF protection",
+            "x-sabertms-csrf: loads.v1",
+            "loads_csrf_required",
+            "POST /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "safe reads are CSRF-exempt",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing customer tender CSRF route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_rate_limits_are_route_family_specific_retryable_and_documented() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "TenderRead",
+            "TenderWrite",
+            "TenderPayload",
+            "TenderExport",
+            "TenderRetry",
+            "TenderRules",
+            "TenderReplay",
+            "LoadsTenderRead",
+            "LoadsTenderWrite",
+            "LoadsTenderPayload",
+            "LoadsTenderExport",
+            "LoadsTenderRetry",
+            "LoadsTenderRules",
+            "LoadsTenderReplay",
+            "loads_rate_limit",
+            "rate_limited",
+            "\"retryable\": true",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing EDI tender rate-limit contract {required}"
+            );
+        }
+
+        for (function, bucket) in [
+            (
+                "async fn list_customer_tenders",
+                "LoadsRateLimitBucket::TenderRead",
+            ),
+            (
+                "async fn get_customer_tender",
+                "LoadsRateLimitBucket::TenderRead",
+            ),
+            (
+                "async fn get_customer_tender_events",
+                "LoadsRateLimitBucket::TenderRead",
+            ),
+            (
+                "async fn customer_tender_payload_response",
+                "LoadsRateLimitBucket::TenderPayload",
+            ),
+            (
+                "async fn export_customer_tenders",
+                "LoadsRateLimitBucket::TenderExport",
+            ),
+            (
+                "async fn create_customer_tender",
+                "LoadsRateLimitBucket::TenderWrite",
+            ),
+            (
+                "async fn decide_customer_tender",
+                "LoadsRateLimitBucket::TenderWrite",
+            ),
+            (
+                "async fn run_customer_tender_command",
+                "LoadsRateLimitBucket::TenderWrite",
+            ),
+            (
+                "async fn run_customer_tender_command",
+                "LoadsRateLimitBucket::TenderRetry",
+            ),
+        ] {
+            let start = source
+                .find(function)
+                .unwrap_or_else(|| panic!("missing tender rate-limit function {function}"));
+            let section = &source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())];
+            assert!(section.contains(bucket), "{function} must use {bucket}");
+            assert!(
+                section.contains("loads_check_rate_limit(")
+                    || section.contains("customer_tender_route_context("),
+                "{function} must check rate limits directly or through customer_tender_route_context"
+            );
+        }
+
+        for expected in [
+            "EDI tender rate limits",
+            "TenderRead",
+            "TenderWrite",
+            "TenderPayload",
+            "TenderExport",
+            "TenderRetry",
+            "TenderRules",
+            "TenderReplay",
+            "rate_limited",
+            "retryable",
+            "loads_rate_limit",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/auto-reject-rules",
+            "POST /api/loadboard/loads/tenders/:tender_id/replay",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing customer tender rate-limit route doc {expected}"
             );
         }
     }
@@ -30380,6 +34545,327 @@ mod tests {
     }
 
     #[test]
+    fn customer_tender_export_controls_are_permissioned_capped_audited_and_redacted() {
+        let source = include_str!("loadboard.rs");
+        let export_section = source
+            .split("async fn export_customer_tenders")
+            .nth(1)
+            .expect("missing export_customer_tenders")
+            .split("\nasync fn ")
+            .next()
+            .expect("export_customer_tenders section");
+
+        for required in [
+            "customer_tender_route_context(",
+            "\"GET /api/loadboard/loads/tenders/export\"",
+            "LoadsRateLimitBucket::TenderExport",
+            "CUSTOMER_TENDER_EXPORT_MAX_ROWS",
+            ".bind(CUSTOMER_TENDER_EXPORT_MAX_ROWS)",
+            "CUSTOMER_TENDER_EXPORT_COLUMNS",
+            "CUSTOMER_TENDER_EXPORT_RESTRICTED_FIELDS",
+            "\"customer_tender_export\"",
+            "\"customer_tender_export_audit_failed\"",
+            "\"max_rows\": CUSTOMER_TENDER_EXPORT_MAX_ROWS",
+            "\"columns\": CUSTOMER_TENDER_EXPORT_COLUMNS",
+            "\"restricted_fields_excluded\": true",
+            "customer_tender_streaming_csv_response(",
+            "customer_tenders_csv_chunks(tenders)",
+        ] {
+            assert!(
+                export_section.contains(required),
+                "missing tender export control {required}"
+            );
+        }
+
+        let export_policy =
+            load_permission_route("GET /api/loadboard/loads/tenders/export").expect("policy");
+        assert_eq!(export_policy.permission, LOADS_TENDER_EXPORT);
+        assert!(export_policy.legacy_permissions.contains(&"search.export"));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.tenders.export"]),
+            export_policy
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.export"]),
+            export_policy
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec!["loads.tenders.read"]),
+            export_policy
+        ));
+
+        let tender = CustomerTenderRecord {
+            id: Uuid::from_u128(990),
+            source: "edi_204".to_string(),
+            customer: "Acme Manufacturing".to_string(),
+            trading_partner: "ACME-EDI".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Chicago, IL".to_string(),
+            pickup_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            delivery_at: DateTime::from_timestamp(1_769_586_400, 0).unwrap(),
+            rate: Some("$4,500 margin $900 accessorial $150".to_string()),
+            references: vec!["PO-990".to_string()],
+            notes: Some(
+                "Contact Jane Buyer 555-0100, raw ISA payload, pricing approval required"
+                    .to_string(),
+            ),
+            state: "new".to_string(),
+            load_id: Some(Uuid::from_u128(991)),
+            route_target: "/loads/tenders/990".to_string(),
+            created_at: DateTime::from_timestamp(1_769_400_000, 0).unwrap(),
+            updated_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+        };
+        let csv = customer_tenders_csv_chunks(vec![tender]).join("");
+        let header = csv.lines().next().unwrap_or_default();
+
+        for restricted in [
+            "rate",
+            "margin",
+            "price",
+            "pricing",
+            "financial",
+            "contact",
+            "payload",
+            "notes",
+        ] {
+            assert!(
+                !header.to_ascii_lowercase().contains(restricted),
+                "restricted tender export header leaked: {restricted}"
+            );
+            assert!(
+                !csv.to_ascii_lowercase().contains(restricted),
+                "restricted tender export value leaked: {restricted}"
+            );
+        }
+        assert!(!csv.contains("$4,500"));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "EDI tender export controls",
+            "GET /api/loadboard/loads/tenders/export",
+            "loads.tenders.export",
+            "TenderExport",
+            "CUSTOMER_TENDER_EXPORT_MAX_ROWS",
+            "restricted_fields_excluded",
+            "customer_tender_export_audit_failed",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing tender export control route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_csv_export_streams_filtered_sorted_allowed_columns() {
+        let source = include_str!("loadboard.rs");
+        let export_section = source
+            .split("async fn export_customer_tenders")
+            .nth(1)
+            .expect("missing export_customer_tenders")
+            .split("\nasync fn ")
+            .next()
+            .expect("export_customer_tenders section");
+
+        for required in [
+            "customer_tender_sort_order_sql(query.sort.as_deref())",
+            "customer_tender_filter_values(&query)",
+            "order by {order_by}",
+            "limit $19",
+            "customer_tenders_csv_chunks(tenders)",
+            "customer_tender_streaming_csv_response(",
+            "Body::from_stream",
+            "saber-edi-tenders.csv",
+            "text/csv; charset=utf-8",
+        ] {
+            assert!(
+                source.contains(required) || export_section.contains(required),
+                "missing streaming CSV export contract {required}"
+            );
+        }
+
+        let first = CustomerTenderRecord {
+            id: Uuid::from_u128(1200),
+            source: "edi_204".to_string(),
+            customer: "Acme, Inc".to_string(),
+            trading_partner: "ACME-EDI".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Chicago, IL".to_string(),
+            pickup_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            delivery_at: DateTime::from_timestamp(1_769_586_400, 0).unwrap(),
+            rate: Some("$4,500".to_string()),
+            references: vec!["PO-1200".to_string()],
+            notes: Some("Do not export".to_string()),
+            state: "new".to_string(),
+            load_id: Some(Uuid::from_u128(1201)),
+            route_target: "/loads/tenders/1200".to_string(),
+            created_at: DateTime::from_timestamp(1_769_400_000, 0).unwrap(),
+            updated_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+        };
+        let second = CustomerTenderRecord {
+            id: Uuid::from_u128(1202),
+            source: "api".to_string(),
+            customer: "Beta Logistics".to_string(),
+            trading_partner: "BETA-API".to_string(),
+            origin: "Austin, TX".to_string(),
+            destination: "Denver, CO".to_string(),
+            pickup_at: DateTime::from_timestamp(1_769_600_000, 0).unwrap(),
+            delivery_at: DateTime::from_timestamp(1_769_686_400, 0).unwrap(),
+            rate: None,
+            references: vec![],
+            notes: None,
+            state: "accepted".to_string(),
+            load_id: None,
+            route_target: "/loads/tenders/1202".to_string(),
+            created_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            updated_at: DateTime::from_timestamp(1_769_600_000, 0).unwrap(),
+        };
+
+        let chunks = customer_tenders_csv_chunks(vec![first, second]);
+        assert_eq!(chunks.len(), 3, "header plus one chunk per tender row");
+        assert_eq!(
+            chunks[0],
+            format!("{}\n", CUSTOMER_TENDER_EXPORT_COLUMNS.join(","))
+        );
+        assert!(
+            chunks[1].starts_with("00000000-0000-0000-0000-0000000004b0,"),
+            "first result row should preserve backend sort order"
+        );
+        assert!(chunks[1].contains("\"Acme, Inc\""));
+        assert!(chunks[2].starts_with("00000000-0000-0000-0000-0000000004b2,"));
+
+        let csv = chunks.join("");
+        for restricted in ["$4,500", "Do not export", "rate", "notes"] {
+            assert!(
+                !csv.contains(restricted),
+                "restricted tender CSV value leaked: {restricted}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "EDI tender CSV export",
+            "Stream behavior:",
+            "one stable header chunk plus one CSV row chunk per exported tender",
+            "GET /api/loadboard/loads/tenders/export",
+            "current filtered and sorted tender result set",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender CSV export route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_sensitive_data_redaction_covers_responses_audit_and_docs() {
+        let source = include_str!("loadboard.rs");
+        for required in [
+            "redact_customer_tender_record_for_user(",
+            "redact_customer_tender_records_for_user(",
+            "redact_customer_tender_audit_value(",
+            "customer_tender_text_is_sensitive(",
+            "can_view_customer_tender_pricing(",
+            "can_view_customer_tender_margin(",
+            "customer_tender_filter_audit_data(&filters)",
+            "redact_customer_tender_audit_value(customer_tender_filter_audit_data(&filters))",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing EDI tender redaction contract {required}"
+            );
+        }
+
+        let tender = CustomerTenderRecord {
+            id: Uuid::from_u128(1300),
+            source: "edi_204".to_string(),
+            customer: "Acme Manufacturing".to_string(),
+            trading_partner: "ACME-EDI".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Chicago, IL".to_string(),
+            pickup_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            delivery_at: DateTime::from_timestamp(1_769_586_400, 0).unwrap(),
+            rate: Some("$4,500 margin 12%".to_string()),
+            references: vec!["PO-1300".to_string()],
+            notes: Some(
+                "Call jane@example.com at 555-1212; token=abc; rate override approved".to_string(),
+            ),
+            state: "new".to_string(),
+            load_id: Some(Uuid::from_u128(1301)),
+            route_target: "/loads/tenders/1300".to_string(),
+            created_at: DateTime::from_timestamp(1_769_400_000, 0).unwrap(),
+            updated_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+        };
+
+        let restricted = redact_customer_tender_record_for_user(
+            tender.clone(),
+            &user(vec!["loads.tenders.read"]),
+        );
+        assert!(restricted.rate.is_none());
+        assert_eq!(restricted.notes.as_deref(), Some("[redacted]"));
+
+        let priced = redact_customer_tender_record_for_user(
+            tender,
+            &user(vec!["loads.tenders.read", "loads.tenders.pricing"]),
+        );
+        assert_eq!(priced.rate.as_deref(), Some("$4,500 margin 12%"));
+        assert_eq!(priced.notes.as_deref(), Some("[redacted]"));
+
+        let audit = redact_customer_tender_audit_value(serde_json::json!({
+            "q": "token=abc rate $4500",
+            "customer": "Acme Manufacturing",
+            "contact_email": "jane@example.com",
+            "pricing_state": "needs_pricing",
+            "nested": {
+                "raw_payload": "ISA*00*SECRET~",
+                "lane": "Dallas Chicago"
+            }
+        }));
+        assert_eq!(audit["q"], "[redacted]");
+        assert_eq!(audit["customer"], "Acme Manufacturing");
+        assert_eq!(audit["contact_email"], "[redacted]");
+        assert_eq!(audit["pricing_state"], "needs_pricing");
+        assert_eq!(audit["nested"]["raw_payload"], "[redacted]");
+        assert_eq!(audit["nested"]["lane"], "Dallas Chicago");
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "EDI tender sensitive data redaction",
+            "docs/edi-tender-redaction-policy.md",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "redact_customer_tender_audit_value",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender redaction route doc {required}"
+            );
+        }
+
+        let policy = include_str!("../../../docs/edi-tender-redaction-policy.md");
+        for required in [
+            "credentials",
+            "raw payload secrets",
+            "restricted instructions",
+            "contact data",
+            "pricing",
+            "margin",
+            "financial fields",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                policy.contains(required),
+                "missing EDI tender redaction policy text {required}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_csrf_header_accepts_only_loads_token() {
         let mut headers = HeaderMap::new();
 
@@ -31826,6 +36312,3530 @@ mod tests {
             assert!(
                 route_docs.contains(required),
                 "missing handoff read model route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_carrier_message_handoff_links_load_carrier_task_unread_and_operator() {
+        let now = Utc::now();
+        let mut load = load_boards_metric_test_record(Uuid::from_u128(91), now, "posted");
+        load.load_number = "SAB-91".to_string();
+        load.carrier = Some("Blue Line Transport".to_string());
+        load.owner = Some("dispatcher@saber.test".to_string());
+
+        let carrier_message = StloadsWebhookEventRecord {
+            id: Uuid::from_u128(92),
+            load_id: load.id,
+            load_number: load.load_number.clone(),
+            event_type: "stloads_carrier_message_received".to_string(),
+            status: "Carrier message".to_string(),
+            result: "Needs response".to_string(),
+            message: "Carrier asked for pickup instructions".to_string(),
+            remote_record_id: Some("stloads-msg-92".to_string()),
+            actor_email: Some("carrier@example.test".to_string()),
+            received_at: now,
+        };
+        let status_event = StloadsWebhookEventRecord {
+            id: Uuid::from_u128(93),
+            load_id: load.id,
+            load_number: load.load_number.clone(),
+            event_type: "stloads_webhook_status_received".to_string(),
+            status: "Posted".to_string(),
+            result: "Processed".to_string(),
+            message: "Posted".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: now,
+        };
+        let related_task = StloadsHandoffRelatedTask {
+            task_id: Uuid::from_u128(94),
+            title: "Respond to carrier message".to_string(),
+            status: "open".to_string(),
+            owner: Some("dispatcher@saber.test".to_string()),
+            route_target: "/tasks/00000000-0000-0000-0000-000000000094".to_string(),
+        };
+
+        let handoffs = stloads_carrier_message_handoffs(
+            &load,
+            &[carrier_message.clone(), status_event],
+            std::slice::from_ref(&related_task),
+        );
+
+        assert_eq!(handoffs.len(), 1);
+        let handoff = &handoffs[0];
+        assert_eq!(handoff.message_id, carrier_message.id.to_string());
+        assert_eq!(handoff.load_id, load.id);
+        assert_eq!(handoff.load_route, format!("/loads/{}", load.id));
+        assert_eq!(handoff.carrier_name.as_deref(), Some("Blue Line Transport"));
+        assert_eq!(
+            handoff.carrier_route.as_deref(),
+            Some("/carriers?search=Blue%20Line%20Transport")
+        );
+        assert_eq!(handoff.task_id, Some(related_task.task_id));
+        assert_eq!(
+            handoff.task_route.as_deref(),
+            Some("/tasks/00000000-0000-0000-0000-000000000094")
+        );
+        assert!(handoff.unread);
+        assert_eq!(
+            handoff.assigned_operator.as_deref(),
+            Some("dispatcher@saber.test")
+        );
+        assert_eq!(
+            handoff.route_target,
+            format!("/load-boards/stloads/{}", load.id)
+        );
+
+        let detail =
+            stloads_handoff_detail_response(&load, &[carrier_message], vec![related_task], false);
+        assert_eq!(detail.message_handoffs.len(), 1);
+
+        let payload =
+            serde_json::to_value(&detail.message_handoffs[0]).expect("message handoff serializes");
+        assert!(payload.get("raw_payload").is_none());
+        assert!(payload.get("provider_response_body").is_none());
+        assert!(!payload.to_string().contains("api_token"));
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-message-handoffs.md");
+        for required in [
+            "StloadsCarrierMessageHandoff",
+            "stloads_carrier_message_handoffs(",
+            "pub message_handoffs: Vec<StloadsCarrierMessageHandoff>",
+            "message_id",
+            "load_route",
+            "carrier_route",
+            "task_route",
+            "unread",
+            "assigned_operator",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier message handoff code {required}"
+            );
+        }
+        for required in [
+            "Load Boards STLoads carrier message handoff",
+            "docs/loadboards-message-handoffs.md",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "message_handoffs",
+            "load link",
+            "carrier link",
+            "task link",
+            "unread state",
+            "operator assignment",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing carrier message handoff route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing carrier message handoff doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_carrier_message_handoff_filters_cover_unread_response_internal_load_and_failed_processing(
+    ) {
+        let now = Utc::now();
+        let load_id = Uuid::from_u128(101);
+        let base = StloadsCarrierMessageHandoff {
+            message_id: "msg-1".to_string(),
+            message_label: "Carrier needs pickup instructions".to_string(),
+            load_id,
+            load_route: format!("/loads/{load_id}"),
+            carrier_name: Some("Blue Line Transport".to_string()),
+            carrier_route: Some("/carriers?search=Blue%20Line%20Transport".to_string()),
+            task_id: Some(Uuid::from_u128(102)),
+            task_route: Some("/tasks/00000000-0000-0000-0000-000000000102".to_string()),
+            unread: true,
+            assigned_operator: Some("dispatcher@saber.test".to_string()),
+            received_at: now,
+            route_target: format!("/load-boards/stloads/{load_id}"),
+        };
+        let internal = StloadsCarrierMessageHandoff {
+            message_id: "msg-2".to_string(),
+            message_label: "Internal follow-up for carrier message".to_string(),
+            carrier_name: None,
+            carrier_route: None,
+            unread: false,
+            assigned_operator: Some("lead@saber.test".to_string()),
+            ..base.clone()
+        };
+        let failed = StloadsCarrierMessageHandoff {
+            message_id: "msg-3".to_string(),
+            message_label: "Failed message processing".to_string(),
+            task_id: None,
+            task_route: None,
+            unread: true,
+            ..base.clone()
+        };
+        let handoffs = vec![base.clone(), internal.clone(), failed.clone()];
+
+        assert_eq!(
+            stloads_filter_carrier_message_handoffs(
+                &handoffs,
+                &StloadsCarrierMessageHandoffFilters {
+                    unread: true,
+                    ..Default::default()
+                },
+            )
+            .iter()
+            .map(|handoff| handoff.message_id.as_str())
+            .collect::<Vec<_>>(),
+            vec!["msg-1", "msg-3"]
+        );
+        assert_eq!(
+            stloads_filter_carrier_message_handoffs(
+                &handoffs,
+                &StloadsCarrierMessageHandoffFilters {
+                    needs_response: true,
+                    ..Default::default()
+                },
+            )
+            .iter()
+            .map(|handoff| handoff.message_id.as_str())
+            .collect::<Vec<_>>(),
+            vec!["msg-1"]
+        );
+        assert_eq!(
+            stloads_filter_carrier_message_handoffs(
+                &handoffs,
+                &StloadsCarrierMessageHandoffFilters {
+                    carrier_response: true,
+                    ..Default::default()
+                },
+            )
+            .iter()
+            .map(|handoff| handoff.message_id.as_str())
+            .collect::<Vec<_>>(),
+            vec!["msg-1", "msg-3"]
+        );
+        assert_eq!(
+            stloads_filter_carrier_message_handoffs(
+                &handoffs,
+                &StloadsCarrierMessageHandoffFilters {
+                    internal_follow_up: true,
+                    ..Default::default()
+                },
+            )
+            .iter()
+            .map(|handoff| handoff.message_id.as_str())
+            .collect::<Vec<_>>(),
+            vec!["msg-2"]
+        );
+        assert_eq!(
+            stloads_filter_carrier_message_handoffs(
+                &handoffs,
+                &StloadsCarrierMessageHandoffFilters {
+                    load_id: Some(load_id),
+                    ..Default::default()
+                },
+            )
+            .len(),
+            3
+        );
+        assert_eq!(
+            stloads_filter_carrier_message_handoffs(
+                &handoffs,
+                &StloadsCarrierMessageHandoffFilters {
+                    failed_processing: true,
+                    ..Default::default()
+                },
+            )
+            .iter()
+            .map(|handoff| handoff.message_id.as_str())
+            .collect::<Vec<_>>(),
+            vec!["msg-3"]
+        );
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-message-handoffs.md");
+        for required in [
+            "StloadsCarrierMessageHandoffFilters",
+            "stloads_filter_carrier_message_handoffs(",
+            "unread",
+            "needs_response",
+            "carrier_response",
+            "internal_follow_up",
+            "load_id",
+            "failed_processing",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier message handoff filter code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier message handoff filter route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing carrier message handoff filter doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_duplicate_posting_prevention_blocks_active_stloads_posts_unless_requeue_or_approved_repost(
+    ) {
+        assert_eq!(
+            stloads_duplicate_posting_decision(
+                Some("posted"),
+                StloadsDuplicatePostingAction::Push,
+                false,
+                None,
+            ),
+            StloadsDuplicatePostingDecision::Blocked
+        );
+        assert_eq!(
+            stloads_duplicate_posting_decision(
+                Some("queued"),
+                StloadsDuplicatePostingAction::Queue,
+                false,
+                None,
+            ),
+            StloadsDuplicatePostingDecision::Blocked
+        );
+        assert_eq!(
+            stloads_duplicate_posting_decision(
+                Some("booked"),
+                StloadsDuplicatePostingAction::Push,
+                true,
+                Some("approval-42"),
+            ),
+            StloadsDuplicatePostingDecision::AllowedApprovedRepost
+        );
+        assert_eq!(
+            stloads_duplicate_posting_decision(
+                Some("posted"),
+                StloadsDuplicatePostingAction::Requeue,
+                false,
+                None,
+            ),
+            StloadsDuplicatePostingDecision::AllowedExplicitRequeue
+        );
+        assert_eq!(
+            stloads_duplicate_posting_decision(
+                Some("closed"),
+                StloadsDuplicatePostingAction::Push,
+                false,
+                None,
+            ),
+            StloadsDuplicatePostingDecision::Allowed
+        );
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required in [
+            "StloadsDuplicatePostingDecision",
+            "StloadsDuplicatePostingAction",
+            "stloads_duplicate_posting_decision(",
+            "stloads_active_post_state_for_load(",
+            "stloads_duplicate_posting_blocked",
+            "duplicate_stloads_post_blocked",
+            "approved_repost",
+            "repost_approval_id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing duplicate posting prevention code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing duplicate posting prevention route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing duplicate posting prevention doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_duplicate_detection_matches_saber_identity_lane_reference_windows_and_provider_record(
+    ) {
+        let load_id = Uuid::from_u128(111);
+        let first = LoadBoardDuplicateCandidate {
+            saber_load_id: load_id,
+            load_number: Some(" SAB-111 ".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Tulsa, OK".to_string()),
+            customer_reference: Some(" REF-42 ".to_string()),
+            pickup_window: Some("2026-05-27T12:15:00Z".to_string()),
+            delivery_window: Some("2026-05-28T15:45:00Z".to_string()),
+            stloads_provider_record_id: Some(" ST-REMOTE-111 ".to_string()),
+        };
+        let same = LoadBoardDuplicateCandidate {
+            saber_load_id: load_id,
+            load_number: Some("sab-111".to_string()),
+            origin: Some("dallas tx".to_string()),
+            destination: Some("Tulsa OK".to_string()),
+            customer_reference: Some("ref 42".to_string()),
+            pickup_window: Some("2026-05-27T12:44:00Z".to_string()),
+            delivery_window: Some("2026-05-28T15:10:00Z".to_string()),
+            stloads_provider_record_id: Some("st-remote-111".to_string()),
+        };
+        let different_reference = LoadBoardDuplicateCandidate {
+            customer_reference: Some("REF-99".to_string()),
+            ..same.clone()
+        };
+
+        let duplicate = load_board_duplicate_detection(&first, &same);
+        assert!(duplicate.is_duplicate);
+        assert_eq!(
+            duplicate.match_fields,
+            vec![
+                "saber_load_id",
+                "load_number",
+                "lane",
+                "customer_reference",
+                "pickup_window",
+                "delivery_window",
+                "stloads_provider_record_id",
+            ]
+        );
+        assert_eq!(
+            duplicate.key,
+            "sab111|dallastx>tulsaok|ref42|494412|494439|stremote111"
+        );
+
+        let not_duplicate = load_board_duplicate_detection(&first, &different_reference);
+        assert!(!not_duplicate.is_duplicate);
+        assert!(!not_duplicate.match_fields.contains(&"customer_reference"));
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-duplicate-detection.md");
+        for required in [
+            "LoadBoardDuplicateCandidate",
+            "LoadBoardDuplicateDetection",
+            "load_board_duplicate_detection(",
+            "load_board_duplicate_key(",
+            "saber_load_id",
+            "load_number",
+            "lane",
+            "customer_reference",
+            "pickup_window",
+            "delivery_window",
+            "stloads_provider_record_id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Load Boards duplicate detection code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards duplicate detection route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards duplicate detection doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_pre_action_audit_evidence_covers_stloads_and_bulk_actions() {
+        let now = Utc::now();
+        let operator_id = Uuid::from_u128(121);
+        let evidence = load_board_pre_action_evidence(
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "push",
+            "Posted",
+            "Ready",
+            vec!["SAB-121".to_string()],
+            Some("Push SAB-121 to STLoads?".to_string()),
+            operator_id,
+            "Saber Logistics",
+            now,
+            Some("corr-121"),
+        );
+
+        assert_eq!(
+            evidence.route,
+            "POST /api/loadboard/stloads/push?load_id={load_id}"
+        );
+        assert_eq!(evidence.action, "push");
+        assert_eq!(evidence.visible_status, "Posted");
+        assert_eq!(evidence.validation_state, "Ready");
+        assert_eq!(evidence.selected_records, vec!["SAB-121".to_string()]);
+        assert_eq!(
+            evidence.confirmation_text.as_deref(),
+            Some("Push SAB-121 to STLoads?")
+        );
+        assert_eq!(evidence.operator_id, operator_id.to_string());
+        assert_eq!(evidence.company, "Saber Logistics");
+        assert_eq!(evidence.timestamp, now);
+        assert_eq!(evidence.correlation_id.as_deref(), Some("corr-121"));
+
+        for (route, action) in [
+            ("POST /api/loadboard/stloads/push?load_id={load_id}", "push"),
+            (
+                "POST /api/loadboard/stloads/queue?load_id={load_id}",
+                "queue",
+            ),
+            (
+                "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+                "withdraw",
+            ),
+            (
+                "POST /api/loadboard/stloads/close?load_id={load_id}",
+                "close",
+            ),
+            (
+                "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+                "requeue",
+            ),
+            ("POST /api/loadboard/stloads/errors/:id/retry", "retry"),
+            ("POST /api/loadboard/stloads/errors/:id/resolve", "resolve"),
+            ("POST /api/loadboard/stloads/errors/:id/dismiss", "dismiss"),
+            ("POST /api/loadboard/loads/bulk", "bulk"),
+        ] {
+            assert_eq!(
+                load_board_pre_action_evidence_for_route(route),
+                Some(action),
+                "missing evidence mapping for {route}"
+            );
+        }
+
+        let audit = load_board_pre_action_evidence_audit_event(&evidence);
+        assert_eq!(audit["event"], "loadboard_pre_action_evidence_captured");
+        assert_eq!(audit["route"], evidence.route);
+        assert_eq!(audit["action"], evidence.action);
+        assert_eq!(audit["visible_status"], "Posted");
+        assert_eq!(audit["validation_state"], "Ready");
+        assert_eq!(audit["selected_records"], serde_json::json!(["SAB-121"]));
+        assert_eq!(audit["company"], "Saber Logistics");
+        assert!(audit.get("raw_payload").is_none());
+        assert!(audit.get("provider_response_body").is_none());
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-audit-evidence.md");
+        for required in [
+            "LoadBoardPreActionEvidence",
+            "load_board_pre_action_evidence(",
+            "load_board_pre_action_evidence_for_load(",
+            "load_board_pre_action_evidence_for_bulk(",
+            "load_board_pre_action_evidence_for_route(",
+            "load_board_pre_action_evidence_audit_event(",
+            "loadboard_pre_action_evidence_captured",
+            "pub visible_status: Option<String>",
+            "pub validation_state: Option<String>",
+            "pub selected_records: Option<String>",
+            "pub selected_records: Option<Vec<String>>",
+            "\"pre_action_evidence\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing pre-action evidence code {required}"
+            );
+        }
+        for required in [
+            "Load Boards pre-action audit evidence",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing pre-action evidence route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing pre-action evidence doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_redacted_pre_action_snapshot_storage_keeps_only_operator_evidence_fields() {
+        let now = Utc::now();
+        let evidence = load_board_pre_action_evidence(
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "withdraw",
+            "Posted",
+            "Ready",
+            vec![
+                "SAB-121".to_string(),
+                "authorization token should not leak".to_string(),
+            ],
+            Some("Withdraw after password check".to_string()),
+            Uuid::from_u128(212),
+            "Saber Logistics",
+            now,
+            Some("corr-212"),
+        );
+
+        let snapshot = load_board_pre_action_snapshot(&evidence);
+
+        assert_eq!(snapshot["storage"], "search_audit_log");
+        assert_eq!(snapshot["kind"], "loadboard_pre_action_snapshot");
+        assert_eq!(snapshot["event"], "loadboard_pre_action_evidence_captured");
+        assert_eq!(snapshot["route"], evidence.route);
+        assert_eq!(snapshot["action"], "withdraw");
+        assert_eq!(snapshot["visible_status"], "Posted");
+        assert_eq!(snapshot["validation_state"], "Ready");
+        assert_eq!(snapshot["selected_records"][0], "SAB-121");
+        assert_eq!(snapshot["selected_records"][1], "[redacted]");
+        assert_eq!(snapshot["confirmation_text"], "[redacted]");
+        assert_eq!(snapshot["operator_id"], Uuid::from_u128(212).to_string());
+        assert_eq!(snapshot["company"], "Saber Logistics");
+        assert_eq!(snapshot["timestamp"], now.to_rfc3339());
+        assert_eq!(snapshot["correlation_id"], "corr-212");
+        assert!(snapshot.get("raw_payload").is_none());
+        assert!(snapshot.get("provider_response_body").is_none());
+        assert!(snapshot.get("authorization").is_none());
+        assert!(snapshot.get("cookie").is_none());
+
+        let audit = load_board_pre_action_evidence_audit_event(&evidence);
+        assert_eq!(audit["pre_action_snapshot"], snapshot);
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-audit-evidence.md");
+        for required in [
+            "LoadBoardPreActionSnapshot",
+            "load_board_pre_action_snapshot(",
+            "\"pre_action_snapshot\"",
+            "\"storage\": \"search_audit_log\"",
+            "redact_load_audit_value",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing redacted snapshot storage code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing redacted snapshot storage route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing redacted snapshot storage doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_emergency_stop_blocks_outgoing_stloads_and_bulk_mutations() {
+        for route in [
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            let decision = load_board_emergency_stop_decision(true, route);
+            assert!(decision.blocked, "emergency stop should block {route}");
+            assert_eq!(decision.code, "loadboards_emergency_stop_enabled");
+            assert_eq!(decision.message, "Load board outbound actions are paused.");
+            assert_eq!(decision.route, route);
+        }
+
+        assert!(
+            !load_board_emergency_stop_decision(
+                false,
+                "POST /api/loadboard/stloads/push?load_id={load_id}"
+            )
+            .blocked
+        );
+        assert!(
+            !load_board_emergency_stop_decision(true, "GET /api/loadboard/stloads/events").blocked
+        );
+        assert!(load_board_emergency_stop_env_enabled(Some("true")));
+        assert!(load_board_emergency_stop_env_enabled(Some("1")));
+        assert!(load_board_emergency_stop_env_enabled(Some("enabled")));
+        assert!(load_board_emergency_stop_env_enabled(Some("on")));
+        assert!(!load_board_emergency_stop_env_enabled(Some("false")));
+        assert!(!load_board_emergency_stop_env_enabled(None));
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-emergency-stop.md");
+        for required in [
+            "LoadBoardEmergencyStopDecision",
+            "load_board_emergency_stop_decision(",
+            "load_board_emergency_stop_guard(",
+            "load_board_stloads_emergency_stop_enabled(",
+            "LOADBOARDS_STLOADS_EMERGENCY_STOP",
+            "loadboards_emergency_stop_enabled",
+            "Load board outbound actions are paused.",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing emergency stop code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing emergency stop route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing emergency stop doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_emergency_stop_audit_log_is_admin_only_and_records_required_evidence() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(313),
+            email: "admin@saber.test".to_string(),
+            display_name: "Saber Admin".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![LOADS_ADMIN.to_string()],
+        };
+        let timestamp = Utc::now();
+        let entry = load_board_emergency_stop_audit_entry(
+            &actor,
+            "Current emergency stop state reviewed",
+            true,
+            timestamp,
+            Some("corr-313"),
+        );
+
+        assert_eq!(entry.actor_user_id, actor.id.to_string());
+        assert_eq!(entry.actor_email, actor.email);
+        assert_eq!(entry.company, "Saber Logistics");
+        assert_eq!(entry.reason, "Current emergency stop state reviewed");
+        assert!(entry.enabled_state);
+        assert!(!entry.disabled_state);
+        assert_eq!(entry.timestamp, timestamp);
+        assert_eq!(entry.correlation_id.as_deref(), Some("corr-313"));
+
+        let audit = load_board_emergency_stop_audit_payload(&entry);
+        assert_eq!(audit["event"], "loadboards_emergency_stop_audit");
+        assert_eq!(audit["actor_user_id"], Uuid::from_u128(313).to_string());
+        assert_eq!(audit["actor_email"], "admin@saber.test");
+        assert_eq!(audit["enabled_state"], true);
+        assert_eq!(audit["disabled_state"], false);
+        assert_eq!(audit["correlation_id"], "corr-313");
+        assert!(audit.get("raw_payload").is_none());
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-emergency-stop.md");
+        for required in [
+            "GET /api/loadboard/stloads/emergency-stop/audit",
+            "get_stloads_emergency_stop_audit",
+            "LoadBoardEmergencyStopAuditEntry",
+            "LoadBoardEmergencyStopAuditResponse",
+            "load_board_emergency_stop_audit_entry(",
+            "load_board_emergency_stop_audit_payload(",
+            "loadboards_emergency_stop_audit",
+            "Current emergency stop state reviewed",
+            "permission: LOADS_ADMIN",
+            "legacy_permissions: &[\"search.admin\"]",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing emergency stop audit code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing emergency stop audit route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing emergency stop audit doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_backfill_import_workflow_links_reconciles_and_marks_external_only() {
+        let linked_load_id = Uuid::from_u128(414);
+        let reconciled_load_id = Uuid::from_u128(415);
+        let request = StloadsBackfillImportRequest {
+            dry_run: false,
+            import_reason: Some("Historical STLoads cleanup".to_string()),
+            records: vec![
+                StloadsBackfillImportRecord {
+                    remote_record_id: "STL-100".to_string(),
+                    action: StloadsBackfillImportAction::Link,
+                    load_id: Some(linked_load_id),
+                    status: Some("posted".to_string()),
+                    carrier: Some("Blue Line".to_string()),
+                    customer: Some("Acme Foods".to_string()),
+                    reason: Some("Local load found".to_string()),
+                    observed_at: Some(Utc::now()),
+                },
+                StloadsBackfillImportRecord {
+                    remote_record_id: "STL-101".to_string(),
+                    action: StloadsBackfillImportAction::Reconcile,
+                    load_id: Some(reconciled_load_id),
+                    status: Some("booked".to_string()),
+                    carrier: Some("North Carrier".to_string()),
+                    customer: Some("Saber Foods".to_string()),
+                    reason: Some("Status corrected".to_string()),
+                    observed_at: Some(Utc::now()),
+                },
+                StloadsBackfillImportRecord {
+                    remote_record_id: "STL-102".to_string(),
+                    action: StloadsBackfillImportAction::ExternalOnly,
+                    load_id: None,
+                    status: Some("closed".to_string()),
+                    carrier: None,
+                    customer: Some("Legacy Customer".to_string()),
+                    reason: Some("No Saber load exists".to_string()),
+                    observed_at: Some(Utc::now()),
+                },
+            ],
+        };
+
+        let plan = load_board_stloads_backfill_import_plan(&request);
+        assert_eq!(plan.link_count, 1);
+        assert_eq!(plan.reconcile_count, 1);
+        assert_eq!(plan.external_only_count, 1);
+        assert_eq!(plan.results[0].state, "linked");
+        assert_eq!(plan.results[1].state, "reconciled");
+        assert_eq!(plan.results[2].state, "external_only");
+        assert_eq!(
+            plan.results[0].route_target.as_deref(),
+            Some("/loads/00000000-0000-0000-0000-00000000019e")
+        );
+        assert_eq!(
+            load_board_stloads_backfill_import_event_type(StloadsBackfillImportAction::Link),
+            "stloads_backfill_linked"
+        );
+        assert_eq!(
+            load_board_stloads_backfill_import_event_type(StloadsBackfillImportAction::Reconcile),
+            "stloads_backfill_reconciled"
+        );
+        assert_eq!(
+            load_board_stloads_backfill_import_event_type(
+                StloadsBackfillImportAction::ExternalOnly
+            ),
+            "stloads_backfill_external_only"
+        );
+
+        let audit =
+            load_board_stloads_backfill_import_audit_payload("Saber Logistics", &request, &plan);
+        assert_eq!(audit["operation"], "stloads_backfill_import");
+        assert_eq!(audit["link_count"], 1);
+        assert_eq!(audit["reconcile_count"], 1);
+        assert_eq!(audit["external_only_count"], 1);
+        assert_eq!(audit["dry_run"], false);
+        assert!(audit.get("raw_payload").is_none());
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-backfill-import.md");
+        for required in [
+            "POST /api/loadboard/stloads/backfill/import",
+            "import_stloads_backfill_records",
+            "StloadsBackfillImportRequest",
+            "StloadsBackfillImportAction",
+            "StloadsBackfillImportResponse",
+            "load_board_stloads_backfill_import_plan(",
+            "load_board_stloads_backfill_import_audit_payload(",
+            "stloads_backfill_linked",
+            "stloads_backfill_reconciled",
+            "stloads_backfill_external_only",
+            "external_only",
+            "permission: LOADS_ADMIN",
+            "legacy_permissions: &[\"search.admin\"]",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing STLoads backfill import code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads backfill import route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing STLoads backfill import doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_backfill_import_validation_flags_unsafe_rows_without_importing() {
+        let duplicate_load_id = Uuid::from_u128(516);
+        let stale_seen_at =
+            DateTime::from_timestamp(1_704_108_000, 0).expect("valid stale timestamp");
+        let request = StloadsBackfillImportRequest {
+            dry_run: true,
+            import_reason: Some("Historical STLoads validation".to_string()),
+            records: vec![
+                StloadsBackfillImportRecord {
+                    remote_record_id: "STL-200".to_string(),
+                    action: StloadsBackfillImportAction::Link,
+                    load_id: Some(duplicate_load_id),
+                    status: Some("posted".to_string()),
+                    carrier: Some("Blue Line".to_string()),
+                    customer: Some("Acme Foods".to_string()),
+                    reason: None,
+                    observed_at: Some(Utc::now()),
+                },
+                StloadsBackfillImportRecord {
+                    remote_record_id: "STL-200".to_string(),
+                    action: StloadsBackfillImportAction::Reconcile,
+                    load_id: Some(duplicate_load_id),
+                    status: Some("cancelled".to_string()),
+                    carrier: None,
+                    customer: None,
+                    reason: None,
+                    observed_at: Some(stale_seen_at),
+                },
+                StloadsBackfillImportRecord {
+                    remote_record_id: "STL-201".to_string(),
+                    action: StloadsBackfillImportAction::Link,
+                    load_id: None,
+                    status: Some("posted".to_string()),
+                    carrier: Some("North Carrier".to_string()),
+                    customer: Some("Saber Foods".to_string()),
+                    reason: None,
+                    observed_at: Some(Utc::now()),
+                },
+            ],
+        };
+
+        let response = validate_stloads_backfill_import_records_for_request(&request, Utc::now());
+
+        assert!(!response.valid);
+        assert_eq!(response.accepted_count, 1);
+        assert_eq!(response.rejected_count, 2);
+        assert_eq!(response.created_count, 0);
+        for expected in [
+            "duplicate_remote_record_id",
+            "duplicate_saber_load_link",
+            "missing_saber_load_link",
+            "unsupported_stloads_status",
+            "missing_carrier_data",
+            "missing_customer_data",
+            "stale_stloads_record",
+        ] {
+            assert!(
+                response.errors.iter().any(|error| error.code == expected),
+                "missing backfill validation error {expected}"
+            );
+        }
+
+        let audit = load_board_stloads_backfill_validation_audit_payload(
+            "Saber Logistics",
+            &request,
+            &response,
+        );
+        assert_eq!(audit["operation"], "stloads_backfill_import_validate");
+        assert_eq!(audit["validation_only"], true);
+        assert_eq!(audit["created_count"], 0);
+        assert!(audit.get("raw_payload").is_none());
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-backfill-import-validation.md");
+        for required in [
+            "POST /api/loadboard/stloads/backfill/import/validate",
+            "validate_stloads_backfill_import_records",
+            "StloadsBackfillImportValidationResponse",
+            "StloadsBackfillImportValidationError",
+            "validate_stloads_backfill_import_records_for_request(",
+            "load_board_stloads_backfill_validation_audit_payload(",
+            "duplicate_remote_record_id",
+            "duplicate_saber_load_link",
+            "missing_saber_load_link",
+            "unsupported_stloads_status",
+            "missing_carrier_data",
+            "missing_customer_data",
+            "stale_stloads_record",
+            "validation_only",
+            "created_count",
+            "permission: LOADS_ADMIN",
+            "legacy_permissions: &[\"search.admin\"]",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing STLoads backfill validation code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads backfill validation route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing STLoads backfill validation doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_retention_policy_covers_operational_evidence_classes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-retention-policy.md");
+
+        for required in [
+            "Load Boards retention policy",
+            "docs/loadboards-retention-policy.md",
+            "handoff payloads",
+            "webhook events",
+            "sync errors",
+            "reconciliation records",
+            "redacted technical metadata",
+            "audit snapshots",
+            "search_audit_log",
+            "load_events",
+            "legal hold",
+            "regulatory retention hold",
+            "STLoads remains the load board of record",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards retention route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards retention policy doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_retention_controls_define_enforcement_without_request_time_cleanup() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-retention-controls.md");
+
+        for required in [
+            "Load Boards retention controls",
+            "docs/loadboards-retention-controls.md",
+            "scheduled cleanup task",
+            "Code Engine job",
+            "company-scoped",
+            "batch-limited",
+            "dry run",
+            "approval gate",
+            "hold precheck",
+            "legal hold",
+            "regulatory retention hold",
+            "unresolved STLoads reconciliation",
+            "open sync error",
+            "search_audit_log",
+            "load_events",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards retention controls route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards retention controls doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_support_diagnostics_bundle_contains_redacted_single_record_evidence() {
+        let load_id = Uuid::from_u128(616);
+        let handoff_id = Uuid::from_u128(617);
+        let first = DateTime::from_timestamp(1_767_000_000, 0).unwrap();
+        let latest = DateTime::from_timestamp(1_767_003_600, 0).unwrap();
+        let summary = StloadsHandoffReadModel {
+            contract_version: loads_contract_version_string(),
+            load_id,
+            load_number: "SAB-616".to_string(),
+            customer: Some("Acme Foods".to_string()),
+            lane: "Dallas, TX -> Tulsa, OK".to_string(),
+            local_status: "covered".to_string(),
+            handoff_state: "Retry available".to_string(),
+            queue_state: "failed".to_string(),
+            remote_record_id: Some("STL-616".to_string()),
+            last_event_label: Some("Push failed".to_string()),
+            last_event_at: Some(latest),
+            retryable: true,
+            route_target: "/load-boards/stloads/00000000-0000-0000-0000-000000000268".to_string(),
+        };
+        let timeline = vec![
+            StloadsHandoffTimelineEntry {
+                id: Uuid::from_u128(618),
+                event_type: "stloads_push_queued".to_string(),
+                label: "Queued".to_string(),
+                result: "queued".to_string(),
+                message: "Queued for STLoads".to_string(),
+                actor_email: Some("ops@saber.test".to_string()),
+                remote_record_id: Some("STL-616".to_string()),
+                occurred_at: first,
+            },
+            StloadsHandoffTimelineEntry {
+                id: Uuid::from_u128(619),
+                event_type: "stloads_push_failed".to_string(),
+                label: "Push failed".to_string(),
+                result: "failed".to_string(),
+                message: "STLoads unavailable".to_string(),
+                actor_email: Some("ops@saber.test".to_string()),
+                remote_record_id: Some("STL-616".to_string()),
+                occurred_at: latest,
+            },
+        ];
+        let retry_history = vec![timeline[1].clone()];
+
+        let bundle = load_board_support_diagnostics_bundle(
+            handoff_id,
+            &summary,
+            &timeline,
+            &retry_history,
+            serde_json::json!({
+                "correlation_id": "corr-616",
+                "api_token": "super-secret-token",
+                "route": "POST /api/loadboard/stloads/push?load_id={load_id}"
+            }),
+            serde_json::json!({
+                "correlation_ids": ["corr-616", "corr-617"],
+                "authorization": "Bearer secret",
+                "status": "failed"
+            }),
+            latest,
+        );
+
+        assert_eq!(bundle.handoff_id, handoff_id);
+        assert_eq!(bundle.load_id, load_id);
+        assert_eq!(bundle.provider_record_id.as_deref(), Some("STL-616"));
+        assert_eq!(bundle.correlation_ids, vec!["corr-616", "corr-617"]);
+        assert_eq!(bundle.timestamps.first_event_at, Some(first));
+        assert_eq!(bundle.timestamps.latest_event_at, Some(latest));
+        assert_eq!(bundle.retry_trail.len(), 1);
+        assert_eq!(bundle.current_state, "Retry available");
+        assert_eq!(bundle.redacted_request_metadata["api_token"], "[redacted]");
+        assert_eq!(
+            bundle.redacted_response_metadata["authorization"],
+            "[redacted]"
+        );
+        assert_eq!(bundle.route, "GET /api/loadboard/stloads/handoffs/:id");
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-support-diagnostics.md");
+        for required in [
+            "LoadBoardSupportDiagnosticsBundle",
+            "LoadBoardSupportDiagnosticsTimestamps",
+            "LoadBoardSupportDiagnosticsRetryEntry",
+            "load_board_support_diagnostics_bundle(",
+            "load_board_support_diagnostics_correlation_ids(",
+            "redacted_request_metadata",
+            "redacted_response_metadata",
+            "current_state",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Load Boards support diagnostics code {required}"
+            );
+        }
+        for required in [
+            "handoff id",
+            "provider record id",
+            "correlation ids",
+            "timestamps",
+            "retry trail",
+            "redacted request metadata",
+            "redacted response metadata",
+            "current state",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards support diagnostics route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards support diagnostics doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_support_diagnostics_export_is_admin_redacted_audited_and_expiring() {
+        let load_id = Uuid::from_u128(716);
+        let handoff_id = Uuid::from_u128(717);
+        let generated_at = DateTime::from_timestamp(1_767_010_000, 0).unwrap();
+        let summary = StloadsHandoffReadModel {
+            contract_version: loads_contract_version_string(),
+            load_id,
+            load_number: "SAB-716".to_string(),
+            customer: Some("Acme Foods".to_string()),
+            lane: "Dallas, TX -> Tulsa, OK".to_string(),
+            local_status: "covered".to_string(),
+            handoff_state: "Retry available".to_string(),
+            queue_state: "failed".to_string(),
+            remote_record_id: Some("STL-716".to_string()),
+            last_event_label: Some("Push failed".to_string()),
+            last_event_at: Some(generated_at),
+            retryable: true,
+            route_target: "/load-boards/stloads/00000000-0000-0000-0000-0000000002cc".to_string(),
+        };
+        let bundle = load_board_support_diagnostics_bundle(
+            handoff_id,
+            &summary,
+            &[],
+            &[],
+            serde_json::json!({
+                "correlation_id": "corr-716",
+                "api_token": "secret"
+            }),
+            serde_json::json!({
+                "authorization": "Bearer secret",
+                "status": "failed"
+            }),
+            generated_at,
+        );
+        let response = load_board_support_diagnostics_export_response(bundle, generated_at);
+
+        assert_eq!(
+            response.route,
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export"
+        );
+        assert_eq!(
+            response.expires_at,
+            generated_at + chrono::Duration::hours(24)
+        );
+        assert_eq!(response.bundle.handoff_id, handoff_id);
+        assert_eq!(
+            response.bundle.provider_record_id.as_deref(),
+            Some("STL-716")
+        );
+        assert_eq!(
+            response.bundle.redacted_request_metadata["api_token"],
+            "[redacted]"
+        );
+        assert_eq!(
+            response.bundle.redacted_response_metadata["authorization"],
+            "[redacted]"
+        );
+
+        let policy =
+            load_permission_route("GET /api/loadboard/stloads/handoffs/:id/diagnostics/export")
+                .expect("support diagnostics export permission policy");
+        assert_eq!(policy.permission, LOADS_ADMIN);
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.admin"]),
+            policy
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec!["loads.stloads"]),
+            policy
+        ));
+
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-support-diagnostics.md");
+        for required in [
+            "\"/stloads/handoffs/:id/diagnostics/export\"",
+            "get(export_stloads_support_diagnostics)",
+            "LoadBoardSupportDiagnosticsExportResponse",
+            "load_board_support_diagnostics_export_response(",
+            "export_stloads_support_diagnostics",
+            "loadboards_support_diagnostics_export",
+            "LoadsRateLimitBucket::Export",
+            "load_route_audit_event(",
+            "permission: LOADS_ADMIN",
+            "legacy_permissions: &[\"search.admin\"]",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Load Boards support diagnostics export code {required}"
+            );
+        }
+        for required in [
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "admin-only",
+            "redaction",
+            "permission checks",
+            "audit logging",
+            "expiration",
+            "LoadBoardSupportDiagnosticsExportResponse",
+            "loadboards_support_diagnostics_export",
+            "permission: LOADS_ADMIN",
+            "legacy_permissions: &[\"search.admin\"]",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards support diagnostics export route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards support diagnostics export doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_operator_language_review_blocks_computer_speak_across_operator_surfaces() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-operator-language-review.md");
+
+        for required in [
+            "Load Boards operator language review",
+            "docs/loadboards-operator-language-review.md",
+            "statuses",
+            "actions",
+            "filters",
+            "errors",
+            "confirmations",
+            "empty states",
+            "route names",
+            "database names",
+            "provider codes",
+            "raw validation keys",
+            "No computer-speak",
+            "operator-safe",
+            "plain English",
+            "STLoads remains the load board of record",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards operator language route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards operator language doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_operator_state_taxonomy_defines_all_canonical_states() {
+        let states = load_board_operator_state_taxonomy();
+        assert_eq!(
+            states,
+            vec![
+                "Ready",
+                "Needs review",
+                "Waiting",
+                "Posted",
+                "Booked",
+                "Failed",
+                "Retry available",
+                "Withdrawn",
+                "Closed",
+                "Stale",
+                "Disabled",
+            ]
+        );
+        assert_eq!(load_board_operator_state_label("ready_to_post"), "Ready");
+        assert_eq!(
+            load_board_operator_state_label("needs_action"),
+            "Needs review"
+        );
+        assert_eq!(load_board_operator_state_label("queued"), "Waiting");
+        assert_eq!(load_board_operator_state_label("accepted"), "Posted");
+        assert_eq!(load_board_operator_state_label("carrier_booked"), "Booked");
+        assert_eq!(load_board_operator_state_label("sync_error"), "Failed");
+        assert_eq!(
+            load_board_operator_state_label("retryable"),
+            "Retry available"
+        );
+        assert_eq!(
+            load_board_operator_state_label("withdraw_queued"),
+            "Withdrawn"
+        );
+        assert_eq!(load_board_operator_state_label("completed"), "Closed");
+        assert_eq!(load_board_operator_state_label("out_of_order"), "Stale");
+        assert_eq!(load_board_operator_state_label("not_permitted"), "Disabled");
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-operator-state-taxonomy.md");
+        for required in [
+            "Load Boards operator state taxonomy",
+            "docs/loadboards-operator-state-taxonomy.md",
+            "Ready",
+            "Needs review",
+            "Waiting",
+            "Posted",
+            "Booked",
+            "Failed",
+            "Retry available",
+            "Withdrawn",
+            "Closed",
+            "Stale",
+            "Disabled",
+            "load_board_operator_state_taxonomy(",
+            "load_board_operator_state_label(",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards operator state route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards operator state doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_route_documentation_index_covers_required_production_topics() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-route-documentation-index.md");
+
+        for required in [
+            "Load Boards route documentation index",
+            "docs/loadboards-route-documentation-index.md",
+            "carrier responses",
+            "posting rules",
+            "rate visibility policy",
+            "carrier safety",
+            "lifecycle SLA",
+            "message handoff",
+            "duplicate prevention",
+            "emergency stop",
+            "backfill/import",
+            "retention",
+            "support diagnostics",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/emergency-stop/audit",
+            "POST /api/loadboard/stloads/backfill/import",
+            "POST /api/loadboard/stloads/backfill/import/validate",
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "STLoads remains the load board of record",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards route documentation index route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards route documentation index doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_legal_compliance_controls_define_external_publish_boundaries() {
+        let controls = load_board_legal_compliance_controls();
+
+        for allowed in [
+            "load number",
+            "origin city and state",
+            "destination city and state",
+            "equipment type",
+            "weight",
+            "pickup window",
+            "delivery window",
+            "public contact method",
+        ] {
+            assert!(
+                controls.externally_shareable_fields.contains(&allowed),
+                "missing externally shareable field {allowed}"
+            );
+        }
+
+        for approval in [
+            "exact pickup address",
+            "exact delivery address",
+            "visible rate",
+            "customer name",
+            "commodity details",
+            "hazmat details",
+            "temperature requirements",
+            "accessorial instructions",
+        ] {
+            assert!(
+                controls.approval_required_fields.contains(&approval),
+                "missing approval-required field {approval}"
+            );
+        }
+
+        for blocked in [
+            "customer contract text",
+            "internal rate math",
+            "margin",
+            "carrier cost",
+            "private notes",
+            "credentials",
+            "tokens",
+            "raw provider payloads",
+            "legal notes",
+            "claim strategy",
+        ] {
+            assert!(
+                controls.never_published_fields.contains(&blocked),
+                "missing never-published field {blocked}"
+            );
+        }
+
+        assert_eq!(
+            controls.audit_events,
+            vec![
+                "loadboard_external_share_allowed",
+                "loadboard_external_share_approval_required",
+                "loadboard_external_share_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-legal-compliance-controls.md");
+        for required in [
+            "Load Boards legal and compliance controls",
+            "docs/loadboards-legal-compliance-controls.md",
+            "externally shareable fields",
+            "approval-required fields",
+            "never-published fields",
+            "load_board_legal_compliance_controls(",
+            "loadboard_external_share_allowed",
+            "loadboard_external_share_approval_required",
+            "loadboard_external_share_blocked",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards legal compliance route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards legal compliance doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_approval_evidence_covers_required_publish_sections() {
+        let evidence = load_board_posting_approval_evidence_requirements();
+
+        for required_section in [
+            "customer details",
+            "lane details",
+            "rate details",
+            "equipment details",
+            "document visibility",
+        ] {
+            assert!(
+                evidence
+                    .sections
+                    .iter()
+                    .any(|section| section.name == required_section),
+                "missing approval evidence section {required_section}"
+            );
+        }
+
+        let customer = evidence
+            .sections
+            .iter()
+            .find(|section| section.name == "customer details")
+            .expect("customer details evidence");
+        assert!(customer
+            .required_evidence
+            .contains(&"customer posting policy"));
+        assert!(customer
+            .required_evidence
+            .contains(&"customer disclosure approval"));
+
+        let lane = evidence
+            .sections
+            .iter()
+            .find(|section| section.name == "lane details")
+            .expect("lane details evidence");
+        assert!(lane.required_evidence.contains(&"origin visibility"));
+        assert!(lane.required_evidence.contains(&"destination visibility"));
+
+        let rate = evidence
+            .sections
+            .iter()
+            .find(|section| section.name == "rate details")
+            .expect("rate details evidence");
+        assert!(rate.required_evidence.contains(&"rate visibility policy"));
+        assert!(rate.required_evidence.contains(&"rate approval reference"));
+
+        let equipment = evidence
+            .sections
+            .iter()
+            .find(|section| section.name == "equipment details")
+            .expect("equipment details evidence");
+        assert!(equipment.required_evidence.contains(&"equipment type"));
+        assert!(equipment
+            .required_evidence
+            .contains(&"special handling approval"));
+
+        let documents = evidence
+            .sections
+            .iter()
+            .find(|section| section.name == "document visibility")
+            .expect("document visibility evidence");
+        assert!(documents
+            .required_evidence
+            .contains(&"public document list"));
+        assert!(documents
+            .required_evidence
+            .contains(&"restricted document review"));
+
+        assert_eq!(
+            evidence.audit_events,
+            vec![
+                "loadboard_posting_approval_evidence_recorded",
+                "loadboard_posting_approval_evidence_missing",
+                "loadboard_posting_approval_evidence_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-approval-evidence.md");
+        for required in [
+            "Load Boards posting approval evidence",
+            "docs/loadboards-posting-approval-evidence.md",
+            "customer details",
+            "lane details",
+            "rate details",
+            "equipment details",
+            "document visibility",
+            "load_board_posting_approval_evidence_requirements(",
+            "loadboard_posting_approval_evidence_recorded",
+            "loadboard_posting_approval_evidence_missing",
+            "loadboard_posting_approval_evidence_blocked",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards posting approval evidence route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards posting approval evidence doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_legal_hold_behavior_covers_dispute_and_regulatory_records() {
+        let policy = load_board_legal_hold_behavior();
+
+        for trigger in [
+            "disputed loads",
+            "disputed postings",
+            "carrier disputes",
+            "customer disputes",
+            "regulator-reviewed load board records",
+        ] {
+            assert!(
+                policy.hold_triggers.contains(&trigger),
+                "missing legal hold trigger {trigger}"
+            );
+        }
+
+        for blocked_action in [
+            "publish",
+            "queue",
+            "requeue",
+            "withdraw",
+            "close",
+            "bulk publish",
+            "retention cleanup",
+            "hard delete",
+        ] {
+            assert!(
+                policy.blocked_actions.contains(&blocked_action),
+                "missing blocked legal hold action {blocked_action}"
+            );
+        }
+
+        for required_evidence in [
+            "hold reason",
+            "hold owner",
+            "hold source",
+            "affected load id",
+            "affected STLoads record",
+            "review reference",
+            "release reason",
+        ] {
+            assert!(
+                policy.required_evidence.contains(&required_evidence),
+                "missing legal hold evidence {required_evidence}"
+            );
+        }
+
+        assert_eq!(
+            policy.audit_events,
+            vec![
+                "loadboard_legal_hold_applied",
+                "loadboard_legal_hold_blocked_action",
+                "loadboard_legal_hold_released"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-legal-hold-behavior.md");
+        for required in [
+            "Load Boards legal hold behavior",
+            "docs/loadboards-legal-hold-behavior.md",
+            "disputed loads",
+            "disputed postings",
+            "carrier disputes",
+            "customer disputes",
+            "regulator-reviewed load board records",
+            "load_board_legal_hold_behavior(",
+            "loadboard_legal_hold_applied",
+            "loadboard_legal_hold_blocked_action",
+            "loadboard_legal_hold_released",
+            "GET /api/loadboard/loads/:id/legal-hold",
+            "PUT /api/loadboard/loads/:id/legal-hold",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards legal hold route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards legal hold doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_tender_to_board_rules_block_private_tender_public_exposure() {
+        let rules = load_board_tender_to_board_rules();
+
+        for source in [
+            "customer tender",
+            "EDI tender",
+            "API tender",
+            "email tender",
+        ] {
+            assert!(
+                rules.private_tender_sources.contains(&source),
+                "missing private tender source {source}"
+            );
+        }
+
+        for contract_block in [
+            "no public board exposure",
+            "private tender only",
+            "customer approval required",
+            "masked lane required",
+            "no visible rate",
+        ] {
+            assert!(
+                rules.customer_contract_blocks.contains(&contract_block),
+                "missing customer contract block {contract_block}"
+            );
+        }
+
+        for blocked_action in ["publish", "queue", "requeue", "bulk publish"] {
+            assert!(
+                rules.blocked_actions.contains(&blocked_action),
+                "missing blocked tender-to-board action {blocked_action}"
+            );
+        }
+
+        for evidence in [
+            "tender source",
+            "customer contract rule",
+            "public exposure decision",
+            "approval reference",
+            "masked posting profile",
+        ] {
+            assert!(
+                rules.required_evidence.contains(&evidence),
+                "missing tender-to-board evidence {evidence}"
+            );
+        }
+
+        assert_eq!(
+            rules.audit_events,
+            vec![
+                "loadboard_tender_to_board_allowed",
+                "loadboard_tender_to_board_approval_required",
+                "loadboard_tender_to_board_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-tender-to-board-rules.md");
+        for required in [
+            "Load Boards tender-to-board rules",
+            "docs/loadboards-tender-to-board-rules.md",
+            "private tender loads",
+            "customer contract forbids public board exposure",
+            "load_board_tender_to_board_rules(",
+            "loadboard_tender_to_board_allowed",
+            "loadboard_tender_to_board_approval_required",
+            "loadboard_tender_to_board_blocked",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards tender-to-board route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards tender-to-board doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_tender_source_indicators_cover_all_required_origins() {
+        let indicators = load_board_tender_source_indicators();
+
+        for required_source in [
+            "customer tender",
+            "EDI tender",
+            "manual load",
+            "imported load",
+            "recovered load",
+            "STLoads-origin record",
+        ] {
+            assert!(
+                indicators
+                    .sources
+                    .iter()
+                    .any(|source| source.label == required_source),
+                "missing tender source indicator {required_source}"
+            );
+        }
+
+        let customer_tender = indicators
+            .sources
+            .iter()
+            .find(|source| source.label == "customer tender")
+            .expect("customer tender source indicator");
+        assert_eq!(customer_tender.key, "customer_tender");
+        assert_eq!(customer_tender.operator_label, "Customer tender");
+        assert_eq!(
+            customer_tender.route_family,
+            "GET /api/loadboard/loads/tenders"
+        );
+
+        let stloads_origin = indicators
+            .sources
+            .iter()
+            .find(|source| source.label == "STLoads-origin record")
+            .expect("STLoads-origin source indicator");
+        assert_eq!(stloads_origin.key, "stloads_origin");
+        assert_eq!(stloads_origin.operator_label, "STLoads-origin record");
+        assert_eq!(
+            stloads_origin.route_family,
+            "GET /api/loadboard/stloads/handoffs"
+        );
+
+        assert_eq!(
+            indicators.audit_events,
+            vec![
+                "loadboard_tender_source_recorded",
+                "loadboard_tender_source_corrected",
+                "loadboard_tender_source_missing"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-tender-source-indicators.md");
+        for required in [
+            "Load Boards tender source indicators",
+            "docs/loadboards-tender-source-indicators.md",
+            "customer tender",
+            "EDI tender",
+            "manual load",
+            "imported load",
+            "recovered load",
+            "STLoads-origin record",
+            "load_board_tender_source_indicators(",
+            "loadboard_tender_source_recorded",
+            "loadboard_tender_source_corrected",
+            "loadboard_tender_source_missing",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "GET /api/loadboard/stloads/handoffs",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards tender source route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards tender source doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_customer_specific_posting_profiles_cover_required_modes() {
+        let profiles = load_board_customer_specific_posting_profiles();
+
+        for required_profile in [
+            "full detail posting",
+            "masked pickup/delivery",
+            "masked customer",
+            "no visible rate",
+            "approval-required posting",
+            "no-public-board posting",
+        ] {
+            assert!(
+                profiles
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.label == required_profile),
+                "missing customer posting profile {required_profile}"
+            );
+        }
+
+        let full_detail = profiles
+            .profiles
+            .iter()
+            .find(|profile| profile.label == "full detail posting")
+            .expect("full detail profile");
+        assert_eq!(full_detail.key, "full_detail");
+        assert_eq!(full_detail.default_action, "allow");
+
+        let no_public_board = profiles
+            .profiles
+            .iter()
+            .find(|profile| profile.label == "no-public-board posting")
+            .expect("no-public-board profile");
+        assert_eq!(no_public_board.key, "no_public_board");
+        assert_eq!(no_public_board.default_action, "block");
+        assert!(no_public_board
+            .restricted_fields
+            .contains(&"public board exposure"));
+
+        let masked_lane = profiles
+            .profiles
+            .iter()
+            .find(|profile| profile.label == "masked pickup/delivery")
+            .expect("masked pickup/delivery profile");
+        assert!(masked_lane.restricted_fields.contains(&"exact pickup"));
+        assert!(masked_lane.restricted_fields.contains(&"exact delivery"));
+
+        assert_eq!(
+            profiles.audit_events,
+            vec![
+                "loadboard_customer_posting_profile_applied",
+                "loadboard_customer_posting_profile_approval_required",
+                "loadboard_customer_posting_profile_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-customer-posting-profiles.md");
+        for required in [
+            "Load Boards customer-specific posting profiles",
+            "docs/loadboards-customer-posting-profiles.md",
+            "full detail posting",
+            "masked pickup/delivery",
+            "masked customer",
+            "no visible rate",
+            "approval-required posting",
+            "no-public-board posting",
+            "load_board_customer_specific_posting_profiles(",
+            "loadboard_customer_posting_profile_applied",
+            "loadboard_customer_posting_profile_approval_required",
+            "loadboard_customer_posting_profile_blocked",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards customer posting profile route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards customer posting profile doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_customer_posting_profile_enforcement_covers_all_public_posting_paths() {
+        let enforcement = load_board_customer_posting_profile_enforcement();
+
+        for route in [
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+        ] {
+            assert!(
+                enforcement.enforced_routes.contains(&route),
+                "missing customer posting profile enforced route {route}"
+            );
+        }
+
+        for gate in [
+            "profile lookup",
+            "restricted field masking",
+            "approval status check",
+            "no-public-board block",
+            "audit before handoff",
+        ] {
+            assert!(
+                enforcement.required_gates.contains(&gate),
+                "missing customer posting profile enforcement gate {gate}"
+            );
+        }
+
+        for failure in [
+            "customer_posting_profile_missing",
+            "customer_posting_profile_approval_required",
+            "customer_posting_profile_public_board_blocked",
+            "customer_posting_profile_template_blocked",
+        ] {
+            assert!(
+                enforcement.failure_codes.contains(&failure),
+                "missing customer posting profile failure code {failure}"
+            );
+        }
+
+        assert_eq!(
+            enforcement.audit_events,
+            vec![
+                "loadboard_customer_posting_profile_enforced",
+                "loadboard_customer_posting_profile_enforcement_blocked",
+                "loadboard_customer_posting_profile_template_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-customer-posting-profile-enforcement.md");
+        for required in [
+            "Load Boards customer posting profile enforcement",
+            "docs/loadboards-customer-posting-profile-enforcement.md",
+            "push",
+            "queue",
+            "requeue",
+            "bulk publish",
+            "template-based posting",
+            "load_board_customer_posting_profile_enforcement(",
+            "customer_posting_profile_missing",
+            "customer_posting_profile_approval_required",
+            "customer_posting_profile_public_board_blocked",
+            "customer_posting_profile_template_blocked",
+            "loadboard_customer_posting_profile_enforced",
+            "loadboard_customer_posting_profile_enforcement_blocked",
+            "loadboard_customer_posting_profile_template_blocked",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards customer posting profile enforcement route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards customer posting profile enforcement doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_lane_confidentiality_masks_exact_addresses_until_allowed_state() {
+        let rules = load_board_lane_confidentiality_rules();
+
+        assert_eq!(
+            rules.masked_fields,
+            vec!["exact pickup address", "exact delivery address"]
+        );
+
+        for state in [
+            "carrier approved",
+            "carrier booked",
+            "dispatched",
+            "manager approved address release",
+        ] {
+            assert!(
+                rules.reveal_states.contains(&state),
+                "missing lane confidentiality reveal state {state}"
+            );
+        }
+
+        for state in [
+            "not posted",
+            "queued",
+            "posted",
+            "carrier interested",
+            "needs review",
+        ] {
+            assert!(
+                rules.masked_until_states.contains(&state),
+                "missing lane confidentiality masked state {state}"
+            );
+        }
+
+        assert_eq!(
+            rules.audit_events,
+            vec![
+                "loadboard_lane_confidentiality_applied",
+                "loadboard_lane_confidentiality_released",
+                "loadboard_lane_confidentiality_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-lane-confidentiality.md");
+        for required in [
+            "Load Boards lane confidentiality rules",
+            "docs/loadboards-lane-confidentiality.md",
+            "mask exact pickup and delivery addresses",
+            "carrier approval",
+            "configured workflow state",
+            "exact pickup address",
+            "exact delivery address",
+            "carrier approved",
+            "carrier booked",
+            "manager approved address release",
+            "load_board_lane_confidentiality_rules(",
+            "loadboard_lane_confidentiality_applied",
+            "loadboard_lane_confidentiality_released",
+            "loadboard_lane_confidentiality_blocked",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards lane confidentiality route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards lane confidentiality doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_location_visibility_options_cover_public_and_booked_display_levels() {
+        let options = load_board_location_visibility_options();
+
+        for option in [
+            "city/state only",
+            "city/state/zip",
+            "approximate pickup area",
+            "approximate delivery area",
+            "full address after booking",
+        ] {
+            assert!(
+                options
+                    .options
+                    .iter()
+                    .any(|visibility| visibility.label == option),
+                "missing location visibility option {option}"
+            );
+        }
+
+        let city_state = options
+            .options
+            .iter()
+            .find(|visibility| visibility.label == "city/state only")
+            .expect("city/state only option");
+        assert_eq!(city_state.key, "city_state");
+        assert_eq!(city_state.allowed_before_booking, true);
+        assert_eq!(city_state.includes_exact_address, false);
+
+        let full_after_booking = options
+            .options
+            .iter()
+            .find(|visibility| visibility.label == "full address after booking")
+            .expect("full address after booking option");
+        assert_eq!(full_after_booking.key, "full_address_after_booking");
+        assert_eq!(full_after_booking.allowed_before_booking, false);
+        assert_eq!(full_after_booking.includes_exact_address, true);
+
+        assert_eq!(
+            options.audit_events,
+            vec![
+                "loadboard_location_visibility_applied",
+                "loadboard_location_visibility_restricted",
+                "loadboard_location_visibility_released_after_booking"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-location-visibility.md");
+        for required in [
+            "Load Boards location visibility options",
+            "docs/loadboards-location-visibility.md",
+            "city/state only",
+            "city/state/zip",
+            "approximate pickup area",
+            "approximate delivery area",
+            "full address after booking",
+            "load_board_location_visibility_options(",
+            "loadboard_location_visibility_applied",
+            "loadboard_location_visibility_restricted",
+            "loadboard_location_visibility_released_after_booking",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards location visibility route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards location visibility doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_capacity_strategy_workflow_covers_internal_spot_public_and_blocked_paths() {
+        let workflow = load_board_capacity_strategy_workflow();
+
+        for strategy in [
+            "preferred carrier first",
+            "internal carrier pool first",
+            "spot-post after timeout",
+            "public board after approval",
+            "no-public-board loads",
+        ] {
+            assert!(
+                workflow
+                    .strategies
+                    .iter()
+                    .any(|item| item.label == strategy),
+                "missing capacity strategy {strategy}"
+            );
+        }
+
+        let preferred = workflow
+            .strategies
+            .iter()
+            .find(|item| item.label == "preferred carrier first")
+            .expect("preferred carrier first strategy");
+        assert_eq!(preferred.key, "preferred_carrier_first");
+        assert_eq!(preferred.next_action, "offer preferred carriers");
+
+        let spot = workflow
+            .strategies
+            .iter()
+            .find(|item| item.label == "spot-post after timeout")
+            .expect("spot-post after timeout strategy");
+        assert_eq!(spot.next_action, "post after configured timeout");
+        assert_eq!(spot.requires_approval, false);
+
+        let public_after_approval = workflow
+            .strategies
+            .iter()
+            .find(|item| item.label == "public board after approval")
+            .expect("public board after approval strategy");
+        assert_eq!(public_after_approval.requires_approval, true);
+
+        let no_public = workflow
+            .strategies
+            .iter()
+            .find(|item| item.label == "no-public-board loads")
+            .expect("no-public-board strategy");
+        assert_eq!(no_public.next_action, "block public board posting");
+
+        assert_eq!(
+            workflow.audit_events,
+            vec![
+                "loadboard_capacity_strategy_selected",
+                "loadboard_capacity_strategy_advanced",
+                "loadboard_capacity_strategy_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-capacity-strategy-workflow.md");
+        for required in [
+            "Load Boards capacity strategy workflow",
+            "docs/loadboards-capacity-strategy-workflow.md",
+            "preferred carrier first",
+            "internal carrier pool first",
+            "spot-post after timeout",
+            "public board after approval",
+            "no-public-board loads",
+            "load_board_capacity_strategy_workflow(",
+            "loadboard_capacity_strategy_selected",
+            "loadboard_capacity_strategy_advanced",
+            "loadboard_capacity_strategy_blocked",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards capacity strategy route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards capacity strategy doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_capacity_strategy_timing_rules_move_only_after_thresholds() {
+        let timing = load_board_capacity_strategy_timing_rules();
+
+        for rule in [
+            "preferred carrier timeout",
+            "internal carrier pool timeout",
+            "spot-post timeout",
+            "approval window",
+            "no-public-board block",
+        ] {
+            assert!(
+                timing.rules.iter().any(|item| item.label == rule),
+                "missing capacity timing rule {rule}"
+            );
+        }
+
+        let preferred_timeout = timing
+            .rules
+            .iter()
+            .find(|item| item.label == "preferred carrier timeout")
+            .expect("preferred carrier timeout");
+        assert_eq!(preferred_timeout.from_state, "preferred carrier coverage");
+        assert_eq!(preferred_timeout.to_state, "internal carrier pool");
+        assert_eq!(preferred_timeout.threshold_minutes, Some(60));
+
+        let internal_timeout = timing
+            .rules
+            .iter()
+            .find(|item| item.label == "internal carrier pool timeout")
+            .expect("internal carrier pool timeout");
+        assert_eq!(internal_timeout.from_state, "internal carrier pool");
+        assert_eq!(internal_timeout.to_state, "spot-post eligible");
+        assert_eq!(internal_timeout.threshold_minutes, Some(120));
+
+        let spot_timeout = timing
+            .rules
+            .iter()
+            .find(|item| item.label == "spot-post timeout")
+            .expect("spot-post timeout");
+        assert_eq!(spot_timeout.from_state, "spot-post eligible");
+        assert_eq!(spot_timeout.to_state, "STLoads posting eligible");
+        assert_eq!(spot_timeout.threshold_minutes, Some(180));
+
+        let blocked = timing
+            .rules
+            .iter()
+            .find(|item| item.label == "no-public-board block")
+            .expect("no-public-board block");
+        assert_eq!(blocked.threshold_minutes, None);
+        assert_eq!(blocked.to_state, "blocked from STLoads posting");
+
+        assert_eq!(
+            timing.audit_events,
+            vec![
+                "loadboard_capacity_timing_waiting",
+                "loadboard_capacity_timing_advanced",
+                "loadboard_capacity_timing_blocked"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-capacity-strategy-timing.md");
+        for required in [
+            "Load Boards capacity strategy timing rules",
+            "docs/loadboards-capacity-strategy-timing.md",
+            "internal coverage",
+            "STLoads posting",
+            "configured thresholds",
+            "preferred carrier timeout",
+            "internal carrier pool timeout",
+            "spot-post timeout",
+            "approval window",
+            "no-public-board block",
+            "load_board_capacity_strategy_timing_rules(",
+            "loadboard_capacity_timing_waiting",
+            "loadboard_capacity_timing_advanced",
+            "loadboard_capacity_timing_blocked",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards capacity timing route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards capacity timing doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_manager_approval_actions_cover_decisions_expiry_and_audit() {
+        let workflow = load_board_manager_approval_actions();
+
+        for action in ["approve", "reject", "request changes", "expire approval"] {
+            assert!(
+                workflow.actions.iter().any(|item| item.label == action),
+                "missing manager approval action {action}"
+            );
+        }
+
+        let approve = workflow
+            .actions
+            .iter()
+            .find(|item| item.label == "approve")
+            .expect("approve action");
+        assert_eq!(approve.next_state, "Approved");
+        assert_eq!(approve.requires_reason, false);
+        assert_eq!(approve.allows_stloads_handoff, true);
+
+        let reject = workflow
+            .actions
+            .iter()
+            .find(|item| item.label == "reject")
+            .expect("reject action");
+        assert_eq!(reject.next_state, "Rejected");
+        assert_eq!(reject.requires_reason, true);
+        assert_eq!(reject.allows_stloads_handoff, false);
+
+        let request_changes = workflow
+            .actions
+            .iter()
+            .find(|item| item.label == "request changes")
+            .expect("request changes action");
+        assert_eq!(request_changes.next_state, "Changes requested");
+        assert_eq!(request_changes.requires_reason, true);
+
+        let expire = workflow
+            .actions
+            .iter()
+            .find(|item| item.label == "expire approval")
+            .expect("expire approval action");
+        assert_eq!(expire.next_state, "Expired");
+        assert_eq!(expire.requires_reason, false);
+        assert_eq!(expire.allows_stloads_handoff, false);
+
+        assert_eq!(
+            workflow.audit_events,
+            vec![
+                "loadboard_manager_approval_approved",
+                "loadboard_manager_approval_rejected",
+                "loadboard_manager_approval_changes_requested",
+                "loadboard_manager_approval_expired"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-manager-approval-actions.md");
+        for required in [
+            "Load Boards manager approval actions",
+            "docs/loadboards-manager-approval-actions.md",
+            "approve",
+            "reject",
+            "request changes",
+            "expire approval",
+            "audit trail",
+            "load_board_manager_approval_actions(",
+            "loadboard_manager_approval_approved",
+            "loadboard_manager_approval_rejected",
+            "loadboard_manager_approval_changes_requested",
+            "loadboard_manager_approval_expired",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards manager approval route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards manager approval doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_reputation_protection_checks_block_unsafe_public_posts() {
+        let protection = load_board_reputation_protection_checks();
+
+        for check in [
+            "stale loads",
+            "duplicate loads",
+            "bad rates",
+            "impossible appointment windows",
+            "incomplete equipment",
+            "incomplete contact details",
+            "invalid lane data",
+        ] {
+            assert!(
+                protection.checks.iter().any(|item| item.label == check),
+                "missing reputation protection check {check}"
+            );
+        }
+
+        for check in &protection.checks {
+            assert_eq!(
+                check.action, "block",
+                "reputation protection check {} must block unsafe posting",
+                check.label
+            );
+            assert!(
+                check.failure_code.starts_with("loadboard_reputation_"),
+                "reputation protection check {} must expose stable failure code",
+                check.label
+            );
+        }
+
+        let stale = protection
+            .checks
+            .iter()
+            .find(|item| item.label == "stale loads")
+            .expect("stale loads check");
+        assert_eq!(stale.failure_code, "loadboard_reputation_stale_load");
+
+        let bad_rates = protection
+            .checks
+            .iter()
+            .find(|item| item.label == "bad rates")
+            .expect("bad rates check");
+        assert_eq!(bad_rates.failure_code, "loadboard_reputation_bad_rate");
+        assert_eq!(bad_rates.protected_area, "rate quality");
+
+        assert_eq!(
+            protection.audit_events,
+            vec![
+                "loadboard_reputation_check_passed",
+                "loadboard_reputation_check_blocked",
+                "loadboard_reputation_check_review_required"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-reputation-protection.md");
+        for required in [
+            "Load Boards reputation protection checks",
+            "docs/loadboards-reputation-protection.md",
+            "stale loads",
+            "duplicate loads",
+            "bad rates",
+            "impossible appointment windows",
+            "incomplete equipment",
+            "incomplete contact details",
+            "invalid lane data",
+            "load_board_reputation_protection_checks(",
+            "loadboard_reputation_stale_load",
+            "loadboard_reputation_duplicate_load",
+            "loadboard_reputation_bad_rate",
+            "loadboard_reputation_impossible_appointment_window",
+            "loadboard_reputation_incomplete_equipment",
+            "loadboard_reputation_incomplete_contact_details",
+            "loadboard_reputation_invalid_lane_data",
+            "loadboard_reputation_check_passed",
+            "loadboard_reputation_check_blocked",
+            "loadboard_reputation_check_review_required",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards reputation protection route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards reputation protection doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_engagement_analytics_cover_response_quality_metrics() {
+        let analytics = load_board_carrier_engagement_analytics();
+
+        for metric in [
+            "views",
+            "offers",
+            "messages",
+            "response time",
+            "accepted rate versus posted rate",
+            "rejected offers",
+            "expired offers",
+            "lane response quality",
+        ] {
+            assert!(
+                analytics.metrics.iter().any(|item| item.label == metric),
+                "missing carrier engagement metric {metric}"
+            );
+        }
+
+        let response_time = analytics
+            .metrics
+            .iter()
+            .find(|item| item.label == "response time")
+            .expect("response time metric");
+        assert_eq!(response_time.unit, "minutes");
+        assert_eq!(response_time.source, "carrier response events");
+
+        let accepted_rate = analytics
+            .metrics
+            .iter()
+            .find(|item| item.label == "accepted rate versus posted rate")
+            .expect("accepted rate versus posted rate metric");
+        assert_eq!(accepted_rate.unit, "currency delta");
+        assert_eq!(accepted_rate.source, "posted rate and accepted offer");
+
+        let lane_quality = analytics
+            .metrics
+            .iter()
+            .find(|item| item.label == "lane response quality")
+            .expect("lane response quality metric");
+        assert_eq!(lane_quality.unit, "quality score");
+        assert_eq!(lane_quality.source, "lane engagement rollup");
+
+        assert_eq!(
+            analytics.audit_events,
+            vec![
+                "loadboard_carrier_engagement_view_recorded",
+                "loadboard_carrier_engagement_offer_recorded",
+                "loadboard_carrier_engagement_message_recorded",
+                "loadboard_carrier_engagement_rollup_refreshed"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-carrier-engagement-analytics.md");
+        for required in [
+            "Load Boards carrier engagement analytics",
+            "docs/loadboards-carrier-engagement-analytics.md",
+            "views",
+            "offers",
+            "messages",
+            "response time",
+            "accepted rate versus posted rate",
+            "rejected offers",
+            "expired offers",
+            "lane response quality",
+            "load_board_carrier_engagement_analytics(",
+            "loadboard_carrier_engagement_view_recorded",
+            "loadboard_carrier_engagement_offer_recorded",
+            "loadboard_carrier_engagement_message_recorded",
+            "loadboard_carrier_engagement_rollup_refreshed",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards carrier engagement analytics route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards carrier engagement analytics doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_board_performance_analytics_cover_operational_quality_metrics() {
+        let analytics = load_board_board_performance_analytics();
+
+        for metric in [
+            "lane performance",
+            "time to cover",
+            "failed post rate",
+            "repost rate",
+            "withdrawal rate",
+            "booking quality",
+            "provider response latency",
+        ] {
+            assert!(
+                analytics.metrics.iter().any(|item| item.label == metric),
+                "missing board performance metric {metric}"
+            );
+        }
+
+        let time_to_cover = analytics
+            .metrics
+            .iter()
+            .find(|item| item.label == "time to cover")
+            .expect("time to cover metric");
+        assert_eq!(time_to_cover.unit, "minutes");
+        assert_eq!(time_to_cover.source, "posted and booked events");
+
+        let failed_post_rate = analytics
+            .metrics
+            .iter()
+            .find(|item| item.label == "failed post rate")
+            .expect("failed post rate metric");
+        assert_eq!(failed_post_rate.unit, "percent");
+        assert_eq!(failed_post_rate.source, "handoff failure events");
+
+        let provider_latency = analytics
+            .metrics
+            .iter()
+            .find(|item| item.label == "provider response latency")
+            .expect("provider response latency metric");
+        assert_eq!(provider_latency.unit, "milliseconds");
+        assert_eq!(provider_latency.source, "provider request timings");
+
+        assert_eq!(
+            analytics.audit_events,
+            vec![
+                "loadboard_board_performance_rollup_started",
+                "loadboard_board_performance_rollup_refreshed",
+                "loadboard_board_performance_rollup_failed"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-board-performance-analytics.md");
+        for required in [
+            "Load Boards board performance analytics",
+            "docs/loadboards-board-performance-analytics.md",
+            "lane performance",
+            "time to cover",
+            "failed post rate",
+            "repost rate",
+            "withdrawal rate",
+            "booking quality",
+            "provider response latency",
+            "load_board_board_performance_analytics(",
+            "loadboard_board_performance_rollup_started",
+            "loadboard_board_performance_rollup_refreshed",
+            "loadboard_board_performance_rollup_failed",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/health",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards board performance analytics route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards board performance analytics doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_dispute_evidence_snapshots_cover_public_board_lifecycle_points() {
+        let snapshots = load_board_dispute_evidence_snapshots();
+
+        for snapshot in [
+            "carrier view",
+            "carrier offer",
+            "carrier acceptance",
+            "withdrawal",
+            "close",
+            "dispute creation",
+        ] {
+            assert!(
+                snapshots.points.iter().any(|item| item.label == snapshot),
+                "missing dispute evidence snapshot point {snapshot}"
+            );
+        }
+
+        let carrier_view = snapshots
+            .points
+            .iter()
+            .find(|item| item.label == "carrier view")
+            .expect("carrier view snapshot");
+        assert_eq!(carrier_view.trigger, "posted details viewed");
+        assert_eq!(carrier_view.storage, "search_audit_log and load_events");
+
+        let acceptance = snapshots
+            .points
+            .iter()
+            .find(|item| item.label == "carrier acceptance")
+            .expect("carrier acceptance snapshot");
+        assert_eq!(acceptance.trigger, "offer accepted");
+        assert!(acceptance.fields.contains(&"posted details"));
+        assert!(acceptance.fields.contains(&"carrier identity"));
+
+        let dispute = snapshots
+            .points
+            .iter()
+            .find(|item| item.label == "dispute creation")
+            .expect("dispute creation snapshot");
+        assert_eq!(dispute.trigger, "dispute opened");
+        assert!(dispute.fields.contains(&"prior board state"));
+
+        assert_eq!(
+            snapshots.audit_events,
+            vec![
+                "loadboard_dispute_snapshot_recorded",
+                "loadboard_dispute_snapshot_missing",
+                "loadboard_dispute_snapshot_redacted"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-dispute-evidence-snapshots.md");
+        for required in [
+            "Load Boards dispute evidence snapshots",
+            "docs/loadboards-dispute-evidence-snapshots.md",
+            "carrier view",
+            "carrier offer",
+            "carrier acceptance",
+            "withdrawal",
+            "close",
+            "dispute creation",
+            "load_board_dispute_evidence_snapshots(",
+            "loadboard_dispute_snapshot_recorded",
+            "loadboard_dispute_snapshot_missing",
+            "loadboard_dispute_snapshot_redacted",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/dashboard/actions/create-task",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards dispute evidence route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards dispute evidence doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_outbound_stloads_security_controls_cover_request_safety_limits_and_logs() {
+        let controls = load_board_outbound_stloads_security_controls();
+
+        for control in [
+            "allowlisted base URL",
+            "SSRF protection",
+            "request timeout",
+            "payload size limits",
+            "response size limits",
+            "redacted logging",
+        ] {
+            assert!(
+                controls.controls.iter().any(|item| item.label == control),
+                "missing outbound STLoads security control {control}"
+            );
+        }
+
+        let allowlist = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "allowlisted base URL")
+            .expect("allowlisted base URL control");
+        assert_eq!(allowlist.failure_code, "stloads_base_url_not_allowed");
+        assert_eq!(allowlist.enforcement_point, "before request build");
+
+        let ssrf = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "SSRF protection")
+            .expect("SSRF protection control");
+        assert_eq!(ssrf.failure_code, "stloads_ssrf_blocked");
+        assert_eq!(ssrf.enforcement_point, "before DNS or socket use");
+
+        let redacted_logging = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "redacted logging")
+            .expect("redacted logging control");
+        assert_eq!(
+            redacted_logging.enforcement_point,
+            "before audit or log write"
+        );
+
+        assert_eq!(
+            controls.audit_events,
+            vec![
+                "stloads_outbound_security_checked",
+                "stloads_outbound_security_blocked",
+                "stloads_outbound_log_redacted"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-outbound-stloads-security.md");
+        for required in [
+            "Load Boards outbound STLoads security controls",
+            "docs/loadboards-outbound-stloads-security.md",
+            "allowlisted base URL",
+            "SSRF protection",
+            "request timeout",
+            "payload size limits",
+            "response size limits",
+            "redacted logging",
+            "load_board_outbound_stloads_security_controls(",
+            "stloads_base_url_not_allowed",
+            "stloads_ssrf_blocked",
+            "stloads_request_timeout",
+            "stloads_payload_too_large",
+            "stloads_response_too_large",
+            "stloads_outbound_security_checked",
+            "stloads_outbound_security_blocked",
+            "stloads_outbound_log_redacted",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards outbound STLoads security route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards outbound STLoads security doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_webhook_security_controls_cover_signature_replay_size_and_payload_rejection() {
+        let controls = load_board_webhook_security_controls();
+
+        for control in [
+            "signature verification",
+            "timestamp tolerance",
+            "replay protection",
+            "payload size limits",
+            "event id deduplication",
+            "malformed payload rejection",
+        ] {
+            assert!(
+                controls.controls.iter().any(|item| item.label == control),
+                "missing webhook security control {control}"
+            );
+        }
+
+        let signature = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "signature verification")
+            .expect("signature verification control");
+        assert_eq!(signature.failure_code, "stloads_webhook_signature_invalid");
+        assert_eq!(signature.enforcement_point, "before payload trust");
+
+        let timestamp = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "timestamp tolerance")
+            .expect("timestamp tolerance control");
+        assert_eq!(
+            timestamp.failure_code,
+            "stloads_webhook_timestamp_out_of_tolerance"
+        );
+        assert_eq!(timestamp.enforcement_point, "before replay check");
+
+        let malformed = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "malformed payload rejection")
+            .expect("malformed payload rejection control");
+        assert_eq!(malformed.failure_code, "stloads_webhook_payload_malformed");
+        assert_eq!(malformed.enforcement_point, "before event persistence");
+
+        assert_eq!(
+            controls.audit_events,
+            vec![
+                "stloads_webhook_security_checked",
+                "stloads_webhook_security_blocked",
+                "stloads_webhook_security_duplicate_ignored"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-webhook-security.md");
+        for required in [
+            "Load Boards webhook security controls",
+            "docs/loadboards-webhook-security.md",
+            "signature verification",
+            "timestamp tolerance",
+            "replay protection",
+            "payload size limits",
+            "event id deduplication",
+            "malformed payload rejection",
+            "load_board_webhook_security_controls(",
+            "stloads_webhook_signature_invalid",
+            "stloads_webhook_timestamp_out_of_tolerance",
+            "stloads_webhook_replay_blocked",
+            "stloads_webhook_payload_too_large",
+            "stloads_webhook_event_duplicate",
+            "stloads_webhook_payload_malformed",
+            "stloads_webhook_security_checked",
+            "stloads_webhook_security_blocked",
+            "stloads_webhook_security_duplicate_ignored",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "GET /api/loadboard/stloads/events",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards webhook security route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards webhook security doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_operational_override_workflow_covers_reason_permissions_dual_approval_expiry_and_visible_state(
+    ) {
+        let workflow = load_board_operational_override_workflow();
+
+        for gate in [
+            "required reason",
+            "permission checks",
+            "optional dual approval",
+            "override expiry",
+            "visible override state",
+        ] {
+            assert!(
+                workflow.gates.iter().any(|item| item.label == gate),
+                "missing operational override gate {gate}"
+            );
+        }
+
+        let reason = workflow
+            .gates
+            .iter()
+            .find(|item| item.label == "required reason")
+            .expect("required reason gate");
+        assert_eq!(reason.enforcement_point, "before override record");
+        assert_eq!(reason.failure_code, "loadboard_override_reason_required");
+
+        let permission = workflow
+            .gates
+            .iter()
+            .find(|item| item.label == "permission checks")
+            .expect("permission checks gate");
+        assert_eq!(permission.enforcement_point, "before override action");
+        assert_eq!(
+            permission.failure_code,
+            "loadboard_override_permission_required"
+        );
+
+        let expiry = workflow
+            .gates
+            .iter()
+            .find(|item| item.label == "override expiry")
+            .expect("override expiry gate");
+        assert_eq!(expiry.enforcement_point, "before protected action reuse");
+        assert_eq!(expiry.failure_code, "loadboard_override_expired");
+
+        assert_eq!(
+            workflow.audit_events,
+            vec![
+                "loadboard_override_requested",
+                "loadboard_override_approved",
+                "loadboard_override_rejected",
+                "loadboard_override_expired"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-operational-override-workflow.md");
+        for required in [
+            "Load Boards operational override workflow",
+            "docs/loadboards-operational-override-workflow.md",
+            "required reason",
+            "permission checks",
+            "optional dual approval",
+            "override expiry",
+            "visible override state",
+            "load_board_operational_override_workflow(",
+            "loadboard_override_reason_required",
+            "loadboard_override_permission_required",
+            "loadboard_override_dual_approval_required",
+            "loadboard_override_expired",
+            "loadboard_override_state_hidden",
+            "loadboard_override_requested",
+            "loadboard_override_approved",
+            "loadboard_override_rejected",
+            "loadboard_override_expired",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/:id/carrier-compliance/override",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards operational override route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards operational override doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_dangerous_override_controls_block_high_risk_public_board_actions() {
+        let controls = load_board_dangerous_override_controls();
+
+        for control in [
+            "blocked carrier acceptance",
+            "low-margin posting",
+            "restricted customer posting",
+            "public posting of private tender loads",
+            "stale load reposting",
+        ] {
+            assert!(
+                controls.controls.iter().any(|item| item.label == control),
+                "missing dangerous override control {control}"
+            );
+        }
+
+        for control in &controls.controls {
+            assert!(
+                control.requires_dual_approval,
+                "dangerous override {} must require dual approval",
+                control.label
+            );
+            assert_eq!(
+                control.default_action, "block",
+                "dangerous override {} must default to block",
+                control.label
+            );
+        }
+
+        let blocked_carrier = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "blocked carrier acceptance")
+            .expect("blocked carrier acceptance control");
+        assert_eq!(
+            blocked_carrier.failure_code,
+            "loadboard_dangerous_override_blocked_carrier_acceptance"
+        );
+
+        let private_tender = controls
+            .controls
+            .iter()
+            .find(|item| item.label == "public posting of private tender loads")
+            .expect("private tender public posting control");
+        assert_eq!(
+            private_tender.failure_code,
+            "loadboard_dangerous_override_private_tender_public_post"
+        );
+
+        assert_eq!(
+            controls.audit_events,
+            vec![
+                "loadboard_dangerous_override_blocked",
+                "loadboard_dangerous_override_dual_approval_requested",
+                "loadboard_dangerous_override_approved",
+                "loadboard_dangerous_override_denied"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-dangerous-override-controls.md");
+        for required in [
+            "Load Boards dangerous override controls",
+            "docs/loadboards-dangerous-override-controls.md",
+            "blocked carrier acceptance",
+            "low-margin posting",
+            "restricted customer posting",
+            "public posting of private tender loads",
+            "stale load reposting",
+            "load_board_dangerous_override_controls(",
+            "loadboard_dangerous_override_blocked_carrier_acceptance",
+            "loadboard_dangerous_override_low_margin_posting",
+            "loadboard_dangerous_override_restricted_customer_posting",
+            "loadboard_dangerous_override_private_tender_public_post",
+            "loadboard_dangerous_override_stale_load_repost",
+            "loadboard_dangerous_override_blocked",
+            "loadboard_dangerous_override_dual_approval_requested",
+            "loadboard_dangerous_override_approved",
+            "loadboard_dangerous_override_denied",
+            "GET /api/loadboard/stloads/carrier-responses/:id",
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards dangerous override route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards dangerous override doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_notification_rules_cover_board_events_and_escalations() {
+        let rules = load_board_notification_rules();
+
+        for rule in [
+            "posted load offer",
+            "carrier message",
+            "booking",
+            "failure",
+            "stale status",
+            "webhook error",
+            "approval request",
+            "approval decision",
+            "reconciliation issue",
+        ] {
+            assert!(
+                rules.rules.iter().any(|item| item.label == rule),
+                "missing load board notification rule {rule}"
+            );
+        }
+
+        let offer = rules
+            .rules
+            .iter()
+            .find(|item| item.label == "posted load offer")
+            .expect("posted load offer notification rule");
+        assert_eq!(offer.kind, "loadboard_posted_load_offer");
+        assert_eq!(offer.default_recipient, "load owner");
+
+        let webhook_error = rules
+            .rules
+            .iter()
+            .find(|item| item.label == "webhook error")
+            .expect("webhook error notification rule");
+        assert_eq!(webhook_error.kind, "loadboard_webhook_error");
+        assert_eq!(webhook_error.default_recipient, "support");
+
+        let approval_request = rules
+            .rules
+            .iter()
+            .find(|item| item.label == "approval request")
+            .expect("approval request notification rule");
+        assert_eq!(approval_request.default_recipient, "manager");
+
+        assert_eq!(
+            rules.audit_events,
+            vec![
+                "loadboard_notification_rule_matched",
+                "loadboard_notification_queued",
+                "loadboard_notification_suppressed",
+                "loadboard_notification_failed"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-notification-rules.md");
+        for required in [
+            "Load Boards notification rules",
+            "docs/loadboards-notification-rules.md",
+            "posted load offer",
+            "carrier message",
+            "booking",
+            "failure",
+            "stale status",
+            "webhook error",
+            "approval request",
+            "approval decision",
+            "reconciliation issue",
+            "load_board_notification_rules(",
+            "loadboard_posted_load_offer",
+            "loadboard_carrier_message",
+            "loadboard_booking",
+            "loadboard_failure",
+            "loadboard_stale_status",
+            "loadboard_webhook_error",
+            "loadboard_approval_request",
+            "loadboard_approval_decision",
+            "loadboard_reconciliation_issue",
+            "loadboard_notification_rule_matched",
+            "loadboard_notification_queued",
+            "loadboard_notification_suppressed",
+            "loadboard_notification_failed",
+            "GET /api/loadboard/loads/notifications",
+            "GET /api/loadboard/loads/notifications/preferences",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "POST /api/dashboard/actions/create-task",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards notification rule route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards notification rule doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_notification_preferences_cover_required_recipient_roles() {
+        let preferences = load_board_notification_preferences();
+
+        for preference in [
+            "dispatcher",
+            "load owner",
+            "manager",
+            "accounting",
+            "admin",
+            "support",
+        ] {
+            assert!(
+                preferences
+                    .preferences
+                    .iter()
+                    .any(|item| item.recipient_role == preference),
+                "missing load board notification preference {preference}"
+            );
+        }
+
+        let dispatcher = preferences
+            .preferences
+            .iter()
+            .find(|item| item.recipient_role == "dispatcher")
+            .expect("dispatcher preference");
+        assert!(dispatcher.enabled_kinds.contains(&"loadboard_failure"));
+        assert!(dispatcher.enabled_kinds.contains(&"loadboard_stale_status"));
+
+        let accounting = preferences
+            .preferences
+            .iter()
+            .find(|item| item.recipient_role == "accounting")
+            .expect("accounting preference");
+        assert!(accounting.enabled_kinds.contains(&"loadboard_booking"));
+        assert!(accounting
+            .enabled_kinds
+            .contains(&"loadboard_reconciliation_issue"));
+
+        let support = preferences
+            .preferences
+            .iter()
+            .find(|item| item.recipient_role == "support")
+            .expect("support preference");
+        assert!(support.enabled_kinds.contains(&"loadboard_webhook_error"));
+
+        assert_eq!(
+            preferences.audit_events,
+            vec![
+                "loadboard_notification_preferences_read",
+                "loadboard_notification_preferences_updated",
+                "loadboard_notification_preferences_suppressed"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-notification-preferences.md");
+        for required in [
+            "Load Boards notification preferences",
+            "docs/loadboards-notification-preferences.md",
+            "dispatcher",
+            "load owner",
+            "manager",
+            "accounting",
+            "admin",
+            "support",
+            "load_board_notification_preferences(",
+            "loadboard_notification_preferences_read",
+            "loadboard_notification_preferences_updated",
+            "loadboard_notification_preferences_suppressed",
+            "GET /api/loadboard/loads/notifications/preferences",
+            "PUT /api/loadboard/loads/notifications/preferences",
+            "GET /api/loadboard/loads/notifications",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards notification preference route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards notification preference doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_data_freshness_contract_defines_required_states() {
+        let contract = load_board_data_freshness_contract();
+
+        for state in [
+            "fresh",
+            "stale",
+            "delayed",
+            "out of sync",
+            "failed",
+            "unknown",
+            "provider unavailable",
+        ] {
+            assert!(
+                contract.states.iter().any(|item| item.label == state),
+                "missing load board freshness state {state}"
+            );
+        }
+
+        let fresh = contract
+            .states
+            .iter()
+            .find(|item| item.label == "fresh")
+            .expect("fresh state");
+        assert_eq!(fresh.operator_state, "Current");
+        assert_eq!(fresh.severity, "normal");
+
+        let out_of_sync = contract
+            .states
+            .iter()
+            .find(|item| item.label == "out of sync")
+            .expect("out of sync state");
+        assert_eq!(out_of_sync.operator_state, "Review mismatch");
+        assert_eq!(out_of_sync.severity, "high");
+
+        let provider_unavailable = contract
+            .states
+            .iter()
+            .find(|item| item.label == "provider unavailable")
+            .expect("provider unavailable state");
+        assert_eq!(provider_unavailable.operator_state, "STLoads unavailable");
+        assert_eq!(provider_unavailable.severity, "critical");
+
+        assert_eq!(
+            contract.audit_events,
+            vec![
+                "loadboard_freshness_evaluated",
+                "loadboard_freshness_changed",
+                "loadboard_freshness_unavailable"
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-data-freshness-contract.md");
+        for required in [
+            "Load Boards data freshness contract",
+            "docs/loadboards-data-freshness-contract.md",
+            "fresh",
+            "stale",
+            "delayed",
+            "out of sync",
+            "failed",
+            "unknown",
+            "provider unavailable",
+            "load_board_data_freshness_contract",
+            "loadboard_freshness_evaluated",
+            "loadboard_freshness_changed",
+            "loadboard_freshness_unavailable",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/loads/export",
+            "This adds no backend route",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards data freshness route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards data freshness doc {required}"
             );
         }
     }

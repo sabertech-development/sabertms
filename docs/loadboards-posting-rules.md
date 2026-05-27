@@ -56,6 +56,11 @@ Posting rules must consider:
 
 - Reads are company scoped and permission checked before returning posting-rule evidence.
 - Queue, push, requeue, and bulk publish actions must enforce the current decision before writing any handoff intent.
+- Duplicate posting prevention must block multiple active STLoads posts for the same Saber load before writing handoff intent.
+- Active STLoads post states include `queued`, `pending`, `posting`, `waiting`, `posted`, `published`, `accepted`, `synced`, `booked`, `covered`, and `carrier_booked`.
+- Duplicate prevention returns `duplicate_stloads_post_blocked` and audits `stloads_duplicate_posting_blocked`.
+- Explicit `POST /api/loadboard/stloads/requeue?load_id={load_id}` is allowed as the requeue workflow.
+- Approved repost workflow requires `approved_repost=true` and a non-empty `repost_approval_id`.
 - Browser-origin mutations require `x-sabertms-csrf: loads.v1`.
 - Unsafe actions require `idempotency-key`.
 - Every posting-rule approval, rejection, override attempt, queue, push, requeue, and bulk publish attempt writes sanitized `search_audit_log` evidence.
@@ -85,6 +90,19 @@ Block before handoff intent means:
 Allowed actions are recorded as `posting_rule_enforced` before the normal queue, push, requeue, or bulk publish audit record. Override attempts without the required approval are recorded as `posting_rule_override_denied`. The UI must use `blocked_actions` and `approval_status` to disable controls before submit, but the backend remains the authority.
 
 STLoads remains the load board of record. Saber TMS enforces local posting policy and records local audit evidence; it must not bypass the STLoads handoff route or directly write STLoads database tables.
+
+## Duplicate Posting Prevention
+
+Backend contract: `StloadsDuplicatePostingDecision`, `StloadsDuplicatePostingAction`, `stloads_duplicate_posting_decision(`, and `stloads_active_post_state_for_load(`.
+
+`POST /api/loadboard/stloads/push?load_id={load_id}` and `POST /api/loadboard/stloads/queue?load_id={load_id}` must check the latest local STLoads event for the load before creating a new handoff event. If the latest STLoads state is active, the action is blocked with `duplicate_stloads_post_blocked` and no `stloads_push_queued` event is written.
+
+The only allowed exceptions are:
+
+- Explicit requeue through `POST /api/loadboard/stloads/requeue?load_id={load_id}`.
+- Approved repost with `approved_repost=true` and `repost_approval_id`.
+
+Allowed reposts and requeues still use the documented STLoads handoff routes and still write normal sanitized audit evidence. STLoads remains the load board of record.
 
 ## Rate Visibility Policy
 

@@ -13,6 +13,7 @@ use web_sys::KeyboardEvent;
 const LOAD_BOARDS_ROUTE: &str = "/api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc";
 const LOAD_BOARD_EXPORT_ROUTE: &str = "/api/loadboard/loads/export";
 const STLOADS_WEBHOOK_EVENTS_ROUTE: &str = "/api/loadboard/stloads/events?limit=75";
+const STLOADS_OPERATIONAL_HEALTH_ROUTE: &str = "/api/loadboard/stloads/health";
 const LOAD_BOARDS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOAD_BOARD_CREATE_TASK_ROUTE: &str = "/api/dashboard/actions/create-task";
 const LOAD_BOARD_BULK_EXPORT_MAX_ROWS: usize = 100;
@@ -67,6 +68,16 @@ struct LoadBoardSessionUser {
 struct StloadsWebhookEventsResponse {
     events: Vec<StloadsWebhookEvent>,
     next_cursor: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct StloadsOperationalHealthResponse {
+    #[serde(default)]
+    emergency_stop_enabled: bool,
+    #[serde(default)]
+    emergency_stop_message: Option<String>,
+    #[serde(default)]
+    route: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -371,6 +382,88 @@ enum LoadBoardReconciliationAction {
     MarkResolved,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardOutageBehavior {
+    Queued,
+    Blocked,
+    Hidden,
+    ReadOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardOutageSurface {
+    Rows,
+    Inspector,
+    Export,
+    ProviderLinks,
+    WebhookRetry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardProviderOutageMode {
+    label: &'static str,
+    message: &'static str,
+    route: &'static str,
+    audit_event: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardProviderOutageRule {
+    behavior: LoadBoardOutageBehavior,
+    label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardOutageRecoveryStep {
+    RecheckCredentials,
+    DrainQueuedActions,
+    RetrySafeFailures,
+    MarkUnsafeFailuresForReview,
+    RecordAuditEvents,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardOutageRecoveryAction {
+    DrainQueue,
+    Retry,
+    Review,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardOutageRecoveryPlan {
+    route: &'static str,
+    credential_route: &'static str,
+    steps: Vec<LoadBoardOutageRecoveryStep>,
+    drain_routes: Vec<String>,
+    safe_retry_routes: Vec<String>,
+    review_routes: Vec<String>,
+    audit_events: Vec<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardPublicBoardAcceptanceArea {
+    CustomerContracts,
+    CarrierSafety,
+    CompanyReputation,
+    OperatorClarity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardPublicBoardAcceptanceCriterion {
+    area: LoadBoardPublicBoardAcceptanceArea,
+    label: &'static str,
+    required: bool,
+    blocks_public_board_action: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardPublicBoardActionDecision {
+    allowed: bool,
+    operator_label: &'static str,
+    blocked_reasons: Vec<&'static str>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LoadBoardReconciliationActionPlan {
     label: &'static str,
@@ -382,6 +475,10 @@ struct LoadBoardReconciliationActionPlan {
 }
 
 impl LoadBoardOperatorAction {
+    fn all() -> [Self; 4] {
+        [Self::Push, Self::Withdraw, Self::Close, Self::Requeue]
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Push => "Push to STLoads",
@@ -422,6 +519,276 @@ fn load_board_operator_confirmation_message(
         LoadBoardOperatorAction::Close => Some(format!("Close {} on STLoads?", load.load_number)),
         LoadBoardOperatorAction::Push | LoadBoardOperatorAction::Requeue => None,
     }
+}
+
+fn load_board_provider_outage_mode(error: Option<&str>) -> Option<LoadBoardProviderOutageMode> {
+    let error = error?.to_ascii_lowercase();
+    if !(error.contains("stloads")
+        || error.contains("provider")
+        || error.contains("webhook")
+        || error.contains("unavailable"))
+    {
+        return None;
+    }
+
+    Some(LoadBoardProviderOutageMode {
+        label: "Provider outage mode",
+        message: "STLoads is unavailable. Saber TMS is read-only except safe local queues.",
+        route: "GET /api/loadboard/stloads/health",
+        audit_event: "loadboard_provider_outage_mode_applied",
+    })
+}
+
+fn load_board_provider_outage_action_rule(
+    action: LoadBoardOperatorAction,
+) -> LoadBoardProviderOutageRule {
+    match action {
+        LoadBoardOperatorAction::Push | LoadBoardOperatorAction::Requeue => {
+            LoadBoardProviderOutageRule {
+                behavior: LoadBoardOutageBehavior::Queued,
+                label: "Queue locally",
+            }
+        }
+        LoadBoardOperatorAction::Withdraw | LoadBoardOperatorAction::Close => {
+            LoadBoardProviderOutageRule {
+                behavior: LoadBoardOutageBehavior::Blocked,
+                label: "Blocked until STLoads returns",
+            }
+        }
+    }
+}
+
+fn load_board_provider_outage_surface_rule(
+    surface: LoadBoardOutageSurface,
+) -> LoadBoardProviderOutageRule {
+    match surface {
+        LoadBoardOutageSurface::Rows
+        | LoadBoardOutageSurface::Inspector
+        | LoadBoardOutageSurface::Export => LoadBoardProviderOutageRule {
+            behavior: LoadBoardOutageBehavior::ReadOnly,
+            label: "Read-only",
+        },
+        LoadBoardOutageSurface::ProviderLinks => LoadBoardProviderOutageRule {
+            behavior: LoadBoardOutageBehavior::Hidden,
+            label: "Hidden until STLoads returns",
+        },
+        LoadBoardOutageSurface::WebhookRetry => LoadBoardProviderOutageRule {
+            behavior: LoadBoardOutageBehavior::Queued,
+            label: "Queue locally",
+        },
+    }
+}
+
+fn load_board_outage_recovery_plan(
+    loads: &[LoadBoardLoad],
+    webhook_events: &[StloadsWebhookEvent],
+    permissions: &[String],
+) -> LoadBoardOutageRecoveryPlan {
+    let drain_routes = loads
+        .iter()
+        .filter(|load| {
+            load_board_outage_recovery_action_for_load(load)
+                == LoadBoardOutageRecoveryAction::DrainQueue
+        })
+        .map(|load| format!("POST {}", LoadBoardOperatorAction::Requeue.route(&load.id)))
+        .collect::<Vec<_>>();
+
+    let safe_retry_routes = webhook_events
+        .iter()
+        .filter(|event| load_board_webhook_event_retry_allowed(event, permissions))
+        .map(|event| format!("POST {}", load_board_bulk_retry_route(event)))
+        .collect::<Vec<_>>();
+
+    let review_routes = loads
+        .iter()
+        .filter(|load| {
+            load_board_outage_recovery_action_for_load(load)
+                == LoadBoardOutageRecoveryAction::Review
+        })
+        .map(|load| {
+            format!(
+                "POST /api/dashboard/actions/create-task?source=loadboards&load_id={}",
+                load.id
+            )
+        })
+        .collect::<Vec<_>>();
+
+    LoadBoardOutageRecoveryPlan {
+        route: "GET /api/loadboard/stloads/health",
+        credential_route: "GET /api/loadboard/stloads/health",
+        steps: vec![
+            LoadBoardOutageRecoveryStep::RecheckCredentials,
+            LoadBoardOutageRecoveryStep::DrainQueuedActions,
+            LoadBoardOutageRecoveryStep::RetrySafeFailures,
+            LoadBoardOutageRecoveryStep::MarkUnsafeFailuresForReview,
+            LoadBoardOutageRecoveryStep::RecordAuditEvents,
+        ],
+        drain_routes,
+        safe_retry_routes,
+        review_routes,
+        audit_events: vec![
+            "loadboard_outage_recovery_started",
+            "loadboard_outage_credentials_rechecked",
+            "loadboard_outage_queue_drained",
+            "loadboard_outage_safe_retry_requested",
+            "loadboard_outage_unsafe_failure_marked_for_review",
+            "loadboard_outage_recovery_completed",
+        ],
+    }
+}
+
+fn load_board_outage_recovery_action_for_load(
+    load: &LoadBoardLoad,
+) -> LoadBoardOutageRecoveryAction {
+    let state_text = format!(
+        "{} {}",
+        load.stloads_state.as_deref().unwrap_or_default(),
+        load.status
+    )
+    .to_ascii_lowercase();
+
+    if state_text.contains("failed_close")
+        || state_text.contains("failed close")
+        || state_text.contains("failed_withdraw")
+        || state_text.contains("failed withdraw")
+        || state_text.contains("unsafe")
+    {
+        LoadBoardOutageRecoveryAction::Review
+    } else if board_state_is(load, "queued") {
+        LoadBoardOutageRecoveryAction::DrainQueue
+    } else if board_state_is(load, "failed") && !load_board_has_credential_issue(load) {
+        LoadBoardOutageRecoveryAction::Retry
+    } else {
+        LoadBoardOutageRecoveryAction::None
+    }
+}
+
+fn load_board_outage_recovery_status_label(plan: &LoadBoardOutageRecoveryPlan) -> &'static str {
+    if !plan.drain_routes.is_empty()
+        || !plan.safe_retry_routes.is_empty()
+        || !plan.review_routes.is_empty()
+    {
+        "Recovery ready"
+    } else {
+        "No recovery actions"
+    }
+}
+
+fn load_board_public_board_acceptance_criteria() -> Vec<LoadBoardPublicBoardAcceptanceCriterion> {
+    vec![
+        LoadBoardPublicBoardAcceptanceCriterion {
+            area: LoadBoardPublicBoardAcceptanceArea::CustomerContracts,
+            label: "Customer contract allows public board exposure",
+            required: true,
+            blocks_public_board_action: true,
+        },
+        LoadBoardPublicBoardAcceptanceCriterion {
+            area: LoadBoardPublicBoardAcceptanceArea::CarrierSafety,
+            label: "Carrier safety is clear before accepting public board activity",
+            required: true,
+            blocks_public_board_action: true,
+        },
+        LoadBoardPublicBoardAcceptanceCriterion {
+            area: LoadBoardPublicBoardAcceptanceArea::CompanyReputation,
+            label: "Posting details protect company reputation",
+            required: true,
+            blocks_public_board_action: true,
+        },
+        LoadBoardPublicBoardAcceptanceCriterion {
+            area: LoadBoardPublicBoardAcceptanceArea::OperatorClarity,
+            label: "Operator has clear contacts, documents, and next action",
+            required: true,
+            blocks_public_board_action: true,
+        },
+    ]
+}
+
+fn load_board_public_board_action_decision(
+    load: &LoadBoardLoad,
+) -> LoadBoardPublicBoardActionDecision {
+    let mut blocked_reasons = Vec::new();
+    let state_text = format!(
+        "{} {} {} {} {}",
+        load.stloads_state.as_deref().unwrap_or_default(),
+        load.status,
+        load.customer.as_deref().unwrap_or_default(),
+        load.carrier.as_deref().unwrap_or_default(),
+        load.documents.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+
+    if load_board_text_contains_any(
+        &state_text,
+        &[
+            "no_public_board",
+            "no public board",
+            "private tender",
+            "contract_required",
+            "contract required",
+            "customer approval required",
+        ],
+    ) {
+        blocked_reasons.push("Customer contract blocks public board posting");
+    }
+
+    if load_board_text_contains_any(
+        &state_text,
+        &[
+            "do not use",
+            "blocked carrier",
+            "carrier blocked",
+            "insurance expired",
+            "authority inactive",
+            "identity mismatch",
+            "fraud review",
+        ],
+    ) {
+        blocked_reasons.push("Carrier safety review required");
+    }
+
+    if load_board_appointment_window_invalid(load)
+        || load.equipment_requirements.as_deref().is_none_or_blank()
+        || load.origin.as_deref().is_none_or_blank()
+        || load.destination.as_deref().is_none_or_blank()
+    {
+        blocked_reasons.push("Appointment window needs review");
+    }
+
+    if load.customer_contact.as_deref().is_none_or_blank()
+        && load.carrier_contact.as_deref().is_none_or_blank()
+    {
+        blocked_reasons.push("Operator needs contact clarity");
+    }
+    if load.documents.as_deref().is_none_or_blank()
+        || readiness_label(load.documents.as_deref()) == "Needs review"
+    {
+        blocked_reasons.push("Operator needs document clarity");
+    }
+
+    let allowed = blocked_reasons.is_empty();
+    LoadBoardPublicBoardActionDecision {
+        allowed,
+        operator_label: if allowed {
+            "Ready for public board"
+        } else {
+            "Review before public board"
+        },
+        blocked_reasons,
+    }
+}
+
+fn load_board_appointment_window_invalid(load: &LoadBoardLoad) -> bool {
+    let (Some(pickup), Some(delivery)) = (
+        load.pickup_at
+            .as_deref()
+            .and_then(parse_load_board_timestamp),
+        load.delivery_at
+            .as_deref()
+            .and_then(parse_load_board_timestamp),
+    ) else {
+        return false;
+    };
+    delivery < pickup
 }
 
 fn load_board_confirm_message(message: Option<String>) -> bool {
@@ -508,6 +875,8 @@ pub fn LoadBoardsPage() -> impl IntoView {
     let loading_more = create_rw_signal(false);
     let webhook_next_cursor = create_rw_signal(None::<usize>);
     let webhook_loading_more = create_rw_signal(false);
+    let stloads_health = create_rw_signal(None::<StloadsOperationalHealthResponse>);
+    let stloads_health_error = create_rw_signal(None::<String>);
     let selected_load_ids = create_rw_signal(Vec::<String>::new());
     let bulk_queueing = create_rw_signal(false);
     let bulk_withdrawing = create_rw_signal(false);
@@ -810,6 +1179,39 @@ pub fn LoadBoardsPage() -> impl IntoView {
         });
     });
 
+    let health_auth_navigate = navigate.clone();
+    create_effect(move |_| {
+        if !session_checked.get() {
+            return;
+        }
+        refresh_tick.get();
+        if read_denied.get() {
+            stloads_health.set(None);
+            stloads_health_error.set(None);
+            return;
+        }
+        stloads_health_error.set(None);
+        let health_auth_navigate = health_auth_navigate.clone();
+        spawn_local(async move {
+            match Request::get(STLOADS_OPERATIONAL_HEALTH_ROUTE).send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<StloadsOperationalHealthResponse>().await {
+                        Ok(payload) => stloads_health.set(Some(payload)),
+                        Err(_) => stloads_health_error.set(Some("Health unavailable".to_string())),
+                    }
+                }
+                Ok(response) => {
+                    if response.status() == 401 || response.status() == 403 {
+                        health_auth_navigate("/login", Default::default());
+                    } else {
+                        stloads_health_error.set(Some("Health unavailable".to_string()));
+                    }
+                }
+                Err(_) => stloads_health_error.set(Some("Health unavailable".to_string())),
+            }
+        });
+    });
+
     let visible_loads = create_memo(move |_| {
         let current = selected_view.get();
         let filters = filters.get();
@@ -884,6 +1286,24 @@ pub fn LoadBoardsPage() -> impl IntoView {
                     </div>
                 }).collect_view()}
             </section>
+
+            {move || {
+                load_board_emergency_stop_banner(stloads_health.get().as_ref()).map(|banner| view! {
+                    <div class=banner.class_name role="status" aria-live="polite">
+                        <strong>{banner.label}</strong>
+                        <span>{banner.message}</span>
+                    </div>
+                })
+            }}
+
+            {move || {
+                load_board_provider_outage_mode(webhook_error.get().as_deref()).map(|mode| view! {
+                    <div class="loadboards-alert loadboards-alert-stale" role="status" aria-live="polite" data-route=mode.route data-audit=mode.audit_event>
+                        <strong>{mode.label}</strong>
+                        <span>{mode.message}</span>
+                    </div>
+                })
+            }}
 
             {move || load_board_degraded_state(
                 loads.get().len(),
@@ -1283,7 +1703,7 @@ fn load_board_rows(
             let checkbox_change_id = load.id.clone();
             view! {
                 <tr
-                    class:loadboards-row-selected=move || selected
+                    class=load_board_row_class(&load, selected)
                     tabindex="0"
                     aria-selected=load_board_row_aria_selected(selected)
                     on:click=move |_| selected_id_signal.set(Some(row_id.clone()))
@@ -1332,7 +1752,7 @@ fn load_board_rows(
                     {if show_board_action { view! { <td>{load_board_action_state(&load)}</td> }.into_view() } else { view! {}.into_view() }}
                     {if show_triggered_by { view! { <td>{display_value(load.owner.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
                     {if show_result { view! { <td>{load_board_result_message(&load)}</td> }.into_view() } else { view! {}.into_view() }}
-                    {if show_last_sync { view! { <td>{compact_timestamp(&load.updated_at)}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_last_sync { view! { <td class="loadboards-freshness-cell"><span class=load_board_freshness_badge_class(&load)>{load_board_freshness_display_label(&load)}</span><small>{compact_timestamp(&load.updated_at)}</small></td> }.into_view() } else { view! {}.into_view() }}
                 </tr>
             }
         })
@@ -2242,6 +2662,7 @@ fn load_board_webhook_event_rows(
             let key_event_id = event.id.clone();
             let selected_event_id = event.id.clone();
             let selected_event_aria_id = event.id.clone();
+            let row_event = event.clone();
             let key_selected_ids = selected_ids;
             let task_enabled = load_board_can_create_follow_up_task(&permissions);
             let retry_disabled_reason =
@@ -2258,7 +2679,10 @@ fn load_board_webhook_event_rows(
             let checkbox_change_id = event.id.clone();
             view! {
                 <tr
-                    class:loadboards-row-selected=move || selected_ids.get().iter().any(|id| id == &selected_event_id)
+                    class=move || load_board_webhook_row_class(
+                        &row_event,
+                        selected_ids.get().iter().any(|id| id == &selected_event_id),
+                    )
                     tabindex="0"
                     aria-selected=move || load_board_row_aria_selected(selected_ids.get().iter().any(|id| id == &selected_event_aria_id))
                     on:keydown=move |event: KeyboardEvent| {
@@ -2294,9 +2718,9 @@ fn load_board_webhook_event_rows(
                             }
                         />
                     </td> }.into_view() } else { view! {}.into_view() }}
-                    {if show_received { view! { <td>{compact_timestamp(&event.received_at)}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_received { view! { <td class="loadboards-freshness-cell"><span class=load_board_webhook_freshness_badge_class(&event)>{load_board_webhook_freshness_display_label_at(&event, browser_utc_now())}</span><small>{compact_timestamp(&event.received_at)}</small></td> }.into_view() } else { view! {}.into_view() }}
                     {if show_event { view! { <td><span class=load_board_webhook_status_class(&event_status)>{event_status}</span></td> }.into_view() } else { view! {}.into_view() }}
-                    {if show_result { view! { <td>{event_result}</td> }.into_view() } else { view! {}.into_view() }}
+                    {if show_result { view! { <td><span class=load_board_webhook_freshness_badge_class(&event)>{event_result}</span></td> }.into_view() } else { view! {}.into_view() }}
                     {if show_load { view! { <td><a href=format!("/loads/{}", event.load_id.clone())>{event.load_number.clone()}</a></td> }.into_view() } else { view! {}.into_view() }}
                     {if show_stloads_record { view! { <td>{load_board_remote_record_link(event.remote_record_id.as_deref())}</td> }.into_view() } else { view! {}.into_view() }}
                     {if show_task { view! { <td>{load_board_webhook_follow_up_task_button(
@@ -2452,7 +2876,7 @@ fn load_board_inspector(
                 <div><dt>"Margin"</dt><dd>{margin_visibility_label_for_permissions(load.margin.as_deref(), &permissions)}</dd></div>
                 <div><dt>"Owner"</dt><dd>{display_value(load.owner.as_deref())}</dd></div>
                 <div><dt>"Credentials"</dt><dd>{load_board_credential_state_label(&load)}</dd></div>
-                <div><dt>"Freshness"</dt><dd>{load_board_freshness_label(&load)}</dd></div>
+                <div><dt>"Freshness"</dt><dd><span class=load_board_freshness_badge_class(&load)>{load_board_freshness_display_label(&load)}</span></dd></div>
                 <div><dt>"Next"</dt><dd>{next_action}</dd></div>
                 <div><dt>"Readiness"</dt><dd>{publish_readiness_summary(&load)}</dd></div>
                 <div><dt>"Sync Error"</dt><dd>{sync_error_reason(&load)}</dd></div>
@@ -3344,11 +3768,24 @@ fn load_board_action_enabled(
     load: &LoadBoardLoad,
     permissions: &[String],
 ) -> bool {
-    load_board_has_action_permission(action, permissions)
-        && matches!(
-            load_board_action_disabled_reason(action, load, permissions).as_str(),
-            "Ready"
-        )
+    if !load_board_has_action_permission(action, permissions)
+        || load.id.trim().is_empty()
+        || load.load_number.trim().is_empty()
+        || load_board_stloads_unavailable(load)
+    {
+        return false;
+    }
+
+    match action {
+        LoadBoardOperatorAction::Push => {
+            load_board_push_disabled_reason(load, permissions) == "Ready"
+        }
+        LoadBoardOperatorAction::Withdraw
+        | LoadBoardOperatorAction::Close
+        | LoadBoardOperatorAction::Requeue => {
+            load_board_safe_optimistic_state(load, action).is_some()
+        }
+    }
 }
 
 fn load_board_action_disabled_reason(
@@ -3403,6 +3840,74 @@ fn load_board_action_disabled_reason_at(
             "posted" | "booked" => "Already posted".to_string(),
             _ => "No failed handoff".to_string(),
         },
+    }
+}
+
+fn load_board_action_enabled_for_provider_outage(
+    action: LoadBoardOperatorAction,
+    load: &LoadBoardLoad,
+    permissions: &[String],
+    outage_error: Option<&str>,
+) -> bool {
+    load_board_has_action_permission(action, permissions)
+        && load_board_action_disabled_reason_for_provider_outage(
+            action,
+            load,
+            permissions,
+            outage_error,
+        ) == "Queued until STLoads returns"
+}
+
+fn load_board_action_disabled_reason_for_provider_outage(
+    action: LoadBoardOperatorAction,
+    load: &LoadBoardLoad,
+    permissions: &[String],
+    outage_error: Option<&str>,
+) -> String {
+    if load_board_provider_outage_mode(outage_error).is_none() {
+        return load_board_action_disabled_reason(action, load, permissions);
+    }
+    if !load_board_has_action_permission(action, permissions) {
+        return "Not permitted".to_string();
+    }
+    if load.id.trim().is_empty() || load.load_number.trim().is_empty() {
+        return "Missing load data".to_string();
+    }
+
+    match load_board_provider_outage_action_rule(action).behavior {
+        LoadBoardOutageBehavior::Queued => match action {
+            LoadBoardOperatorAction::Push => {
+                let issues = publish_readiness_issues(load);
+                if issues.is_empty()
+                    && matches!(
+                        normalized_board_state(load.stloads_state.as_deref(), &load.status),
+                        "not_posted"
+                    )
+                {
+                    "Queued until STLoads returns".to_string()
+                } else if issues.is_empty() {
+                    "Not eligible".to_string()
+                } else {
+                    issues.join(", ")
+                }
+            }
+            LoadBoardOperatorAction::Requeue => {
+                if matches!(
+                    normalized_board_state(load.stloads_state.as_deref(), &load.status),
+                    "failed" | "withdrawn" | "not_posted"
+                ) {
+                    "Queued until STLoads returns".to_string()
+                } else {
+                    "No failed handoff".to_string()
+                }
+            }
+            LoadBoardOperatorAction::Withdraw | LoadBoardOperatorAction::Close => {
+                "Blocked until STLoads returns".to_string()
+            }
+        },
+        LoadBoardOutageBehavior::Blocked => "Blocked until STLoads returns".to_string(),
+        LoadBoardOutageBehavior::Hidden => "Hidden until STLoads returns".to_string(),
+        LoadBoardOutageBehavior::ReadOnly => "Read-only".to_string(),
     }
 }
 
@@ -3531,6 +4036,10 @@ fn load_board_has_permission(permissions: &[String], allowed: &[&str]) -> bool {
 fn load_board_push_disabled_reason(load: &LoadBoardLoad, permissions: &[String]) -> String {
     if !load_board_has_action_permission(LoadBoardOperatorAction::Push, permissions) {
         return "Not permitted".to_string();
+    }
+    let public_board_decision = load_board_public_board_action_decision(load);
+    if !public_board_decision.allowed {
+        return public_board_decision.blocked_reasons.join(", ");
     }
     let issues = publish_readiness_issues(load);
     if !issues.is_empty() {
@@ -4438,6 +4947,14 @@ struct LoadBoardDegradedState {
     table_class: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardEmergencyStopBanner {
+    label: &'static str,
+    message: String,
+    class_name: &'static str,
+    route: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoadBoardErrorSurface {
     BoardRead,
@@ -4488,6 +5005,101 @@ struct LoadBoardFreshnessHealth {
     label: &'static str,
     value: String,
     class_name: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoadBoardFreshnessState {
+    Fresh,
+    Stale,
+    Delayed,
+    OutOfSync,
+    Failed,
+    Unknown,
+    ProviderUnavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardFreshnessDisplayRule {
+    state: LoadBoardFreshnessState,
+    label: &'static str,
+    severity: &'static str,
+    class_name: &'static str,
+    surfaces: Vec<&'static str>,
+}
+
+fn load_board_freshness_display_rules() -> Vec<LoadBoardFreshnessDisplayRule> {
+    let surfaces = || {
+        vec![
+            "overview metrics",
+            "handoff rows",
+            "inspector",
+            "webhook events",
+            "sync errors",
+            "health panels",
+            "exports",
+        ]
+    };
+
+    vec![
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::Fresh,
+            label: "Current",
+            severity: "normal",
+            class_name: "loadboards-freshness-fresh",
+            surfaces: surfaces(),
+        },
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::Stale,
+            label: "Refresh needed",
+            severity: "medium",
+            class_name: "loadboards-freshness-stale",
+            surfaces: surfaces(),
+        },
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::Delayed,
+            label: "Delayed",
+            severity: "medium",
+            class_name: "loadboards-freshness-delayed",
+            surfaces: surfaces(),
+        },
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::OutOfSync,
+            label: "Review mismatch",
+            severity: "high",
+            class_name: "loadboards-freshness-out-of-sync",
+            surfaces: surfaces(),
+        },
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::Failed,
+            label: "Failed",
+            severity: "high",
+            class_name: "loadboards-freshness-failed",
+            surfaces: surfaces(),
+        },
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::Unknown,
+            label: "Unknown",
+            severity: "medium",
+            class_name: "loadboards-freshness-unknown",
+            surfaces: surfaces(),
+        },
+        LoadBoardFreshnessDisplayRule {
+            state: LoadBoardFreshnessState::ProviderUnavailable,
+            label: "STLoads unavailable",
+            severity: "critical",
+            class_name: "loadboards-freshness-provider-unavailable",
+            surfaces: surfaces(),
+        },
+    ]
+}
+
+fn load_board_freshness_display_rule(
+    state: LoadBoardFreshnessState,
+) -> LoadBoardFreshnessDisplayRule {
+    load_board_freshness_display_rules()
+        .into_iter()
+        .find(|rule| rule.state == state)
+        .expect("freshness display rule exists")
 }
 
 fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
@@ -4674,6 +5286,30 @@ fn load_board_operational_health_indicators(
     ]
 }
 
+fn load_board_emergency_stop_banner(
+    health: Option<&StloadsOperationalHealthResponse>,
+) -> Option<LoadBoardEmergencyStopBanner> {
+    let health = health?;
+    if !health.emergency_stop_enabled {
+        return None;
+    }
+
+    Some(LoadBoardEmergencyStopBanner {
+        label: "Outbound actions paused",
+        message: health
+            .emergency_stop_message
+            .clone()
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "Load board outbound actions are paused.".to_string()),
+        class_name: "loadboards-emergency-stop-banner",
+        route: if health.route.trim().is_empty() {
+            "GET /api/loadboard/stloads/health".to_string()
+        } else {
+            health.route.clone()
+        },
+    })
+}
+
 fn load_board_api_reachability(webhook_error: Option<&str>) -> String {
     if webhook_error.is_some() {
         "Unavailable".to_string()
@@ -4794,10 +5430,6 @@ fn load_board_freshness_health_at(
     }
 }
 
-fn load_board_freshness_label(load: &LoadBoardLoad) -> String {
-    load_board_freshness_label_at(load, browser_utc_now())
-}
-
 fn load_board_freshness_label_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> String {
     let Some(updated_at) = parse_load_board_timestamp(&load.updated_at) else {
         return "Unknown".to_string();
@@ -4811,6 +5443,146 @@ fn load_board_freshness_label_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> St
     } else {
         "Fresh".to_string()
     }
+}
+
+fn load_board_freshness_state_at(
+    load: &LoadBoardLoad,
+    now: DateTime<Utc>,
+) -> LoadBoardFreshnessState {
+    if load_board_stloads_unavailable(load) {
+        return LoadBoardFreshnessState::ProviderUnavailable;
+    }
+    if load_board_has_state_mismatch(load) {
+        return LoadBoardFreshnessState::OutOfSync;
+    }
+    if load_board_has_sync_error(load) {
+        return LoadBoardFreshnessState::Failed;
+    }
+
+    let Some(updated_at) = parse_load_board_timestamp(&load.updated_at) else {
+        return LoadBoardFreshnessState::Unknown;
+    };
+    let age_minutes = (now - updated_at).num_minutes().max(0);
+    if age_minutes >= LOAD_BOARD_FRESHNESS_STALE_MINUTES {
+        if board_state_is(load, "queued") {
+            LoadBoardFreshnessState::Delayed
+        } else {
+            LoadBoardFreshnessState::Stale
+        }
+    } else {
+        LoadBoardFreshnessState::Fresh
+    }
+}
+
+fn load_board_freshness_display_label(load: &LoadBoardLoad) -> &'static str {
+    load_board_freshness_display_label_at(load, browser_utc_now())
+}
+
+fn load_board_freshness_display_label_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> &'static str {
+    load_board_freshness_display_rule(load_board_freshness_state_at(load, now)).label
+}
+
+fn load_board_export_freshness_label_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> &'static str {
+    load_board_freshness_display_label_at(load, now)
+}
+
+fn load_board_freshness_badge_class(load: &LoadBoardLoad) -> String {
+    load_board_freshness_badge_class_at(load, browser_utc_now())
+}
+
+fn load_board_freshness_badge_class_at(load: &LoadBoardLoad, now: DateTime<Utc>) -> String {
+    let rule = load_board_freshness_display_rule(load_board_freshness_state_at(load, now));
+    format!("loadboards-status {}", rule.class_name)
+}
+
+fn load_board_row_class(load: &LoadBoardLoad, selected: bool) -> String {
+    load_board_row_class_at(load, selected, browser_utc_now())
+}
+
+fn load_board_row_class_at(load: &LoadBoardLoad, selected: bool, now: DateTime<Utc>) -> String {
+    let rule = load_board_freshness_display_rule(load_board_freshness_state_at(load, now));
+    let mut classes = vec!["loadboards-row", rule.class_name];
+    if selected {
+        classes.push("loadboards-row-selected");
+    }
+    classes.join(" ")
+}
+
+fn load_board_webhook_freshness_state_at(
+    event: &StloadsWebhookEvent,
+    now: DateTime<Utc>,
+) -> LoadBoardFreshnessState {
+    let text = format!("{} {} {}", event.status, event.result, event.message).to_ascii_lowercase();
+    if text.contains("provider unavailable")
+        || text.contains("stloads unavailable")
+        || text.contains("service unavailable")
+    {
+        return LoadBoardFreshnessState::ProviderUnavailable;
+    }
+    if text.contains("mismatch") || text.contains("drift") || text.contains("out of sync") {
+        return LoadBoardFreshnessState::OutOfSync;
+    }
+    if text.contains("failed")
+        || text.contains("error")
+        || text.contains("reject")
+        || text.contains("timeout")
+    {
+        return LoadBoardFreshnessState::Failed;
+    }
+
+    let Some(received_at) = parse_load_board_timestamp(&event.received_at) else {
+        return LoadBoardFreshnessState::Unknown;
+    };
+    let age_minutes = (now - received_at).num_minutes().max(0);
+    if age_minutes >= LOAD_BOARD_FRESHNESS_STALE_MINUTES {
+        LoadBoardFreshnessState::Stale
+    } else {
+        LoadBoardFreshnessState::Fresh
+    }
+}
+
+fn load_board_webhook_freshness_display_label_at(
+    event: &StloadsWebhookEvent,
+    now: DateTime<Utc>,
+) -> &'static str {
+    load_board_freshness_display_rule(load_board_webhook_freshness_state_at(event, now)).label
+}
+
+fn load_board_webhook_freshness_badge_class(event: &StloadsWebhookEvent) -> String {
+    load_board_webhook_freshness_badge_class_at(event, browser_utc_now())
+}
+
+fn load_board_webhook_freshness_badge_class_at(
+    event: &StloadsWebhookEvent,
+    now: DateTime<Utc>,
+) -> String {
+    let rule = load_board_freshness_display_rule(load_board_webhook_freshness_state_at(event, now));
+    format!("loadboards-status {}", rule.class_name)
+}
+
+fn load_board_webhook_row_class(event: &StloadsWebhookEvent, selected: bool) -> String {
+    let rule = load_board_freshness_display_rule(load_board_webhook_freshness_state_at(
+        event,
+        browser_utc_now(),
+    ));
+    let mut classes = vec!["loadboards-row", rule.class_name];
+    if selected {
+        classes.push("loadboards-row-selected");
+    }
+    classes.join(" ")
+}
+
+fn load_board_has_state_mismatch(load: &LoadBoardLoad) -> bool {
+    let text = format!(
+        "{} {}",
+        load.stloads_state.as_deref().unwrap_or_default(),
+        load.status
+    )
+    .to_ascii_lowercase();
+    text.contains("mismatch")
+        || text.contains("drift")
+        || text.contains("out_of_sync")
+        || text.contains("out of sync")
 }
 
 fn parse_load_board_timestamp(value: &str) -> Option<DateTime<Utc>> {
@@ -5877,6 +6649,23 @@ fn load_board_webhook_retry_disabled_reason(
     }
 }
 
+fn load_board_webhook_retry_disabled_reason_for_provider_outage(
+    event: &StloadsWebhookEvent,
+    permissions: &[String],
+    outage_error: Option<&str>,
+) -> &'static str {
+    if load_board_provider_outage_mode(outage_error).is_none() {
+        return load_board_webhook_retry_disabled_reason(event, permissions);
+    }
+    if !load_board_can_retry_failed_sync(permissions) {
+        "Not permitted"
+    } else if load_board_webhook_retry_state(event) != "Retry" {
+        "Not retryable"
+    } else {
+        "Queued until STLoads returns"
+    }
+}
+
 fn load_board_webhook_event_can_retry(event: &StloadsWebhookEvent) -> bool {
     event.result.eq_ignore_ascii_case("needs review")
         || event.result.to_ascii_lowercase().contains("held")
@@ -6744,6 +7533,10 @@ fn load_board_remote_record_link(remote_record_id: Option<&str>) -> View {
     }.into_view()
 }
 
+fn load_board_remote_record_visible(outage_error: Option<&str>) -> bool {
+    load_board_provider_outage_mode(outage_error).is_none()
+}
+
 fn display_value(value: Option<&str>) -> String {
     value
         .map(str::trim)
@@ -7318,6 +8111,49 @@ mod tests {
     }
 
     #[test]
+    fn emergency_stop_banner_uses_health_state_and_plain_operator_copy() {
+        let enabled = StloadsOperationalHealthResponse {
+            emergency_stop_enabled: true,
+            emergency_stop_message: Some("Load board outbound actions are paused.".to_string()),
+            route: "GET /api/loadboard/stloads/health".to_string(),
+        };
+        let banner = load_board_emergency_stop_banner(Some(&enabled)).expect("enabled banner");
+
+        assert_eq!(banner.label, "Outbound actions paused");
+        assert_eq!(banner.message, "Load board outbound actions are paused.");
+        assert_eq!(banner.class_name, "loadboards-emergency-stop-banner");
+        assert_eq!(banner.route, "GET /api/loadboard/stloads/health");
+
+        let disabled = StloadsOperationalHealthResponse {
+            emergency_stop_enabled: false,
+            emergency_stop_message: None,
+            route: "GET /api/loadboard/stloads/health".to_string(),
+        };
+        assert!(load_board_emergency_stop_banner(Some(&disabled)).is_none());
+        assert!(load_board_emergency_stop_banner(None).is_none());
+
+        let source = include_str!("load_boards.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "StloadsOperationalHealthResponse",
+            "load_board_emergency_stop_banner(",
+            "loadboards-emergency-stop-banner",
+            "Outbound actions paused",
+            "Load board outbound actions are paused.",
+            "GET /api/loadboard/stloads/health",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing emergency stop banner code {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing emergency stop banner route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn operational_health_marks_provider_and_database_failures_without_fake_values() {
         let indicators = load_board_operational_health_indicators(
             &[],
@@ -7481,6 +8317,143 @@ mod tests {
     }
 
     #[test]
+    fn freshness_display_rules_cover_all_load_board_ui_surfaces() {
+        let rules = load_board_freshness_display_rules();
+        let rule_states = rules.iter().map(|rule| rule.state).collect::<Vec<_>>();
+
+        assert_eq!(
+            rule_states,
+            vec![
+                LoadBoardFreshnessState::Fresh,
+                LoadBoardFreshnessState::Stale,
+                LoadBoardFreshnessState::Delayed,
+                LoadBoardFreshnessState::OutOfSync,
+                LoadBoardFreshnessState::Failed,
+                LoadBoardFreshnessState::Unknown,
+                LoadBoardFreshnessState::ProviderUnavailable,
+            ]
+        );
+
+        for surface in [
+            "overview metrics",
+            "handoff rows",
+            "inspector",
+            "webhook events",
+            "sync errors",
+            "health panels",
+            "exports",
+        ] {
+            assert!(
+                rules.iter().all(|rule| rule.surfaces.contains(&surface)),
+                "missing freshness display surface {surface}"
+            );
+        }
+
+        let now = DateTime::parse_from_rfc3339("2026-05-25T12:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut fresh = load_with_state(Some("posted"));
+        fresh.updated_at = "2026-05-25T12:10:00Z".to_string();
+        let mut stale = load_with_state(Some("posted"));
+        stale.updated_at = "2026-05-25T11:00:00Z".to_string();
+        let mut delayed = load_with_state(Some("queued"));
+        delayed.updated_at = "2026-05-25T11:00:00Z".to_string();
+        let out_of_sync = load_with_state(Some("status_drift"));
+        let failed = load_with_state(Some("provider_rejected"));
+        let mut unknown = load_with_state(Some("posted"));
+        unknown.updated_at.clear();
+        let unavailable = load_with_state(Some("provider unavailable"));
+
+        assert_eq!(
+            load_board_freshness_state_at(&fresh, now),
+            LoadBoardFreshnessState::Fresh
+        );
+        assert_eq!(
+            load_board_freshness_state_at(&stale, now),
+            LoadBoardFreshnessState::Stale
+        );
+        assert_eq!(
+            load_board_freshness_state_at(&delayed, now),
+            LoadBoardFreshnessState::Delayed
+        );
+        assert_eq!(
+            load_board_freshness_state_at(&out_of_sync, now),
+            LoadBoardFreshnessState::OutOfSync
+        );
+        assert_eq!(
+            load_board_freshness_state_at(&failed, now),
+            LoadBoardFreshnessState::Failed
+        );
+        assert_eq!(
+            load_board_freshness_state_at(&unknown, now),
+            LoadBoardFreshnessState::Unknown
+        );
+        assert_eq!(
+            load_board_freshness_state_at(&unavailable, now),
+            LoadBoardFreshnessState::ProviderUnavailable
+        );
+
+        assert_eq!(
+            load_board_freshness_display_label_at(&delayed, now),
+            "Delayed"
+        );
+        assert_eq!(
+            load_board_row_class_at(&failed, false, now),
+            "loadboards-row loadboards-freshness-failed"
+        );
+        assert_eq!(
+            load_board_row_class_at(&stale, true, now),
+            "loadboards-row loadboards-freshness-stale loadboards-row-selected"
+        );
+        assert_eq!(
+            load_board_freshness_badge_class_at(&unavailable, now),
+            "loadboards-status loadboards-freshness-provider-unavailable"
+        );
+        assert_eq!(
+            load_board_export_freshness_label_at(&out_of_sync, now),
+            "Review mismatch"
+        );
+
+        let event = StloadsWebhookEvent {
+            id: "event-failed".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Status update".to_string(),
+            result: "Failed".to_string(),
+            message: "Provider rejected".to_string(),
+            remote_record_id: None,
+            actor_email: None,
+            received_at: "2026-05-25T12:15:00Z".to_string(),
+        };
+        assert_eq!(
+            load_board_webhook_freshness_display_label_at(&event, now),
+            "Failed"
+        );
+        assert_eq!(
+            load_board_webhook_freshness_badge_class_at(&event, now),
+            "loadboards-status loadboards-freshness-failed"
+        );
+
+        let styles = include_str!("../../styles.css");
+        for class_name in [
+            ".loadboards-freshness-fresh",
+            ".loadboards-freshness-stale",
+            ".loadboards-freshness-delayed",
+            ".loadboards-freshness-out-of-sync",
+            ".loadboards-freshness-failed",
+            ".loadboards-freshness-unknown",
+            ".loadboards-freshness-provider-unavailable",
+        ] {
+            assert!(styles.contains(class_name), "missing CSS {class_name}");
+        }
+
+        let routes = include_str!("../../../apiroutes.md");
+        assert!(routes.contains("Load Boards freshness display rules"));
+        assert!(routes.contains("docs/loadboards-freshness-display-rules.md"));
+    }
+
+    #[test]
     fn load_board_degraded_state_marks_existing_rows_stale_when_stloads_is_unreachable() {
         let degraded =
             load_board_degraded_state(3, None, Some("Webhook events unavailable".to_string()))
@@ -7505,6 +8478,229 @@ mod tests {
             load_board_degraded_state(0, None, Some("Webhook events unavailable".to_string()))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn provider_outage_mode_defines_queued_blocked_hidden_and_read_only_actions() {
+        let permissions = vec!["loads.stloads".to_string(), "loads.export".to_string()];
+        let unavailable = Some("STLoads unavailable".to_string());
+        let mode = load_board_provider_outage_mode(unavailable.as_deref()).expect("outage mode");
+
+        assert_eq!(mode.label, "Provider outage mode");
+        assert_eq!(mode.route, "GET /api/loadboard/stloads/health");
+        assert_eq!(mode.audit_event, "loadboard_provider_outage_mode_applied");
+        assert_eq!(
+            mode.message,
+            "STLoads is unavailable. Saber TMS is read-only except safe local queues."
+        );
+
+        let actions = LoadBoardOperatorAction::all()
+            .into_iter()
+            .map(|action| {
+                let rule = load_board_provider_outage_action_rule(action);
+                (action, rule.behavior, rule.label)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            vec![
+                (
+                    LoadBoardOperatorAction::Push,
+                    LoadBoardOutageBehavior::Queued,
+                    "Queue locally"
+                ),
+                (
+                    LoadBoardOperatorAction::Withdraw,
+                    LoadBoardOutageBehavior::Blocked,
+                    "Blocked until STLoads returns"
+                ),
+                (
+                    LoadBoardOperatorAction::Close,
+                    LoadBoardOutageBehavior::Blocked,
+                    "Blocked until STLoads returns"
+                ),
+                (
+                    LoadBoardOperatorAction::Requeue,
+                    LoadBoardOutageBehavior::Queued,
+                    "Queue locally"
+                ),
+            ]
+        );
+
+        assert_eq!(
+            load_board_provider_outage_surface_rule(LoadBoardOutageSurface::Rows).behavior,
+            LoadBoardOutageBehavior::ReadOnly
+        );
+        assert_eq!(
+            load_board_provider_outage_surface_rule(LoadBoardOutageSurface::Inspector).behavior,
+            LoadBoardOutageBehavior::ReadOnly
+        );
+        assert_eq!(
+            load_board_provider_outage_surface_rule(LoadBoardOutageSurface::Export).behavior,
+            LoadBoardOutageBehavior::ReadOnly
+        );
+        assert_eq!(
+            load_board_provider_outage_surface_rule(LoadBoardOutageSurface::ProviderLinks).behavior,
+            LoadBoardOutageBehavior::Hidden
+        );
+        assert_eq!(
+            load_board_provider_outage_surface_rule(LoadBoardOutageSurface::WebhookRetry).behavior,
+            LoadBoardOutageBehavior::Queued
+        );
+
+        let mut ready = load_with_state(None);
+        ready.status = "entered".to_string();
+        let mut posted = load_with_state(Some("posted"));
+        posted.status = "posted".to_string();
+        let mut failed = load_with_state(Some("failed"));
+        failed.status = "failed".to_string();
+
+        assert_eq!(
+            load_board_action_disabled_reason_for_provider_outage(
+                LoadBoardOperatorAction::Push,
+                &ready,
+                &permissions,
+                unavailable.as_deref(),
+            ),
+            "Queued until STLoads returns"
+        );
+        assert!(load_board_action_enabled_for_provider_outage(
+            LoadBoardOperatorAction::Push,
+            &ready,
+            &permissions,
+            unavailable.as_deref(),
+        ));
+        assert_eq!(
+            load_board_action_disabled_reason_for_provider_outage(
+                LoadBoardOperatorAction::Withdraw,
+                &posted,
+                &permissions,
+                unavailable.as_deref(),
+            ),
+            "Blocked until STLoads returns"
+        );
+        assert!(!load_board_action_enabled_for_provider_outage(
+            LoadBoardOperatorAction::Withdraw,
+            &posted,
+            &permissions,
+            unavailable.as_deref(),
+        ));
+        assert_eq!(
+            load_board_action_disabled_reason_for_provider_outage(
+                LoadBoardOperatorAction::Requeue,
+                &failed,
+                &permissions,
+                unavailable.as_deref(),
+            ),
+            "Queued until STLoads returns"
+        );
+
+        let retry_event = StloadsWebhookEvent {
+            id: "event-outage".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            status: "Status update".to_string(),
+            result: "Failed".to_string(),
+            message: "Retry after checking the load".to_string(),
+            remote_record_id: Some("remote-1".to_string()),
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        assert_eq!(
+            load_board_webhook_retry_disabled_reason_for_provider_outage(
+                &retry_event,
+                &permissions,
+                unavailable.as_deref(),
+            ),
+            "Queued until STLoads returns"
+        );
+        assert!(!load_board_remote_record_visible(unavailable.as_deref()));
+
+        let routes = include_str!("../../../apiroutes.md");
+        assert!(routes.contains("Load Boards provider outage mode"));
+        assert!(routes.contains("docs/loadboards-provider-outage-mode.md"));
+    }
+
+    #[test]
+    fn outage_recovery_rechecks_credentials_drains_queues_retries_safe_failures_and_reviews_unsafe_failures(
+    ) {
+        let permissions = vec!["loads.stloads".to_string()];
+        let mut queued = load_with_state(Some("queued"));
+        queued.id = "queued-load".to_string();
+        queued.load_number = "SBR-Q".to_string();
+        let mut failed_safe = load_with_state(Some("failed"));
+        failed_safe.id = "failed-safe".to_string();
+        failed_safe.load_number = "SBR-F".to_string();
+        let mut unsafe_close = load_with_state(Some("failed_close"));
+        unsafe_close.id = "unsafe-close".to_string();
+        unsafe_close.load_number = "SBR-U".to_string();
+        let retry_event = StloadsWebhookEvent {
+            id: "event-retry".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: "failed-safe".to_string(),
+            load_number: "SBR-F".to_string(),
+            status: "Status update".to_string(),
+            result: "Needs review".to_string(),
+            message: "Retry after provider recovers".to_string(),
+            remote_record_id: Some("remote-1".to_string()),
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+
+        let plan = load_board_outage_recovery_plan(
+            &[queued, failed_safe, unsafe_close],
+            &[retry_event],
+            &permissions,
+        );
+
+        assert_eq!(plan.route, "GET /api/loadboard/stloads/health");
+        assert_eq!(
+            plan.steps,
+            vec![
+                LoadBoardOutageRecoveryStep::RecheckCredentials,
+                LoadBoardOutageRecoveryStep::DrainQueuedActions,
+                LoadBoardOutageRecoveryStep::RetrySafeFailures,
+                LoadBoardOutageRecoveryStep::MarkUnsafeFailuresForReview,
+                LoadBoardOutageRecoveryStep::RecordAuditEvents,
+            ]
+        );
+        assert_eq!(plan.credential_route, "GET /api/loadboard/stloads/health");
+        assert_eq!(
+            plan.drain_routes,
+            vec!["POST /api/loadboard/stloads/requeue?load_id=queued-load"]
+        );
+        assert_eq!(
+            plan.safe_retry_routes,
+            vec!["POST /api/loadboard/stloads/errors/event-retry/retry"]
+        );
+        assert_eq!(
+            plan.review_routes,
+            vec!["POST /api/dashboard/actions/create-task?source=loadboards&load_id=unsafe-close"]
+        );
+        assert_eq!(
+            plan.audit_events,
+            vec![
+                "loadboard_outage_recovery_started",
+                "loadboard_outage_credentials_rechecked",
+                "loadboard_outage_queue_drained",
+                "loadboard_outage_safe_retry_requested",
+                "loadboard_outage_unsafe_failure_marked_for_review",
+                "loadboard_outage_recovery_completed",
+            ]
+        );
+        assert_eq!(
+            load_board_outage_recovery_status_label(&plan),
+            "Recovery ready"
+        );
+        assert_eq!(
+            load_board_outage_recovery_action_for_load(&load_with_state(Some("failed_close"))),
+            LoadBoardOutageRecoveryAction::Review
+        );
+
+        let routes = include_str!("../../../apiroutes.md");
+        assert!(routes.contains("Load Boards outage recovery behavior"));
+        assert!(routes.contains("docs/loadboards-outage-recovery.md"));
     }
 
     #[test]
@@ -7541,6 +8737,80 @@ mod tests {
         assert!(issues.contains(&"Missing equipment"));
         assert!(issues.contains(&"Add contact"));
         assert!(issues.contains(&"Review documents"));
+    }
+
+    #[test]
+    fn public_board_acceptance_criteria_protects_contracts_carriers_reputation_and_operator_clarity(
+    ) {
+        let criteria = load_board_public_board_acceptance_criteria();
+
+        assert_eq!(
+            criteria
+                .iter()
+                .map(|criterion| criterion.area)
+                .collect::<Vec<_>>(),
+            vec![
+                LoadBoardPublicBoardAcceptanceArea::CustomerContracts,
+                LoadBoardPublicBoardAcceptanceArea::CarrierSafety,
+                LoadBoardPublicBoardAcceptanceArea::CompanyReputation,
+                LoadBoardPublicBoardAcceptanceArea::OperatorClarity,
+            ]
+        );
+        assert!(criteria.iter().all(|criterion| criterion.required));
+        assert!(criteria
+            .iter()
+            .all(|criterion| criterion.blocks_public_board_action));
+
+        let mut contract_blocked = load_with_state(Some("no_public_board contract_required"));
+        contract_blocked.documents = Some("ready".to_string());
+        assert_eq!(
+            load_board_public_board_action_decision(&contract_blocked).blocked_reasons,
+            vec!["Customer contract blocks public board posting"]
+        );
+
+        let mut unsafe_carrier = load_with_state(None);
+        unsafe_carrier.carrier = Some("Do not use carrier".to_string());
+        assert_eq!(
+            load_board_public_board_action_decision(&unsafe_carrier).blocked_reasons,
+            vec!["Carrier safety review required"]
+        );
+
+        let mut reputation_risk = load_with_state(None);
+        reputation_risk.pickup_at = Some("2026-05-25T10:00:00Z".to_string());
+        reputation_risk.delivery_at = Some("2026-05-24T10:00:00Z".to_string());
+        assert_eq!(
+            load_board_public_board_action_decision(&reputation_risk).blocked_reasons,
+            vec!["Appointment window needs review"]
+        );
+
+        let mut unclear = load_with_state(None);
+        unclear.customer_contact = None;
+        unclear.carrier_contact = None;
+        unclear.documents = Some("missing BOL".to_string());
+        assert_eq!(
+            load_board_public_board_action_decision(&unclear).blocked_reasons,
+            vec![
+                "Operator needs contact clarity",
+                "Operator needs document clarity",
+            ]
+        );
+
+        let ready = load_with_state(None);
+        let decision = load_board_public_board_action_decision(&ready);
+        assert!(decision.allowed);
+        assert_eq!(decision.operator_label, "Ready for public board");
+        assert_eq!(
+            load_board_push_disabled_reason(&ready, &["loads.stloads".to_string()]),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_push_disabled_reason(&contract_blocked, &["loads.stloads".to_string()]),
+            "Customer contract blocks public board posting"
+        );
+
+        let routes = include_str!("../../../apiroutes.md");
+        assert!(routes.contains("Load Boards public board acceptance criteria"));
+        assert!(routes.contains("docs/loadboards-public-board-acceptance-criteria.md"));
     }
 
     #[test]
