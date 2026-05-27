@@ -41,6 +41,7 @@ const LOADS_UPDATE: &str = "loads.update";
 const LOADS_ASSIGN_CARRIER: &str = "loads.assign_carrier";
 const LOADS_ACCOUNTING: &str = "loads.accounting";
 const LOADS_EXPORT: &str = "loads.export";
+const LOADS_RAW_PAYLOAD: &str = "loads.raw_payload";
 const LOADS_DOCUMENTS: &str = "loads.documents";
 const LOADS_STLOADS: &str = "loads.stloads";
 const LOADS_ADMIN: &str = "loads.admin";
@@ -152,6 +153,24 @@ pub fn loadboard_routes() -> Router<AppState> {
             "/loads/tenders",
             get(list_customer_tenders).post(create_customer_tender),
         )
+        .route("/loads/tenders/export", get(export_customer_tenders))
+        .route(
+            "/loads/tenders/partners/health",
+            get(list_customer_tender_partner_health),
+        )
+        .route(
+            "/loads/tenders/partners/:partner_id/health",
+            get(get_customer_tender_partner_health),
+        )
+        .route(
+            "/loads/tenders/dashboard",
+            get(get_customer_tender_dashboard),
+        )
+        .route("/loads/tenders/:tender_id", get(get_customer_tender))
+        .route(
+            "/loads/tenders/:tender_id/events",
+            get(get_customer_tender_events),
+        )
         .route(
             "/loads/tenders/:tender_id/accept",
             post(accept_customer_tender),
@@ -159,6 +178,39 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route(
             "/loads/tenders/:tender_id/reject",
             post(reject_customer_tender),
+        )
+        .route("/loads/tenders/:tender_id/hold", post(hold_customer_tender))
+        .route(
+            "/loads/tenders/:tender_id/owner",
+            post(assign_customer_tender_owner),
+        )
+        .route(
+            "/loads/tenders/:tender_id/pricing-review",
+            post(request_customer_tender_pricing_review),
+        )
+        .route(
+            "/loads/tenders/:tender_id/capacity-review",
+            post(request_customer_tender_capacity_review),
+        )
+        .route(
+            "/loads/tenders/:tender_id/duplicate-resolution",
+            post(resolve_customer_tender_duplicate),
+        )
+        .route(
+            "/loads/tenders/:tender_id/validation-resolution",
+            post(resolve_customer_tender_validation),
+        )
+        .route(
+            "/loads/tenders/:tender_id/retry-response",
+            post(retry_customer_tender_response),
+        )
+        .route(
+            "/loads/tenders/:tender_id/raw-payload",
+            get(get_customer_tender_raw_payload),
+        )
+        .route(
+            "/loads/tenders/:tender_id/parsed-payload",
+            get(get_customer_tender_parsed_payload),
         )
         .route(
             "/loads/templates",
@@ -587,9 +639,21 @@ pub struct StloadsHandoffReadModel {
     pub route_target: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LoadBoardProviderLabels {
+    pub board_provider: &'static str,
+    pub provider_record_id: &'static str,
+    pub provider_status: &'static str,
+    pub provider_route_target: &'static str,
+    pub provider_health: &'static str,
+    pub active_provider: &'static str,
+    pub active_provider_key: &'static str,
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct StloadsHandoffsResponse {
     pub contract_version: String,
+    pub provider_labels: LoadBoardProviderLabels,
     pub handoffs: Vec<StloadsHandoffReadModel>,
     pub next_cursor: Option<usize>,
     pub limit: usize,
@@ -600,6 +664,7 @@ pub struct StloadsHandoffsResponse {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct StloadsHandoffDetailResponse {
     pub contract_version: String,
+    pub provider_labels: LoadBoardProviderLabels,
     pub summary: StloadsHandoffReadModel,
     pub timeline: Vec<StloadsHandoffTimelineEntry>,
     pub retry_history: Vec<StloadsHandoffTimelineEntry>,
@@ -1344,7 +1409,51 @@ pub struct LoadboardSearchQuery {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct CustomerTenderListQuery {
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub customer: Option<String>,
+    pub owner: Option<String>,
+    pub deadline: Option<String>,
+    pub date_range: Option<String>,
+    pub lane: Option<String>,
+    pub mode: Option<String>,
+    pub equipment: Option<String>,
+    pub commodity: Option<String>,
+    pub pricing_state: Option<String>,
+    pub capacity_state: Option<String>,
+    pub duplicate_state: Option<String>,
+    pub validation_state: Option<String>,
+    pub edi_api_state: Option<String>,
     pub sort: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<usize>,
+    pub partner: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CustomerTenderFilterValues {
+    q: Option<String>,
+    status: Option<String>,
+    customer: Option<String>,
+    owner: Option<String>,
+    deadline: Option<String>,
+    date_range: Option<String>,
+    lane: Option<String>,
+    mode: Option<String>,
+    equipment: Option<String>,
+    commodity: Option<String>,
+    pricing_state: Option<String>,
+    capacity_state: Option<String>,
+    duplicate_state: Option<String>,
+    validation_state: Option<String>,
+    edi_api_state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CustomerTenderPartnerHealthQuery {
+    pub customer: Option<String>,
+    pub partner: Option<String>,
+    pub status: Option<String>,
     pub limit: Option<usize>,
     pub cursor: Option<usize>,
 }
@@ -1722,8 +1831,17 @@ pub struct LoadImportRowWarning {
 
 #[derive(Debug, Deserialize)]
 pub struct CustomerTenderIntakeRequest {
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub company_name: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     pub source: Option<String>,
     pub customer: Option<String>,
+    pub trading_partner: Option<String>,
     pub origin: Option<String>,
     pub destination: Option<String>,
     pub pickup_at: Option<String>,
@@ -1739,11 +1857,21 @@ pub struct CustomerTenderDecisionRequest {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CustomerTenderCommandRequest {
+    pub notes: Option<String>,
+    pub owner: Option<String>,
+    pub reason: Option<String>,
+    pub resolution: Option<String>,
+    pub expected_updated_at: Option<String>,
+}
+
 #[derive(Debug, Serialize, FromRow, PartialEq)]
 pub struct CustomerTenderRecord {
     pub id: Uuid,
     pub source: String,
     pub customer: String,
+    pub trading_partner: String,
     pub origin: String,
     pub destination: String,
     pub pickup_at: DateTime<Utc>,
@@ -1771,6 +1899,94 @@ pub struct CustomerTenderMutationResponse {
     pub tender_id: Uuid,
     pub state: String,
     pub load_id: Option<Uuid>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderDetailResponse {
+    pub contract_version: String,
+    pub tender: CustomerTenderRecord,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq)]
+pub struct CustomerTenderEventRecord {
+    pub id: Uuid,
+    pub event_type: String,
+    pub event_source: String,
+    pub actor_user_id: Option<Uuid>,
+    pub actor_email: Option<String>,
+    pub trading_partner: Option<String>,
+    pub control_number: Option<String>,
+    pub related_load_id: Option<Uuid>,
+    pub related_task_id: Option<String>,
+    pub payload_reference: Option<String>,
+    pub route: Option<String>,
+    pub event_data: serde_json::Value,
+    pub backend_timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderEventsResponse {
+    pub contract_version: String,
+    pub tender_id: Uuid,
+    pub events: Vec<CustomerTenderEventRecord>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderActionResponse {
+    pub contract_version: String,
+    pub tender_id: Uuid,
+    pub state: String,
+    pub action: &'static str,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderPayloadResponse {
+    pub contract_version: String,
+    pub tender_id: Uuid,
+    pub payload: Option<serde_json::Value>,
+    pub restricted: bool,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq)]
+pub struct CustomerTenderPartnerHealthRecord {
+    pub trading_partner: String,
+    pub tender_count: i64,
+    pub open_count: i64,
+    pub accepted_count: i64,
+    pub rejected_count: i64,
+    pub last_tender_at: Option<DateTime<Utc>>,
+    pub route_target: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderPartnerHealthResponse {
+    pub contract_version: String,
+    pub partners: Vec<CustomerTenderPartnerHealthRecord>,
+    pub next_cursor: Option<usize>,
+    pub limit: usize,
+    pub cursor: usize,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq)]
+pub struct CustomerTenderDashboardCounts {
+    pub tender_count: i64,
+    pub received_count: i64,
+    pub review_count: i64,
+    pub accepted_count: i64,
+    pub rejected_count: i64,
+    pub hold_count: i64,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CustomerTenderDashboardResponse {
+    pub contract_version: String,
+    pub counts: CustomerTenderDashboardCounts,
     pub route: &'static str,
 }
 
@@ -4649,18 +4865,76 @@ async fn list_customer_tenders(
     if query.sort.as_deref().map(customer_tender_sort_is_valid) == Some(false) {
         return api_error(StatusCode::BAD_REQUEST, "invalid_customer_tender_sort");
     }
+    let filters = match customer_tender_filter_values(&query) {
+        Ok(filters) => filters,
+        Err(response) => return response,
+    };
+    let partner_scope = match required_customer_tender_partner_scope(&user) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let requested_partner = match customer_tender_requested_partner(query.partner.as_deref()) {
+        Ok(partner) => partner,
+        Err(response) => return response,
+    };
+    if let Some(partner) = requested_partner.as_deref() {
+        if !customer_tender_partner_is_permitted(&user, partner) {
+            return api_error(StatusCode::FORBIDDEN, "customer_tender_partner_forbidden");
+        }
+    }
+    let trading_partner_scope = customer_tender_partner_filter_values(&partner_scope);
+    let requested_trading_partner =
+        requested_partner.map(|partner| customer_tender_partner_key(&partner));
     let order_by = customer_tender_sort_order_sql(query.sort.as_deref());
     let page_window = customer_tender_page_window(query.limit, query.cursor);
 
     match sqlx::query_as::<_, CustomerTenderRecord>(&format!(
         r#"
-        select id, source, customer, origin, destination, pickup_at, delivery_at,
+        select id, source, customer, trading_partner, origin, destination, pickup_at, delivery_at,
                rate, reference_numbers as references, notes, state, load_id,
                '/loads/tenders/' || id::text as route_target,
                created_at, updated_at,
                case when nullif(regexp_replace(rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end as tender_rate_sort
         from customer_tenders
         where company_name = $1
+          and trading_partner is not null
+          and ($4::text[] is null or lower(trading_partner) = any($4))
+          and ($5::text is null or lower(trading_partner) = $5)
+          and ($6::text is null or (
+              id::text ilike '%' || $6 || '%'
+              or customer ilike '%' || $6 || '%'
+              or trading_partner ilike '%' || $6 || '%'
+              or origin ilike '%' || $6 || '%'
+              or destination ilike '%' || $6 || '%'
+              or coalesce(rate, '') ilike '%' || $6 || '%'
+              or coalesce(notes, '') ilike '%' || $6 || '%'
+              or array_to_string(reference_numbers, ' ') ilike '%' || $6 || '%'
+          ))
+          and ($7::text is null or lower(state) = $7)
+          and ($8::text is null or customer ilike '%' || $8 || '%')
+          and ($9::text is null or exists (select 1 from users where users.id = coalesce(customer_tenders.updated_by, customer_tenders.created_by) and (users.email ilike '%' || $9 || '%' or coalesce(users.display_name, '') ilike '%' || $9 || '%')))
+          and ($10::text is null or (
+              ($10 = 'expired' and pickup_at < now())
+              or ($10 = 'due_soon' and pickup_at >= now() and pickup_at < now() + interval '24 hours')
+              or ($10 = 'today' and pickup_at >= date_trunc('day', now()) and pickup_at < date_trunc('day', now()) + interval '1 day')
+              or ($10 = 'tomorrow' and pickup_at >= date_trunc('day', now()) + interval '1 day' and pickup_at < date_trunc('day', now()) + interval '2 days')
+              or ($10 = 'this_week' and pickup_at >= date_trunc('week', now()) and pickup_at < date_trunc('week', now()) + interval '1 week')
+          ))
+          and ($11::text is null or (
+              ($11 = 'today' and pickup_at >= date_trunc('day', now()) and pickup_at < date_trunc('day', now()) + interval '1 day')
+              or ($11 = 'tomorrow' and pickup_at >= date_trunc('day', now()) + interval '1 day' and pickup_at < date_trunc('day', now()) + interval '2 days')
+              or ($11 = 'this_week' and pickup_at >= date_trunc('week', now()) and pickup_at < date_trunc('week', now()) + interval '1 week')
+              or ($11 = 'next_week' and pickup_at >= date_trunc('week', now()) + interval '1 week' and pickup_at < date_trunc('week', now()) + interval '2 weeks')
+          ))
+          and ($12::text is null or (origin || ' ' || destination) ilike '%' || $12 || '%')
+          and ($13::text is null or coalesce(notes, '') ilike '%' || $13 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $13 || '%')
+          and ($14::text is null or coalesce(notes, '') ilike '%' || $14 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $14 || '%')
+          and ($15::text is null or coalesce(notes, '') ilike '%' || $15 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $15 || '%')
+          and ($16::text is null or coalesce(notes, '') ilike '%' || $16 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $16 || '%')
+          and ($17::text is null or coalesce(notes, '') ilike '%' || $17 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $17 || '%')
+          and ($18::text is null or coalesce(notes, '') ilike '%' || $18 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $18 || '%')
+          and ($19::text is null or coalesce(notes, '') ilike '%' || $19 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $19 || '%')
+          and ($20::text is null or coalesce(source, '') ilike '%' || $20 || '%' or coalesce(notes, '') ilike '%' || $20 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $20 || '%')
         order by {order_by}
         limit $2 offset $3
         "#
@@ -4668,6 +4942,23 @@ async fn list_customer_tenders(
     .bind(company_name)
     .bind(page_window.fetch_limit as i64)
     .bind(page_window.cursor as i64)
+    .bind(trading_partner_scope)
+    .bind(requested_trading_partner)
+    .bind(filters.q.as_deref())
+    .bind(filters.status.as_deref())
+    .bind(filters.customer.as_deref())
+    .bind(filters.owner.as_deref())
+    .bind(filters.deadline.as_deref())
+    .bind(filters.date_range.as_deref())
+    .bind(filters.lane.as_deref())
+    .bind(filters.mode.as_deref())
+    .bind(filters.equipment.as_deref())
+    .bind(filters.commodity.as_deref())
+    .bind(filters.pricing_state.as_deref())
+    .bind(filters.capacity_state.as_deref())
+    .bind(filters.duplicate_state.as_deref())
+    .bind(filters.validation_state.as_deref())
+    .bind(filters.edi_api_state.as_deref())
     .fetch_all(db)
     .await
     {
@@ -4717,10 +5008,20 @@ async fn create_customer_tender(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    if customer_tender_payload_has_company_override(&request) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "customer_tender_company_override_forbidden",
+        );
+    }
     let tender = match validate_customer_tender_intake(request) {
         Ok(tender) => tender,
         Err(response) => return response,
     };
+    let trading_partner = tender["trading_partner"].as_str().unwrap_or_default();
+    if !customer_tender_partner_is_permitted(&user, trading_partner) {
+        return api_error(StatusCode::FORBIDDEN, "customer_tender_partner_forbidden");
+    }
     let tender_id = Uuid::new_v4();
     let references = tender["references"]
         .as_array()
@@ -4736,17 +5037,18 @@ async fn create_customer_tender(
     if sqlx::query(
         r#"
         insert into customer_tenders (
-            id, company_name, source, customer, origin, destination, pickup_at, delivery_at,
+            id, company_name, source, customer, trading_partner, origin, destination, pickup_at, delivery_at,
             rate, reference_numbers, notes, state, created_by, updated_by
         )
-        values ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz,
-                $9, $10, $11, 'received', $12, $12)
+        values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz,
+                $10, $11, $12, 'received', $13, $13)
         "#,
     )
     .bind(tender_id)
     .bind(company_name)
     .bind(tender["source"].as_str().unwrap_or("manual"))
     .bind(tender["customer"].as_str().unwrap_or_default())
+    .bind(trading_partner)
     .bind(tender["origin"].as_str().unwrap_or_default())
     .bind(tender["destination"].as_str().unwrap_or_default())
     .bind(tender["pickup_at"].as_str().unwrap_or_default())
@@ -4776,11 +5078,20 @@ async fn create_customer_tender(
             1,
             started,
             true,
-            serde_json::json!({
-                "tender_id": tender_id,
-                "source": tender["source"],
-                "email_api_edi_extension": true
-            }),
+            customer_tender_event_data(
+                "manual_customer_tender_received",
+                "POST /api/loadboard/loads/tenders",
+                tender_id,
+                trading_partner,
+                references.first().cloned(),
+                None,
+                None,
+                None,
+                serde_json::json!({
+                    "source": tender["source"],
+                    "email_api_edi_extension": true
+                }),
+            ),
         ),
     )
     .await
@@ -4802,6 +5113,561 @@ async fn create_customer_tender(
         }),
     )
         .into_response()
+}
+
+async fn get_customer_tender(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+) -> Response {
+    let (user, db, company_name) = match customer_tender_route_context(
+        &state,
+        &headers,
+        "GET /api/loadboard/loads/tenders/:tender_id",
+        LoadsRateLimitBucket::Read,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+    let tender = match customer_tender_for_route(db, &user, tender_id, &company_name).await {
+        Ok(tender) => tender,
+        Err(response) => return response,
+    };
+
+    Json(CustomerTenderDetailResponse {
+        contract_version: loads_contract_version_string(),
+        tender,
+        route: "GET /api/loadboard/loads/tenders/:tender_id",
+    })
+    .into_response()
+}
+
+async fn get_customer_tender_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+) -> Response {
+    let (user, db, company_name) = match customer_tender_route_context(
+        &state,
+        &headers,
+        "GET /api/loadboard/loads/tenders/:tender_id/events",
+        LoadsRateLimitBucket::Read,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+    let tender = match customer_tender_for_route(db, &user, tender_id, &company_name).await {
+        Ok(tender) => tender,
+        Err(response) => return response,
+    };
+
+    match sqlx::query_as::<_, CustomerTenderEventRecord>(
+        r#"
+        select
+            load_events.id,
+            load_events.event_type,
+            coalesce(load_events.event_data->>'event_source', load_events.event_data->>'source', 'saber_tms') as event_source,
+            load_events.actor_user_id,
+            users.email as actor_email,
+            coalesce(load_events.event_data->>'trading_partner', $3) as trading_partner,
+            nullif(coalesce(
+                load_events.event_data->>'control_number',
+                load_events.event_data->>'isa_control_number',
+                load_events.event_data->>'gs_control_number',
+                load_events.event_data->>'st_control_number'
+            ), '') as control_number,
+            coalesce(load_events.load_id, $2::uuid) as related_load_id,
+            nullif(load_events.event_data->>'related_task_id', '') as related_task_id,
+            nullif(load_events.event_data->>'payload_reference', '') as payload_reference,
+            nullif(load_events.event_data->>'route', '') as route,
+            load_events.event_data,
+            load_events.created_at as backend_timestamp
+        from load_events
+        left join users on users.id = load_events.actor_user_id
+        where load_events.event_data->>'tender_id' = $1
+           or ($2::uuid is not null and load_events.load_id = $2)
+        order by load_events.created_at desc, load_events.id desc
+        limit 100
+        "#,
+    )
+    .bind(tender_id.to_string())
+    .bind(tender.load_id)
+    .bind(tender.trading_partner)
+    .fetch_all(db)
+    .await
+    {
+        Ok(events) => Json(CustomerTenderEventsResponse {
+            contract_version: loads_contract_version_string(),
+            tender_id,
+            events,
+            route: "GET /api/loadboard/loads/tenders/:tender_id/events",
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_events_query_failed",
+        ),
+    }
+}
+
+fn customer_tender_event_data(
+    event_type: &str,
+    route: &str,
+    tender_id: Uuid,
+    trading_partner: &str,
+    control_number: Option<String>,
+    related_load_id: Option<Uuid>,
+    related_task_id: Option<String>,
+    payload_reference: Option<String>,
+    detail: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "event_type": event_type,
+        "event_source": "saber_tms",
+        "operation": event_type,
+        "source": "saber_tms",
+        "route": route,
+        "tender_id": tender_id,
+        "trading_partner": trading_partner,
+        "control_number": control_number,
+        "related_load_id": related_load_id,
+        "related_task_id": related_task_id,
+        "payload_reference": payload_reference,
+        "detail": detail,
+        "details": detail
+    })
+}
+
+#[cfg(test)]
+fn customer_tender_event_type_tokens() -> [&'static str; 11] {
+    [
+        "manual_customer_tender_received",
+        "customer_tender_accepted",
+        "customer_tender_rejected",
+        "customer_tender_hold_requested",
+        "customer_tender_owner_assigned",
+        "customer_tender_pricing_review_requested",
+        "customer_tender_capacity_review_requested",
+        "customer_tender_duplicate_resolved",
+        "customer_tender_validation_resolved",
+        "customer_tender_response_retry_requested",
+        "customer_tender_acceptance_load_created",
+    ]
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+fn customer_tender_event_record(event_data: serde_json::Value) -> serde_json::Value {
+    event_data
+}
+
+async fn hold_customer_tender(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/hold",
+        "customer_tender_hold_requested",
+        Some("hold"),
+    )
+    .await
+}
+
+async fn assign_customer_tender_owner(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/owner",
+        "customer_tender_owner_assigned",
+        None,
+    )
+    .await
+}
+
+async fn request_customer_tender_pricing_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+        "customer_tender_pricing_review_requested",
+        Some("review"),
+    )
+    .await
+}
+
+async fn request_customer_tender_capacity_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+        "customer_tender_capacity_review_requested",
+        Some("review"),
+    )
+    .await
+}
+
+async fn resolve_customer_tender_duplicate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+        "customer_tender_duplicate_resolved",
+        None,
+    )
+    .await
+}
+
+async fn resolve_customer_tender_validation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+        "customer_tender_validation_resolved",
+        None,
+    )
+    .await
+}
+
+async fn retry_customer_tender_response(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+    Json(request): Json<CustomerTenderCommandRequest>,
+) -> Response {
+    run_customer_tender_command(
+        state,
+        headers,
+        tender_id,
+        request,
+        "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+        "customer_tender_response_retry_requested",
+        None,
+    )
+    .await
+}
+
+async fn get_customer_tender_raw_payload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+) -> Response {
+    customer_tender_payload_response(
+        &state,
+        &headers,
+        tender_id,
+        "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+        true,
+    )
+    .await
+}
+
+async fn get_customer_tender_parsed_payload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(tender_id): Path<Uuid>,
+) -> Response {
+    customer_tender_payload_response(
+        &state,
+        &headers,
+        tender_id,
+        "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+        false,
+    )
+    .await
+}
+
+async fn export_customer_tenders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CustomerTenderListQuery>,
+) -> Response {
+    let started = Instant::now();
+    let (user, db, company_name) = match customer_tender_route_context(
+        &state,
+        &headers,
+        "GET /api/loadboard/loads/tenders/export",
+        LoadsRateLimitBucket::Export,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+    let partner_scope = match required_customer_tender_partner_scope(&user) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let filters = match customer_tender_filter_values(&query) {
+        Ok(filters) => filters,
+        Err(response) => return response,
+    };
+    if query.sort.as_deref().map(customer_tender_sort_is_valid) == Some(false) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_customer_tender_sort");
+    }
+    let requested_partner = match customer_tender_requested_partner(query.partner.as_deref()) {
+        Ok(partner) => partner,
+        Err(response) => return response,
+    };
+    if let Some(partner) = requested_partner.as_deref() {
+        if !customer_tender_partner_is_permitted(&user, partner) {
+            return api_error(StatusCode::FORBIDDEN, "customer_tender_partner_forbidden");
+        }
+    }
+
+    let order_by = customer_tender_sort_order_sql(query.sort.as_deref());
+    let tenders = match sqlx::query_as::<_, CustomerTenderRecord>(&format!(
+        r#"
+        select id, source, customer, trading_partner, origin, destination, pickup_at, delivery_at,
+               rate, reference_numbers as references, notes, state, load_id,
+               '/loads/tenders/' || id::text as route_target,
+               created_at, updated_at,
+               case when nullif(regexp_replace(rate, '[^0-9.-]', '', 'g'), '') ~ '^-?[0-9]+(\.[0-9]+)?$' then nullif(regexp_replace(rate, '[^0-9.-]', '', 'g'), '')::numeric else null::numeric end as tender_rate_sort
+        from customer_tenders
+        where company_name = $1
+          and trading_partner is not null
+          and ($2::text[] is null or lower(trading_partner) = any($2))
+          and ($3::text is null or lower(trading_partner) = $3)
+          and ($4::text is null or (
+              id::text ilike '%' || $4 || '%'
+              or customer ilike '%' || $4 || '%'
+              or trading_partner ilike '%' || $4 || '%'
+              or origin ilike '%' || $4 || '%'
+              or destination ilike '%' || $4 || '%'
+              or coalesce(rate, '') ilike '%' || $4 || '%'
+              or coalesce(notes, '') ilike '%' || $4 || '%'
+              or array_to_string(reference_numbers, ' ') ilike '%' || $4 || '%'
+          ))
+          and ($5::text is null or lower(state) = $5)
+          and ($6::text is null or customer ilike '%' || $6 || '%')
+          and ($7::text is null or exists (select 1 from users where users.id = coalesce(customer_tenders.updated_by, customer_tenders.created_by) and (users.email ilike '%' || $7 || '%' or coalesce(users.display_name, '') ilike '%' || $7 || '%')))
+          and ($8::text is null or (
+              ($8 = 'expired' and pickup_at < now())
+              or ($8 = 'due_soon' and pickup_at >= now() and pickup_at < now() + interval '24 hours')
+              or ($8 = 'today' and pickup_at >= date_trunc('day', now()) and pickup_at < date_trunc('day', now()) + interval '1 day')
+              or ($8 = 'tomorrow' and pickup_at >= date_trunc('day', now()) + interval '1 day' and pickup_at < date_trunc('day', now()) + interval '2 days')
+              or ($8 = 'this_week' and pickup_at >= date_trunc('week', now()) and pickup_at < date_trunc('week', now()) + interval '1 week')
+          ))
+          and ($9::text is null or (
+              ($9 = 'today' and pickup_at >= date_trunc('day', now()) and pickup_at < date_trunc('day', now()) + interval '1 day')
+              or ($9 = 'tomorrow' and pickup_at >= date_trunc('day', now()) + interval '1 day' and pickup_at < date_trunc('day', now()) + interval '2 days')
+              or ($9 = 'this_week' and pickup_at >= date_trunc('week', now()) and pickup_at < date_trunc('week', now()) + interval '1 week')
+              or ($9 = 'next_week' and pickup_at >= date_trunc('week', now()) + interval '1 week' and pickup_at < date_trunc('week', now()) + interval '2 weeks')
+          ))
+          and ($10::text is null or (origin || ' ' || destination) ilike '%' || $10 || '%')
+          and ($11::text is null or coalesce(notes, '') ilike '%' || $11 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $11 || '%')
+          and ($12::text is null or coalesce(notes, '') ilike '%' || $12 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $12 || '%')
+          and ($13::text is null or coalesce(notes, '') ilike '%' || $13 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $13 || '%')
+          and ($14::text is null or coalesce(notes, '') ilike '%' || $14 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $14 || '%')
+          and ($15::text is null or coalesce(notes, '') ilike '%' || $15 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $15 || '%')
+          and ($16::text is null or coalesce(notes, '') ilike '%' || $16 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $16 || '%')
+          and ($17::text is null or coalesce(notes, '') ilike '%' || $17 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $17 || '%')
+          and ($18::text is null or coalesce(source, '') ilike '%' || $18 || '%' or coalesce(notes, '') ilike '%' || $18 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $18 || '%')
+        order by {order_by}
+        limit 1000
+        "#
+    ))
+    .bind(&company_name)
+    .bind(customer_tender_partner_filter_values(&partner_scope))
+    .bind(requested_partner.map(|partner| customer_tender_partner_key(&partner)))
+    .bind(filters.q.as_deref())
+    .bind(filters.status.as_deref())
+    .bind(filters.customer.as_deref())
+    .bind(filters.owner.as_deref())
+    .bind(filters.deadline.as_deref())
+    .bind(filters.date_range.as_deref())
+    .bind(filters.lane.as_deref())
+    .bind(filters.mode.as_deref())
+    .bind(filters.equipment.as_deref())
+    .bind(filters.commodity.as_deref())
+    .bind(filters.pricing_state.as_deref())
+    .bind(filters.capacity_state.as_deref())
+    .bind(filters.duplicate_state.as_deref())
+    .bind(filters.validation_state.as_deref())
+    .bind(filters.edi_api_state.as_deref())
+    .fetch_all(db)
+    .await
+    {
+        Ok(tenders) => tenders,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer_tender_export_failed",
+            )
+        }
+    };
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "GET /api/loadboard/loads/tenders/export",
+            "customer_tender_export",
+            None::<Uuid>,
+            tenders.len(),
+            started,
+            true,
+            serde_json::json!({
+                "partner": query.partner,
+                "row_count": tenders.len(),
+                "filters": customer_tender_filter_audit_data(&filters)
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_export_audit_failed",
+        );
+    }
+
+    let csv = customer_tenders_csv(&tenders);
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"saber-edi-tenders.csv\""),
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+async fn list_customer_tender_partner_health(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CustomerTenderPartnerHealthQuery>,
+) -> Response {
+    let _customer_filter = query.customer.as_deref();
+    let _status_filter = query.status.as_deref();
+    customer_tender_partner_health_response(
+        &state,
+        &headers,
+        query.customer,
+        query.partner,
+        query.status,
+        "GET /api/loadboard/loads/tenders/partners/health",
+        query.limit,
+        query.cursor,
+    )
+    .await
+}
+
+async fn get_customer_tender_partner_health(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(partner_id): Path<String>,
+) -> Response {
+    customer_tender_partner_health_response(
+        &state,
+        &headers,
+        None,
+        Some(partner_id),
+        None,
+        "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
+        Some(1),
+        Some(0),
+    )
+    .await
+}
+
+async fn get_customer_tender_dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let (_user, db, company_name) = match customer_tender_route_context(
+        &state,
+        &headers,
+        "GET /api/loadboard/loads/tenders/dashboard",
+        LoadsRateLimitBucket::Read,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+
+    match sqlx::query_as::<_, CustomerTenderDashboardCounts>(
+        r#"
+        select
+            count(*)::bigint as tender_count,
+            count(*) filter (where state = 'received')::bigint as received_count,
+            count(*) filter (where state in ('pending', 'review'))::bigint as review_count,
+            count(*) filter (where state = 'accepted')::bigint as accepted_count,
+            count(*) filter (where state = 'rejected')::bigint as rejected_count,
+            count(*) filter (where state = 'hold')::bigint as hold_count
+        from customer_tenders
+        where company_name = $1
+          and trading_partner is not null
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(counts) => Json(CustomerTenderDashboardResponse {
+            contract_version: loads_contract_version_string(),
+            counts,
+            route: "GET /api/loadboard/loads/tenders/dashboard",
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_dashboard_query_failed",
+        ),
+    }
 }
 
 async fn accept_customer_tender(
@@ -4871,6 +5737,10 @@ async fn decide_customer_tender(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    let partner_scope = match required_customer_tender_partner_scope(&user) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
     let note = match optional_clean_tracking_text(
         request.notes.as_deref(),
         240,
@@ -4879,16 +5749,20 @@ async fn decide_customer_tender(
         Ok(note) => note,
         Err(response) => return response,
     };
-    let tender = match customer_tender_for_company(db, tender_id, company_name).await {
-        Ok(Some(tender)) => tender,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "customer_tender_not_found"),
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "customer_tender_query_failed",
-            )
-        }
-    };
+    let tender =
+        match customer_tender_for_company_with_partner_guard(db, tender_id, company_name).await {
+            Ok(Some(tender)) => tender,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "customer_tender_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "customer_tender_query_failed",
+                )
+            }
+        };
+    if !customer_tender_partner_is_in_scope(&partner_scope, &tender.trading_partner) {
+        return api_error(StatusCode::FORBIDDEN, "customer_tender_partner_forbidden");
+    }
     if !matches!(tender.state.as_str(), "received" | "pending" | "review") {
         return api_error(StatusCode::CONFLICT, "customer_tender_already_decided");
     }
@@ -4945,11 +5819,20 @@ async fn decide_customer_tender(
             usize::from(load_id.is_some()),
             started,
             true,
-            serde_json::json!({
-                "tender_id": tender_id,
-                "load_id": load_id,
-                "state": next_state
-            }),
+            customer_tender_event_data(
+                event_type,
+                route,
+                tender_id,
+                &tender.trading_partner,
+                tender.references.first().cloned(),
+                load_id,
+                None,
+                None,
+                serde_json::json!({
+                    "load_id": load_id,
+                    "state": next_state
+                }),
+            ),
         ),
     )
     .await
@@ -6059,6 +6942,7 @@ async fn list_stloads_handoffs(
 
     Json(StloadsHandoffsResponse {
         contract_version: loads_contract_version_string(),
+        provider_labels: stloads_provider_abstraction_labels(),
         handoffs,
         next_cursor,
         limit,
@@ -12887,6 +13771,54 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/:tender_id",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/events",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            action: "view_raw_payload",
+            permission: LOADS_RAW_PAYLOAD,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/export",
+            action: "export",
+            permission: LOADS_EXPORT,
+            legacy_permissions: &["search.export"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/partners/health",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/dashboard",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/templates",
             action: "read",
             permission: LOADS_READ,
@@ -13010,6 +13942,48 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             route: "POST /api/loadboard/loads/tenders/:tender_id/reject",
             action: "create",
             permission: LOADS_CREATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            action: "update",
+            permission: LOADS_UPDATE,
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
@@ -14126,6 +15100,10 @@ fn validate_customer_tender_intake(
         _ => return Err(api_error(StatusCode::BAD_REQUEST, "invalid_tender_source")),
     };
     let customer = required_tender_text(request.customer.as_deref(), "missing_tender_customer")?;
+    let trading_partner = required_tender_text(
+        request.trading_partner.as_deref(),
+        "missing_tender_trading_partner",
+    )?;
     let origin = required_tender_text(request.origin.as_deref(), "missing_tender_origin")?;
     let destination =
         required_tender_text(request.destination.as_deref(), "missing_tender_destination")?;
@@ -14156,6 +15134,7 @@ fn validate_customer_tender_intake(
     Ok(serde_json::json!({
         "source": source,
         "customer": customer,
+        "trading_partner": trading_partner,
         "origin": origin,
         "destination": destination,
         "pickup_at": pickup_at.to_rfc3339(),
@@ -14164,6 +15143,18 @@ fn validate_customer_tender_intake(
         "references": references,
         "notes": notes
     }))
+}
+
+fn customer_tender_payload_has_company_override(request: &CustomerTenderIntakeRequest) -> bool {
+    [
+        request.company.as_deref(),
+        request.company_name.as_deref(),
+        request.tenant.as_deref(),
+        request.tenant_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| !value.trim().is_empty())
 }
 
 fn required_tender_text(value: Option<&str>, error: &'static str) -> Result<String, Response> {
@@ -14183,25 +15174,623 @@ fn required_tender_timestamp(
         .map_err(|_| api_error(StatusCode::BAD_REQUEST, error))
 }
 
-async fn customer_tender_for_company(
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CustomerTenderPartnerScope {
+    All,
+    Restricted(Vec<String>),
+}
+
+fn required_customer_tender_partner_scope(
+    user: &AuthUser,
+) -> Result<CustomerTenderPartnerScope, Response> {
+    let partners = user
+        .permissions
+        .iter()
+        .filter_map(|permission| customer_tender_partner_permission_value(permission))
+        .collect::<Vec<_>>();
+
+    if partners.iter().any(|partner| partner.trim().is_empty()) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "customer_tender_partner_scope_required",
+        ));
+    }
+
+    if partners.is_empty()
+        || has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+        || has_permission(user, "edi.partner.all")
+    {
+        Ok(CustomerTenderPartnerScope::All)
+    } else {
+        Ok(CustomerTenderPartnerScope::Restricted(partners))
+    }
+}
+
+fn customer_tender_partner_permission_value(permission: &str) -> Option<String> {
+    let permission = permission.trim();
+    permission
+        .to_ascii_lowercase()
+        .strip_prefix("edi.partner:")
+        .map(customer_tender_partner_key)
+}
+
+fn customer_tender_partner_key(partner: &str) -> String {
+    partner.trim().to_ascii_lowercase()
+}
+
+fn customer_tender_requested_partner(value: Option<&str>) -> Result<Option<String>, Response> {
+    match value.map(str::trim) {
+        Some("") => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "customer_tender_partner_scope_required",
+        )),
+        Some(value) => Ok(Some(value.to_string())),
+        None => Ok(None),
+    }
+}
+
+fn customer_tender_filter_values(
+    query: &CustomerTenderListQuery,
+) -> Result<CustomerTenderFilterValues, Response> {
+    Ok(CustomerTenderFilterValues {
+        q: optional_clean_tracking_text(query.q.as_deref(), 120, "invalid_customer_tender_query")?,
+        status: customer_tender_status_filter(query.status.as_deref())?,
+        customer: optional_clean_tracking_text(
+            query.customer.as_deref(),
+            120,
+            "invalid_customer_tender_customer",
+        )?,
+        owner: optional_clean_tracking_text(
+            query.owner.as_deref(),
+            120,
+            "invalid_customer_tender_owner",
+        )?,
+        deadline: customer_tender_deadline_filter(query.deadline.as_deref())?,
+        date_range: customer_tender_date_range_filter(query.date_range.as_deref())?,
+        lane: optional_clean_tracking_text(
+            query.lane.as_deref(),
+            160,
+            "invalid_customer_tender_lane",
+        )?,
+        mode: customer_tender_evidence_filter(query.mode.as_deref())?,
+        equipment: customer_tender_evidence_filter(query.equipment.as_deref())?,
+        commodity: customer_tender_evidence_filter(query.commodity.as_deref())?,
+        pricing_state: customer_tender_state_evidence_filter(query.pricing_state.as_deref())?,
+        capacity_state: customer_tender_state_evidence_filter(query.capacity_state.as_deref())?,
+        duplicate_state: customer_tender_state_evidence_filter(query.duplicate_state.as_deref())?,
+        validation_state: customer_tender_state_evidence_filter(query.validation_state.as_deref())?,
+        edi_api_state: customer_tender_state_evidence_filter(query.edi_api_state.as_deref())?,
+    })
+}
+
+fn customer_tender_status_filter(value: Option<&str>) -> Result<Option<String>, Response> {
+    let Some(value) =
+        normalized_filter(value).map(|value| value.to_ascii_lowercase().replace([' ', '-'], "_"))
+    else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        "received" | "pending" | "review" | "hold" | "accepted" | "rejected" | "canceled"
+        | "cancelled" => Ok(Some(value)),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_customer_tender_status",
+        )),
+    }
+}
+
+fn customer_tender_deadline_filter(value: Option<&str>) -> Result<Option<String>, Response> {
+    let Some(value) =
+        normalized_filter(value).map(|value| value.to_ascii_lowercase().replace([' ', '-'], "_"))
+    else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        "expired" | "due_soon" | "today" | "tomorrow" | "this_week" => Ok(Some(value)),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_customer_tender_deadline",
+        )),
+    }
+}
+
+fn customer_tender_date_range_filter(value: Option<&str>) -> Result<Option<String>, Response> {
+    let Some(value) = normalized_filter(value) else {
+        return Ok(None);
+    };
+    normalized_load_date_range(Some(&value))
+        .map(Some)
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_customer_tender_date_range",
+            )
+        })
+}
+
+fn customer_tender_evidence_filter(value: Option<&str>) -> Result<Option<String>, Response> {
+    optional_clean_tracking_text(value, 80, "invalid_customer_tender_filter")
+        .map(|value| value.map(|value| value.to_ascii_lowercase()))
+}
+
+fn customer_tender_state_evidence_filter(value: Option<&str>) -> Result<Option<String>, Response> {
+    let value = customer_tender_evidence_filter(value)?;
+    if value.as_deref().is_some_and(|value| {
+        !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    }) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_customer_tender_state_filter",
+        ));
+    }
+    Ok(value)
+}
+
+fn customer_tender_filter_audit_data(filters: &CustomerTenderFilterValues) -> serde_json::Value {
+    serde_json::json!({
+        "q": filters.q,
+        "status": filters.status,
+        "customer": filters.customer,
+        "owner": filters.owner,
+        "deadline": filters.deadline,
+        "date_range": filters.date_range,
+        "lane": filters.lane,
+        "mode": filters.mode,
+        "equipment": filters.equipment,
+        "commodity": filters.commodity,
+        "pricing_state": filters.pricing_state,
+        "capacity_state": filters.capacity_state,
+        "duplicate_state": filters.duplicate_state,
+        "validation_state": filters.validation_state,
+        "edi_api_state": filters.edi_api_state
+    })
+}
+
+fn customer_tender_partner_filter_values(
+    scope: &CustomerTenderPartnerScope,
+) -> Option<Vec<String>> {
+    match scope {
+        CustomerTenderPartnerScope::All => None,
+        CustomerTenderPartnerScope::Restricted(partners) => Some(partners.clone()),
+    }
+}
+
+fn customer_tender_partner_is_permitted(user: &AuthUser, trading_partner: &str) -> bool {
+    let key = customer_tender_partner_key(trading_partner);
+    if key.is_empty() {
+        return false;
+    }
+
+    match required_customer_tender_partner_scope(user) {
+        Ok(CustomerTenderPartnerScope::All) => true,
+        Ok(CustomerTenderPartnerScope::Restricted(partners)) => {
+            partners.iter().any(|partner| partner == &key)
+        }
+        Err(_) => false,
+    }
+}
+
+fn customer_tender_partner_is_in_scope(
+    scope: &CustomerTenderPartnerScope,
+    trading_partner: &str,
+) -> bool {
+    let key = customer_tender_partner_key(trading_partner);
+    if key.is_empty() {
+        return false;
+    }
+
+    match scope {
+        CustomerTenderPartnerScope::All => true,
+        CustomerTenderPartnerScope::Restricted(partners) => {
+            partners.iter().any(|partner| partner == &key)
+        }
+    }
+}
+
+async fn customer_tender_for_company_with_partner_guard(
     db: &sqlx::PgPool,
     tender_id: Uuid,
     company_name: &str,
 ) -> Result<Option<CustomerTenderRecord>, sqlx::Error> {
     sqlx::query_as::<_, CustomerTenderRecord>(
         r#"
-        select id, source, customer, origin, destination, pickup_at, delivery_at,
+        select id, source, customer, trading_partner, origin, destination, pickup_at, delivery_at,
                rate, reference_numbers as references, notes, state, load_id,
                '/loads/tenders/' || id::text as route_target,
                created_at, updated_at
         from customer_tenders
         where id = $1 and company_name = $2
+          and trading_partner is not null
         "#,
     )
     .bind(tender_id)
     .bind(company_name)
     .fetch_optional(db)
     .await
+}
+
+async fn customer_tender_route_context<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+    route: &str,
+    bucket: LoadsRateLimitBucket,
+) -> Result<(AuthUser, &'a PgPool, String), Response> {
+    let user = require_user(state, headers).await?;
+    load_require_permission(&user, route)?;
+    if !loads_check_rate_limit(state, &user, bucket).await {
+        return Err(loads_rate_limited(
+            correlation_id_from_headers(headers).as_deref(),
+        ));
+    }
+    let Some(db) = &state.db else {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        ));
+    };
+    let company_name = required_company_scope(&user)?.to_string();
+    Ok((user, db, company_name))
+}
+
+async fn customer_tender_for_route(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    tender_id: Uuid,
+    company_name: &str,
+) -> Result<CustomerTenderRecord, Response> {
+    let partner_scope = required_customer_tender_partner_scope(user)?;
+    let tender =
+        match customer_tender_for_company_with_partner_guard(db, tender_id, company_name).await {
+            Ok(Some(tender)) => tender,
+            Ok(None) => {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "customer_tender_not_found",
+                ))
+            }
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "customer_tender_query_failed",
+                ))
+            }
+        };
+    if !customer_tender_partner_is_in_scope(&partner_scope, &tender.trading_partner) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "customer_tender_partner_forbidden",
+        ));
+    }
+    Ok(tender)
+}
+
+async fn run_customer_tender_command(
+    state: AppState,
+    headers: HeaderMap,
+    tender_id: Uuid,
+    request: CustomerTenderCommandRequest,
+    route: &'static str,
+    operation: &'static str,
+    target_state: Option<&'static str>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let tender = match customer_tender_for_route(db, &user, tender_id, company_name).await {
+        Ok(tender) => tender,
+        Err(response) => return response,
+    };
+    if request
+        .expected_updated_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some()
+        && !load_mutation_is_current(request.expected_updated_at.as_deref(), tender.updated_at)
+    {
+        return load_concurrency_conflict();
+    }
+    let note = match optional_clean_tracking_text(
+        request.notes.as_deref().or(request.reason.as_deref()),
+        240,
+        "invalid_customer_tender_note",
+    ) {
+        Ok(note) => note,
+        Err(response) => return response,
+    };
+    let owner = match optional_clean_tracking_text(
+        request.owner.as_deref(),
+        120,
+        "invalid_customer_tender_owner",
+    ) {
+        Ok(owner) => owner,
+        Err(response) => return response,
+    };
+    let resolution = match optional_clean_tracking_text(
+        request.resolution.as_deref(),
+        160,
+        "invalid_customer_tender_resolution",
+    ) {
+        Ok(resolution) => resolution,
+        Err(response) => return response,
+    };
+
+    let state = if let Some(target_state) = target_state {
+        match sqlx::query_scalar::<_, String>(
+            r#"
+            update customer_tenders
+            set state = $2,
+                notes = coalesce($3, notes),
+                updated_by = $4,
+                updated_at = now()
+            where id = $1 and company_name = $5
+            returning state
+            "#,
+        )
+        .bind(tender_id)
+        .bind(target_state)
+        .bind(note.as_deref())
+        .bind(user.id)
+        .bind(company_name)
+        .fetch_optional(db)
+        .await
+        {
+            Ok(Some(state)) => state,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "customer_tender_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "customer_tender_command_failed",
+                )
+            }
+        }
+    } else {
+        tender.state.clone()
+    };
+
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            operation,
+            Some(tender_id),
+            1,
+            started,
+            true,
+            customer_tender_event_data(
+                operation,
+                route,
+                tender_id,
+                &tender.trading_partner,
+                tender.references.first().cloned(),
+                tender.load_id,
+                None,
+                None,
+                serde_json::json!({
+                    "owner": owner,
+                    "resolution": resolution,
+                    "expected_updated_at": request.expected_updated_at,
+                    "target_state": target_state
+                }),
+            ),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer_tender_command_audit_failed",
+        );
+    }
+
+    Json(CustomerTenderActionResponse {
+        contract_version: loads_contract_version_string(),
+        tender_id,
+        state,
+        action: operation,
+        route,
+    })
+    .into_response()
+}
+
+async fn customer_tender_payload_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    tender_id: Uuid,
+    route: &'static str,
+    raw: bool,
+) -> Response {
+    let (user, db, company_name) = match customer_tender_route_context(
+        state,
+        headers,
+        route,
+        LoadsRateLimitBucket::Read,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+    let tender = match customer_tender_for_route(db, &user, tender_id, &company_name).await {
+        Ok(tender) => tender,
+        Err(response) => return response,
+    };
+    let payload = if raw {
+        None
+    } else {
+        Some(serde_json::json!({
+            "tender_id": tender.id,
+            "source": tender.source,
+            "customer": tender.customer,
+            "trading_partner": tender.trading_partner,
+            "origin": tender.origin,
+            "destination": tender.destination,
+            "pickup_at": tender.pickup_at,
+            "delivery_at": tender.delivery_at,
+            "references": tender.references,
+            "state": tender.state
+        }))
+    };
+    Json(CustomerTenderPayloadResponse {
+        contract_version: loads_contract_version_string(),
+        tender_id,
+        payload,
+        restricted: raw,
+        route,
+    })
+    .into_response()
+}
+
+async fn customer_tender_partner_health_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    customer: Option<String>,
+    partner: Option<String>,
+    status: Option<String>,
+    route: &'static str,
+    limit: Option<usize>,
+    cursor: Option<usize>,
+) -> Response {
+    let (user, db, company_name) = match customer_tender_route_context(
+        state,
+        headers,
+        route,
+        LoadsRateLimitBucket::Read,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+    let partner_scope = match required_customer_tender_partner_scope(&user) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let requested_partner = match customer_tender_requested_partner(partner.as_deref()) {
+        Ok(partner) => partner,
+        Err(response) => return response,
+    };
+    if let Some(partner) = requested_partner.as_deref() {
+        if !customer_tender_partner_is_permitted(&user, partner) {
+            return api_error(StatusCode::FORBIDDEN, "customer_tender_partner_forbidden");
+        }
+    }
+    let customer_filter = normalized_filter(customer.as_deref());
+    let status_filter = normalized_filter(status.as_deref())
+        .map(|value| value.to_ascii_lowercase().replace([' ', '-'], "_"));
+    let page_window = customer_tender_page_window(limit, cursor);
+    let rows = match sqlx::query_as::<_, CustomerTenderPartnerHealthRecord>(
+        r#"
+        select
+            trading_partner,
+            count(*)::bigint as tender_count,
+            count(*) filter (where state in ('received', 'pending', 'review', 'hold'))::bigint as open_count,
+            count(*) filter (where state = 'accepted')::bigint as accepted_count,
+            count(*) filter (where state = 'rejected')::bigint as rejected_count,
+            max(updated_at) as last_tender_at,
+            '/edi?partner=' || trading_partner as route_target
+        from customer_tenders
+        where company_name = $1
+          and trading_partner is not null
+          and ($2::text[] is null or lower(trading_partner) = any($2))
+          and ($3::text is null or lower(trading_partner) = $3)
+          and ($4::text is null or customer ilike '%' || $4 || '%')
+          and ($5::text is null or lower(state) = $5)
+        group by trading_partner
+        order by max(updated_at) desc nulls last, trading_partner asc
+        limit $6 offset $7
+        "#,
+    )
+    .bind(company_name)
+    .bind(customer_tender_partner_filter_values(&partner_scope))
+    .bind(requested_partner.map(|partner| customer_tender_partner_key(&partner)))
+    .bind(customer_filter)
+    .bind(status_filter)
+    .bind(page_window.fetch_limit as i64)
+    .bind(page_window.cursor as i64)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer_tender_partner_health_query_failed",
+            )
+        }
+    };
+    let mut partners = rows;
+    let next_cursor = page_window.next_cursor(partners.len());
+    partners.truncate(page_window.limit);
+    Json(CustomerTenderPartnerHealthResponse {
+        contract_version: loads_contract_version_string(),
+        partners,
+        next_cursor,
+        limit: page_window.limit,
+        cursor: page_window.cursor,
+        route,
+    })
+    .into_response()
+}
+
+fn customer_tenders_csv(tenders: &[CustomerTenderRecord]) -> String {
+    let mut rows = vec![[
+        "tender_id",
+        "source",
+        "customer",
+        "trading_partner",
+        "state",
+        "origin",
+        "destination",
+        "pickup_at",
+        "delivery_at",
+        "rate",
+        "load_id",
+        "updated_at",
+    ]
+    .join(",")];
+    rows.extend(tenders.iter().map(|tender| {
+        [
+            csv_cell(&tender.id.to_string()),
+            csv_cell(&tender.source),
+            csv_cell(&tender.customer),
+            csv_cell(&tender.trading_partner),
+            csv_cell(&tender.state),
+            csv_cell(&tender.origin),
+            csv_cell(&tender.destination),
+            csv_cell(&tender.pickup_at.to_rfc3339()),
+            csv_cell(&tender.delivery_at.to_rfc3339()),
+            csv_optional(tender.rate.as_deref()),
+            csv_optional(tender.load_id.map(|id| id.to_string()).as_deref()),
+            csv_cell(&tender.updated_at.to_rfc3339()),
+        ]
+        .join(",")
+    }));
+    rows.join("\n")
 }
 
 async fn create_load_from_customer_tender(
@@ -14260,18 +15849,27 @@ async fn create_load_from_customer_tender(
             "customer_tender_acceptance_load_created",
             None,
             serde_json::Value::Null,
-            serde_json::json!({
-                "tender_id": tender.id,
-                "source": tender.source,
-                "customer": tender.customer,
-                "origin": tender.origin,
-                "destination": tender.destination,
-                "pickup_at": tender.pickup_at,
-                "delivery_at": tender.delivery_at,
-                "rate": tender.rate,
-                "references": tender.references,
-                "load_number": load_number
-            }),
+            customer_tender_event_data(
+                "customer_tender_acceptance_load_created",
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+                tender.id,
+                &tender.trading_partner,
+                tender.references.first().cloned(),
+                Some(load_id),
+                None,
+                None,
+                serde_json::json!({
+                    "source": tender.source,
+                    "customer": tender.customer,
+                    "origin": tender.origin,
+                    "destination": tender.destination,
+                    "pickup_at": tender.pickup_at,
+                    "delivery_at": tender.delivery_at,
+                    "rate": tender.rate,
+                    "references": tender.references,
+                    "load_number": load_number
+                }),
+            ),
         ),
     )
     .await
@@ -17621,6 +19219,8 @@ fn customer_tender_sort_order_sql(value: Option<&str>) -> &'static str {
         "tender_id_desc" => "id desc",
         "customer_asc" => "lower(customer) asc, updated_at desc, id asc",
         "customer_desc" => "lower(customer) desc, updated_at desc, id asc",
+        "partner_asc" => "lower(trading_partner) asc, updated_at desc, id asc",
+        "partner_desc" => "lower(trading_partner) desc, updated_at desc, id asc",
         "status_asc" => "state asc, updated_at desc, id asc",
         "status_desc" => "state desc, updated_at desc, id asc",
         "pickup_asc" | "deadline_asc" | "time_remaining_asc" => {
@@ -17633,6 +19233,12 @@ fn customer_tender_sort_order_sql(value: Option<&str>) -> &'static str {
         "delivery_desc" => "delivery_at desc, updated_at desc, id asc",
         "rate_asc" | "margin_asc" => "tender_rate_sort asc nulls last, updated_at desc, id asc",
         "rate_desc" | "margin_desc" => "tender_rate_sort desc nulls last, updated_at desc, id asc",
+        "owner_asc" => {
+            "updated_by asc nulls last, created_by asc nulls last, updated_at desc, id asc"
+        }
+        "owner_desc" => {
+            "updated_by desc nulls last, created_by desc nulls last, updated_at desc, id asc"
+        }
         "updated_asc" => "updated_at asc, id asc",
         _ => "updated_at desc, id asc",
     }
@@ -18817,6 +20423,18 @@ fn stloads_handoff_read_model(
     }
 }
 
+fn stloads_provider_abstraction_labels() -> LoadBoardProviderLabels {
+    LoadBoardProviderLabels {
+        board_provider: "Board provider",
+        provider_record_id: "Provider record",
+        provider_status: "Provider status",
+        provider_route_target: "Provider route",
+        provider_health: "Provider health",
+        active_provider: "STLoads",
+        active_provider_key: "stloads",
+    }
+}
+
 fn load_handoff_lane(load: &LoadRecord) -> String {
     match (load.origin.as_deref(), load.destination.as_deref()) {
         (Some(origin), Some(destination)) if !origin.is_empty() && !destination.is_empty() => {
@@ -18920,6 +20538,7 @@ fn stloads_handoff_detail_response(
 
     StloadsHandoffDetailResponse {
         contract_version: loads_contract_version_string(),
+        provider_labels: stloads_provider_abstraction_labels(),
         summary,
         timeline,
         retry_history,
@@ -21581,8 +23200,13 @@ mod tests {
         );
 
         let tender = validate_customer_tender_intake(CustomerTenderIntakeRequest {
+            company: None,
+            company_name: None,
+            tenant: None,
+            tenant_id: None,
             source: Some("edi".to_string()),
             customer: Some("Acme".to_string()),
+            trading_partner: Some("STLoads-204".to_string()),
             origin: Some("Dallas, TX".to_string()),
             destination: Some("Austin, TX".to_string()),
             pickup_at: Some("2026-05-25T08:00:00Z".to_string()),
@@ -21593,6 +23217,7 @@ mod tests {
         })
         .expect("valid customer tender");
         assert_eq!(tender["source"], "edi");
+        assert_eq!(tender["trading_partner"], "STLoads-204");
         assert_eq!(tender["references"][0], "PO-900");
 
         let template = validate_load_template_request(LoadTemplateRequest {
@@ -21688,7 +23313,7 @@ mod tests {
             "validate_create_load_references_for_company(db, company_name, &request).await",
             "from customers where id = $1 and company_name = $2",
             "from locations where id = $1 and company_name = $2",
-            "customer_tender_for_company(db, tender_id, company_name)",
+            "customer_tender_for_company_with_partner_guard(db, tender_id, company_name)",
             "load_template_for_company(db, template_id, company_name)",
             "where id = $1 and company_name = $2",
             "where load_templates.id = $1 and load_templates.company_name = $2",
@@ -22998,6 +24623,869 @@ mod tests {
     }
 
     #[test]
+    fn load_boards_post_deploy_smoke_checks_cover_page_health_handoffs_errors_events_and_filtered_read(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards post-deploy smoke checks"),
+            "missing Load Boards post-deploy smoke route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-post-deploy-smoke-test.md"));
+        assert!(route_docs.contains("scripts/loadboards-post-deploy-smoke.ps1"));
+
+        let docs = include_str!("../../../docs/loadboards-post-deploy-smoke-test.md");
+        for required_text in [
+            "Load Boards page load",
+            "health route",
+            "handoffs route",
+            "sync errors route",
+            "webhook events route",
+            "safe read-only filtered query",
+            "/load-boards",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/loads?archive_scope=all&limit=10&stloads_state=posted",
+            "No mutation route",
+            "No credentials",
+            "release blocker",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards post-deploy smoke doc text {required_text}"
+            );
+        }
+
+        let script = include_str!("../../../scripts/loadboards-post-deploy-smoke.ps1");
+        for required_text in [
+            "SABER_TMS_URL",
+            "SABER_TMS_COOKIE",
+            "/load-boards",
+            "/api/loadboard/stloads/health",
+            "/api/loadboard/stloads/handoffs?limit=25",
+            "/api/loadboard/stloads/errors?limit=25",
+            "/api/loadboard/stloads/events?limit=25",
+            "/api/loadboard/loads?archive_scope=all&limit=10&stloads_state=posted",
+            "Assert-Status",
+            "Write-Host",
+            "No mutation route",
+        ] {
+            assert!(
+                script.contains(required_text),
+                "missing Load Boards post-deploy smoke script text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_production_blockers_cover_release_stop_conditions() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards production blockers"),
+            "missing Load Boards production blocker route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-production-blockers.md"));
+
+        for route in [
+            "/load-boards",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/stloads/webhooks/status",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards production blocker route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-production-blockers.md");
+        for required_text in [
+            "failed route docs",
+            "missing company scope",
+            "missing idempotency",
+            "missing audit log",
+            "exposed raw payloads",
+            "demo data",
+            "broken permissions",
+            "failed tests",
+            "failed Code Engine smoke test",
+            "STLoads remains the load board of record",
+            "Do not deploy",
+            "release blocker",
+            "route documentation",
+            "company scope",
+            "idempotency-key",
+            "search_audit_log",
+            "operator-safe",
+            "x-sabertms-csrf: loads.v1",
+            "scripts/loadboards-post-deploy-smoke.ps1",
+            "rollback",
+            "owner",
+            "evidence",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards production blocker text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_acceptance_criteria_cover_end_to_end_operator_handoff_workflow() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards acceptance criteria"),
+            "missing Load Boards acceptance criteria route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-acceptance-criteria.md"));
+
+        for route in [
+            "/load-boards",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/stloads/webhooks/status",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards acceptance criteria route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-acceptance-criteria.md");
+        for required_text in [
+            "Load Boards acceptance criteria",
+            "end-to-end STLoads handoffs",
+            "STLoads remains the load board of record",
+            "No computer-speak",
+            "operator-safe",
+            "plain English",
+            "No direct STLoads database writes",
+            "No demo data",
+            "company scope",
+            "idempotency-key",
+            "x-sabertms-csrf: loads.v1",
+            "search_audit_log",
+            "push",
+            "queue",
+            "withdraw",
+            "close",
+            "requeue",
+            "retry",
+            "resolve",
+            "dismiss",
+            "webhook status",
+            "empty",
+            "loading",
+            "error",
+            "permission denied",
+            "stale",
+            "Code Engine smoke",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards acceptance criteria text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_response_workflow_covers_offers_counteroffers_and_follow_up_state() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards carrier response workflow"),
+            "missing Load Boards carrier response workflow route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-carrier-response-workflow.md"));
+
+        for route in [
+            "/load-boards",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "GET /api/loadboard/stloads/carrier-responses/:id",
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept",
+            "POST /api/loadboard/stloads/carrier-responses/:id/reject",
+            "POST /api/loadboard/stloads/carrier-responses/:id/counter",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/loadboard/stloads/webhooks/status",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards carrier response workflow route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-carrier-response-workflow.md");
+        for required_text in [
+            "Carrier response workflow",
+            "STLoads offers",
+            "counteroffers",
+            "accept",
+            "reject",
+            "expired responses",
+            "duplicate carrier interest",
+            "operator follow-up state",
+            "New offer",
+            "Counteroffer received",
+            "Accepted",
+            "Rejected",
+            "Expired",
+            "Duplicate interest",
+            "Follow up needed",
+            "No computer-speak",
+            "operator-safe",
+            "plain English",
+            "company scope",
+            "idempotency-key",
+            "x-sabertms-csrf: loads.v1",
+            "search_audit_log",
+            "STLoads remains the load board of record",
+            "No direct STLoads database writes",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards carrier response workflow text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_response_table_columns_are_defined_for_operator_workflow() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards carrier response table columns"),
+            "missing Load Boards carrier response table column route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-carrier-response-workflow.md"));
+        assert!(route_docs.contains("GET /api/loadboard/stloads/carrier-responses"));
+
+        let docs = include_str!("../../../docs/loadboards-carrier-response-workflow.md");
+        for required_text in [
+            "## Table Columns",
+            "Carrier",
+            "Offer amount",
+            "Response type",
+            "Response time",
+            "Expiration",
+            "Related load",
+            "Related message",
+            "Next action",
+            "carrier_name",
+            "offer_amount",
+            "response_type",
+            "response_time",
+            "expires_at",
+            "related_load",
+            "related_message",
+            "next_action",
+            "No raw provider codes",
+            "No placeholder values",
+            "operator-safe",
+            "plain English",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards carrier response table column text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_response_inspector_details_cover_history_links_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards carrier response inspector details"),
+            "missing Load Boards carrier response inspector route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-carrier-response-workflow.md"));
+        assert!(route_docs.contains("GET /api/loadboard/stloads/carrier-responses/:id"));
+
+        let docs = include_str!("../../../docs/loadboards-carrier-response-workflow.md");
+        for required_text in [
+            "## Inspector Details",
+            "Response history",
+            "Message thread link",
+            "Carrier profile link",
+            "Load link",
+            "Task link",
+            "Decision audit",
+            "response_history",
+            "message_thread_route",
+            "carrier_profile_route",
+            "load_route",
+            "task_route",
+            "decision_audit",
+            "No raw provider payloads",
+            "operator-safe",
+            "plain English",
+            "company scope",
+            "permission",
+            "search_audit_log",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards carrier response inspector text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_rules_define_auto_operator_manager_and_never_postable_policy() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards posting rules"),
+            "missing Load Boards posting rules route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-posting-rules.md"));
+
+        for route in [
+            "/load-boards",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards posting rules route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required_text in [
+            "Load Boards posting rules",
+            "Post automatically",
+            "Operator approval required",
+            "Manager approval required",
+            "Never postable",
+            "auto_post",
+            "operator_approval_required",
+            "manager_approval_required",
+            "never_postable",
+            "posting_rule_decision",
+            "posting_rule_reasons",
+            "company scope",
+            "permission",
+            "idempotency-key",
+            "x-sabertms-csrf: loads.v1",
+            "search_audit_log",
+            "No demo data",
+            "operator-safe",
+            "plain English",
+            "STLoads remains the load board of record",
+            "No direct STLoads database writes",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards posting rules text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_rule_enforcement_blocks_actions_before_handoff_intent() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards posting rule enforcement"),
+            "missing Load Boards posting rule enforcement route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-posting-rules.md"));
+
+        for route in [
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards posting rule enforcement route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required_text in [
+            "## Enforcement Gate",
+            "before queue",
+            "before push",
+            "before requeue",
+            "before bulk publish",
+            "posting_rule_enforced",
+            "posting_rule_blocked",
+            "posting_rule_override_denied",
+            "Block before handoff intent",
+            "No STLoads side effect",
+            "auto_post",
+            "operator_approval_required",
+            "manager_approval_required",
+            "never_postable",
+            "blocked_actions",
+            "approval_status",
+            "expected_updated_at",
+            "idempotency-key",
+            "x-sabertms-csrf: loads.v1",
+            "search_audit_log",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards posting rule enforcement text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_rate_visibility_policy_covers_visible_hidden_masked_minimum_and_customer_rules()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards rate visibility policy"),
+            "missing Load Boards rate visibility policy route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-posting-rules.md"));
+
+        for route in [
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards rate visibility policy route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required_text in [
+            "## Rate Visibility Policy",
+            "Posting with rate",
+            "Posting without rate",
+            "Masked rate",
+            "Minimum visible rate",
+            "Customer-specific rate display",
+            "rate_visibility_policy",
+            "rate_display_mode",
+            "visible_rate_amount",
+            "minimum_visible_rate",
+            "customer_rate_display_rule",
+            "post_with_rate",
+            "post_without_rate",
+            "masked_rate",
+            "customer_specific_rate",
+            "loads.financials",
+            "rate_visibility_blocked",
+            "rate_visibility_applied",
+            "search_audit_log",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards rate visibility policy text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_margin_guardrails_block_visible_rate_posting_when_margin_fails() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards margin guardrails"),
+            "missing Load Boards margin guardrail route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-posting-rules.md"));
+
+        for route in [
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards margin guardrail route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required_text in [
+            "## Margin Guardrails",
+            "before posting any visible rate",
+            "margin_guardrail_state",
+            "minimum_margin_amount",
+            "minimum_margin_percent",
+            "projected_margin_amount",
+            "projected_margin_percent",
+            "margin_guardrail_reasons",
+            "margin_guardrail_blocked_actions",
+            "margin_guardrail_applied",
+            "margin_guardrail_blocked",
+            "margin_guardrail_override_denied",
+            "Posting with rate",
+            "Minimum visible rate",
+            "Manager approval required",
+            "No STLoads side effect",
+            "loads.financials",
+            "search_audit_log",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards margin guardrail text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_customer_contract_guardrails_block_restricted_publish_details() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards customer contract guardrails"),
+            "missing Load Boards customer contract guardrail route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-posting-rules.md"));
+
+        for route in [
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards customer contract guardrail route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required_text in [
+            "## Customer Contract Guardrails",
+            "before publishing rate",
+            "lane",
+            "equipment",
+            "accessorial",
+            "customer_contract_guardrail_state",
+            "customer_contract_rate_rule",
+            "customer_contract_lane_rule",
+            "customer_contract_equipment_rule",
+            "customer_contract_accessorial_rule",
+            "customer_contract_guardrail_reasons",
+            "customer_contract_blocked_actions",
+            "customer_contract_guardrail_applied",
+            "customer_contract_guardrail_blocked",
+            "customer_contract_override_denied",
+            "No STLoads side effect",
+            "Manager approval required",
+            "search_audit_log",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards customer contract guardrail text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_company_policy_guardrails_cover_margin_exposure_lanes_equipment_and_customers() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards company policy guardrails"),
+            "missing Load Boards company policy guardrail route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-posting-rules.md"));
+
+        for route in [
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards company policy guardrail route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-posting-rules.md");
+        for required_text in [
+            "## Company Policy Guardrails",
+            "minimum margin",
+            "maximum exposure",
+            "restricted lanes",
+            "restricted equipment",
+            "approval-required customers",
+            "company_policy_guardrail_state",
+            "company_minimum_margin_rule",
+            "company_maximum_exposure_rule",
+            "company_restricted_lane_rule",
+            "company_restricted_equipment_rule",
+            "company_approval_required_customer_rule",
+            "company_policy_guardrail_reasons",
+            "company_policy_blocked_actions",
+            "company_policy_guardrail_applied",
+            "company_policy_guardrail_blocked",
+            "company_policy_override_denied",
+            "Manager approval required",
+            "Never postable",
+            "No STLoads side effect",
+            "search_audit_log",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards company policy guardrail text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_fraud_and_carrier_safety_indicators_cover_blocked_dnu_insurance_authority_identity_and_risk(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards fraud and carrier safety indicators"),
+            "missing Load Boards fraud and carrier safety indicator route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-carrier-safety.md"));
+
+        for route in [
+            "GET /api/loadboard/stloads/carrier-responses",
+            "GET /api/loadboard/stloads/carrier-responses/:id",
+            "GET /api/loadboard/stloads/handoffs",
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards fraud and carrier safety route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-carrier-safety.md");
+        for required_text in [
+            "Fraud and carrier safety indicators",
+            "blocked carriers",
+            "do-not-use carriers",
+            "insurance status",
+            "authority status",
+            "carrier identity state",
+            "carrier risk flags",
+            "carrier_safety_state",
+            "blocked_carrier",
+            "do_not_use_carrier",
+            "insurance_status",
+            "authority_status",
+            "carrier_identity_state",
+            "carrier_risk_flags",
+            "fraud_review_required",
+            "carrier_safety_reasons",
+            "operator-safe",
+            "plain English",
+            "No raw provider payloads",
+            "search_audit_log",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards fraud and carrier safety text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_safety_blocks_unsafe_accept_without_authorized_override() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards carrier safety blocking"),
+            "missing Load Boards carrier safety blocking route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-carrier-safety.md"));
+
+        for route in [
+            "GET /api/loadboard/stloads/carrier-responses/:id",
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards carrier safety blocking route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-carrier-safety.md");
+        for required_text in [
+            "## Acceptance Blocking",
+            "unsafe carrier responses",
+            "authorized override",
+            "carrier_safety_acceptance_state",
+            "carrier_safety_acceptance_blockers",
+            "authorized_override_id",
+            "authorized_override_reason",
+            "authorized_override_actor",
+            "authorized_override_at",
+            "carrier_safety_accept_blocked",
+            "carrier_safety_override_recorded",
+            "carrier_safety_accept_allowed",
+            "Blocked carrier",
+            "Do not use",
+            "Insurance expired",
+            "Authority inactive",
+            "Identity mismatch",
+            "Fraud review",
+            "No STLoads side effect",
+            "search_audit_log",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards carrier safety blocking text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_lifecycle_sla_rules_cover_board_states_and_thresholds() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards lifecycle SLA rules"),
+            "missing Load Boards lifecycle SLA route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-lifecycle-sla.md"));
+
+        for route in [
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards lifecycle SLA route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-lifecycle-sla.md");
+        for required_text in [
+            "Board lifecycle SLA rules",
+            "queued",
+            "posted",
+            "failed",
+            "stale",
+            "booked",
+            "withdrawn",
+            "closed",
+            "lifecycle_sla_state",
+            "lifecycle_sla_deadline_at",
+            "lifecycle_sla_age_minutes",
+            "lifecycle_sla_threshold_minutes",
+            "lifecycle_sla_breach",
+            "lifecycle_next_action",
+            "queued_sla_minutes",
+            "posted_sla_minutes",
+            "failed_sla_minutes",
+            "stale_sla_minutes",
+            "booked_sla_minutes",
+            "withdrawn_sla_minutes",
+            "closed_sla_minutes",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards lifecycle SLA text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_lifecycle_escalation_tasks_cover_breached_queue_posted_failed_and_stale_records()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards lifecycle escalation tasks"),
+            "missing Load Boards lifecycle escalation route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-lifecycle-sla.md"));
+
+        for route in [
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards lifecycle escalation route doc {route}"
+            );
+        }
+
+        let docs = include_str!("../../../docs/loadboards-lifecycle-sla.md");
+        for required_text in [
+            "## Escalation Tasks",
+            "queued escalation",
+            "posted escalation",
+            "failed escalation",
+            "stale escalation",
+            "lifecycle_escalation_required",
+            "lifecycle_escalation_task_route",
+            "lifecycle_escalation_task_id",
+            "lifecycle_escalation_reason",
+            "lifecycle_escalation_owner",
+            "lifecycle_escalation_due_at",
+            "lifecycle_escalation_created",
+            "lifecycle_escalation_skipped",
+            "lifecycle_escalation_duplicate_suppressed",
+            "POST /api/dashboard/actions/create-task",
+            "No STLoads side effect",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing Load Boards lifecycle escalation text {required_text}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_disaster_recovery_validation_covers_restore_rollback_gaps_and_routes() {
         let route_docs = include_str!("../../../apiroutes.md");
         assert!(
@@ -23793,6 +26281,106 @@ mod tests {
     }
 
     #[test]
+    fn edi_tender_backend_route_surface_is_mounted_documented_and_guarded() {
+        let source = include_str!("loadboard.rs");
+        for contract in [
+            "\"/loads/tenders/:tender_id\"",
+            "get(get_customer_tender)",
+            "\"/loads/tenders/:tender_id/events\"",
+            "get(get_customer_tender_events)",
+            "\"/loads/tenders/:tender_id/hold\"",
+            "post(hold_customer_tender)",
+            "\"/loads/tenders/:tender_id/owner\"",
+            "post(assign_customer_tender_owner)",
+            "\"/loads/tenders/:tender_id/pricing-review\"",
+            "post(request_customer_tender_pricing_review)",
+            "\"/loads/tenders/:tender_id/capacity-review\"",
+            "post(request_customer_tender_capacity_review)",
+            "\"/loads/tenders/:tender_id/duplicate-resolution\"",
+            "post(resolve_customer_tender_duplicate)",
+            "\"/loads/tenders/:tender_id/validation-resolution\"",
+            "post(resolve_customer_tender_validation)",
+            "\"/loads/tenders/:tender_id/retry-response\"",
+            "post(retry_customer_tender_response)",
+            "\"/loads/tenders/:tender_id/raw-payload\"",
+            "get(get_customer_tender_raw_payload)",
+            "\"/loads/tenders/:tender_id/parsed-payload\"",
+            "get(get_customer_tender_parsed_payload)",
+            "\"/loads/tenders/export\"",
+            "get(export_customer_tenders)",
+            "\"/loads/tenders/partners/health\"",
+            "get(list_customer_tender_partner_health)",
+            "\"/loads/tenders/partners/:partner_id/health\"",
+            "get(get_customer_tender_partner_health)",
+            "\"/loads/tenders/dashboard\"",
+            "get(get_customer_tender_dashboard)",
+            "CustomerTenderDetailResponse",
+            "CustomerTenderEventsResponse",
+            "CustomerTenderPayloadResponse",
+            "CustomerTenderPartnerHealthResponse",
+            "CustomerTenderDashboardResponse",
+            "run_customer_tender_command",
+            "customer_tender_command_audit_failed",
+            "customer_tender_export_audit_failed",
+        ] {
+            assert!(
+                source.contains(contract),
+                "missing EDI tender backend route contract {contract}"
+            );
+        }
+
+        for route in [
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
+            "GET /api/loadboard/loads/tenders/dashboard",
+        ] {
+            let policy = load_permission_route(route).unwrap_or_else(|| {
+                panic!("missing permission policy for EDI tender route {route}")
+            });
+            assert!(
+                [
+                    LOADS_READ,
+                    LOADS_CREATE,
+                    LOADS_UPDATE,
+                    LOADS_EXPORT,
+                    LOADS_RAW_PAYLOAD,
+                ]
+                .contains(&policy.permission),
+                "unexpected EDI tender permission for route {route}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender backend routes",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "GET /api/loadboard/loads/tenders/export",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders/dashboard",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing EDI tender backend route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn customer_tender_sort_tokens_are_whitelisted_and_stable() {
         assert_eq!(
             customer_tender_sort_token(Some("deadline_asc")),
@@ -23834,10 +26422,409 @@ mod tests {
     }
 
     #[test]
+    fn customer_tender_route_pagination_filters_are_validated_and_documented() {
+        let source = include_str!("loadboard.rs");
+        for required in [
+            "pub q: Option<String>",
+            "pub status: Option<String>",
+            "pub customer: Option<String>",
+            "pub owner: Option<String>",
+            "pub deadline: Option<String>",
+            "pub date_range: Option<String>",
+            "pub lane: Option<String>",
+            "pub mode: Option<String>",
+            "pub equipment: Option<String>",
+            "pub commodity: Option<String>",
+            "pub pricing_state: Option<String>",
+            "pub capacity_state: Option<String>",
+            "pub duplicate_state: Option<String>",
+            "pub validation_state: Option<String>",
+            "pub edi_api_state: Option<String>",
+            "customer_tender_filter_values(&query)",
+            "invalid_customer_tender_status",
+            "invalid_customer_tender_deadline",
+            "invalid_customer_tender_date_range",
+            "invalid_customer_tender_state_filter",
+            "array_to_string(reference_numbers, ' ')",
+            "exists (select 1 from users",
+            "customer_tender_filter_audit_data(&filters)",
+            "customer_tender_sort_order_sql(query.sort.as_deref())",
+            "limit $2 offset $3",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer tender pagination/filter contract {required}"
+            );
+        }
+
+        let filters = customer_tender_filter_values(&CustomerTenderListQuery {
+            q: Some("PO-42".to_string()),
+            status: Some("Review".to_string()),
+            customer: Some("Acme".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            deadline: Some("due_soon".to_string()),
+            date_range: Some("today".to_string()),
+            lane: Some("Dallas Austin".to_string()),
+            mode: Some("truckload".to_string()),
+            equipment: Some("dry van".to_string()),
+            commodity: Some("paper".to_string()),
+            pricing_state: Some("required".to_string()),
+            capacity_state: Some("covered".to_string()),
+            duplicate_state: Some("clear".to_string()),
+            validation_state: Some("valid".to_string()),
+            edi_api_state: Some("acknowledged".to_string()),
+            partner: Some("STLoads-204".to_string()),
+            sort: Some("partner_asc".to_string()),
+            limit: Some(25),
+            cursor: Some(50),
+        })
+        .expect("valid tender filters");
+        assert_eq!(filters.q.as_deref(), Some("PO-42"));
+        assert_eq!(filters.status.as_deref(), Some("review"));
+        assert_eq!(filters.deadline.as_deref(), Some("due_soon"));
+        assert_eq!(filters.date_range.as_deref(), Some("today"));
+        assert_eq!(filters.pricing_state.as_deref(), Some("required"));
+        assert!(customer_tender_filter_values(&CustomerTenderListQuery {
+            status: Some("drop table".to_string()),
+            ..CustomerTenderListQuery::default()
+        })
+        .is_err());
+        assert!(customer_tender_filter_values(&CustomerTenderListQuery {
+            deadline: Some("someday".to_string()),
+            ..CustomerTenderListQuery::default()
+        })
+        .is_err());
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender route pagination and filters",
+            "GET /api/loadboard/loads/tenders?limit={1-100}&cursor={0-5000}",
+            "q={query}",
+            "pricing_state={state}",
+            "edi_api_state={state}",
+            "invalid_customer_tender_status",
+            "invalid_customer_tender_deadline",
+            "invalid_customer_tender_state_filter",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing tender pagination/filter route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_event_contract_is_stable_tenant_scoped_and_documented() {
+        let source = include_str!("loadboard.rs");
+        for required in [
+            "CustomerTenderEventRecord",
+            "pub event_source: String",
+            "pub actor_email: Option<String>",
+            "pub trading_partner: Option<String>",
+            "pub control_number: Option<String>",
+            "pub related_load_id: Option<Uuid>",
+            "pub related_task_id: Option<String>",
+            "pub payload_reference: Option<String>",
+            "pub route: Option<String>",
+            "pub backend_timestamp: DateTime<Utc>",
+            "customer_tender_event_type_tokens()",
+            "customer_tender_event_data(",
+            "customer_tender_event_record(",
+            "manual_customer_tender_received",
+            "operation",
+            "customer_tender_events_query_failed",
+            "left join users on users.id = load_events.actor_user_id",
+            "event_data->>'control_number'",
+            "event_data->>'related_task_id'",
+            "event_data->>'payload_reference'",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer tender event contract {required}"
+            );
+        }
+
+        let event_types = customer_tender_event_type_tokens();
+        for required in [
+            "manual_customer_tender_received",
+            "customer_tender_accepted",
+            "customer_tender_rejected",
+            "customer_tender_hold_requested",
+            "customer_tender_owner_assigned",
+            "customer_tender_pricing_review_requested",
+            "customer_tender_capacity_review_requested",
+            "customer_tender_duplicate_resolved",
+            "customer_tender_validation_resolved",
+            "customer_tender_response_retry_requested",
+            "customer_tender_acceptance_load_created",
+        ] {
+            assert!(
+                event_types.contains(&required),
+                "missing stable customer tender event type {required}"
+            );
+        }
+
+        let event_data = customer_tender_event_data(
+            "customer_tender_rejected",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            Uuid::from_u128(7),
+            "STLoads-204",
+            Some("ISA-42".to_string()),
+            Some(Uuid::from_u128(8)),
+            Some("task-42".to_string()),
+            Some("payload://customer-tenders/7/raw".to_string()),
+            serde_json::json!({"reason": "No capacity"}),
+        );
+        assert_eq!(event_data["event_source"], "saber_tms");
+        assert_eq!(event_data["trading_partner"], "STLoads-204");
+        assert_eq!(event_data["control_number"], "ISA-42");
+        assert_eq!(event_data["related_task_id"], "task-42");
+        assert_eq!(
+            event_data["payload_reference"],
+            "payload://customer-tenders/7/raw"
+        );
+        let event_record = customer_tender_event_record(event_data.clone());
+        assert_eq!(event_record["event_source"], "saber_tms");
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender event contract",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "manual_customer_tender_received",
+            "customer_tender_accepted",
+            "customer_tender_rejected",
+            "event_source",
+            "actor metadata",
+            "trading_partner",
+            "control_number",
+            "related_load_id",
+            "related_task_id",
+            "payload_reference",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing customer tender event route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_trading_partner_isolation_rejects_unauthorized_and_null_partners() {
+        let source = include_str!("loadboard.rs");
+        for required in [
+            "pub partner: Option<String>",
+            "trading_partner",
+            "required_customer_tender_partner_scope(&user)",
+            "customer_tender_partner_is_permitted(&user, &trading_partner)",
+            "customer_tender_partner_forbidden",
+            "customer_tender_partner_scope_required",
+            "and ($4::text[] is null or lower(trading_partner) = any($4))",
+            "and ($5::text is null or lower(trading_partner) = $5)",
+            "and trading_partner is not null",
+            "customer_tender_for_company_with_partner_guard(db, tender_id, company_name)",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer tender partner isolation contract {required}"
+            );
+        }
+
+        let unrestricted = user(vec!["loads.read"]);
+        assert_eq!(
+            required_customer_tender_partner_scope(&unrestricted).unwrap(),
+            CustomerTenderPartnerScope::All
+        );
+
+        let partner_scoped = user(vec!["edi.partner:stloads-204", "loads.read"]);
+        assert_eq!(
+            required_customer_tender_partner_scope(&partner_scoped).unwrap(),
+            CustomerTenderPartnerScope::Restricted(vec!["stloads-204".to_string()])
+        );
+        assert!(customer_tender_partner_is_permitted(
+            &partner_scoped,
+            "STLoads-204"
+        ));
+        assert!(!customer_tender_partner_is_permitted(
+            &partner_scoped,
+            "other-partner"
+        ));
+        assert!(!customer_tender_partner_is_permitted(&partner_scoped, " "));
+
+        let null_partner_scope = user(vec!["edi.partner:   ", "loads.read"]);
+        assert!(required_customer_tender_partner_scope(&null_partner_scope).is_err());
+
+        let migration = include_str!("../../migrations/0054_customer_tender_partner_isolation.sql")
+            .to_ascii_lowercase();
+        for required in [
+            "add column if not exists trading_partner text",
+            "customer_tenders_trading_partner_present_chk",
+            "check (trading_partner is not null and btrim(trading_partner) <> '') not valid",
+            "customer_tenders_company_partner_state_idx",
+            "where trading_partner is not null",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing customer tender partner migration contract {required}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender trading partner isolation enforcement",
+            "customer_tender_partner_forbidden",
+            "customer_tender_partner_scope_required",
+            "GET /api/loadboard/loads/tenders?partner={trading_partner}",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing partner isolation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_tender_tenant_isolation_scopes_every_route_and_rejects_overrides() {
+        let source = include_str!("loadboard.rs");
+        let tender_route_sections = [
+            "async fn list_customer_tenders",
+            "async fn create_customer_tender",
+            "async fn decide_customer_tender",
+            "async fn customer_tender_for_company_with_partner_guard",
+        ]
+        .into_iter()
+        .map(|function| {
+            let start = source.find(function).expect("missing tender function");
+            source[start
+                ..source[start..]
+                    .find("\nasync fn ")
+                    .map(|idx| start + idx)
+                    .unwrap_or(source.len())]
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+        for required in [
+            "customer_tender_company_override_forbidden",
+            "customer_tender_payload_has_company_override(&request)",
+            "required_company_scope(&user)",
+            "where company_name = $1",
+            "id, company_name, source",
+            ".bind(company_name)",
+            "customer_tender_for_company_with_partner_guard(db, tender_id, company_name)",
+            "where id = $1 and company_name = $2",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer tender tenant isolation contract {required}"
+            );
+        }
+
+        assert!(customer_tender_payload_has_company_override(
+            &CustomerTenderIntakeRequest {
+                source: Some("edi".to_string()),
+                customer: Some("Acme".to_string()),
+                trading_partner: Some("STLoads-204".to_string()),
+                origin: Some("Dallas, TX".to_string()),
+                destination: Some("Austin, TX".to_string()),
+                pickup_at: Some("2026-05-24T10:00:00Z".to_string()),
+                delivery_at: Some("2026-05-24T18:00:00Z".to_string()),
+                rate: None,
+                references: None,
+                notes: None,
+                company: Some("Other Company".to_string()),
+                company_name: None,
+                tenant: None,
+                tenant_id: None,
+            }
+        ));
+        assert!(customer_tender_payload_has_company_override(
+            &CustomerTenderIntakeRequest {
+                source: None,
+                customer: Some("Acme".to_string()),
+                trading_partner: Some("STLoads-204".to_string()),
+                origin: Some("Dallas, TX".to_string()),
+                destination: Some("Austin, TX".to_string()),
+                pickup_at: Some("2026-05-24T10:00:00Z".to_string()),
+                delivery_at: Some("2026-05-24T18:00:00Z".to_string()),
+                rate: None,
+                references: None,
+                notes: None,
+                company: None,
+                company_name: Some("Other Company".to_string()),
+                tenant: None,
+                tenant_id: None,
+            }
+        ));
+        assert!(!customer_tender_payload_has_company_override(
+            &CustomerTenderIntakeRequest {
+                source: None,
+                customer: Some("Acme".to_string()),
+                trading_partner: Some("STLoads-204".to_string()),
+                origin: Some("Dallas, TX".to_string()),
+                destination: Some("Austin, TX".to_string()),
+                pickup_at: Some("2026-05-24T10:00:00Z".to_string()),
+                delivery_at: Some("2026-05-24T18:00:00Z".to_string()),
+                rate: None,
+                references: None,
+                notes: None,
+                company: None,
+                company_name: None,
+                tenant: None,
+                tenant_id: None,
+            }
+        ));
+
+        let mut null_company_user = user(vec!["loads.create"]);
+        null_company_user.company_name = None;
+        assert!(required_company_scope(&null_company_user).is_err());
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "EDI tender tenant isolation enforcement",
+            "customer_tender_company_override_forbidden",
+            "missing_company_scope",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing tenant isolation route doc {expected}"
+            );
+        }
+
+        let migration = include_str!("../../migrations/0029_customer_tenders.sql");
+        assert!(
+            migration.contains("company_name text not null"),
+            "customer tenders must require tenant company"
+        );
+        assert!(
+            !tender_route_sections
+                .to_ascii_lowercase()
+                .contains("customer_tenders.company_name is null"),
+            "customer tender routes must not allow null-company bypass"
+        );
+        assert!(
+            !tender_route_sections
+                .to_ascii_lowercase()
+                .contains("coalesce(company_name"),
+            "customer tender routes must not coalesce tenant scope"
+        );
+    }
+
+    #[test]
     fn customer_tender_validation_preserves_required_manual_intake_fields() {
         let valid = validate_customer_tender_intake(CustomerTenderIntakeRequest {
+            company: None,
+            company_name: None,
+            tenant: None,
+            tenant_id: None,
             source: Some("manual".to_string()),
             customer: Some("Acme".to_string()),
+            trading_partner: Some("STLoads-204".to_string()),
             origin: Some("Dallas, TX".to_string()),
             destination: Some("Austin, TX".to_string()),
             pickup_at: Some("2026-05-24T10:00:00Z".to_string()),
@@ -23857,8 +26844,13 @@ mod tests {
 
         assert!(
             validate_customer_tender_intake(CustomerTenderIntakeRequest {
+                company: None,
+                company_name: None,
+                tenant: None,
+                tenant_id: None,
                 source: None,
                 customer: None,
+                trading_partner: None,
                 origin: Some("Dallas".to_string()),
                 destination: Some("Austin".to_string()),
                 pickup_at: None,
@@ -28072,6 +31064,131 @@ mod tests {
             assert!(
                 !lower_source.contains(&forbidden),
                 "Load Boards code must not directly mutate or target STLoads-owned tables: {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_cross_board_readiness_boundaries_keep_stloads_current_without_provider_lock_in()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let boundary_docs = include_str!("../../../docs/loadboards-provider-boundaries.md");
+
+        for required in [
+            "Load Boards cross-board readiness boundaries",
+            "docs/loadboards-provider-boundaries.md",
+            "STLoads is the current board of record",
+            "future board providers",
+            "provider-neutral read model",
+            "provider-owned route adapter",
+            "No hard-coded UI",
+            "No direct provider database writes",
+            "No provider-specific raw payloads",
+            "handoff intent",
+            "STLoads remains the load board of record",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/health",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards provider boundary route doc {required}"
+            );
+        }
+
+        for required in [
+            "Cross-board readiness boundaries",
+            "STLoads is the current board of record",
+            "current board of record",
+            "future board providers",
+            "provider-neutral read model",
+            "provider-neutral labels",
+            "provider-owned route adapter",
+            "board_provider",
+            "provider_record_id",
+            "provider_status",
+            "provider_route_target",
+            "provider_health",
+            "stloads",
+            "No hard-coded UI",
+            "No direct provider database writes",
+            "No provider-specific raw payloads",
+            "handoff intent",
+            "operator-safe",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                boundary_docs.contains(required),
+                "missing Load Boards provider boundary doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_provider_abstraction_labels_are_available_for_current_stloads_provider() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let label_docs = include_str!("../../../docs/loadboards-provider-labels.md");
+
+        for required in [
+            "LoadBoardProviderLabels",
+            "stloads_provider_abstraction_labels",
+            "pub provider_labels: LoadBoardProviderLabels",
+            "board_provider: \"Board provider\"",
+            "provider_record_id: \"Provider record\"",
+            "provider_status: \"Provider status\"",
+            "provider_route_target: \"Provider route\"",
+            "provider_health: \"Provider health\"",
+            "active_provider: \"STLoads\"",
+            "active_provider_key: \"stloads\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing provider abstraction label code {required}"
+            );
+        }
+
+        for required in [
+            "Load Boards provider abstraction labels",
+            "docs/loadboards-provider-labels.md",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "provider_labels",
+            "board_provider",
+            "provider_record_id",
+            "provider_status",
+            "provider_route_target",
+            "provider_health",
+            "active_provider",
+            "active_provider_key",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing provider abstraction label route doc {required}"
+            );
+        }
+
+        for required in [
+            "Provider abstraction labels",
+            "Board provider",
+            "Provider record",
+            "Provider status",
+            "Provider route",
+            "Provider health",
+            "STLoads",
+            "stloads",
+            "only active provider",
+            "future board providers",
+            "operator-safe",
+            "not hard-code STLoads-only labels",
+        ] {
+            assert!(
+                label_docs.contains(required),
+                "missing provider abstraction label doc {required}"
             );
         }
     }

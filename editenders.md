@@ -1,370 +1,296 @@
 # EDI Tenders Completion Tasks
 
-1. [ ] Add payload replay and backfill.
-    - Reprocess inbound and outbound tender messages after parser changes, provider outage, webhook failure, or migration.
-    - Preserve idempotency during replay.
-    - Report replay success, skipped messages, conflicts, and failures.
-    - Audit every replay and backfill run.
-
-2. [ ] Add tender dead-letter queue.
-    - Store failed inbound and outbound messages that cannot be processed safely.
-    - Show failure reason, retry eligibility, retry count, and next retry time.
-    - Allow authorized retry, suppression, or correction.
-    - Audit dead-letter handling.
-
-3. [ ] Add load creation rollback.
-    - Define rollback behavior when load creation from tender partially fails.
-    - Prevent orphaned loads, duplicate loads, or accepted tenders without related load state.
-    - Record rollback attempts and outcomes.
-    - Add tests for load creation failure scenarios.
-
-4. [ ] Add trading partner status and health.
-    - Show partner connection state, last inbound, last outbound, failed messages, acknowledgment delays, and retry backlog.
-    - Filter partner health by customer and partner.
-    - Link partner failures to affected tenders.
-    - Alert when partner health exceeds failure threshold.
-
-5. [ ] Add trading partner isolation enforcement.
-    - Scope tender access by company and permitted trading partner.
-    - Reject cross-company and unauthorized partner access.
-    - Prevent null-partner bypass.
-    - Add backend tests for unauthorized partner access.
-
-6. [ ] Add permission-aware tender UI.
-    - Gate view, raw payload, pricing, margin, accept, reject, hold, owner assignment, pricing review, capacity review, duplicate resolution, validation correction, response retry, load creation, export, rules, and partner admin controls.
-    - Hide restricted data.
-    - Disable restricted actions with clear reason where useful.
-    - Add tests for permission-controlled rendering.
-
-7. [ ] Add tender tenant isolation enforcement.
-    - Scope every tender query and mutation by company.
-    - Reject cross-company tender access.
-    - Prevent null-company bypass.
-    - Add backend tests for cross-company read and write attempts.
-
-8. [ ] Add EDI tender backend routes.
-    - Add tender list route.
-    - Add tender detail route.
-    - Add tender events and history route.
-    - Add accept route.
-    - Add reject route.
-    - Add hold route.
-    - Add assign owner route.
-    - Add pricing review request route.
-    - Add capacity review request route.
-    - Add duplicate resolution route.
-    - Add validation resolution route.
-    - Add response retry route.
-    - Add raw payload view route.
-    - Add parsed payload view route.
-    - Add tender export route.
-    - Add partner status and health route.
-    - Add tender dashboard aggregate route.
-    - Record all routes in `apiroutes.md`.
-
-9. [ ] Add EDI tender route pagination and filters.
-    - Support backend paging, sorting, search, status, customer, trading partner, owner, deadline, date range, lane, mode, equipment, pricing state, capacity state, duplicate state, validation state, and EDI/API state filters.
-    - Use stable cursors.
-    - Validate query parameters.
-    - Add route contract tests.
-
-10. [ ] Add tender event contract.
-    - Define event types, sources, timestamps, actor metadata, partner metadata, control numbers, related load, related task, and payload reference fields.
-    - Keep event names stable.
-    - Preserve backward-compatible response fields.
-    - Add contract tests.
-
-11. [ ] Add EDI tender idempotency.
+1. [ ] Add EDI tender idempotency.
     - Require idempotency keys for accept, reject, hold, assign, pricing request, capacity request, duplicate resolution, validation correction, response retry, load creation, and task creation.
     - Detect duplicate retries.
     - Reject conflicting retries.
     - Add backend tests for retry behavior.
 
-12. [ ] Add EDI tender concurrency control.
+2. [ ] Add EDI tender concurrency control.
     - Use version or updated-at guards on tender mutations.
     - Reject stale writes.
     - Show superseded-by-update conflict state.
     - Add tests for conflict behavior.
 
-13. [ ] Add EDI tender CSRF protection.
+3. [ ] Add EDI tender CSRF protection.
     - Require CSRF header for tender mutations.
     - Exempt safe reads.
     - Return safe machine-readable errors.
     - Add middleware tests.
 
-14. [ ] Add EDI tender rate limits.
+4. [ ] Add EDI tender rate limits.
     - Rate limit reads, writes, response retries, payload views, exports, rule changes, and replay actions separately.
     - Use user, company, and partner buckets where needed.
     - Return retryable rate-limit errors.
     - Audit rate-limit events when useful.
 
-15. [ ] Add EDI tender permissions policy.
+5. [ ] Add EDI tender permissions policy.
     - Define permissions for read, raw payload, pricing, margin, accept, reject, hold, assign, pricing review, capacity review, duplicate resolution, validation correction, retry, load creation, rules, partner admin, export, and admin.
     - Enforce permissions in backend routes.
     - Reflect permissions in UI controls.
     - Add tests for every permission.
 
-16. [ ] Add EDI tender database indexes.
+6. [ ] Add EDI tender database indexes.
     - Index company, customer, trading partner, status, response deadline, owner, pickup window, delivery window, lane, mode, equipment, validation state, pricing state, capacity state, duplicate state, EDI/API state, and updated timestamp.
     - Add partial indexes for new, expiring soon, failed response, validation failed, duplicate conflict, pricing required, and capacity required tenders.
     - Keep migrations idempotent.
     - Document query plan expectations.
 
-17. [ ] Add EDI tender export controls.
+7. [ ] Add EDI tender export controls.
     - Audit every export.
     - Enforce export permission.
     - Enforce row count and rate limits.
     - Prevent restricted payload, contact, pricing, margin, and financial fields from leaking into exports.
 
-18. [ ] Add EDI tender CSV export.
+8. [ ] Add EDI tender CSV export.
     - Export the current filtered and sorted tender result set.
     - Include only permitted columns.
     - Use stable column names.
     - Stream large exports without blocking the UI.
 
-19. [ ] Add EDI tender sensitive data redaction.
+9. [ ] Add EDI tender sensitive data redaction.
     - Redact credentials, raw payload secrets, restricted instructions, contact data, pricing, margin, and financial fields from logs and unauthorized responses.
     - Redact sensitive values in audit filters.
     - Add tests for redaction.
     - Document redaction policy.
 
-20. [ ] Add responsive EDI tender layout.
+10. [ ] Add responsive EDI tender layout.
     - Keep desktop tender table dense.
     - Use horizontal scroll for wide table content.
     - Convert inspector to a full-height sheet on narrow screens.
     - Keep command bar usable on tablet and mobile.
 
-21. [ ] Add EDI tender accessibility coverage.
+11. [ ] Add EDI tender accessibility coverage.
     - Provide keyboard focus states.
     - Use accessible table semantics.
     - Provide labels for icon-only actions.
     - Meet contrast requirements in dark mode.
 
-22. [ ] Add EDI tender user preference persistence.
+12. [ ] Add EDI tender user preference persistence.
     - Persist column visibility, density, saved view, sort, filters, and inspector width per user.
     - Restore preferences from backend when available.
     - Fall back to local storage only when needed.
     - Provide reset to production defaults.
 
-23. [ ] Add EDI tender observability.
+13. [ ] Add EDI tender observability.
     - Add structured logs for route, operation, company, actor, tender id, partner id, control number, correlation ID, result, and duration.
     - Track query latency, mutation failures, tender deadline misses, response failures, validation failures, duplicate count, dead-letter count, replay failures, partner acknowledgment delays, and export failures.
     - Define alert thresholds.
     - Link metrics to operations runbook.
 
-24. [ ] Add EDI tender monitoring alerts.
+14. [ ] Add EDI tender monitoring alerts.
     - Alert on high error rate, slow tender queries, inbound failure spike, outbound response failure spike, deadline miss spike, validation failure spike, duplicate spike, dead-letter backlog, partner acknowledgment delays, failed exports, and replay failures.
     - Assign owners.
     - Define severity.
     - Document response steps.
 
-25. [ ] Add EDI tender runbook.
+15. [ ] Add EDI tender runbook.
     - Document common incidents and recovery actions.
     - Include auth failure, partner outage, inbound parsing failure, outbound response failure, deadline miss, dead-letter backlog, replay failure, export failure, and database issue.
     - Include rollback steps.
     - Include smoke test commands.
 
-26. [ ] Add EDI tender API contract versioning.
+16. [ ] Add EDI tender API contract versioning.
     - Version tender list, detail, event, raw payload, parsed payload, accept, reject, retry, load creation, partner health, and export response contracts.
     - Preserve backward-compatible fields.
     - Document breaking-change rules.
     - Add contract tests for older supported responses.
 
-27. [ ] Add EDI tender multi-tab and multi-user behavior.
+17. [ ] Add EDI tender multi-tab and multi-user behavior.
     - Handle the same user editing a tender in two tabs.
     - Handle two users acting on the same tender.
     - Surface conflict and refresh behavior.
     - Add tests for stale update handling.
 
-28. [ ] Add EDI tender feature degradation policy.
+18. [ ] Add EDI tender feature degradation policy.
     - Define behavior when partner health is unavailable.
     - Define behavior when pricing data is unavailable.
     - Define behavior when capacity data is unavailable.
     - Define behavior when response delivery is unavailable.
     - Keep unaffected tender workflows usable.
 
-29. [ ] Add EDI tender archival policy.
+19. [ ] Add EDI tender archival policy.
     - Define when accepted, rejected, canceled, duplicate, and closed tenders leave active views.
     - Keep archived tenders searchable for authorized users.
     - Exclude archived tenders from active views by default.
     - Preserve audit history after archival.
 
-30. [ ] Add EDI tender legal and audit hold.
+20. [ ] Add EDI tender legal and audit hold.
     - Prevent deletion, archive cleanup, retention purge, or destructive correction for tenders tied to claims, disputes, audits, billing issues, or litigation.
     - Show hold state only to authorized users.
     - Audit hold creation, update, and release.
     - Add tests for retention and deletion behavior under hold.
 
-31. [ ] Add EDI tender API route documentation.
+21. [ ] Add EDI tender API route documentation.
     - Document list, detail, events, accept, reject, hold, assign, pricing review, capacity review, duplicate resolution, validation resolution, response retry, raw payload, parsed payload, exports, partner health, aggregates, rules, replay, and dead-letter routes in `apiroutes.md`.
     - Include request methods, auth requirements, permissions, query parameters, and response shapes.
     - Mark routes that still need implementation.
     - Keep route names consistent with existing Saber TMS API style.
 
-32. [ ] Add EDI tender API integration tests.
+22. [ ] Add EDI tender API integration tests.
     - Test authenticated and unauthenticated access.
     - Test tenant and trading partner isolation on every route.
     - Test permissions for read, payload, pricing, accept, reject, retry, load creation, rules, partner admin, export, and admin actions.
     - Test invalid inputs, rate limits, idempotency, and conflict responses.
 
-33. [ ] Add EDI tender frontend interaction tests.
+23. [ ] Add EDI tender frontend interaction tests.
     - Test saved views, filters, sorting, selection, inspector, accept, reject, hold, owner assignment, pricing review, capacity review, duplicate resolution, validation correction, response retry, load creation, export, and raw payload permissions.
     - Test empty, loading, error, partial failure, and permission-restricted states.
     - Test keyboard navigation.
     - Test responsive layout.
 
-34. [ ] Add EDI tender smoke tests.
+24. [ ] Add EDI tender smoke tests.
     - Verify the EDI / Tenders tab loads for an authenticated user.
     - Verify the list route returns data scoped to company and partner permissions.
     - Verify accept, reject, hold, retry, and export actions.
     - Verify unauthenticated tender routes are rejected.
 
-35. [ ] Add EDI tender operator acceptance script.
+25. [ ] Add EDI tender operator acceptance script.
     - Walk through new tender review, validation exception, pricing review, capacity review, accept, reject, response retry, load creation, duplicate resolution, export, and audit verification.
     - Include operator, supervisor, pricing, capacity, and admin workflows.
     - Record expected results for each step.
     - Require business acceptance before production release.
 
-36. [ ] Add EDI tender negative test script.
+26. [ ] Add EDI tender negative test script.
     - Verify cross-company access fails.
     - Verify unauthorized payload, pricing, margin, accept, reject, retry, export, rule, and partner admin actions fail.
     - Verify stale writes fail.
     - Verify duplicate inbound and outbound messages are handled idempotently.
     - Verify exports and payload views redact restricted fields.
 
-37. [ ] Add EDI tender migration rollback plan.
+27. [ ] Add EDI tender migration rollback plan.
     - Document rollback for tender tables, events, indexes, payload storage, response records, partner mappings, rules, dead-letter records, and load creation links.
     - Keep rollback compatible with production data safety.
     - Identify irreversible migration steps.
     - Require migration verification before deployment.
 
-38. [ ] Add EDI tender dependency map.
+28. [ ] Add EDI tender dependency map.
     - Mark dependencies on Loads, Tasks, Documents, Loadboards, auth, notifications, pricing, capacity, partner integrations, payload storage, database migrations, and exports.
     - Identify which dependencies block v1 release.
     - Keep dependency labels visible in the implementation tracker.
     - Update dependencies when route contracts or workflow ownership changes.
 
-39. [ ] Add EDI tender v1 cut line.
+29. [ ] Add EDI tender v1 cut line.
     - Separate required production scope from later enterprise hardening.
     - Mark every EDI / Tenders item as v1, v1 blocker, hardening, or later.
     - Require explicit approval before moving a blocker out of v1.
     - Keep the cut line visible during implementation and release planning.
 
-40. [ ] Add EDI tender role matrix documentation.
+30. [ ] Add EDI tender role matrix documentation.
     - Document which roles can view, view raw payload, view pricing, view margin, accept, reject, hold, assign, request pricing, request capacity, resolve validation, resolve duplicate, retry responses, create loads, manage rules, manage partners, export, replay, and manage dead-letter records.
     - Align UI controls with backend permission enforcement.
     - Add permission test coverage for every role/action pair.
     - Record the matrix in production documentation.
 
-41. [ ] Add EDI tender performance targets.
+31. [ ] Add EDI tender performance targets.
     - Define maximum acceptable list load time, filter response time, sort response time, mutation latency, inspector hydration time, raw payload load time, partner health load time, response retry time, and export generation time.
     - Define tested maximum tender volume, payload size, event history size, and dead-letter backlog.
     - Add load tests for common tender views and high-volume payload histories.
     - Block production readiness when performance targets are not met.
 
-42. [ ] Add EDI tender post-deploy monitoring checklist.
+32. [ ] Add EDI tender post-deploy monitoring checklist.
     - Monitor tender route error rates, query latency, mutation failures, inbound failures, outbound response failures, deadline misses, validation failures, duplicate spikes, dead-letter backlog, partner acknowledgment delays, replay failures, and export failures after release.
     - Define first-hour and first-day review windows.
     - Assign owners for monitoring response.
     - Record post-deploy findings in release documentation.
 
-43. [ ] Add EDI tender deletion policy.
+33. [ ] Add EDI tender deletion policy.
     - Define whether tenders, payloads, responses, events, notes, and dead-letter records can ever be hard-deleted.
     - Prefer correction, cancel, suppress, archive, or retention workflows over hard deletion.
     - Restrict hard deletion to authorized administrative or compliance workflows if supported.
     - Audit every delete, correction, suppression, and archive action.
 
-44. [ ] Add EDI tender disaster recovery validation.
+34. [ ] Add EDI tender disaster recovery validation.
     - Verify tenders, raw payloads, parsed payloads, responses, acknowledgments, events, partner mappings, rules, dead-letter records, load creation links, notes, and audit logs restore correctly from backups.
     - Define recovery time and recovery point targets.
     - Run restore validation before production readiness signoff.
     - Document disaster recovery procedure and evidence.
 
-45. [ ] Add EDI tender production readiness review.
+35. [ ] Add EDI tender production readiness review.
     - Verify no demo tenders, fake payloads, placeholder rates, or placeholder partner records appear.
     - Verify all routes are documented.
     - Verify tests, smoke checks, tenant isolation, trading partner isolation, permissions, observability, and rollback are complete.
     - Require signoff before the EDI / Tenders tab is considered production ready.
 
-46. [ ] Add EDI message type separation.
+36. [ ] Add EDI message type separation.
     - Explicitly distinguish inbound 204 tenders, outbound 990 responses, 214 shipment status updates, 997 acknowledgments, and 999 acknowledgments.
     - Route each message type through the correct parser, validator, workflow, and audit path.
     - Prevent tender actions from using the wrong message type contract.
     - Document message ownership in `apiroutes.md` or integration documentation.
 
-47. [ ] Add partner-specific EDI contract profiles.
+37. [ ] Add partner-specific EDI contract profiles.
     - Define required segments, optional segments, code mappings, validation overrides, response rules, and acknowledgment requirements per trading partner.
     - Version partner profiles.
     - Validate incoming and outgoing messages against the active partner profile.
     - Audit profile creation, update, activation, and rollback.
 
-48. [ ] Add EDI control number reconciliation.
+38. [ ] Add EDI control number reconciliation.
     - Track ISA, GS, ST, BGN, and partner-specific control numbers where applicable.
     - Detect duplicate, missing, out-of-sequence, or mismatched control numbers.
     - Link acknowledgments and responses back to the correct inbound or outbound message.
     - Add tests for duplicate and missing control number handling.
 
-49. [ ] Add functional acknowledgment tracking.
+39. [ ] Add functional acknowledgment tracking.
     - Track 997 and 999 acknowledgments for inbound and outbound EDI documents where required.
     - Record accepted, accepted-with-errors, rejected, missing, and late acknowledgment states.
     - Surface acknowledgment issues in saved views and partner health.
     - Audit acknowledgment processing and retries.
 
-50. [ ] Add tender expiration auto-action rules.
+40. [ ] Add tender expiration auto-action rules.
     - Define whether expired tenders auto-reject, move to exception, require manual close, or remain visible by partner/customer rule.
     - Prevent unsafe auto-action when validation, pricing, capacity, or integration state is unresolved.
     - Audit every expiration auto-action and skipped auto-action.
     - Add tests for deadline and business-calendar behavior.
 
-51. [ ] Add EDI sandbox and certification mode.
+41. [ ] Add EDI sandbox and certification mode.
     - Support partner certification workflows separate from production traffic.
     - Mark sandbox tenders and messages clearly.
     - Prevent sandbox messages from creating production loads or production customer updates.
     - Track certification test cases, expected results, and partner signoff.
 
-52. [ ] Add EDI mapping version history.
+42. [ ] Add EDI mapping version history.
     - Track which map, parser, validator, and partner profile version processed each tender and response.
     - Preserve mapping version metadata in tender history.
     - Support comparison of parsed output across mapping versions during testing or replay.
     - Audit mapping activation, rollback, and replay usage.
 
-53. [ ] Add 824 application advice handling.
+43. [ ] Add 824 application advice handling.
     - Process partner 824 application advice messages when supported.
     - Distinguish syntax acknowledgments from business-level warnings and rejections.
     - Link 824 results to the related tender, response, or outbound message.
     - Surface 824 warnings and rejections in saved views, partner health, and audit history.
 
-54. [ ] Add EDI ownership boundary documentation.
+44. [ ] Add EDI ownership boundary documentation.
     - Define whether 210 invoice messages belong to Accounting, EDI / Tenders, Documents, or a shared integration layer.
     - Define whether 214 shipment status messages belong to Tracking, EDI / Tenders, or a shared integration layer.
     - Document ownership for parsing, display, retry, audit, monitoring, and route documentation.
     - Record cross-tab route dependencies in `apiroutes.md` or integration documentation.
 
-55. [ ] Add VAN, SFTP, and API transport monitoring.
+45. [ ] Add VAN, SFTP, and API transport monitoring.
     - Monitor VAN mailbox, SFTP, AS2, API, webhook, and other configured EDI transport channels separately from business message processing.
     - Track connection failures, authentication failures, mailbox backlog, file pickup delays, API failures, and transport retry queues.
     - Link transport failures to affected partners and tenders.
     - Alert when transport health exceeds failure thresholds.
 
-56. [ ] Add partner cutover plan.
+46. [ ] Add partner cutover plan.
     - Define steps for moving each trading partner from sandbox or certification to production.
     - Include credential validation, profile activation, test case signoff, monitoring window, rollback plan, and owner approval.
     - Prevent production traffic until required cutover checks pass.
     - Record cutover evidence and partner signoff.
 
-57. [ ] Add production message reprocessing approval flow.
+47. [ ] Add production message reprocessing approval flow.
     - Require supervisor or admin approval before replaying or backfilling production EDI messages.
     - Show affected partner, message count, date range, message types, and risk before approval.
     - Audit approval, execution, skipped messages, conflicts, and failures.
     - Prevent unauthorized production reprocessing.
 
-58. [ ] Add sanitized EDI test fixture library.
+48. [ ] Add sanitized EDI test fixture library.
     - Store sanitized partner payload samples for 204, 990, 997, 999, 824, and other supported message types.
     - Include accepted, rejected, malformed, duplicate, partner-specific, and edge-case fixtures.
     - Prevent real credentials, customer secrets, driver data, financial secrets, and restricted payloads from entering fixtures.
     - Use fixtures in parser, validator, replay, and contract tests.
 
-59. [ ] Add EDI parser fuzz and negative testing.
+49. [ ] Add EDI parser fuzz and negative testing.
     - Test malformed segments, missing loops, bad date formats, invalid codes, duplicate control numbers, oversized payloads, unsupported message types, and partner-specific invalid combinations.
     - Verify parser failures are safe, logged, and routed to validation or dead-letter workflows.
     - Verify malformed payloads cannot bypass tenant, partner, or permission checks.

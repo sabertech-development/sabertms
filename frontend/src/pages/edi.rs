@@ -301,6 +301,26 @@ struct EdiTenderRecord {
     #[serde(default)]
     partner_config_route: Option<String>,
     #[serde(default)]
+    partner_connection_state: Option<String>,
+    #[serde(default)]
+    partner_last_inbound_at: Option<String>,
+    #[serde(default)]
+    partner_last_outbound_at: Option<String>,
+    #[serde(default)]
+    partner_failed_message_count: Option<u32>,
+    #[serde(default)]
+    partner_ack_delay: Option<String>,
+    #[serde(default)]
+    partner_retry_backlog_count: Option<u32>,
+    #[serde(default)]
+    partner_health_route: Option<String>,
+    #[serde(default)]
+    partner_affected_tenders_route: Option<String>,
+    #[serde(default)]
+    partner_health_alert_state: Option<String>,
+    #[serde(default)]
+    partner_health_alert_threshold: Option<String>,
+    #[serde(default)]
     request_change_supported: bool,
     #[serde(default)]
     request_change_route: Option<String>,
@@ -597,6 +617,50 @@ struct EdiTenderRecord {
     #[serde(default)]
     payload_retention_audit_state: Option<String>,
     #[serde(default)]
+    payload_replay_state: Option<String>,
+    #[serde(default)]
+    payload_replay_scope: Option<String>,
+    #[serde(default)]
+    payload_replay_route: Option<String>,
+    #[serde(default)]
+    payload_replay_idempotency_key: Option<String>,
+    #[serde(default)]
+    payload_backfill_state: Option<String>,
+    #[serde(default)]
+    payload_backfill_route: Option<String>,
+    #[serde(default)]
+    payload_backfill_idempotency_key: Option<String>,
+    #[serde(default)]
+    payload_replay_success_count: Option<u32>,
+    #[serde(default)]
+    payload_replay_skipped_count: Option<u32>,
+    #[serde(default)]
+    payload_replay_conflict_count: Option<u32>,
+    #[serde(default)]
+    payload_replay_failure_count: Option<u32>,
+    #[serde(default)]
+    payload_replay_audit_state: Option<String>,
+    #[serde(default)]
+    dead_letter_state: Option<String>,
+    #[serde(default)]
+    dead_letter_direction: Option<String>,
+    #[serde(default)]
+    dead_letter_reason: Option<String>,
+    #[serde(default)]
+    dead_letter_retry_eligible: Option<String>,
+    #[serde(default)]
+    dead_letter_retry_count: Option<u32>,
+    #[serde(default)]
+    dead_letter_next_retry_at: Option<String>,
+    #[serde(default)]
+    dead_letter_retry_route: Option<String>,
+    #[serde(default)]
+    dead_letter_suppress_route: Option<String>,
+    #[serde(default)]
+    dead_letter_correction_route: Option<String>,
+    #[serde(default)]
+    dead_letter_audit_state: Option<String>,
+    #[serde(default)]
     owner: Option<String>,
     #[serde(default)]
     references: Vec<String>,
@@ -623,6 +687,20 @@ struct EdiTenderRecord {
     load_creation_audit_state: Option<String>,
     #[serde(default)]
     load_rollback_state: Option<String>,
+    #[serde(default)]
+    load_rollback_route: Option<String>,
+    #[serde(default)]
+    load_rollback_reason: Option<String>,
+    #[serde(default)]
+    load_rollback_outcome: Option<String>,
+    #[serde(default)]
+    load_rollback_audit_state: Option<String>,
+    #[serde(default)]
+    load_rollback_orphan_guard: Option<String>,
+    #[serde(default)]
+    load_rollback_duplicate_guard: Option<String>,
+    #[serde(default)]
+    load_rollback_acceptance_guard: Option<String>,
     #[serde(default)]
     response_history: Vec<EdiTenderResponseEventRecord>,
     #[serde(default)]
@@ -1855,6 +1933,16 @@ struct EdiTenderRow {
     communication_channel: String,
     integration_state: String,
     partner_config_route: String,
+    partner_connection_state: String,
+    partner_last_inbound_at: String,
+    partner_last_outbound_at: String,
+    partner_failed_message_count: String,
+    partner_ack_delay: String,
+    partner_retry_backlog_count: String,
+    partner_health_route: String,
+    partner_affected_tenders_route: String,
+    partner_health_alert_state: String,
+    partner_health_alert_threshold: String,
     request_change_supported: bool,
     request_change_route: String,
     request_change_fields: Vec<String>,
@@ -2007,6 +2095,28 @@ struct EdiTenderRow {
     payload_hard_delete_route: String,
     payload_hard_delete_state: String,
     payload_retention_audit_state: String,
+    payload_replay_state: String,
+    payload_replay_scope: String,
+    payload_replay_route: String,
+    payload_replay_idempotency_key: String,
+    payload_backfill_state: String,
+    payload_backfill_route: String,
+    payload_backfill_idempotency_key: String,
+    payload_replay_success_count: String,
+    payload_replay_skipped_count: String,
+    payload_replay_conflict_count: String,
+    payload_replay_failure_count: String,
+    payload_replay_audit_state: String,
+    dead_letter_state: String,
+    dead_letter_direction: String,
+    dead_letter_reason: String,
+    dead_letter_retry_eligible: String,
+    dead_letter_retry_count: String,
+    dead_letter_next_retry_at: String,
+    dead_letter_retry_route: String,
+    dead_letter_suppress_route: String,
+    dead_letter_correction_route: String,
+    dead_letter_audit_state: String,
     owner: String,
     source: String,
     created: String,
@@ -2023,6 +2133,13 @@ struct EdiTenderRow {
     load_creation_mapping_state: String,
     load_creation_audit_state: String,
     load_rollback_state: String,
+    load_rollback_route: String,
+    load_rollback_reason: String,
+    load_rollback_outcome: String,
+    load_rollback_audit_state: String,
+    load_rollback_orphan_guard: String,
+    load_rollback_duplicate_guard: String,
+    load_rollback_acceptance_guard: String,
     response_history: Vec<EdiTenderResponseEvent>,
     audit_trail: Vec<EdiTenderAuditEvent>,
     route_target: String,
@@ -2084,6 +2201,54 @@ impl EdiTenderRow {
                 .unwrap_or_else(|| title_case_token(&source)),
             partner_config_route: record
                 .partner_config_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_connection_state: record
+                .partner_connection_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            partner_last_inbound_at: record
+                .partner_last_inbound_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            partner_last_outbound_at: record
+                .partner_last_outbound_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            partner_failed_message_count: record
+                .partner_failed_message_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            partner_ack_delay: record
+                .partner_ack_delay
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_retry_backlog_count: record
+                .partner_retry_backlog_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            partner_health_route: record
+                .partner_health_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_affected_tenders_route: record
+                .partner_affected_tenders_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_health_alert_state: record
+                .partner_health_alert_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            partner_health_alert_threshold: record
+                .partner_health_alert_threshold
                 .as_deref()
                 .map(display_text)
                 .unwrap_or_else(empty_value),
@@ -2811,6 +2976,111 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(title_case_token)
                 .unwrap_or_else(empty_value),
+            payload_replay_state: record
+                .payload_replay_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            payload_replay_scope: record
+                .payload_replay_scope
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            payload_replay_route: record
+                .payload_replay_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_replay_idempotency_key: record
+                .payload_replay_idempotency_key
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_backfill_state: record
+                .payload_backfill_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            payload_backfill_route: record
+                .payload_backfill_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_backfill_idempotency_key: record
+                .payload_backfill_idempotency_key
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_replay_success_count: record
+                .payload_replay_success_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            payload_replay_skipped_count: record
+                .payload_replay_skipped_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            payload_replay_conflict_count: record
+                .payload_replay_conflict_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            payload_replay_failure_count: record
+                .payload_replay_failure_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            payload_replay_audit_state: record
+                .payload_replay_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            dead_letter_state: record
+                .dead_letter_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            dead_letter_direction: record
+                .dead_letter_direction
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            dead_letter_reason: record
+                .dead_letter_reason
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            dead_letter_retry_eligible: record
+                .dead_letter_retry_eligible
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            dead_letter_retry_count: record
+                .dead_letter_retry_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(empty_value),
+            dead_letter_next_retry_at: record
+                .dead_letter_next_retry_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            dead_letter_retry_route: record
+                .dead_letter_retry_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            dead_letter_suppress_route: record
+                .dead_letter_suppress_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            dead_letter_correction_route: record
+                .dead_letter_correction_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            dead_letter_audit_state: record
+                .dead_letter_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
             owner: record
                 .owner
                 .as_deref()
@@ -2872,6 +3142,41 @@ impl EdiTenderRow {
                 .unwrap_or_else(empty_value),
             load_rollback_state: record
                 .load_rollback_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            load_rollback_route: record
+                .load_rollback_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            load_rollback_reason: record
+                .load_rollback_reason
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            load_rollback_outcome: record
+                .load_rollback_outcome
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            load_rollback_audit_state: record
+                .load_rollback_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            load_rollback_orphan_guard: record
+                .load_rollback_orphan_guard
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            load_rollback_duplicate_guard: record
+                .load_rollback_duplicate_guard
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            load_rollback_acceptance_guard: record
+                .load_rollback_acceptance_guard
                 .as_deref()
                 .map(title_case_token)
                 .unwrap_or_else(empty_value),
@@ -4683,15 +4988,7 @@ fn edi_pricing_revenue_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<E
         EdiInspectorRow::text("Notes", &financial_value(&row.pricing_notes)),
     ];
 
-    if row.pricing_review_route.trim().is_empty() || row.pricing_review_route.trim() == "-" {
-        rows.push(EdiInspectorRow::text("Review", "Missing"));
-    } else {
-        rows.push(EdiInspectorRow::link(
-            "Review",
-            "Open",
-            &row.pricing_review_route,
-        ));
-    }
+    rows.push(edi_pricing_review_route_row(row, permissions));
 
     rows.push(EdiInspectorRow::text(
         "Pricing Audit",
@@ -4705,6 +5002,23 @@ fn edi_pricing_revenue_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<E
     }
 
     rows
+}
+
+fn edi_can_request_pricing_review(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_can_accept_tender(permissions)
+}
+
+fn edi_pricing_review_route_row(row: &EdiTenderRow, permissions: &[String]) -> EdiInspectorRow {
+    if row.pricing_review_route.trim().is_empty() || row.pricing_review_route.trim() == "-" {
+        EdiInspectorRow::text("Review", "Missing")
+    } else if edi_can_request_pricing_review(permissions) {
+        EdiInspectorRow::link("Review", "Open", &row.pricing_review_route)
+    } else {
+        EdiInspectorRow::text("Review", "Restricted")
+    }
 }
 
 fn edi_response_sla_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
@@ -5022,12 +5336,14 @@ fn edi_capacity_check_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Ed
 
     if row.capacity_review_route.trim().is_empty() || row.capacity_review_route.trim() == "-" {
         rows.push(EdiInspectorRow::text("Review", "Missing"));
-    } else {
+    } else if edi_can_request_capacity_review(permissions) {
         rows.push(EdiInspectorRow::link(
             "Review",
             "Open",
             &row.capacity_review_route,
         ));
+    } else {
+        rows.push(EdiInspectorRow::text("Review", "Restricted"));
     }
 
     if row.capacity_blocker_task_route.trim().is_empty()
@@ -5097,6 +5413,13 @@ fn edi_can_view_capacity_task(permissions: &[String]) -> bool {
     edi_has_permission(permissions, "loads.read")
         || edi_has_permission(permissions, "search.read")
         || edi_has_permission(permissions, "loads.create")
+}
+
+fn edi_can_request_capacity_review(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_can_accept_tender(permissions)
 }
 
 fn edi_duplicate_conflict_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
@@ -5293,8 +5616,150 @@ fn edi_payload_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspec
     }
 
     rows.extend(edi_payload_retention_rows(row, permissions));
+    rows.extend(edi_payload_replay_rows(row, permissions));
+    rows.extend(edi_dead_letter_rows(row, permissions));
 
     rows
+}
+
+fn edi_dead_letter_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    vec![
+        EdiInspectorRow::text(
+            "Dead Letter",
+            &display_summary_value(&row.dead_letter_state),
+        ),
+        EdiInspectorRow::text(
+            "Direction",
+            &display_summary_value(&row.dead_letter_direction),
+        ),
+        EdiInspectorRow::text(
+            "Failure Reason",
+            &display_summary_value(&edi_redact_audit_detail(&row.dead_letter_reason)),
+        ),
+        EdiInspectorRow::text(
+            "Retry Eligible",
+            &display_summary_value(&row.dead_letter_retry_eligible),
+        ),
+        EdiInspectorRow::text(
+            "Retry Count",
+            &display_summary_value(&row.dead_letter_retry_count),
+        ),
+        EdiInspectorRow::text(
+            "Next Retry",
+            &display_summary_value(&row.dead_letter_next_retry_at),
+        ),
+        edi_dead_letter_route_row(
+            "Retry Dead Letter",
+            &row.dead_letter_retry_route,
+            edi_can_manage_dead_letters(permissions),
+        ),
+        edi_dead_letter_route_row(
+            "Suppress Dead Letter",
+            &row.dead_letter_suppress_route,
+            edi_can_manage_dead_letters(permissions),
+        ),
+        edi_dead_letter_route_row(
+            "Correct Dead Letter",
+            &row.dead_letter_correction_route,
+            edi_can_manage_dead_letters(permissions),
+        ),
+        EdiInspectorRow::text(
+            "Dead Letter Audit",
+            &display_summary_value(&row.dead_letter_audit_state),
+        ),
+    ]
+}
+
+fn edi_dead_letter_route_row(
+    label: &'static str,
+    route: &str,
+    can_manage: bool,
+) -> EdiInspectorRow {
+    if route.trim().is_empty() || route.trim() == "-" {
+        EdiInspectorRow::text(label, "Missing")
+    } else if can_manage {
+        EdiInspectorRow::link(label, "Open", route)
+    } else {
+        EdiInspectorRow::text(label, "Restricted")
+    }
+}
+
+fn edi_can_manage_dead_letters(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_has_permission(permissions, "edi.dead_letter")
+}
+
+fn edi_payload_replay_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    vec![
+        EdiInspectorRow::text(
+            "Replay State",
+            &display_summary_value(&row.payload_replay_state),
+        ),
+        EdiInspectorRow::text(
+            "Replay Scope",
+            &display_summary_value(&row.payload_replay_scope),
+        ),
+        edi_payload_replay_route_row(
+            "Replay Route",
+            &row.payload_replay_route,
+            edi_can_replay_payloads(permissions),
+        ),
+        EdiInspectorRow::text(
+            "Replay Key",
+            &display_summary_value(&row.payload_replay_idempotency_key),
+        ),
+        EdiInspectorRow::text(
+            "Backfill State",
+            &display_summary_value(&row.payload_backfill_state),
+        ),
+        edi_payload_replay_route_row(
+            "Backfill Route",
+            &row.payload_backfill_route,
+            edi_can_replay_payloads(permissions),
+        ),
+        EdiInspectorRow::text(
+            "Backfill Key",
+            &display_summary_value(&row.payload_backfill_idempotency_key),
+        ),
+        EdiInspectorRow::text("Replay Result", &edi_payload_replay_result(row)),
+        EdiInspectorRow::text(
+            "Replay Audit",
+            &display_summary_value(&row.payload_replay_audit_state),
+        ),
+    ]
+}
+
+fn edi_payload_replay_route_row(
+    label: &'static str,
+    route: &str,
+    can_replay: bool,
+) -> EdiInspectorRow {
+    if route.trim().is_empty() || route.trim() == "-" {
+        EdiInspectorRow::text(label, "Missing")
+    } else if can_replay {
+        EdiInspectorRow::link(label, "Open", route)
+    } else {
+        EdiInspectorRow::text(label, "Restricted")
+    }
+}
+
+fn edi_payload_replay_result(row: &EdiTenderRow) -> String {
+    format!(
+        "Success {} / Skipped {} / Conflicts {} / Failures {}",
+        display_summary_value(&row.payload_replay_success_count),
+        display_summary_value(&row.payload_replay_skipped_count),
+        display_summary_value(&row.payload_replay_conflict_count),
+        display_summary_value(&row.payload_replay_failure_count)
+    )
+}
+
+fn edi_can_replay_payloads(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_has_permission(permissions, "edi.replay")
 }
 
 fn edi_payload_retention_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
@@ -5595,6 +6060,7 @@ fn edi_related_load_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiI
         "Rollback",
         &edi_load_lifecycle_value(&row.load_rollback_state),
     ));
+    rows.extend(edi_load_creation_rollback_rows(row, permissions));
     if row.cancellation_related_load_state.trim() != "-"
         || row.cancellation_notification_state.trim() != "-"
     {
@@ -5609,6 +6075,81 @@ fn edi_related_load_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiI
     }
 
     rows
+}
+
+fn edi_load_creation_rollback_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<EdiInspectorRow> {
+    if !edi_has_load_rollback_detail(row) {
+        return Vec::new();
+    }
+
+    vec![
+        EdiInspectorRow::text(
+            "Rollback State",
+            &edi_load_lifecycle_value(&row.load_rollback_state),
+        ),
+        EdiInspectorRow::text(
+            "Rollback Reason",
+            &display_summary_value(&edi_redact_audit_detail(&row.load_rollback_reason)),
+        ),
+        EdiInspectorRow::text(
+            "Rollback Outcome",
+            &display_summary_value(&row.load_rollback_outcome),
+        ),
+        EdiInspectorRow::text(
+            "Orphan Guard",
+            &display_summary_value(&row.load_rollback_orphan_guard),
+        ),
+        EdiInspectorRow::text(
+            "Duplicate Guard",
+            &display_summary_value(&row.load_rollback_duplicate_guard),
+        ),
+        EdiInspectorRow::text(
+            "Accepted Load Guard",
+            &display_summary_value(&row.load_rollback_acceptance_guard),
+        ),
+        edi_load_rollback_route_row(row, permissions),
+        EdiInspectorRow::text(
+            "Rollback Audit",
+            &display_summary_value(&row.load_rollback_audit_state),
+        ),
+    ]
+}
+
+fn edi_has_load_rollback_detail(row: &EdiTenderRow) -> bool {
+    [
+        &row.load_rollback_route,
+        &row.load_rollback_reason,
+        &row.load_rollback_outcome,
+        &row.load_rollback_audit_state,
+        &row.load_rollback_orphan_guard,
+        &row.load_rollback_duplicate_guard,
+        &row.load_rollback_acceptance_guard,
+    ]
+    .iter()
+    .any(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "-"
+    })
+}
+
+fn edi_load_rollback_route_row(row: &EdiTenderRow, permissions: &[String]) -> EdiInspectorRow {
+    if row.load_rollback_route.trim().is_empty() || row.load_rollback_route.trim() == "-" {
+        EdiInspectorRow::text("Rollback Route", "Missing")
+    } else if edi_can_manage_load_rollback(permissions) {
+        EdiInspectorRow::link("Rollback Route", "Open", &row.load_rollback_route)
+    } else {
+        EdiInspectorRow::text("Rollback Route", "Restricted")
+    }
+}
+
+fn edi_can_manage_load_rollback(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.update")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_has_permission(permissions, "edi.load_rollback")
 }
 
 fn edi_can_view_related_load(permissions: &[String]) -> bool {
@@ -7356,8 +7897,7 @@ fn edi_pricing_review_action(
     reason: Option<&str>,
 ) -> EdiTenderPricingReviewAction {
     let mut blockers = Vec::new();
-    let can_review =
-        edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions);
+    let can_review = edi_can_request_pricing_review(permissions);
 
     if !can_review {
         blockers.push("permission");
@@ -7421,8 +7961,7 @@ fn edi_capacity_review_action(
     reason: Option<&str>,
 ) -> EdiTenderCapacityReviewAction {
     let mut blockers = Vec::new();
-    let can_review =
-        edi_has_permission(permissions, "loads.update") || edi_can_accept_tender(permissions);
+    let can_review = edi_can_request_capacity_review(permissions);
 
     if !can_review {
         blockers.push("permission");
@@ -8812,7 +9351,89 @@ fn edi_customer_partner_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<
         rows.push(EdiInspectorRow::text("Config", "Restricted"));
     }
 
+    if edi_has_trading_partner_health_detail(row) {
+        rows.extend(edi_trading_partner_health_rows(row, permissions));
+    }
+
     rows
+}
+
+fn edi_has_trading_partner_health_detail(row: &EdiTenderRow) -> bool {
+    [
+        &row.partner_connection_state,
+        &row.partner_last_inbound_at,
+        &row.partner_last_outbound_at,
+        &row.partner_failed_message_count,
+        &row.partner_ack_delay,
+        &row.partner_retry_backlog_count,
+        &row.partner_health_route,
+        &row.partner_affected_tenders_route,
+        &row.partner_health_alert_state,
+        &row.partner_health_alert_threshold,
+    ]
+    .iter()
+    .any(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "-"
+    })
+}
+
+fn edi_trading_partner_health_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<EdiInspectorRow> {
+    let can_view_health = edi_can_view_partner_details(permissions);
+    vec![
+        EdiInspectorRow::text(
+            "Connection",
+            &display_summary_value(&row.partner_connection_state),
+        ),
+        EdiInspectorRow::text(
+            "Last Inbound",
+            &display_summary_value(&row.partner_last_inbound_at),
+        ),
+        EdiInspectorRow::text(
+            "Last Outbound",
+            &display_summary_value(&row.partner_last_outbound_at),
+        ),
+        EdiInspectorRow::text(
+            "Failed Msgs",
+            &display_summary_value(&row.partner_failed_message_count),
+        ),
+        EdiInspectorRow::text("Ack Delay", &display_summary_value(&row.partner_ack_delay)),
+        EdiInspectorRow::text(
+            "Retry Backlog",
+            &display_summary_value(&row.partner_retry_backlog_count),
+        ),
+        edi_partner_health_route_row("Partner Health", &row.partner_health_route, can_view_health),
+        edi_partner_health_route_row(
+            "Affected Tenders",
+            &row.partner_affected_tenders_route,
+            can_view_health,
+        ),
+        EdiInspectorRow::text(
+            "Health Alert",
+            &display_summary_value(&row.partner_health_alert_state),
+        ),
+        EdiInspectorRow::text(
+            "Alert Threshold",
+            &display_summary_value(&row.partner_health_alert_threshold),
+        ),
+    ]
+}
+
+fn edi_partner_health_route_row(
+    label: &'static str,
+    route: &str,
+    can_view_health: bool,
+) -> EdiInspectorRow {
+    if route.trim().is_empty() || route.trim() == "-" {
+        EdiInspectorRow::text(label, "Missing")
+    } else if can_view_health {
+        EdiInspectorRow::link(label, "Open", route)
+    } else {
+        EdiInspectorRow::text(label, "Restricted")
+    }
 }
 
 fn edi_route_stop_rows(row: &EdiTenderRow) -> Vec<EdiInspectorRow> {
@@ -9965,6 +10586,24 @@ mod tests {
             communication_channel: Some("as2".to_string()),
             integration_state: Some("connected".to_string()),
             partner_config_route: Some("/edi/partners/acme-204".to_string()),
+            partner_connection_state: Some("degraded".to_string()),
+            partner_last_inbound_at: Some("2026-05-27T14:10:00Z".to_string()),
+            partner_last_outbound_at: Some("2026-05-27T14:05:00Z".to_string()),
+            partner_failed_message_count: Some(7),
+            partner_ack_delay: Some("18 min".to_string()),
+            partner_retry_backlog_count: Some(4),
+            partner_health_route: Some(
+                "/api/loadboard/loads/tenders/partners/health?customer=Acme%20Foods&partner=Acme%20204"
+                    .to_string(),
+            ),
+            partner_affected_tenders_route: Some(
+                "/edi?customer=Acme%20Foods&partner=Acme%20204&exception=partner_health"
+                    .to_string(),
+            ),
+            partner_health_alert_state: Some("threshold_exceeded".to_string()),
+            partner_health_alert_threshold: Some(
+                "5 failed messages or 15 min ack delay".to_string(),
+            ),
             request_change_supported: true,
             request_change_route: Some(
                 "/api/loadboard/loads/tenders/tender-123/request-change".to_string(),
@@ -10261,6 +10900,42 @@ mod tests {
             ),
             payload_hard_delete_state: Some("restricted".to_string()),
             payload_retention_audit_state: Some("recorded".to_string()),
+            payload_replay_state: Some("ready".to_string()),
+            payload_replay_scope: Some("inbound_and_outbound".to_string()),
+            payload_replay_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/payload-replay".to_string(),
+            ),
+            payload_replay_idempotency_key: Some(
+                "edi-tender:tender-123:payload-replay:inbound_and_outbound".to_string(),
+            ),
+            payload_backfill_state: Some("queued".to_string()),
+            payload_backfill_route: Some(
+                "/api/loadboard/loads/tenders/payload-backfill".to_string(),
+            ),
+            payload_backfill_idempotency_key: Some(
+                "edi-tenders:payload-backfill:parser-v4:migration".to_string(),
+            ),
+            payload_replay_success_count: Some(12),
+            payload_replay_skipped_count: Some(3),
+            payload_replay_conflict_count: Some(1),
+            payload_replay_failure_count: Some(0),
+            payload_replay_audit_state: Some("recorded".to_string()),
+            dead_letter_state: Some("queued".to_string()),
+            dead_letter_direction: Some("inbound".to_string()),
+            dead_letter_reason: Some("Malformed N1 segment TOKEN=abc".to_string()),
+            dead_letter_retry_eligible: Some("yes".to_string()),
+            dead_letter_retry_count: Some(2),
+            dead_letter_next_retry_at: Some("2026-05-27T16:30:00Z".to_string()),
+            dead_letter_retry_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/dead-letter/retry".to_string(),
+            ),
+            dead_letter_suppress_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/dead-letter/suppress".to_string(),
+            ),
+            dead_letter_correction_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/dead-letter/correct".to_string(),
+            ),
+            dead_letter_audit_state: Some("recorded".to_string()),
             owner: Some("ops@sabertms.com".to_string()),
             references: vec!["ISA-88".to_string(), "BOL-42".to_string()],
             state: "received".to_string(),
@@ -10279,6 +10954,15 @@ mod tests {
             load_creation_mapping_state: Some("complete".to_string()),
             load_creation_audit_state: Some("recorded".to_string()),
             load_rollback_state: Some("not_required".to_string()),
+            load_rollback_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/load-rollback".to_string(),
+            ),
+            load_rollback_reason: Some("No rollback required TOKEN=abc".to_string()),
+            load_rollback_outcome: Some("not_required".to_string()),
+            load_rollback_audit_state: Some("recorded".to_string()),
+            load_rollback_orphan_guard: Some("clear".to_string()),
+            load_rollback_duplicate_guard: Some("clear".to_string()),
+            load_rollback_acceptance_guard: Some("clear".to_string()),
             response_history: vec![EdiTenderResponseEventRecord {
                 kind: "accept".to_string(),
                 actor: Some("ops@sabertms.com".to_string()),
@@ -10329,6 +11013,25 @@ mod tests {
         assert_eq!(row.communication_channel, "AS2");
         assert_eq!(row.integration_state, "Connected");
         assert_eq!(row.partner_config_route, "/edi/partners/acme-204");
+        assert_eq!(row.partner_connection_state, "Degraded");
+        assert_eq!(row.partner_last_inbound_at, "2026-05-27 14:10");
+        assert_eq!(row.partner_last_outbound_at, "2026-05-27 14:05");
+        assert_eq!(row.partner_failed_message_count, "7");
+        assert_eq!(row.partner_ack_delay, "18 min");
+        assert_eq!(row.partner_retry_backlog_count, "4");
+        assert_eq!(
+            row.partner_health_route,
+            "/api/loadboard/loads/tenders/partners/health?customer=Acme%20Foods&partner=Acme%20204"
+        );
+        assert_eq!(
+            row.partner_affected_tenders_route,
+            "/edi?customer=Acme%20Foods&partner=Acme%20204&exception=partner_health"
+        );
+        assert_eq!(row.partner_health_alert_state, "Threshold Exceeded");
+        assert_eq!(
+            row.partner_health_alert_threshold,
+            "5 failed messages or 15 min ack delay"
+        );
         assert!(row.request_change_supported);
         assert_eq!(
             row.request_change_route,
@@ -10693,6 +11396,52 @@ mod tests {
         );
         assert_eq!(row.payload_hard_delete_state, "Restricted");
         assert_eq!(row.payload_retention_audit_state, "Recorded");
+        assert_eq!(row.payload_replay_state, "Ready");
+        assert_eq!(row.payload_replay_scope, "Inbound And Outbound");
+        assert_eq!(
+            row.payload_replay_route,
+            "/api/loadboard/loads/tenders/tender-123/payload-replay"
+        );
+        assert_eq!(
+            row.payload_replay_idempotency_key,
+            "edi-tender:tender-123:payload-replay:inbound_and_outbound"
+        );
+        assert_eq!(row.payload_backfill_state, "Queued");
+        assert_eq!(
+            row.payload_backfill_route,
+            "/api/loadboard/loads/tenders/payload-backfill"
+        );
+        assert_eq!(
+            row.payload_backfill_idempotency_key,
+            "edi-tenders:payload-backfill:parser-v4:migration"
+        );
+        assert_eq!(row.payload_replay_success_count, "12");
+        assert_eq!(row.payload_replay_skipped_count, "3");
+        assert_eq!(row.payload_replay_conflict_count, "1");
+        assert_eq!(row.payload_replay_failure_count, "0");
+        assert_eq!(row.payload_replay_audit_state, "Recorded");
+        assert_eq!(row.dead_letter_state, "Queued");
+        assert_eq!(row.dead_letter_direction, "Inbound");
+        assert_eq!(
+            row.dead_letter_reason,
+            "Malformed N1 segment [redacted]=abc"
+        );
+        assert_eq!(row.dead_letter_retry_eligible, "Yes");
+        assert_eq!(row.dead_letter_retry_count, "2");
+        assert_eq!(row.dead_letter_next_retry_at, "2026-05-27 16:30");
+        assert_eq!(
+            row.dead_letter_retry_route,
+            "/api/loadboard/loads/tenders/tender-123/dead-letter/retry"
+        );
+        assert_eq!(
+            row.dead_letter_suppress_route,
+            "/api/loadboard/loads/tenders/tender-123/dead-letter/suppress"
+        );
+        assert_eq!(
+            row.dead_letter_correction_route,
+            "/api/loadboard/loads/tenders/tender-123/dead-letter/correct"
+        );
+        assert_eq!(row.dead_letter_audit_state, "Recorded");
         assert_eq!(row.owner, "ops@sabertms.com");
         assert_eq!(row.created, "2026-05-25 12:15");
         assert_eq!(row.updated, "2026-05-25 12:45");
@@ -10712,6 +11461,19 @@ mod tests {
         assert_eq!(row.load_creation_mapping_state, "Complete");
         assert_eq!(row.load_creation_audit_state, "Recorded");
         assert_eq!(row.load_rollback_state, "Not Required");
+        assert_eq!(
+            row.load_rollback_route,
+            "/api/loadboard/loads/tenders/tender-123/load-rollback"
+        );
+        assert_eq!(
+            row.load_rollback_reason,
+            "No rollback required [redacted]=abc"
+        );
+        assert_eq!(row.load_rollback_outcome, "Not Required");
+        assert_eq!(row.load_rollback_audit_state, "Recorded");
+        assert_eq!(row.load_rollback_orphan_guard, "Clear");
+        assert_eq!(row.load_rollback_duplicate_guard, "Clear");
+        assert_eq!(row.load_rollback_acceptance_guard, "Clear");
         assert_eq!(
             row.response_history,
             vec![EdiTenderResponseEvent {
@@ -10955,6 +11717,125 @@ mod tests {
         let admin = edi_command_permissions(&["search.admin".to_string()]);
         assert!(admin.can_export);
         assert!(admin.can_create_task);
+    }
+
+    #[test]
+    fn edi_tender_permission_policy_gates_controls_and_hides_restricted_data() {
+        let row = EdiTenderRow {
+            tender_id: "T-PERM".to_string(),
+            status: "Pending Review".to_string(),
+            response_deadline: "2026-05-25 13:45".to_string(),
+            time_remaining: "15m".to_string(),
+            pricing: "Pricing Required".to_string(),
+            pricing_review_route: "/api/loadboard/loads/tenders/T-PERM/pricing-review".to_string(),
+            pricing_review_queue: "pricing-desk".to_string(),
+            capacity: "Capacity Required".to_string(),
+            capacity_review_route: "/api/loadboard/loads/tenders/T-PERM/capacity-review"
+                .to_string(),
+            capacity_review_queue: "capacity-desk".to_string(),
+            duplicate_resolution_route: "/api/loadboard/loads/tenders/T-PERM/duplicates"
+                .to_string(),
+            validation_route: "/api/loadboard/loads/tenders/T-PERM/validate".to_string(),
+            validation: "Validation Failed".to_string(),
+            validation_errors: vec![EdiTenderValidationIssue {
+                code: "missing_weight".to_string(),
+                field: "weight".to_string(),
+                message: "Weight is required".to_string(),
+                segment: "L5".to_string(),
+                blocking: true,
+                correction_route: "/api/loadboard/loads/tenders/T-PERM/validation/missing_weight"
+                    .to_string(),
+            }],
+            response_retry_route: "/api/loadboard/loads/tenders/T-PERM/retry-response".to_string(),
+            response_retry_state: "Ready".to_string(),
+            response_retry_rate_limit_state: "Available".to_string(),
+            edi_api: "Response Failed".to_string(),
+            hold_route: "/api/loadboard/loads/tenders/T-PERM/hold".to_string(),
+            assign_owner_route: "/api/loadboard/loads/tenders/T-PERM/owner".to_string(),
+            load_creation_route: "/api/loadboard/loads/tenders/T-PERM/create-load".to_string(),
+            partner_config_route: "/api/loadboard/loads/tenders/partners/stloads/config"
+                .to_string(),
+            handling_rule_route: "/api/loadboard/loads/tenders/handling-rules".to_string(),
+            raw_payload: "ISA*00*SECRET~".to_string(),
+            raw_payload_audit_route: "/api/loadboard/loads/tenders/T-PERM/raw/audit".to_string(),
+            rate: "2450.00".to_string(),
+            margin: "18%".to_string(),
+            ..test_edi_row()
+        };
+        let read_only = vec!["loads.read".to_string()];
+
+        assert_eq!(
+            edi_tender_export_action(&EdiCommandFilters::default(), &read_only, 1).disabled_reason,
+            Some("Export requires permission")
+        );
+        assert_eq!(
+            edi_accept_tender_action(&row, &read_only).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_reject_tender_action(&row, &read_only, "customer_declined", None).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_hold_tender_action(&row, &read_only, "capacity_review", "ops@sabertms.com").state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_assign_owner_action(&row, &read_only, "ops@sabertms.com", None).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_pricing_review_action(&row, &read_only, Some("rate_validation")).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_capacity_review_action(&row, &read_only, Some("coverage_validation")).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_mark_duplicate_action(&row, &read_only, Some("same reference")).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_validation_resolution_action(&row, &read_only, Some("fix")).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_failed_response_retry_action(&row, &read_only).state,
+            "Restricted"
+        );
+        assert_eq!(
+            edi_create_load_from_tender_action(&row, &read_only).state,
+            "Restricted"
+        );
+
+        let pricing_rows = edi_pricing_revenue_rows(&row, &["loads.accounting".to_string()]);
+        assert!(pricing_rows
+            .iter()
+            .any(|row| row.label == "Rate" && row.value == "2450.00"));
+        assert!(pricing_rows
+            .iter()
+            .any(|row| row.label == "Review" && row.value == "Restricted"));
+
+        let capacity_rows = edi_capacity_check_rows(&row, &read_only);
+        assert!(capacity_rows
+            .iter()
+            .any(|row| row.label == "Review" && row.value == "Restricted"));
+
+        let payload_rows = edi_payload_rows(&row, &read_only);
+        assert!(payload_rows
+            .iter()
+            .any(|row| row.label == "Raw" && row.value == "Restricted"));
+
+        let partner_rows = edi_customer_partner_rows(&row, &read_only);
+        assert!(partner_rows
+            .iter()
+            .any(|row| row.label == "Config" && row.value == "Restricted"));
+
+        let rule_rows = edi_tender_action_rows(&row, &read_only);
+        assert!(rule_rows
+            .iter()
+            .any(|row| row.label == "Rules Route" && row.value == "Restricted"));
     }
 
     #[test]
@@ -11664,7 +12545,10 @@ mod tests {
             ..test_edi_row()
         };
 
-        let rows = edi_pricing_revenue_rows(&row, &["loads.accounting".to_string()]);
+        let rows = edi_pricing_revenue_rows(
+            &row,
+            &["loads.accounting".to_string(), "loads.update".to_string()],
+        );
 
         assert_eq!(
             rows.iter()
@@ -12292,6 +13176,149 @@ mod tests {
                 && row.href.as_deref()
                     == Some("/api/loadboard/loads/tenders/T-960/payload-retention/hard-delete")
         }));
+    }
+
+    #[test]
+    fn edi_payload_replay_rows_show_routes_counts_idempotency_and_audit() {
+        let row = EdiTenderRow {
+            tender_id: "T-970".to_string(),
+            payload_replay_state: "Ready".to_string(),
+            payload_replay_scope: "Inbound And Outbound".to_string(),
+            payload_replay_route: "/api/loadboard/loads/tenders/T-970/payload-replay".to_string(),
+            payload_replay_idempotency_key: "edi-tender:T-970:payload-replay:inbound_and_outbound"
+                .to_string(),
+            payload_backfill_state: "Queued".to_string(),
+            payload_backfill_route: "/api/loadboard/loads/tenders/payload-backfill".to_string(),
+            payload_backfill_idempotency_key: "edi-tenders:payload-backfill:parser-v4:migration"
+                .to_string(),
+            payload_replay_success_count: "12".to_string(),
+            payload_replay_skipped_count: "3".to_string(),
+            payload_replay_conflict_count: "1".to_string(),
+            payload_replay_failure_count: "0".to_string(),
+            payload_replay_audit_state: "Recorded".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_payload_replay_rows(&row, &["loads.update".to_string()]);
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Replay State", "Ready", None),
+                ("Replay Scope", "Inbound And Outbound", None),
+                (
+                    "Replay Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-970/payload-replay")
+                ),
+                (
+                    "Replay Key",
+                    "edi-tender:T-970:payload-replay:inbound_and_outbound",
+                    None
+                ),
+                ("Backfill State", "Queued", None),
+                (
+                    "Backfill Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/payload-backfill")
+                ),
+                (
+                    "Backfill Key",
+                    "edi-tenders:payload-backfill:parser-v4:migration",
+                    None
+                ),
+                (
+                    "Replay Result",
+                    "Success 12 / Skipped 3 / Conflicts 1 / Failures 0",
+                    None
+                ),
+                ("Replay Audit", "Recorded", None),
+            ]
+        );
+
+        let restricted_rows = edi_payload_replay_rows(&row, &["loads.read".to_string()]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Replay Route" && row.value == "Restricted"));
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Backfill Route" && row.value == "Restricted"));
+
+        let payload_rows = edi_payload_rows(&row, &["loads.update".to_string()]);
+        assert!(payload_rows.iter().any(|row| row.label == "Replay Result"
+            && row.value == "Success 12 / Skipped 3 / Conflicts 1 / Failures 0"));
+    }
+
+    #[test]
+    fn edi_dead_letter_rows_show_failure_retry_actions_and_audit() {
+        let row = EdiTenderRow {
+            tender_id: "T-980".to_string(),
+            dead_letter_state: "Queued".to_string(),
+            dead_letter_direction: "Inbound".to_string(),
+            dead_letter_reason: "Malformed N1 segment TOKEN=abc".to_string(),
+            dead_letter_retry_eligible: "Yes".to_string(),
+            dead_letter_retry_count: "2".to_string(),
+            dead_letter_next_retry_at: "2026-05-27 16:30".to_string(),
+            dead_letter_retry_route: "/api/loadboard/loads/tenders/T-980/dead-letter/retry"
+                .to_string(),
+            dead_letter_suppress_route: "/api/loadboard/loads/tenders/T-980/dead-letter/suppress"
+                .to_string(),
+            dead_letter_correction_route: "/api/loadboard/loads/tenders/T-980/dead-letter/correct"
+                .to_string(),
+            dead_letter_audit_state: "Recorded".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_dead_letter_rows(&row, &["loads.update".to_string()]);
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Dead Letter", "Queued", None),
+                ("Direction", "Inbound", None),
+                (
+                    "Failure Reason",
+                    "Malformed N1 segment [redacted]=abc",
+                    None
+                ),
+                ("Retry Eligible", "Yes", None),
+                ("Retry Count", "2", None),
+                ("Next Retry", "2026-05-27 16:30", None),
+                (
+                    "Retry Dead Letter",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-980/dead-letter/retry")
+                ),
+                (
+                    "Suppress Dead Letter",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-980/dead-letter/suppress")
+                ),
+                (
+                    "Correct Dead Letter",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-980/dead-letter/correct")
+                ),
+                ("Dead Letter Audit", "Recorded", None),
+            ]
+        );
+
+        let restricted_rows = edi_dead_letter_rows(&row, &["loads.read".to_string()]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Retry Dead Letter" && row.value == "Restricted"));
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Suppress Dead Letter" && row.value == "Restricted"));
+
+        let payload_rows = edi_payload_rows(&row, &["loads.update".to_string()]);
+        assert!(payload_rows
+            .iter()
+            .any(|row| row.label == "Dead Letter" && row.value == "Queued"));
     }
 
     #[test]
@@ -14379,7 +15406,10 @@ mod tests {
         assert!(rows.iter().any(|row| row.label == "Pricing Notify"));
         assert!(rows.iter().any(|row| row.label == "Pricing Accept"));
 
-        let pricing_rows = edi_pricing_revenue_rows(&eligible, &["loads.accounting".to_string()]);
+        let pricing_rows = edi_pricing_revenue_rows(
+            &eligible,
+            &["loads.accounting".to_string(), "loads.update".to_string()],
+        );
         let rendered = pricing_rows
             .iter()
             .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
@@ -14519,7 +15549,10 @@ mod tests {
         assert!(rows.iter().any(|row| row.label == "Capacity Notify"));
         assert!(rows.iter().any(|row| row.label == "Capacity Accept"));
 
-        let capacity_rows = edi_capacity_check_rows(&eligible, &["loads.read".to_string()]);
+        let capacity_rows = edi_capacity_check_rows(
+            &eligible,
+            &["loads.read".to_string(), "loads.update".to_string()],
+        );
         let rendered = capacity_rows
             .iter()
             .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
@@ -14650,6 +15683,61 @@ mod tests {
         assert!(rows.iter().any(|row| row.label == "Load Mapping"));
         assert!(rows.iter().any(|row| row.label == "Load Idempotency"));
         assert!(rows.iter().any(|row| row.label == "Load Audit"));
+    }
+
+    #[test]
+    fn edi_load_creation_rollback_rows_show_guards_route_outcome_and_audit() {
+        let row = EdiTenderRow {
+            tender_id: "T-981".to_string(),
+            status: "Accepted".to_string(),
+            related_load: "-".to_string(),
+            load_creation_state: "Partial Failure".to_string(),
+            load_rollback_state: "Required".to_string(),
+            load_rollback_route: "/api/loadboard/loads/tenders/T-981/load-rollback".to_string(),
+            load_rollback_reason: "Partial load insert timeout TOKEN=abc".to_string(),
+            load_rollback_outcome: "Pending Operator Review".to_string(),
+            load_rollback_audit_state: "Recorded".to_string(),
+            load_rollback_orphan_guard: "Blocked".to_string(),
+            load_rollback_duplicate_guard: "Blocked".to_string(),
+            load_rollback_acceptance_guard: "Blocked".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_load_creation_rollback_rows(&row, &["loads.update".to_string()]);
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Rollback State", "Required", None),
+                (
+                    "Rollback Reason",
+                    "Partial load insert timeout [redacted]=abc",
+                    None
+                ),
+                ("Rollback Outcome", "Pending Operator Review", None),
+                ("Orphan Guard", "Blocked", None),
+                ("Duplicate Guard", "Blocked", None),
+                ("Accepted Load Guard", "Blocked", None),
+                (
+                    "Rollback Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-981/load-rollback")
+                ),
+                ("Rollback Audit", "Recorded", None),
+            ]
+        );
+
+        let restricted_rows = edi_load_creation_rollback_rows(&row, &["loads.read".to_string()]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Rollback Route" && row.value == "Restricted"));
+
+        let related_rows = edi_related_load_rows(&row, &["loads.update".to_string()]);
+        assert!(related_rows
+            .iter()
+            .any(|row| row.label == "Rollback State" && row.value == "Required"));
     }
 
     #[test]
@@ -14942,6 +16030,74 @@ mod tests {
                 EdiInspectorRow::link("Config", "Open", "/edi/partners/stloads-edi"),
             ]
         );
+    }
+
+    #[test]
+    fn edi_trading_partner_health_rows_show_status_failures_alerts_and_affected_tenders() {
+        let row = EdiTenderRow {
+            customer: "Saber Foods".to_string(),
+            partner: "STLoads EDI".to_string(),
+            partner_connection_state: "Degraded".to_string(),
+            partner_last_inbound_at: "2026-05-27 14:10".to_string(),
+            partner_last_outbound_at: "2026-05-27 14:05".to_string(),
+            partner_failed_message_count: "7".to_string(),
+            partner_ack_delay: "18 min".to_string(),
+            partner_retry_backlog_count: "4".to_string(),
+            partner_health_route:
+                "/api/loadboard/loads/tenders/partners/health?customer=Saber%20Foods&partner=STLoads%20EDI"
+                    .to_string(),
+            partner_affected_tenders_route:
+                "/edi?customer=Saber%20Foods&partner=STLoads%20EDI&exception=partner_health"
+                    .to_string(),
+            partner_health_alert_state: "Threshold Exceeded".to_string(),
+            partner_health_alert_threshold: "5 failed messages or 15 min ack delay".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_trading_partner_health_rows(&row, &["loads.read".to_string()]);
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Connection", "Degraded", None),
+                ("Last Inbound", "2026-05-27 14:10", None),
+                ("Last Outbound", "2026-05-27 14:05", None),
+                ("Failed Msgs", "7", None),
+                ("Ack Delay", "18 min", None),
+                ("Retry Backlog", "4", None),
+                (
+                    "Partner Health",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/partners/health?customer=Saber%20Foods&partner=STLoads%20EDI")
+                ),
+                (
+                    "Affected Tenders",
+                    "Open",
+                    Some("/edi?customer=Saber%20Foods&partner=STLoads%20EDI&exception=partner_health")
+                ),
+                ("Health Alert", "Threshold Exceeded", None),
+                (
+                    "Alert Threshold",
+                    "5 failed messages or 15 min ack delay",
+                    None
+                ),
+            ]
+        );
+
+        let restricted = edi_trading_partner_health_rows(&row, &[]);
+        assert!(restricted
+            .iter()
+            .any(|row| row.label == "Partner Health" && row.value == "Restricted"));
+        assert!(restricted
+            .iter()
+            .any(|row| row.label == "Affected Tenders" && row.value == "Restricted"));
+
+        let partner_rows = edi_customer_partner_rows(&row, &["loads.read".to_string()]);
+        assert!(partner_rows
+            .iter()
+            .any(|row| row.label == "Health Alert" && row.value == "Threshold Exceeded"));
     }
 
     #[test]
@@ -15272,6 +16428,16 @@ mod tests {
             communication_channel: "-".to_string(),
             integration_state: "-".to_string(),
             partner_config_route: "-".to_string(),
+            partner_connection_state: "-".to_string(),
+            partner_last_inbound_at: "-".to_string(),
+            partner_last_outbound_at: "-".to_string(),
+            partner_failed_message_count: "-".to_string(),
+            partner_ack_delay: "-".to_string(),
+            partner_retry_backlog_count: "-".to_string(),
+            partner_health_route: "-".to_string(),
+            partner_affected_tenders_route: "-".to_string(),
+            partner_health_alert_state: "-".to_string(),
+            partner_health_alert_threshold: "-".to_string(),
             request_change_supported: false,
             request_change_route: "-".to_string(),
             request_change_fields: Vec::new(),
@@ -15424,6 +16590,28 @@ mod tests {
             payload_hard_delete_route: "-".to_string(),
             payload_hard_delete_state: "-".to_string(),
             payload_retention_audit_state: "-".to_string(),
+            payload_replay_state: "-".to_string(),
+            payload_replay_scope: "-".to_string(),
+            payload_replay_route: "-".to_string(),
+            payload_replay_idempotency_key: "-".to_string(),
+            payload_backfill_state: "-".to_string(),
+            payload_backfill_route: "-".to_string(),
+            payload_backfill_idempotency_key: "-".to_string(),
+            payload_replay_success_count: "-".to_string(),
+            payload_replay_skipped_count: "-".to_string(),
+            payload_replay_conflict_count: "-".to_string(),
+            payload_replay_failure_count: "-".to_string(),
+            payload_replay_audit_state: "-".to_string(),
+            dead_letter_state: "-".to_string(),
+            dead_letter_direction: "-".to_string(),
+            dead_letter_reason: "-".to_string(),
+            dead_letter_retry_eligible: "-".to_string(),
+            dead_letter_retry_count: "-".to_string(),
+            dead_letter_next_retry_at: "-".to_string(),
+            dead_letter_retry_route: "-".to_string(),
+            dead_letter_suppress_route: "-".to_string(),
+            dead_letter_correction_route: "-".to_string(),
+            dead_letter_audit_state: "-".to_string(),
             owner: "-".to_string(),
             source: "EDI".to_string(),
             created: "-".to_string(),
@@ -15440,6 +16628,13 @@ mod tests {
             load_creation_mapping_state: "-".to_string(),
             load_creation_audit_state: "-".to_string(),
             load_rollback_state: "-".to_string(),
+            load_rollback_route: "-".to_string(),
+            load_rollback_reason: "-".to_string(),
+            load_rollback_outcome: "-".to_string(),
+            load_rollback_audit_state: "-".to_string(),
+            load_rollback_orphan_guard: "-".to_string(),
+            load_rollback_duplicate_guard: "-".to_string(),
+            load_rollback_acceptance_guard: "-".to_string(),
             response_history: Vec::new(),
             audit_trail: Vec::new(),
             route_target: "/loads/tenders/tender".to_string(),
