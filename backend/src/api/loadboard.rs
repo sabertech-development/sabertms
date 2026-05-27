@@ -36638,6 +36638,406 @@ mod tests {
     }
 
     #[test]
+    fn edi_tender_expiration_auto_action_rules_document_safety_audit_and_calendar_tests() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let expiration = include_str!("../../../docs/edi-tender-expiration-auto-action-rules.md");
+
+        for required in [
+            "tender expiration auto-action rules",
+            "auto-reject",
+            "move to exception",
+            "require manual close",
+            "remain visible",
+            "partner/customer rule",
+            "validation",
+            "pricing",
+            "capacity",
+            "integration state",
+            "Prevent unsafe auto-action",
+            "unresolved",
+            "expiration auto-action",
+            "skipped auto-action",
+            "deadline",
+            "business-calendar behavior",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                expiration.contains(required),
+                "missing EDI expiration auto-action text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI expiration auto-action route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_sandbox_certification_mode_documents_separation_blocking_and_signoff() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let sandbox = include_str!("../../../docs/edi-sandbox-certification-mode.md");
+
+        for required in [
+            "EDI sandbox and certification mode",
+            "partner certification workflows",
+            "separate from production traffic",
+            "sandbox tenders",
+            "sandbox messages",
+            "Prevent sandbox messages from creating production loads",
+            "production customer updates",
+            "certification test cases",
+            "expected results",
+            "partner signoff",
+            "certification mode",
+            "production traffic",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                sandbox.contains(required),
+                "missing EDI sandbox certification text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI sandbox certification route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_mapping_version_history_documents_processing_metadata_comparison_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let mapping = include_str!("../../../docs/edi-mapping-version-history.md");
+
+        for required in [
+            "EDI mapping version history",
+            "map version",
+            "parser version",
+            "validator version",
+            "partner profile version",
+            "processed each tender and response",
+            "mapping version metadata",
+            "tender history",
+            "comparison of parsed output",
+            "mapping versions",
+            "testing or replay",
+            "mapping activation",
+            "rollback",
+            "replay usage",
+            "Audit mapping activation, rollback, and replay usage",
+            "inbound 204 tenders",
+            "outbound 990 responses",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                mapping.contains(required),
+                "missing EDI mapping version history text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI mapping version history route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_824_application_advice_documents_business_warnings_linkage_and_visibility() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let advice = include_str!("../../../docs/edi-824-application-advice-handling.md");
+
+        for required in [
+            "824 application advice handling",
+            "partner 824 application advice messages",
+            "syntax acknowledgments",
+            "business-level warnings and rejections",
+            "related tender",
+            "response",
+            "outbound message",
+            "824 results",
+            "saved views",
+            "partner health",
+            "audit history",
+            "warnings and rejections",
+            "997 acknowledgments",
+            "999 acknowledgments",
+            "inbound 204 tenders",
+            "outbound 990 responses",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "POST /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                advice.contains(required),
+                "missing EDI 824 application advice text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI 824 application advice route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_ownership_boundary_documents_210_214_cross_tab_dependencies_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let ownership = include_str!("../../../docs/edi-ownership-boundary.md");
+
+        for required in [
+            "EDI ownership boundary documentation",
+            "210 invoice messages",
+            "Accounting",
+            "EDI / Tenders",
+            "Documents",
+            "shared integration layer",
+            "214 shipment status messages",
+            "Tracking",
+            "parsing",
+            "display",
+            "retry",
+            "audit",
+            "monitoring",
+            "route documentation",
+            "cross-tab route dependencies",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/:id/tracking",
+            "POST /api/loadboard/loads/:id/tracking/events",
+            "GET /api/loadboard/loads/:id/accounting",
+            "GET /api/loadboard/loads/:id/documents",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                ownership.contains(required),
+                "missing EDI ownership boundary text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI ownership boundary route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_transport_monitoring_documents_channels_failures_links_and_alerts() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let transport = include_str!("../../../docs/edi-transport-monitoring.md");
+
+        for required in [
+            "VAN, SFTP, and API transport monitoring",
+            "VAN mailbox",
+            "SFTP",
+            "AS2",
+            "API",
+            "webhook",
+            "configured EDI transport channels",
+            "separately from business message processing",
+            "connection failures",
+            "authentication failures",
+            "mailbox backlog",
+            "file pickup delays",
+            "API failures",
+            "transport retry queues",
+            "affected partners and tenders",
+            "transport health",
+            "failure thresholds",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                transport.contains(required),
+                "missing EDI transport monitoring text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI transport monitoring route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_partner_cutover_plan_documents_gates_evidence_and_signoff() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let cutover = include_str!("../../../docs/edi-partner-cutover-plan.md");
+
+        for required in [
+            "partner cutover plan",
+            "trading partner",
+            "sandbox or certification to production",
+            "credential validation",
+            "profile activation",
+            "test case signoff",
+            "monitoring window",
+            "rollback plan",
+            "owner approval",
+            "Prevent production traffic",
+            "required cutover checks",
+            "cutover evidence",
+            "partner signoff",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                cutover.contains(required),
+                "missing EDI partner cutover plan text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI partner cutover plan route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_production_reprocessing_approval_flow_documents_risk_audit_and_denials() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let reprocessing =
+            include_str!("../../../docs/edi-production-message-reprocessing-approval-flow.md");
+
+        for required in [
+            "production message reprocessing approval flow",
+            "supervisor or admin approval",
+            "replaying or backfilling production EDI messages",
+            "affected partner",
+            "message count",
+            "date range",
+            "message types",
+            "risk",
+            "Audit approval, execution, skipped messages, conflicts, and failures",
+            "approval",
+            "execution",
+            "skipped messages",
+            "conflicts",
+            "failures",
+            "Prevent unauthorized production reprocessing",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                reprocessing.contains(required),
+                "missing EDI production reprocessing approval text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI production reprocessing approval route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_sanitized_fixture_library_documents_samples_redaction_and_test_usage() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let fixtures = include_str!("../../../docs/edi-sanitized-test-fixture-library.md");
+
+        for required in [
+            "sanitized EDI test fixture library",
+            "sanitized partner payload samples",
+            "204",
+            "990",
+            "997",
+            "999",
+            "824",
+            "supported message types",
+            "accepted",
+            "rejected",
+            "malformed",
+            "duplicate",
+            "partner-specific",
+            "edge-case fixtures",
+            "Prevent real credentials",
+            "customer secrets",
+            "driver data",
+            "financial secrets",
+            "restricted payloads",
+            "parser",
+            "validator",
+            "replay",
+            "contract tests",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                fixtures.contains(required),
+                "missing EDI sanitized fixture library text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI sanitized fixture library route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_parser_fuzz_negative_testing_documents_failure_modes_and_security_gates() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let fuzz = include_str!("../../../docs/edi-parser-fuzz-negative-testing.md");
+
+        for required in [
+            "EDI parser fuzz and negative testing",
+            "malformed segments",
+            "missing loops",
+            "bad date formats",
+            "invalid codes",
+            "duplicate control numbers",
+            "oversized payloads",
+            "unsupported message types",
+            "partner-specific invalid combinations",
+            "parser failures are safe",
+            "logged",
+            "validation",
+            "dead-letter workflows",
+            "malformed payloads cannot bypass tenant, partner, or permission checks",
+            "regression coverage",
+            "critical parser failure mode",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                fuzz.contains(required),
+                "missing EDI parser fuzz negative testing text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI parser fuzz negative testing route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn edi_tender_api_contract_versioning_covers_responses_and_docs() {
         let contracts = edi_tender_api_contracts();
         let routes = contracts
