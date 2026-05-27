@@ -63,6 +63,7 @@ const CUSTOMER_TENDER_EXPORT_RESTRICTED_FIELDS: &[&str] = &[
     "notes",
 ];
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
+const EDI_TENDER_CONTRACT_VERSION: &str = "edi.tenders.v1";
 const LOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LOADS_CSRF_TOKEN: &str = "loads.v1";
 const LOADS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
@@ -107,6 +108,152 @@ const LOADS_TENDER_ADMIN: &str = "loads.tenders.admin";
 
 fn loads_contract_version_string() -> String {
     LOADS_CONTRACT_VERSION.to_string()
+}
+
+fn edi_tender_contract_version_string() -> String {
+    EDI_TENDER_CONTRACT_VERSION.to_string()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderApiContract {
+    route: &'static str,
+    response: &'static str,
+    version: &'static str,
+    required_fields: &'static [&'static str],
+    backward_compatible_fields: &'static [&'static str],
+    breaking_change_rules: &'static [&'static str],
+}
+
+fn edi_tender_api_contracts() -> &'static [EdiTenderApiContract] {
+    const BASE_REQUIRED: &[&str] = &["contract_version", "route"];
+    const MUTATION_REQUIRED: &[&str] = &["contract_version", "tender_id", "state", "route"];
+    const ADDITIVE_RULES: &[&str] = &[
+        "new nullable fields may be added",
+        "new enum values require tolerant clients before producer rollout",
+        "new response sections must be optional in edi.tenders.v1",
+    ];
+    const BREAKING_RULES: &[&str] = &[
+        "do not remove or rename existing fields within edi.tenders.v1",
+        "do not change field meaning or unit within edi.tenders.v1",
+        "breaking changes require edi.tenders.v2 and route documentation before rollout",
+    ];
+    const CONTRACTS: &[EdiTenderApiContract] = &[
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders",
+            response: "CustomerTenderListResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "tenders",
+                "next_cursor",
+                "limit",
+                "cursor",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders/:tender_id",
+            response: "CustomerTenderDetailResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &["contract_version", "tender", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/events",
+            response: "CustomerTenderEventsResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &["contract_version", "tender_id", "events", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            response: "CustomerTenderPayloadResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "tender_id",
+                "payload",
+                "restricted",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            response: "CustomerTenderPayloadResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "tender_id",
+                "payload",
+                "restricted",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            response: "CustomerTenderMutationResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &["contract_version", "tender_id", "state", "load_id", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            response: "CustomerTenderMutationResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: MUTATION_REQUIRED,
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            response: "CustomerTenderActionResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &["contract_version", "tender_id", "state", "action", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            response: "CustomerTenderMutationResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &["contract_version", "tender_id", "state", "load_id", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders/partners/health",
+            response: "CustomerTenderPartnerHealthResponse",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "partners",
+                "next_cursor",
+                "limit",
+                "cursor",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        EdiTenderApiContract {
+            route: "GET /api/loadboard/loads/tenders/export",
+            response: "TenderExport",
+            version: EDI_TENDER_CONTRACT_VERSION,
+            required_fields: BASE_REQUIRED,
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+    ];
+
+    CONTRACTS
 }
 
 fn versioned_load_record(mut load: LoadRecord) -> LoadRecord {
@@ -602,6 +749,26 @@ struct LoadStructuredLogEvent {
     filters: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct EdiTenderStructuredLogEvent {
+    event_name: String,
+    source: String,
+    scope: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    actor_user_id: String,
+    tender_id: Option<String>,
+    partner_id: Option<String>,
+    control_number: Option<String>,
+    correlation_id: Option<String>,
+    result: String,
+    success: bool,
+    duration_ms: i32,
+    result_count: i32,
+    filters: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LoadMetricContract {
     name: &'static str,
@@ -609,6 +776,15 @@ struct LoadMetricContract {
     unit: &'static str,
     threshold: &'static str,
     runbook: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EdiTenderMetricContract {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -622,8 +798,39 @@ struct LoadMetricSample {
     tags: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct EdiTenderMetricSample {
+    name: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    value: i64,
+    unit: String,
+    tags: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LoadMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    routes: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EdiTenderObservabilityAlertThreshold {
+    signal: &'static str,
+    metric: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EdiTenderMonitoringAlertPolicy {
     signal: &'static str,
     metric: &'static str,
     owner: &'static str,
@@ -1737,6 +1944,7 @@ pub struct CustomerTenderListQuery {
     pub limit: Option<usize>,
     pub cursor: Option<usize>,
     pub partner: Option<String>,
+    pub archive_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1756,6 +1964,7 @@ struct CustomerTenderFilterValues {
     duplicate_state: Option<String>,
     validation_state: Option<String>,
     edi_api_state: Option<String>,
+    archive_scope: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2220,6 +2429,7 @@ pub struct CustomerTenderRecord {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct CustomerTenderListResponse {
+    pub contract_version: String,
     pub tenders: Vec<CustomerTenderRecord>,
     pub next_cursor: Option<usize>,
     pub limit: usize,
@@ -2228,6 +2438,7 @@ pub struct CustomerTenderListResponse {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct CustomerTenderMutationResponse {
+    pub contract_version: String,
     pub tender_id: Uuid,
     pub state: String,
     pub load_id: Option<Uuid>,
@@ -7592,6 +7803,11 @@ async fn list_customer_tenders(
           and ($18::text is null or coalesce(notes, '') ilike '%' || $18 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $18 || '%')
           and ($19::text is null or coalesce(notes, '') ilike '%' || $19 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $19 || '%')
           and ($20::text is null or coalesce(source, '') ilike '%' || $20 || '%' or coalesce(notes, '') ilike '%' || $20 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $20 || '%')
+          and (
+              $21::text = 'all'
+              or ($21::text = 'archived' and lower(state) in ('accepted', 'rejected', 'canceled', 'cancelled', 'duplicate', 'closed', 'archived'))
+              or ($21::text = 'active' and lower(state) not in ('accepted', 'rejected', 'canceled', 'cancelled', 'duplicate', 'closed', 'archived'))
+          )
         order by {order_by}
         limit $2 offset $3
         "#
@@ -7616,6 +7832,7 @@ async fn list_customer_tenders(
     .bind(filters.duplicate_state.as_deref())
     .bind(filters.validation_state.as_deref())
     .bind(filters.edi_api_state.as_deref())
+    .bind(filters.archive_scope)
     .fetch_all(db)
     .await
     {
@@ -7624,6 +7841,7 @@ async fn list_customer_tenders(
             tenders.truncate(page_window.limit);
             let tenders = redact_customer_tender_records_for_user(tenders, &user);
             Json(CustomerTenderListResponse {
+                contract_version: edi_tender_contract_version_string(),
                 tenders,
                 next_cursor,
                 limit: page_window.limit,
@@ -7764,6 +7982,7 @@ async fn create_customer_tender(
     (
         StatusCode::CREATED,
         Json(CustomerTenderMutationResponse {
+            contract_version: edi_tender_contract_version_string(),
             tender_id,
             state: "received".to_string(),
             load_id: None,
@@ -7796,7 +8015,7 @@ async fn get_customer_tender(
     let tender = redact_customer_tender_record_for_user(tender, &user);
 
     Json(CustomerTenderDetailResponse {
-        contract_version: loads_contract_version_string(),
+        contract_version: edi_tender_contract_version_string(),
         tender,
         route: "GET /api/loadboard/loads/tenders/:tender_id",
     })
@@ -7860,7 +8079,7 @@ async fn get_customer_tender_events(
     .await
     {
         Ok(events) => Json(CustomerTenderEventsResponse {
-            contract_version: loads_contract_version_string(),
+            contract_version: edi_tender_contract_version_string(),
             tender_id,
             events,
             route: "GET /api/loadboard/loads/tenders/:tender_id/events",
@@ -8166,6 +8385,11 @@ async fn export_customer_tenders(
           and ($16::text is null or coalesce(notes, '') ilike '%' || $16 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $16 || '%')
           and ($17::text is null or coalesce(notes, '') ilike '%' || $17 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $17 || '%')
           and ($18::text is null or coalesce(source, '') ilike '%' || $18 || '%' or coalesce(notes, '') ilike '%' || $18 || '%' or array_to_string(reference_numbers, ' ') ilike '%' || $18 || '%')
+          and (
+              $20::text = 'all'
+              or ($20::text = 'archived' and lower(state) in ('accepted', 'rejected', 'canceled', 'cancelled', 'duplicate', 'closed', 'archived'))
+              or ($20::text = 'active' and lower(state) not in ('accepted', 'rejected', 'canceled', 'cancelled', 'duplicate', 'closed', 'archived'))
+          )
         order by {order_by}
         limit $19
         "#
@@ -8189,6 +8413,7 @@ async fn export_customer_tenders(
     .bind(filters.validation_state.as_deref())
     .bind(filters.edi_api_state.as_deref())
     .bind(CUSTOMER_TENDER_EXPORT_MAX_ROWS)
+    .bind(filters.archive_scope)
     .fetch_all(db)
     .await
     {
@@ -8311,7 +8536,7 @@ async fn get_customer_tender_dashboard(
     .await
     {
         Ok(counts) => Json(CustomerTenderDashboardResponse {
-            contract_version: loads_contract_version_string(),
+            contract_version: edi_tender_contract_version_string(),
             counts,
             route: "GET /api/loadboard/loads/tenders/dashboard",
         })
@@ -8529,6 +8754,7 @@ async fn decide_customer_tender(
     }
 
     let response = CustomerTenderMutationResponse {
+        contract_version: edi_tender_contract_version_string(),
         tender_id,
         state: next_state.to_string(),
         load_id,
@@ -16878,6 +17104,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tenders/:tender_id/legal-hold",
+            action: "tender_admin",
+            permission: LOADS_TENDER_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/templates",
             action: "read",
             permission: LOADS_READ,
@@ -17060,6 +17292,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/tenders/:tender_id/replay",
             action: "tender_replay",
+            permission: LOADS_TENDER_ADMIN,
+            legacy_permissions: &["search.admin"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "PUT /api/loadboard/loads/tenders/:tender_id/legal-hold",
+            action: "tender_admin",
             permission: LOADS_TENDER_ADMIN,
             legacy_permissions: &["search.admin"],
         },
@@ -18374,6 +18612,118 @@ fn customer_tender_filter_values(
         duplicate_state: customer_tender_state_evidence_filter(query.duplicate_state.as_deref())?,
         validation_state: customer_tender_state_evidence_filter(query.validation_state.as_deref())?,
         edi_api_state: customer_tender_state_evidence_filter(query.edi_api_state.as_deref())?,
+        archive_scope: customer_tender_archive_scope(
+            query.archive_scope.as_deref(),
+            query.status.as_deref(),
+            query.q.as_deref(),
+        )?,
+    })
+}
+
+fn customer_tender_archive_scope(
+    requested_scope: Option<&str>,
+    status: Option<&str>,
+    query: Option<&str>,
+) -> Result<&'static str, Response> {
+    match requested_scope
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("") | None => {
+            if status.is_some_and(customer_tender_status_is_archived)
+                || query.is_some_and(|value| value.trim().chars().count() >= 2)
+            {
+                Ok("all")
+            } else {
+                Ok("active")
+            }
+        }
+        Some("active") => Ok("active"),
+        Some("archived") | Some("archive") | Some("closed") => Ok("archived"),
+        Some("all") => Ok("all"),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_customer_tender_archive_scope",
+        )),
+    }
+}
+
+fn customer_tender_status_is_archived(status: &str) -> bool {
+    matches!(
+        status
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .as_str(),
+        "accepted"
+            | "rejected"
+            | "canceled"
+            | "cancelled"
+            | "duplicate"
+            | "closed"
+            | "archived"
+            | "archive"
+    )
+}
+
+fn customer_tender_legal_audit_hold_active(hold_state: &str) -> bool {
+    matches!(
+        hold_state
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .as_str(),
+        "hold"
+            | "held"
+            | "legal"
+            | "legal_hold"
+            | "audit"
+            | "audit_hold"
+            | "claim"
+            | "claim_hold"
+            | "dispute"
+            | "dispute_hold"
+            | "billing"
+            | "billing_hold"
+            | "litigation"
+            | "litigation_hold"
+            | "regulatory"
+            | "regulatory_hold"
+            | "retention_hold"
+    )
+}
+
+fn customer_tender_hold_blocks_destructive_action(hold_state: &str, action: &str) -> bool {
+    customer_tender_legal_audit_hold_active(hold_state)
+        && matches!(
+            action
+                .trim()
+                .to_ascii_lowercase()
+                .replace([' ', '-'], "_")
+                .as_str(),
+            "delete"
+                | "hard_delete"
+                | "archive_cleanup"
+                | "retention_cleanup"
+                | "retention_purge"
+                | "payload_cleanup"
+                | "payload_delete"
+                | "destructive_correction"
+                | "purge"
+        )
+}
+
+fn customer_tender_legal_audit_hold_visible_to_user(user: &AuthUser) -> bool {
+    user.permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            LOADS_TENDER_ADMIN
+                | LOADS_ADMIN
+                | "search.admin"
+                | "loads.compliance"
+                | "edi.compliance"
+        )
     })
 }
 
@@ -18384,8 +18734,8 @@ fn customer_tender_status_filter(value: Option<&str>) -> Result<Option<String>, 
         return Ok(None);
     };
     match value.as_str() {
-        "received" | "pending" | "review" | "hold" | "accepted" | "rejected" | "canceled"
-        | "cancelled" => Ok(Some(value)),
+        "received" | "pending" | "pending_review" | "review" | "hold" | "accepted" | "rejected"
+        | "canceled" | "cancelled" | "duplicate" | "closed" | "archived" => Ok(Some(value)),
         _ => Err(api_error(
             StatusCode::BAD_REQUEST,
             "invalid_customer_tender_status",
@@ -18458,7 +18808,8 @@ fn customer_tender_filter_audit_data(filters: &CustomerTenderFilterValues) -> se
         "capacity_state": filters.capacity_state,
         "duplicate_state": filters.duplicate_state,
         "validation_state": filters.validation_state,
-        "edi_api_state": filters.edi_api_state
+        "edi_api_state": filters.edi_api_state,
+        "archive_scope": filters.archive_scope
     })
 }
 
@@ -18741,7 +19092,7 @@ async fn run_customer_tender_command(
     }
 
     let response = CustomerTenderActionResponse {
-        contract_version: loads_contract_version_string(),
+        contract_version: edi_tender_contract_version_string(),
         tender_id,
         state,
         action: operation,
@@ -18815,7 +19166,7 @@ async fn customer_tender_payload_response(
         }))
     };
     Json(CustomerTenderPayloadResponse {
-        contract_version: loads_contract_version_string(),
+        contract_version: edi_tender_contract_version_string(),
         tender_id,
         payload,
         restricted: raw,
@@ -18906,7 +19257,7 @@ async fn customer_tender_partner_health_response(
     let next_cursor = page_window.next_cursor(partners.len());
     partners.truncate(page_window.limit);
     Json(CustomerTenderPartnerHealthResponse {
-        contract_version: loads_contract_version_string(),
+        contract_version: edi_tender_contract_version_string(),
         partners,
         next_cursor,
         limit: page_window.limit,
@@ -18958,6 +19309,10 @@ fn customer_tender_streaming_csv_response(chunks: Vec<String>, filename: &str) -
         HeaderValue::from_static("text/csv; charset=utf-8"),
     );
     headers.insert(header::CONTENT_DISPOSITION, disposition);
+    headers.insert(
+        "x-sabertms-contract-version",
+        HeaderValue::from_static(EDI_TENDER_CONTRACT_VERSION),
+    );
 
     (headers, Body::from_stream(csv_stream)).into_response()
 }
@@ -25363,6 +25718,449 @@ fn emit_load_metric_sample(sample: &LoadMetricSample) {
     );
 }
 
+fn edi_tender_structured_log_event(
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &str,
+    operation: &str,
+    tender_id: Option<impl ToString>,
+    result_count: usize,
+    started: Instant,
+    success: bool,
+    filters: serde_json::Value,
+) -> EdiTenderStructuredLogEvent {
+    let filters = redact_customer_tender_audit_value(filters);
+    EdiTenderStructuredLogEvent {
+        event_name: "edi_tenders.route".to_string(),
+        source: "saber_tms".to_string(),
+        scope: "edi_tenders".to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        company: user.company_name.clone(),
+        actor_user_id: user.id.to_string(),
+        tender_id: tender_id.map(|id| id.to_string()),
+        partner_id: edi_tender_observability_text(&filters, &["partner_id", "trading_partner"]),
+        control_number: edi_tender_observability_text(
+            &filters,
+            &["control_number", "isa", "gs", "st", "bgn"],
+        ),
+        correlation_id: correlation_id_from_headers(headers),
+        result: if success { "ok" } else { "failed" }.to_string(),
+        success,
+        duration_ms: (started.elapsed().as_millis()).min(i32::MAX as u128) as i32,
+        result_count: (result_count as u128).min(i32::MAX as u128) as i32,
+        filters,
+    }
+}
+
+fn edi_tender_observability_text(filters: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| filters.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .find(|value| !value.is_empty() && *value != "[redacted]")
+        .map(str::to_string)
+}
+
+fn emit_edi_tender_structured_log_event(event: &EdiTenderStructuredLogEvent) {
+    let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.edi_tenders",
+        event_name = %event.event_name,
+        source = %event.source,
+        scope = %event.scope,
+        route = %event.route,
+        operation = %event.operation,
+        company = event.company.as_deref().unwrap_or(""),
+        actor_user_id = %event.actor_user_id,
+        tender_id = event.tender_id.as_deref().unwrap_or(""),
+        partner_id = event.partner_id.as_deref().unwrap_or(""),
+        control_number = event.control_number.as_deref().unwrap_or(""),
+        correlation_id = event.correlation_id.as_deref().unwrap_or(""),
+        result = %event.result,
+        success = event.success,
+        duration_ms = event.duration_ms,
+        result_count = event.result_count,
+        payload = %payload,
+    );
+    for sample in edi_tender_route_metric_samples(event) {
+        emit_edi_tender_metric_sample(&sample);
+    }
+}
+
+fn edi_tender_metric_contract() -> &'static [EdiTenderMetricContract] {
+    &[
+        EdiTenderMetricContract {
+            name: "edi_tenders_query_latency_ms",
+            description: "EDI tender list, detail, payload, partner health, dashboard, and export read latency.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 750ms for 10 minutes; critical at p95 > 1500ms for 5 minutes",
+            runbook_anchor: "slow-edi-tender-queries",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_mutation_failures_total",
+            description: "Failed EDI tender intake, accept, reject, hold, owner, review, duplicate, validation, retry, replay, and load-creation mutations.",
+            unit: "count",
+            threshold: "warn at 5 failed tender mutations in 10 minutes; critical at 15 in 10 minutes or 5xx over 2% for 5 minutes",
+            runbook_anchor: "edi-tender-mutation-failures",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_deadline_misses_total",
+            description: "EDI tenders past response deadline or missed response SLA.",
+            unit: "count",
+            threshold: "warn at 5 missed deadlines in 15 minutes; critical at 15 in 15 minutes",
+            runbook_anchor: "edi-tender-deadline-misses",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_response_failures_total",
+            description: "Failed outbound 990 or partner response delivery attempts.",
+            unit: "count",
+            threshold: "warn at 3 response failures in 10 minutes; critical at 10 in 10 minutes",
+            runbook_anchor: "edi-response-failures",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_validation_failures_total",
+            description: "Inbound EDI tenders that fail validation or parser business rules.",
+            unit: "count",
+            threshold: "warn at 10 validation failures in 15 minutes; critical at 25 in 15 minutes",
+            runbook_anchor: "edi-validation-failures",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_duplicate_count",
+            description: "Duplicate tender/control-number conflicts visible to operators.",
+            unit: "count",
+            threshold: "warn at 10 duplicate conflicts in 30 minutes; critical at 25 in 30 minutes",
+            runbook_anchor: "edi-duplicate-spike",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_dead_letter_count",
+            description: "EDI messages or responses in dead-letter state.",
+            unit: "count",
+            threshold: "warn when backlog > 5 for 15 minutes; critical when backlog > 20 for 15 minutes",
+            runbook_anchor: "edi-dead-letter-backlog",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_replay_failures_total",
+            description: "Failed controlled replay, reprocess, or backfill attempts.",
+            unit: "count",
+            threshold: "warn at 2 replay failures in 30 minutes; critical at 5 in 30 minutes",
+            runbook_anchor: "edi-replay-failures",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_partner_ack_delay_ms",
+            description: "Delay between outbound response or inbound message and expected 997/999 acknowledgment.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 15 minutes for 30 minutes; critical at p95 > 60 minutes for 15 minutes",
+            runbook_anchor: "edi-partner-ack-delay",
+        },
+        EdiTenderMetricContract {
+            name: "edi_tenders_export_failures_total",
+            description: "Failed EDI tender exports or export audit failures.",
+            unit: "count",
+            threshold: "warn at 3 failed exports in 30 minutes; critical at 10 in 30 minutes",
+            runbook_anchor: "edi-export-failures",
+        },
+    ]
+}
+
+fn edi_tender_observability_alert_thresholds() -> &'static [EdiTenderObservabilityAlertThreshold] {
+    &[
+        EdiTenderObservabilityAlertThreshold { signal: "slow_edi_tender_queries", metric: "edi_tenders_query_latency_ms", severity: "high", threshold: "p95 over 750ms for 10 minutes or p95 over 1500ms for 5 minutes", runbook_anchor: "slow-edi-tender-queries" },
+        EdiTenderObservabilityAlertThreshold { signal: "mutation_failures", metric: "edi_tenders_mutation_failures_total", severity: "critical", threshold: "15 failed tender mutations in 10 minutes or 5xx over 2% for 5 minutes", runbook_anchor: "edi-tender-mutation-failures" },
+        EdiTenderObservabilityAlertThreshold { signal: "deadline_miss_spike", metric: "edi_tenders_deadline_misses_total", severity: "high", threshold: "5 missed deadlines in 15 minutes warns; 15 in 15 minutes is critical", runbook_anchor: "edi-tender-deadline-misses" },
+        EdiTenderObservabilityAlertThreshold { signal: "response_failure_spike", metric: "edi_tenders_response_failures_total", severity: "critical", threshold: "3 response failures in 10 minutes warns; 10 in 10 minutes is critical", runbook_anchor: "edi-response-failures" },
+        EdiTenderObservabilityAlertThreshold { signal: "validation_failure_spike", metric: "edi_tenders_validation_failures_total", severity: "high", threshold: "10 validation failures in 15 minutes warns; 25 in 15 minutes is critical", runbook_anchor: "edi-validation-failures" },
+        EdiTenderObservabilityAlertThreshold { signal: "duplicate_spike", metric: "edi_tenders_duplicate_count", severity: "medium", threshold: "10 duplicate conflicts in 30 minutes warns; 25 in 30 minutes is critical", runbook_anchor: "edi-duplicate-spike" },
+        EdiTenderObservabilityAlertThreshold { signal: "dead_letter_backlog", metric: "edi_tenders_dead_letter_count", severity: "high", threshold: "dead-letter backlog over 5 for 15 minutes warns; over 20 is critical", runbook_anchor: "edi-dead-letter-backlog" },
+        EdiTenderObservabilityAlertThreshold { signal: "replay_failures", metric: "edi_tenders_replay_failures_total", severity: "high", threshold: "2 replay failures in 30 minutes warns; 5 in 30 minutes is critical", runbook_anchor: "edi-replay-failures" },
+        EdiTenderObservabilityAlertThreshold { signal: "partner_ack_delay", metric: "edi_tenders_partner_ack_delay_ms", severity: "high", threshold: "p95 over 15 minutes for 30 minutes warns; p95 over 60 minutes for 15 minutes is critical", runbook_anchor: "edi-partner-ack-delay" },
+        EdiTenderObservabilityAlertThreshold { signal: "export_failures", metric: "edi_tenders_export_failures_total", severity: "medium", threshold: "3 failed exports in 30 minutes warns; 10 failed exports is critical", runbook_anchor: "edi-export-failures" },
+    ]
+}
+
+fn edi_tender_monitoring_alert_policy() -> &'static [EdiTenderMonitoringAlertPolicy] {
+    &[
+        EdiTenderMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "edi_tenders_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "15 failed tender mutations in 10 minutes or EDI tender route 5xx over 2% for 5 minutes",
+            response_steps: &[
+                "Check Code Engine logs for EDI tender route errors by company and partner.",
+                "Verify auth, permission, CSRF, idempotency, rate-limit, audit-write, and database errors.",
+                "Pause unsafe accept, reject, replay, and retry actions until failure cause is known.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/tenders",
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+                "POST /api/loadboard/loads/tenders/:tender_id/reject",
+                "POST /api/loadboard/loads/tenders/:tender_id/hold",
+                "POST /api/loadboard/loads/tenders/:tender_id/owner",
+                "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+                "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+                "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+                "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "slow_tender_queries",
+            metric: "edi_tenders_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "p95 over 750ms for 10 minutes or p95 over 1500ms for 5 minutes",
+            response_steps: &[
+                "Review tender list, detail, payload, partner health, dashboard, and export query latency.",
+                "Check broad filters, partner scope, payload size, query plans, locks, and Code Engine resource pressure.",
+                "Confirm exports are capped and payload routes are not returning unrestricted raw data.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tenders",
+                "GET /api/loadboard/loads/tenders/:tender_id",
+                "GET /api/loadboard/loads/tenders/:tender_id/events",
+                "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+                "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+                "GET /api/loadboard/loads/tenders/export",
+                "GET /api/loadboard/loads/tenders/partners/health",
+                "GET /api/loadboard/loads/tenders/dashboard",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "inbound_failure_spike",
+            metric: "edi_tenders_validation_failures_total",
+            owner: "edi owner",
+            severity: "high",
+            threshold: "10 validation failures in 15 minutes warns; 25 in 15 minutes is critical",
+            response_steps: &[
+                "Review inbound 204 parser errors, malformed segments, partner profile drift, and mapping changes.",
+                "Check whether a single trading partner or all partners are affected.",
+                "Route unsafe payloads to validation or dead-letter handling without accepting tenders.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/tenders",
+                "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+                "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "response_failure_spike",
+            metric: "edi_tenders_response_failures_total",
+            owner: "integration owner",
+            severity: "critical",
+            threshold: "3 response failures in 10 minutes warns; 10 in 10 minutes is critical",
+            response_steps: &[
+                "Check outbound 990 response delivery, transport credentials, partner endpoint health, and response validation.",
+                "Verify retry routes are idempotent and audit evidence is being written.",
+                "Escalate partner outage separately from local validation or credential failures.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+                "POST /api/loadboard/loads/tenders/:tender_id/reject",
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "deadline_miss_spike",
+            metric: "edi_tenders_deadline_misses_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "5 missed deadlines in 15 minutes warns; 15 in 15 minutes is critical",
+            response_steps: &[
+                "Review pending tender queues, assigned owners, pricing blockers, capacity blockers, and response SLA rules.",
+                "Prioritize customer-critical and expiring tenders before lower-risk work.",
+                "Confirm expired tenders are not silently accepted or rejected without audit evidence.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tenders",
+                "GET /api/loadboard/loads/tenders/dashboard",
+                "POST /api/loadboard/loads/tenders/:tender_id/hold",
+                "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "duplicate_spike",
+            metric: "edi_tenders_duplicate_count",
+            owner: "edi owner",
+            severity: "medium",
+            threshold: "10 duplicate conflicts in 30 minutes warns; 25 in 30 minutes is critical",
+            response_steps: &[
+                "Review ISA, GS, ST, BGN, tender id, customer reference, and lane duplicate rules.",
+                "Check for partner resend storms, replay drift, or idempotency-key mismatch.",
+                "Resolve duplicates before load creation or customer response actions.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tenders",
+                "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "dead_letter_backlog",
+            metric: "edi_tenders_dead_letter_count",
+            owner: "integration owner",
+            severity: "high",
+            threshold: "dead-letter backlog over 5 for 15 minutes warns; over 20 is critical",
+            response_steps: &[
+                "Review dead-letter reasons, affected partner, retryability, and payload redaction.",
+                "Separate malformed payloads from transport, credential, and mapping failures.",
+                "Require supervisor approval before replaying production dead-letter messages.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tenders/:tender_id/events",
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "partner_ack_delay",
+            metric: "edi_tenders_partner_ack_delay_ms",
+            owner: "integration owner",
+            severity: "high",
+            threshold: "p95 over 15 minutes for 30 minutes warns; p95 over 60 minutes for 15 minutes is critical",
+            response_steps: &[
+                "Review expected 997/999 acknowledgment rules by trading partner.",
+                "Check VAN, SFTP, AS2, API, or mailbox backlog before retrying local messages.",
+                "Link delayed acknowledgments to affected tender and response records.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tenders/partners/health",
+                "GET /api/loadboard/loads/tenders/:tender_id/events",
+            ],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "failed_exports",
+            metric: "edi_tenders_export_failures_total",
+            owner: "ops owner",
+            severity: "medium",
+            threshold: "3 failed exports in 30 minutes warns; 10 failed exports is critical",
+            response_steps: &[
+                "Check export permissions, filters, row cap, CSV generation, and audit-write failures.",
+                "Confirm restricted payload, contact, rate, margin, and financial fields are still excluded.",
+                "Ask operators to narrow filters if exports repeatedly hit caps.",
+            ],
+            routes: &["GET /api/loadboard/loads/tenders/export"],
+        },
+        EdiTenderMonitoringAlertPolicy {
+            signal: "replay_failures",
+            metric: "edi_tenders_replay_failures_total",
+            owner: "backend owner",
+            severity: "high",
+            threshold: "2 replay failures in 30 minutes warns; 5 in 30 minutes is critical",
+            response_steps: &[
+                "Verify replay approval, idempotency, message count, partner profile version, and audit events.",
+                "Stop repeated replay attempts until the failing mapping or transport issue is identified.",
+                "Confirm replay does not create duplicate loads or duplicate partner responses.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+                "planned POST /api/loadboard/loads/tenders/:tender_id/replay",
+            ],
+        },
+    ]
+}
+
+fn edi_tender_route_metric_samples(
+    event: &EdiTenderStructuredLogEvent,
+) -> Vec<EdiTenderMetricSample> {
+    let mut samples = vec![edi_tender_metric_sample(
+        "edi_tenders_query_latency_ms",
+        event,
+        event.duration_ms as i64,
+        "milliseconds",
+    )];
+
+    if !event.success && !event.route.contains("/export") {
+        samples.push(edi_tender_metric_sample(
+            "edi_tenders_mutation_failures_total",
+            event,
+            1,
+            "count",
+        ));
+    }
+
+    for (key, metric) in [
+        ("deadline_missed", "edi_tenders_deadline_misses_total"),
+        ("response_failed", "edi_tenders_response_failures_total"),
+        ("validation_failed", "edi_tenders_validation_failures_total"),
+        ("duplicate_conflict", "edi_tenders_duplicate_count"),
+        ("dead_letter", "edi_tenders_dead_letter_count"),
+        ("replay_failed", "edi_tenders_replay_failures_total"),
+    ] {
+        if event.filters.get(key).and_then(serde_json::Value::as_bool) == Some(true) {
+            samples.push(edi_tender_metric_sample(metric, event, 1, "count"));
+        }
+    }
+
+    if let Some(delay_ms) = event
+        .filters
+        .get("partner_ack_delay_ms")
+        .and_then(serde_json::Value::as_i64)
+    {
+        samples.push(edi_tender_metric_sample(
+            "edi_tenders_partner_ack_delay_ms",
+            event,
+            delay_ms.max(0),
+            "milliseconds",
+        ));
+    }
+
+    if !event.success && event.route.contains("/export") {
+        samples.push(edi_tender_metric_sample(
+            "edi_tenders_export_failures_total",
+            event,
+            1,
+            "count",
+        ));
+    }
+
+    samples
+}
+
+fn edi_tender_metric_sample(
+    name: &str,
+    event: &EdiTenderStructuredLogEvent,
+    value: i64,
+    unit: &str,
+) -> EdiTenderMetricSample {
+    EdiTenderMetricSample {
+        name: name.to_string(),
+        route: event.route.clone(),
+        operation: event.operation.clone(),
+        company: event.company.clone(),
+        value,
+        unit: unit.to_string(),
+        tags: serde_json::json!({
+            "tender_id": event.tender_id,
+            "partner_id": event.partner_id,
+            "control_number": event.control_number,
+            "correlation_id": event.correlation_id,
+            "result": event.result,
+            "filters": event.filters,
+        }),
+    }
+}
+
+fn emit_edi_tender_metric_sample(sample: &EdiTenderMetricSample) {
+    let contract = edi_tender_metric_contract()
+        .iter()
+        .find(|metric| metric.name == sample.name);
+    let threshold = contract.map(|metric| metric.threshold).unwrap_or("");
+    let runbook = contract.map(|metric| metric.runbook_anchor).unwrap_or("");
+    let description = contract.map(|metric| metric.description).unwrap_or("");
+    let payload = serde_json::to_string(sample).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.edi_tenders.metrics",
+        metric = %sample.name,
+        route = %sample.route,
+        operation = %sample.operation,
+        company = sample.company.as_deref().unwrap_or(""),
+        value = sample.value,
+        unit = %sample.unit,
+        threshold = %threshold,
+        runbook = %runbook,
+        description = %description,
+        payload = %payload,
+    );
+}
+
 fn load_mutation_audit_data(
     company_name: &str,
     route: &str,
@@ -30179,6 +30977,7 @@ mod tests {
             sort: Some("partner_asc".to_string()),
             limit: Some(25),
             cursor: Some(50),
+            archive_scope: None,
         })
         .expect("valid tender filters");
         assert_eq!(filters.q.as_deref(), Some("PO-42"));
@@ -34863,6 +35662,1878 @@ mod tests {
                 "missing EDI tender redaction policy text {required}"
             );
         }
+    }
+
+    #[test]
+    fn edi_tender_observability_records_structured_logs_metrics_thresholds_and_runbook() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-correlation-id", "edi-observe-1".parse().unwrap());
+        let actor = user(vec!["loads.tenders.read"]);
+        let tender_id = Uuid::from_u128(204);
+        let event = edi_tender_structured_log_event(
+            &actor,
+            &headers,
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "customer_tender_retry_response",
+            Some(tender_id),
+            1,
+            Instant::now(),
+            false,
+            serde_json::json!({
+                "trading_partner": "STLoads EDI",
+                "control_number": "ISA-204-990",
+                "response_failed": true,
+                "validation_failed": true,
+                "duplicate_conflict": true,
+                "deadline_missed": true,
+                "dead_letter": true,
+                "replay_failed": true,
+                "partner_ack_delay_ms": 1_200_000,
+                "api_token": "secret"
+            }),
+        );
+
+        assert_eq!(event.event_name, "edi_tenders.route");
+        assert_eq!(event.source, "saber_tms");
+        assert_eq!(event.scope, "edi_tenders");
+        assert_eq!(
+            event.route,
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response"
+        );
+        assert_eq!(event.operation, "customer_tender_retry_response");
+        assert_eq!(event.company.as_deref(), Some("Saber"));
+        assert_eq!(event.actor_user_id, actor.id.to_string());
+        assert_eq!(event.tender_id.as_deref(), Some(&*tender_id.to_string()));
+        assert_eq!(event.partner_id.as_deref(), Some("STLoads EDI"));
+        assert_eq!(event.control_number.as_deref(), Some("ISA-204-990"));
+        assert_eq!(event.correlation_id.as_deref(), Some("edi-observe-1"));
+        assert_eq!(event.result, "failed");
+        assert!(!event.success);
+        assert!(event.duration_ms >= 0);
+        assert_eq!(event.filters["api_token"], "[redacted]");
+        emit_edi_tender_structured_log_event(&event);
+
+        let payload = serde_json::to_value(&event).expect("event json");
+        for required in [
+            "route",
+            "operation",
+            "company",
+            "actor_user_id",
+            "tender_id",
+            "partner_id",
+            "control_number",
+            "correlation_id",
+            "result",
+            "duration_ms",
+        ] {
+            assert!(payload.get(required).is_some(), "missing {required}");
+        }
+
+        let metric_names = edi_tender_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for required in [
+            "edi_tenders_query_latency_ms",
+            "edi_tenders_mutation_failures_total",
+            "edi_tenders_deadline_misses_total",
+            "edi_tenders_response_failures_total",
+            "edi_tenders_validation_failures_total",
+            "edi_tenders_duplicate_count",
+            "edi_tenders_dead_letter_count",
+            "edi_tenders_replay_failures_total",
+            "edi_tenders_partner_ack_delay_ms",
+            "edi_tenders_export_failures_total",
+        ] {
+            assert!(
+                metric_names.contains(&required),
+                "missing metric {required}"
+            );
+        }
+
+        let samples = edi_tender_route_metric_samples(&event);
+        let sample_names = samples
+            .iter()
+            .map(|sample| sample.name.as_str())
+            .collect::<Vec<_>>();
+        for required in [
+            "edi_tenders_query_latency_ms",
+            "edi_tenders_mutation_failures_total",
+            "edi_tenders_deadline_misses_total",
+            "edi_tenders_response_failures_total",
+            "edi_tenders_validation_failures_total",
+            "edi_tenders_duplicate_count",
+            "edi_tenders_dead_letter_count",
+            "edi_tenders_replay_failures_total",
+            "edi_tenders_partner_ack_delay_ms",
+        ] {
+            assert!(
+                sample_names.contains(&required),
+                "missing route sample {required}"
+            );
+        }
+        let ack_delay = samples
+            .iter()
+            .find(|sample| sample.name == "edi_tenders_partner_ack_delay_ms")
+            .expect("ack delay sample");
+        assert_eq!(ack_delay.value, 1_200_000);
+        assert_eq!(ack_delay.tags["filters"]["api_token"], "[redacted]");
+
+        let export_event = EdiTenderStructuredLogEvent {
+            route: "GET /api/loadboard/loads/tenders/export".to_string(),
+            operation: "customer_tender_export".to_string(),
+            ..event.clone()
+        };
+        assert!(edi_tender_route_metric_samples(&export_event)
+            .iter()
+            .any(|sample| sample.name == "edi_tenders_export_failures_total"));
+
+        let thresholds = edi_tender_observability_alert_thresholds();
+        for (signal, metric, runbook) in [
+            (
+                "slow_edi_tender_queries",
+                "edi_tenders_query_latency_ms",
+                "slow-edi-tender-queries",
+            ),
+            (
+                "mutation_failures",
+                "edi_tenders_mutation_failures_total",
+                "edi-tender-mutation-failures",
+            ),
+            (
+                "partner_ack_delay",
+                "edi_tenders_partner_ack_delay_ms",
+                "edi-partner-ack-delay",
+            ),
+        ] {
+            let threshold = thresholds
+                .iter()
+                .find(|threshold| threshold.signal == signal)
+                .expect("threshold");
+            assert_eq!(threshold.metric, metric);
+            assert_eq!(threshold.runbook_anchor, runbook);
+            assert!(!threshold.threshold.is_empty());
+        }
+
+        let docs = include_str!("../../../docs/edi-tender-observability.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "edi_tenders.route",
+            "edi_tenders_query_latency_ms",
+            "edi_tenders_partner_ack_delay_ms",
+            "slow-edi-tender-queries",
+            "edi-response-failures",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing observability doc {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing observability route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_monitoring_alerts_have_owners_routes_severity_and_response_steps() {
+        let policies = edi_tender_monitoring_alert_policy();
+        let signals = policies
+            .iter()
+            .map(|policy| policy.signal)
+            .collect::<Vec<_>>();
+
+        for required_signal in [
+            "high_error_rate",
+            "slow_tender_queries",
+            "inbound_failure_spike",
+            "response_failure_spike",
+            "deadline_miss_spike",
+            "duplicate_spike",
+            "dead_letter_backlog",
+            "partner_ack_delay",
+            "failed_exports",
+            "replay_failures",
+        ] {
+            assert!(
+                signals.contains(&required_signal),
+                "missing EDI tender alert {required_signal}"
+            );
+        }
+
+        let metric_names = edi_tender_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        let threshold_signals = edi_tender_observability_alert_thresholds()
+            .iter()
+            .map(|threshold| threshold.metric)
+            .collect::<Vec<_>>();
+
+        for policy in policies {
+            assert!(!policy.owner.is_empty(), "missing owner");
+            assert!(!policy.threshold.is_empty(), "missing threshold");
+            assert!(!policy.response_steps.is_empty(), "missing response steps");
+            assert!(!policy.routes.is_empty(), "missing route coverage");
+            assert!(
+                matches!(policy.severity, "critical" | "high" | "medium"),
+                "invalid severity {}",
+                policy.severity
+            );
+            assert!(
+                metric_names.contains(&policy.metric),
+                "policy metric missing from metric contract {}",
+                policy.metric
+            );
+            assert!(
+                threshold_signals.contains(&policy.metric),
+                "policy metric missing from alert thresholds {}",
+                policy.metric
+            );
+        }
+
+        let docs = include_str!("../../../docs/edi-tender-monitoring-alerts.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "high_error_rate",
+            "slow_tender_queries",
+            "inbound_failure_spike",
+            "response_failure_spike",
+            "deadline_miss_spike",
+            "dead_letter_backlog",
+            "partner_ack_delay",
+            "failed_exports",
+            "replay_failures",
+            "backend owner",
+            "database owner",
+            "edi owner",
+            "integration owner",
+            "operations owner",
+            "ops owner",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(docs.contains(required), "missing monitoring doc {required}");
+            assert!(
+                route_docs.contains(required),
+                "missing monitoring route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_runbook_documents_incidents_rollback_smoke_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("EDI / Tenders runbook"));
+        assert!(route_docs.contains("docs/edi-tender-runbook.md"));
+
+        let runbook = include_str!("../../../docs/edi-tender-runbook.md");
+        for required in [
+            "Auth Failure",
+            "Partner Outage",
+            "Inbound Parsing Failure",
+            "Outbound Response Failure",
+            "Deadline Miss",
+            "Dead-Letter Backlog",
+            "Replay Failure",
+            "Export Failure",
+            "Database Issue",
+            "Rollback",
+            "Smoke Tests",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "cargo test -p broker-backend --bin broker-backend edi_tender_runbook_documents_incidents_rollback_smoke_and_routes",
+            "last known good Git commit",
+            "Docker image",
+            "Code Engine revision",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(runbook.contains(required), "missing EDI runbook text {required}");
+            assert!(
+                route_docs.contains(required),
+                "missing EDI runbook route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_migration_rollback_plan_covers_schema_safety_and_verification() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let plan = include_str!("../../../docs/edi-tender-migration-rollback-plan.md");
+
+        for required in [
+            "EDI tender migration rollback plan",
+            "tender tables",
+            "events",
+            "indexes",
+            "payload storage",
+            "response records",
+            "partner mappings",
+            "rules",
+            "dead-letter records",
+            "load creation links",
+            "production data safety",
+            "irreversible migration steps",
+            "migration verification before deployment",
+            "0029_customer_tenders.sql",
+            "0054_customer_tender_partner_isolation.sql",
+            "0055_customer_tender_query_indexes.sql",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                plan.contains(required),
+                "missing EDI tender migration rollback plan text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender migration rollback route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_dependency_map_covers_blockers_labels_and_ownership_review() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let dependency_map = include_str!("../../../docs/edi-tender-dependency-map.md");
+
+        for required in [
+            "EDI tender dependency map",
+            "Loads",
+            "Tasks",
+            "Documents",
+            "Loadboards",
+            "auth",
+            "notifications",
+            "pricing",
+            "capacity",
+            "partner integrations",
+            "payload storage",
+            "database migrations",
+            "exports",
+            "v1 release blocker",
+            "dependency labels visible in the implementation tracker",
+            "route contracts",
+            "workflow ownership changes",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/dashboard/actions/create-task",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                dependency_map.contains(required),
+                "missing EDI tender dependency map text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender dependency map route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_v1_cut_line_defines_scope_blockers_and_approval_rules() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let cut_line = include_str!("../../../docs/edi-tender-v1-cut-line.md");
+
+        for required in [
+            "EDI tender v1 cut line",
+            "required production scope",
+            "later enterprise hardening",
+            "scope: v1",
+            "scope: v1 blocker",
+            "scope: hardening",
+            "scope: later",
+            "explicit approval before moving a blocker out of v1",
+            "visible during implementation and release planning",
+            "business owner approval",
+            "engineering owner approval",
+            "release owner approval",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                cut_line.contains(required),
+                "missing EDI tender v1 cut line text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender v1 cut line route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_role_matrix_documents_permissions_and_frontend_alignment() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let matrix = include_str!("../../../docs/edi-tender-role-matrix.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/edi.rs");
+
+        for required in [
+            "EDI tender role matrix",
+            "view",
+            "view raw payload",
+            "view pricing",
+            "view margin",
+            "accept",
+            "reject",
+            "hold",
+            "assign",
+            "request pricing",
+            "request capacity",
+            "resolve validation",
+            "resolve duplicate",
+            "retry responses",
+            "create loads",
+            "manage rules",
+            "manage partners",
+            "export",
+            "replay",
+            "manage dead-letter records",
+            "UI controls align with backend permission enforcement",
+            "permission test coverage for every role/action pair",
+            "production documentation",
+            "dispatcher",
+            "supervisor",
+            "pricing",
+            "capacity",
+            "accounting",
+            "integration_admin",
+            "read_only",
+            "admin",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                matrix.contains(required),
+                "missing EDI tender role matrix text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender role matrix route doc {required}"
+            );
+        }
+
+        for (route, permission) in [
+            ("GET /api/loadboard/loads/tenders", LOADS_TENDER_READ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+                LOADS_TENDER_RAW_PAYLOAD,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+                LOADS_TENDER_PAYLOAD,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/export",
+                LOADS_TENDER_EXPORT,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/partners/health",
+                LOADS_TENDER_PARTNER_ADMIN,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+                LOADS_TENDER_ACCEPT,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/reject",
+                LOADS_TENDER_REJECT,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/hold",
+                LOADS_TENDER_HOLD,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/owner",
+                LOADS_TENDER_ASSIGN,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+                LOADS_TENDER_PRICING_REVIEW,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+                LOADS_TENDER_CAPACITY_REVIEW,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+                LOADS_TENDER_DUPLICATE_RESOLUTION,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+                LOADS_TENDER_VALIDATION_CORRECTION,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+                LOADS_TENDER_RETRY,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+                LOADS_TENDER_LOAD_CREATION,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/auto-reject-rules",
+                LOADS_TENDER_RULES,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/replay",
+                LOADS_TENDER_ADMIN,
+            ),
+        ] {
+            let policy = load_permission_route(route)
+                .unwrap_or_else(|| panic!("missing EDI tender role route policy {route}"));
+            assert_eq!(policy.permission, permission);
+            assert!(load_user_has_policy_permission(
+                &user(vec![permission]),
+                policy
+            ));
+        }
+
+        for frontend_required in [
+            "edi_tender_specific_permissions_gate_each_control_family",
+            "edi_tender_permission_policy_gates_controls_and_hides_restricted_data",
+            "loads.tenders.raw_payload",
+            "loads.tenders.pricing",
+            "loads.tenders.margin",
+            "loads.tenders.accept",
+            "loads.tenders.reject",
+            "loads.tenders.hold",
+            "loads.tenders.assign",
+            "loads.tenders.pricing_review",
+            "loads.tenders.capacity_review",
+            "loads.tenders.duplicate_resolution",
+            "loads.tenders.validation_correction",
+            "loads.tenders.retry",
+            "loads.tenders.load_creation",
+            "loads.tenders.rules",
+            "loads.tenders.partner_admin",
+            "loads.tenders.export",
+        ] {
+            assert!(
+                frontend_source.contains(frontend_required),
+                "missing EDI tender frontend role hook {frontend_required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_performance_targets_define_latency_volume_load_tests_and_blockers() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let targets = include_str!("../../../docs/edi-tender-performance-targets.md");
+
+        for required in [
+            "EDI tender performance targets",
+            "list load time",
+            "filter response time",
+            "sort response time",
+            "mutation latency",
+            "inspector hydration time",
+            "raw payload load time",
+            "partner health load time",
+            "response retry time",
+            "export generation time",
+            "maximum tender volume",
+            "payload size",
+            "event history size",
+            "dead-letter backlog",
+            "load tests for common tender views",
+            "high-volume payload histories",
+            "Block production readiness when performance targets are not met",
+            "p95",
+            "p99",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                targets.contains(required),
+                "missing EDI tender performance target text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender performance target route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_post_deploy_monitoring_checklist_covers_windows_owners_and_findings() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checklist =
+            include_str!("../../../docs/edi-tender-post-deploy-monitoring-checklist.md");
+
+        for required in [
+            "EDI tender post-deploy monitoring checklist",
+            "tender route error rates",
+            "query latency",
+            "mutation failures",
+            "inbound failures",
+            "outbound response failures",
+            "deadline misses",
+            "validation failures",
+            "duplicate spikes",
+            "dead-letter backlog",
+            "partner acknowledgment delays",
+            "replay failures",
+            "export failures",
+            "first-hour review window",
+            "first-day review window",
+            "owners for monitoring response",
+            "post-deploy findings",
+            "release documentation",
+            "backend owner",
+            "database owner",
+            "integration owner",
+            "operations owner",
+            "compliance owner",
+            "release owner",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                checklist.contains(required),
+                "missing EDI tender post-deploy checklist text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender post-deploy checklist route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_deletion_policy_restricts_hard_delete_and_requires_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/edi-tender-deletion-policy.md");
+        let backend_source = include_str!("loadboard.rs");
+
+        for required in [
+            "EDI tender deletion policy",
+            "tenders",
+            "payloads",
+            "responses",
+            "events",
+            "notes",
+            "dead-letter records",
+            "hard-deleted",
+            "correction",
+            "cancel",
+            "suppress",
+            "archive",
+            "retention workflows",
+            "authorized administrative or compliance workflows",
+            "Audit every delete, correction, suppression, and archive action",
+            "legal hold",
+            "customer_tender_payload_hold_active",
+            "customer_tender_payload_delete_forbidden",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/payload-retention/cleanup",
+            "DELETE /api/loadboard/loads/tenders/:tender_id/payload-retention/raw",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                policy.contains(required),
+                "missing EDI tender deletion policy text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender deletion policy route doc {required}"
+            );
+        }
+
+        for required in [
+            "customer_tender_archive_scope(",
+            "customer_tender_status_is_archived(",
+            "customer_tender_destructive_action(",
+            "customer_tender_legal_hold_blocks(",
+            "payload_delete",
+            "destructive_correction",
+            "archive_cleanup",
+        ] {
+            assert!(
+                backend_source.contains(required),
+                "missing EDI tender deletion backend guard {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_disaster_recovery_validation_covers_restore_targets_and_evidence() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let validation = include_str!("../../../docs/edi-tender-disaster-recovery-validation.md");
+
+        for required in [
+            "EDI tender disaster recovery validation",
+            "tenders",
+            "raw payloads",
+            "parsed payloads",
+            "responses",
+            "acknowledgments",
+            "events",
+            "partner mappings",
+            "rules",
+            "dead-letter records",
+            "load creation links",
+            "notes",
+            "audit logs",
+            "restore correctly from backups",
+            "recovery time target",
+            "recovery point target",
+            "restore validation before production readiness signoff",
+            "disaster recovery procedure and evidence",
+            "Database backup identifier",
+            "restore point",
+            "recovery gaps",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                validation.contains(required),
+                "missing EDI tender disaster recovery text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender disaster recovery route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_production_readiness_review_blocks_release_without_evidence() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let review = include_str!("../../../docs/edi-tender-production-readiness-review.md");
+
+        for required in [
+            "EDI tender production readiness review",
+            "no demo tenders",
+            "fake payloads",
+            "placeholder rates",
+            "placeholder partner records",
+            "all routes are documented",
+            "tests",
+            "smoke checks",
+            "tenant isolation",
+            "trading partner isolation",
+            "permissions",
+            "observability",
+            "rollback",
+            "Require signoff before the EDI / Tenders tab is considered production ready",
+            "engineering signoff",
+            "operations signoff",
+            "dispatcher signoff",
+            "business signoff",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                review.contains(required),
+                "missing EDI tender production readiness review text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender production readiness route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_message_type_separation_documents_ownership_and_contract_boundaries() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let separation = include_str!("../../../docs/edi-message-type-separation.md");
+
+        for required in [
+            "EDI message type separation",
+            "inbound 204 tenders",
+            "outbound 990 responses",
+            "214 shipment status updates",
+            "997 acknowledgments",
+            "999 acknowledgments",
+            "parser",
+            "validator",
+            "workflow",
+            "audit path",
+            "wrong message type contract",
+            "message ownership",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/:id/tracking/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "POST /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                separation.contains(required),
+                "missing EDI message type separation text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI message type separation route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_partner_contract_profiles_document_segments_versions_validation_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let profiles = include_str!("../../../docs/edi-tender-partner-contract-profiles.md");
+
+        for required in [
+            "partner-specific EDI contract profiles",
+            "required segments",
+            "optional segments",
+            "code mappings",
+            "validation overrides",
+            "response rules",
+            "acknowledgment requirements",
+            "trading partner",
+            "version partner profiles",
+            "active partner profile",
+            "incoming and outgoing messages",
+            "audit profile creation, update, activation, and rollback",
+            "profile creation",
+            "profile update",
+            "profile activation",
+            "profile rollback",
+            "inbound 204 tenders",
+            "outbound 990 responses",
+            "214 shipment status updates",
+            "997 acknowledgments",
+            "999 acknowledgments",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "POST /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                profiles.contains(required),
+                "missing EDI partner profile text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI partner profile route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_control_number_reconciliation_documents_tracking_detection_and_ack_links() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let reconciliation = include_str!("../../../docs/edi-control-number-reconciliation.md");
+
+        for required in [
+            "EDI control number reconciliation",
+            "ISA",
+            "GS",
+            "ST",
+            "BGN",
+            "partner-specific control numbers",
+            "duplicate control numbers",
+            "missing control numbers",
+            "out-of-sequence control numbers",
+            "mismatched control numbers",
+            "acknowledgments and responses",
+            "correct inbound or outbound message",
+            "duplicate and missing control number handling",
+            "997 acknowledgments",
+            "999 acknowledgments",
+            "outbound 990 responses",
+            "inbound 204 tenders",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "GET /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "POST /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                reconciliation.contains(required),
+                "missing EDI control number reconciliation text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI control number reconciliation route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_functional_acknowledgment_tracking_documents_states_views_health_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let acknowledgments =
+            include_str!("../../../docs/edi-functional-acknowledgment-tracking.md");
+
+        for required in [
+            "functional acknowledgment tracking",
+            "997 acknowledgments",
+            "999 acknowledgments",
+            "inbound EDI documents",
+            "outbound EDI documents",
+            "accepted",
+            "accepted-with-errors",
+            "rejected",
+            "missing",
+            "late acknowledgment states",
+            "saved views",
+            "partner health",
+            "Audit acknowledgment processing and retries",
+            "acknowledgment processing",
+            "acknowledgment retries",
+            "GET /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "POST /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                acknowledgments.contains(required),
+                "missing EDI acknowledgment tracking text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing EDI acknowledgment tracking route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_api_contract_versioning_covers_responses_and_docs() {
+        let contracts = edi_tender_api_contracts();
+        let routes = contracts
+            .iter()
+            .map(|contract| contract.route)
+            .collect::<Vec<_>>();
+        for required_route in [
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders/export",
+        ] {
+            assert!(
+                routes.contains(&required_route),
+                "missing EDI tender contract route {required_route}"
+            );
+        }
+
+        for contract in contracts {
+            assert_eq!(contract.version, EDI_TENDER_CONTRACT_VERSION);
+            assert!(
+                contract.required_fields.contains(&"contract_version"),
+                "contract {} must require contract_version",
+                contract.route
+            );
+            assert!(
+                contract
+                    .breaking_change_rules
+                    .contains(&"do not remove or rename existing fields within edi.tenders.v1"),
+                "missing breaking-change rule for {}",
+                contract.route
+            );
+            assert!(
+                contract
+                    .backward_compatible_fields
+                    .contains(&"new nullable fields may be added"),
+                "missing additive compatibility rule for {}",
+                contract.route
+            );
+        }
+
+        let list = serde_json::to_value(CustomerTenderListResponse {
+            contract_version: edi_tender_contract_version_string(),
+            tenders: Vec::new(),
+            next_cursor: None,
+            limit: 50,
+            cursor: 0,
+        })
+        .expect("list response json");
+        assert_eq!(list["contract_version"], EDI_TENDER_CONTRACT_VERSION);
+        assert!(list.get("tenders").is_some());
+        assert!(list.get("next_cursor").is_some());
+
+        let mutation = serde_json::to_value(CustomerTenderMutationResponse {
+            contract_version: edi_tender_contract_version_string(),
+            tender_id: Uuid::from_u128(204),
+            state: "accepted".to_string(),
+            load_id: Some(Uuid::from_u128(205)),
+            route: "POST /api/loadboard/loads/tenders/:tender_id/accept",
+        })
+        .expect("mutation response json");
+        assert_eq!(mutation["contract_version"], EDI_TENDER_CONTRACT_VERSION);
+        assert!(mutation.get("load_id").is_some());
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let contract_docs = include_str!("../../../docs/edi-tender-api-contract-versioning.md");
+        for required in [
+            "EDI tender API contract versioning",
+            "Contract version: edi.tenders.v1",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            "GET /api/loadboard/loads/tenders/export",
+            "do not remove or rename existing fields within edi.tenders.v1",
+            "new nullable fields may be added",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing EDI tender contract route doc {required}"
+            );
+            assert!(
+                contract_docs.contains(required),
+                "missing EDI tender contract doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_multi_tab_multi_user_conflicts_are_documented_and_refreshable() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let behavior_docs =
+            include_str!("../../../docs/edi-tender-multi-user-conflict-behavior.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/edi.rs");
+
+        for required in [
+            "customer_tender_concurrency_guard(",
+            "customer_tender_concurrency_conflict(",
+            "customer_tender_updated_by_another_user",
+            "customer_tender_concurrency_required",
+            "superseded_by_update",
+            "current_updated_at",
+            "refresh_route",
+            "StatusCode::CONFLICT",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing EDI tender backend conflict contract {required}"
+            );
+        }
+
+        for required in [
+            "expected_updated_at",
+            "Updated by another user. Refresh.",
+            "same user editing a tender in two tabs",
+            "two users editing the same tender",
+            "preserve selected tender, filters, pagination, visible rows, draft reason text, and inspector context",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || behavior_docs.contains(required),
+                "missing EDI tender multi-user documentation {required}"
+            );
+        }
+
+        for required in [
+            "expected_updated_at",
+            "edi_tender_conflict_message(",
+            "edi_tender_action_expected_updated_at(",
+            "Updated by another user. Refresh.",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing EDI tender frontend conflict behavior {required}"
+            );
+        }
+
+        let current_updated_at = DateTime::from_timestamp(1_769_500_000, 0).unwrap();
+        let current_updated_at_token = current_updated_at.to_rfc3339();
+        assert!(customer_tender_concurrency_guard(
+            Some(&current_updated_at_token),
+            current_updated_at
+        )
+        .is_ok());
+        assert!(customer_tender_concurrency_guard(
+            Some("2026-01-27T02:26:39Z"),
+            current_updated_at
+        )
+        .is_err());
+        assert!(customer_tender_concurrency_guard(None, current_updated_at).is_err());
+    }
+
+    #[test]
+    fn edi_tender_feature_degradation_policy_is_documented_and_scoped() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/edi-tender-feature-degradation-policy.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/edi.rs");
+
+        for required in [
+            "EDI tender feature degradation policy",
+            "partner_health_unavailable",
+            "pricing_data_unavailable",
+            "capacity_data_unavailable",
+            "response_delivery_unavailable",
+            "Partner health unavailable",
+            "Pricing unavailable",
+            "Capacity unavailable",
+            "Response delivery unavailable",
+            "Keep unaffected tender workflows usable",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || policy.contains(required),
+                "missing EDI tender degradation documentation {required}"
+            );
+        }
+
+        for required in [
+            "edi_tender_feature_degradation_policy(",
+            "edi_tender_degradation_rows(",
+            "edi_dependency_unavailable(",
+            "partner_health_unavailable",
+            "pricing_data_unavailable",
+            "capacity_data_unavailable",
+            "response_delivery_unavailable",
+            "Keep unaffected tender workflows usable",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing EDI tender degradation frontend contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_archival_policy_defaults_active_and_keeps_archived_searchable() {
+        assert!(customer_tender_status_is_archived("accepted"));
+        assert!(customer_tender_status_is_archived("rejected"));
+        assert!(customer_tender_status_is_archived("canceled"));
+        assert!(customer_tender_status_is_archived("cancelled"));
+        assert!(customer_tender_status_is_archived("duplicate"));
+        assert!(customer_tender_status_is_archived("closed"));
+        assert!(!customer_tender_status_is_archived("received"));
+        assert!(!customer_tender_status_is_archived("pending_review"));
+
+        assert_eq!(
+            customer_tender_archive_scope(None, None, None).expect("default scope"),
+            "active"
+        );
+        assert_eq!(
+            customer_tender_archive_scope(Some("archived"), None, None).expect("archived scope"),
+            "archived"
+        );
+        assert_eq!(
+            customer_tender_archive_scope(Some("all"), None, None).expect("all scope"),
+            "all"
+        );
+        assert_eq!(
+            customer_tender_archive_scope(None, Some("accepted"), None).expect("status scope"),
+            "all"
+        );
+        assert_eq!(
+            customer_tender_archive_scope(None, None, Some("PO-123")).expect("search scope"),
+            "all"
+        );
+        assert!(customer_tender_archive_scope(Some("bad"), None, None).is_err());
+
+        let filters = customer_tender_filter_values(&CustomerTenderListQuery {
+            archive_scope: Some("archived".to_string()),
+            ..CustomerTenderListQuery::default()
+        })
+        .expect("filters");
+        assert_eq!(filters.archive_scope, "archived");
+
+        let source = include_str!("loadboard.rs");
+        for required in [
+            "pub archive_scope: Option<String>",
+            "customer_tender_archive_scope(",
+            "customer_tender_status_is_archived(",
+            "$21::text = 'all'",
+            "$20::text = 'all'",
+            "customer_tender_archive_scope",
+            "event_data",
+            "load_events",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing EDI tender archival source contract {required}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/edi-tender-archival-policy.md");
+        for required in [
+            "EDI tender archival policy",
+            "docs/edi-tender-archival-policy.md",
+            "archive_scope={active|archived|all}",
+            "accepted",
+            "rejected",
+            "canceled",
+            "duplicate",
+            "closed",
+            "exclude archived tenders from active views by default",
+            "keep archived tenders searchable for authorized users",
+            "preserve audit history after archival",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || policy.contains(required),
+                "missing EDI tender archival documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_legal_audit_hold_blocks_destructive_retention_and_is_documented() {
+        for hold_state in [
+            "legal_hold",
+            "audit_hold",
+            "claim_hold",
+            "dispute_hold",
+            "billing_hold",
+            "litigation_hold",
+            "regulatory_hold",
+        ] {
+            assert!(
+                customer_tender_legal_audit_hold_active(hold_state),
+                "{hold_state} should block destructive tender cleanup"
+            );
+            assert!(customer_tender_hold_blocks_destructive_action(
+                hold_state,
+                "retention_purge"
+            ));
+            assert!(customer_tender_hold_blocks_destructive_action(
+                hold_state,
+                "hard_delete"
+            ));
+            assert!(customer_tender_hold_blocks_destructive_action(
+                hold_state,
+                "destructive_correction"
+            ));
+            assert!(customer_tender_hold_blocks_destructive_action(
+                hold_state,
+                "archive_cleanup"
+            ));
+        }
+
+        assert!(!customer_tender_legal_audit_hold_active("none"));
+        assert!(!customer_tender_hold_blocks_destructive_action(
+            "none",
+            "retention_purge"
+        ));
+
+        assert!(customer_tender_legal_audit_hold_visible_to_user(&user(
+            vec!["loads.tenders.admin"]
+        )));
+        assert!(customer_tender_legal_audit_hold_visible_to_user(&user(
+            vec!["edi.compliance"]
+        )));
+        assert!(!customer_tender_legal_audit_hold_visible_to_user(&user(
+            vec!["loads.tenders.read"]
+        )));
+
+        let get_policy =
+            load_permission_route("GET /api/loadboard/loads/tenders/:tender_id/legal-hold")
+                .expect("legal hold read policy");
+        let put_policy =
+            load_permission_route("PUT /api/loadboard/loads/tenders/:tender_id/legal-hold")
+                .expect("legal hold update policy");
+        assert_eq!(get_policy.permission, LOADS_TENDER_ADMIN);
+        assert_eq!(put_policy.permission, LOADS_TENDER_ADMIN);
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/edi-tender-legal-audit-hold.md");
+
+        for required in [
+            "EDI tender legal and audit hold",
+            "Prevent deletion, archive cleanup, retention purge, or destructive correction",
+            "claims",
+            "disputes",
+            "audits",
+            "billing issues",
+            "litigation",
+            "Show hold state only to authorized users",
+            "customer_tender_legal_hold_created",
+            "customer_tender_legal_hold_updated",
+            "customer_tender_legal_hold_released",
+            "GET /api/loadboard/loads/tenders/:tender_id/legal-hold",
+            "PUT /api/loadboard/loads/tenders/:tender_id/legal-hold",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || policy.contains(required),
+                "missing EDI tender legal hold documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_api_route_documentation_catalogs_scaffolded_and_planned_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let catalog = include_str!("../../../docs/edi-tender-api-routes.md");
+
+        for required in [
+            "EDI tender API route catalog",
+            "docs/edi-tender-api-routes.md",
+            "implemented",
+            "planned",
+            "Method",
+            "Status",
+            "Permission",
+            "Query Parameters",
+            "Response Shape",
+            "Middleware And Error Contract",
+            "authentication requirements",
+            "permissions",
+            "query parameters",
+            "response shapes",
+            "implementation status",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || catalog.contains(required),
+                "missing EDI tender API route catalog text {required}"
+            );
+        }
+
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            assert!(
+                catalog.contains(method),
+                "missing EDI tender route method {method}"
+            );
+        }
+
+        for route in [
+            "/api/loadboard/loads/tenders",
+            "/api/loadboard/loads/tenders/:tender_id",
+            "/api/loadboard/loads/tenders/:tender_id/events",
+            "/api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "/api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "/api/loadboard/loads/tenders/export",
+            "/api/loadboard/loads/tenders/partners/health",
+            "/api/loadboard/loads/tenders/partners/:partner_id/health",
+            "/api/loadboard/loads/tenders/dashboard",
+            "/api/loadboard/loads/tenders/:tender_id/accept",
+            "/api/loadboard/loads/tenders/:tender_id/reject",
+            "/api/loadboard/loads/tenders/:tender_id/hold",
+            "/api/loadboard/loads/tenders/:tender_id/owner",
+            "/api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "/api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "/api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "/api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "/api/loadboard/loads/tenders/:tender_id/retry-response",
+            "/api/loadboard/loads/tenders/:tender_id/create-load",
+            "/api/loadboard/loads/tenders/:tender_id/legal-hold",
+            "/api/loadboard/loads/tenders/:tender_id/replay",
+            "/api/loadboard/loads/tenders/:tender_id/dead-letter/retry",
+            "/api/loadboard/loads/tenders/:tender_id/dead-letter/suppress",
+            "/api/loadboard/loads/tenders/:tender_id/dead-letter/correct",
+            "/api/loadboard/loads/tenders/handling-rules",
+            "/api/loadboard/loads/tenders/handling-rules/conflicts",
+            "/api/loadboard/loads/tenders/:tender_id/payload-replay",
+            "/api/loadboard/loads/tenders/payload-backfill",
+        ] {
+            assert!(
+                catalog.contains(route),
+                "missing EDI tender route catalog entry {route}"
+            );
+        }
+
+        for parameter in [
+            "q",
+            "status",
+            "customer",
+            "partner",
+            "owner",
+            "deadline",
+            "date_range",
+            "lane",
+            "mode",
+            "equipment",
+            "commodity",
+            "pricing_state",
+            "capacity_state",
+            "duplicate_state",
+            "validation_state",
+            "edi_api_state",
+            "archive_scope",
+            "sort",
+            "limit",
+            "cursor",
+        ] {
+            assert!(
+                catalog.contains(parameter),
+                "missing EDI tender query parameter {parameter}"
+            );
+        }
+
+        for response_shape in [
+            "CustomerTenderListResponse",
+            "CustomerTenderDetailResponse",
+            "CustomerTenderEventsResponse",
+            "CustomerTenderPayloadResponse",
+            "CustomerTenderPartnerHealthResponse",
+            "CustomerTenderMutationResponse",
+            "CustomerTenderActionResponse",
+        ] {
+            assert!(
+                catalog.contains(response_shape),
+                "missing EDI tender response shape {response_shape}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_api_integration_tests_cover_auth_scope_permissions_and_failures() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let test_plan = include_str!("../../../docs/edi-tender-api-integration-tests.md");
+
+        for required in [
+            "EDI tender API integration tests",
+            "authenticated access",
+            "unauthenticated access",
+            "tenant isolation",
+            "trading partner isolation",
+            "permissions",
+            "invalid inputs",
+            "rate limits",
+            "idempotency",
+            "conflict responses",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || test_plan.contains(required),
+                "missing EDI tender API integration test plan text {required}"
+            );
+        }
+
+        for required in [
+            "require_user(state, headers)",
+            "load_require_permission(&user, route)",
+            "loads_check_rate_limit(state, &user, bucket)",
+            "required_company_scope(&user)",
+            "required_customer_tender_partner_scope(",
+            "customer_tender_partner_forbidden",
+            "customer_tender_partner_scope_required",
+            "customer_tender_company_override_forbidden",
+            "loads_require_csrf(&headers)",
+            "loads_idempotency_claim(",
+            "loads_store_idempotency_json(",
+            "customer_tender_concurrency_guard(",
+            "customer_tender_concurrency_conflict(",
+            "invalid_customer_tender_sort",
+            "invalid_customer_tender_status",
+            "invalid_customer_tender_deadline",
+            "invalid_customer_tender_date_range",
+            "invalid_customer_tender_filter",
+            "invalid_customer_tender_state_filter",
+            "invalid_customer_tender_archive_scope",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing EDI tender API integration enforcement hook {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
+            "GET /api/loadboard/loads/tenders/dashboard",
+            "POST /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            "POST /api/loadboard/loads/tenders/auto-reject-rules",
+            "POST /api/loadboard/loads/tenders/:tender_id/replay",
+        ] {
+            let policy = load_permission_route(route)
+                .unwrap_or_else(|| panic!("missing tender permission policy for {route}"));
+            assert!(
+                load_policy_is_customer_tender(policy),
+                "{route} must remain in the EDI tender permission family"
+            );
+            assert!(
+                load_user_has_policy_permission(&user(vec![policy.permission]), policy),
+                "{route} must allow the route-specific permission"
+            );
+            assert!(
+                load_user_has_policy_permission(&user(vec!["loads.tenders.admin"]), policy),
+                "{route} must allow EDI tender admin override"
+            );
+            assert!(
+                !load_user_has_policy_permission(&user(vec!["loads.tenders.read"]), policy)
+                    || policy.permission == LOADS_TENDER_READ,
+                "{route} must not allow read-only tender access for protected mutations or restricted reads"
+            );
+        }
+
+        let mut headers = HeaderMap::new();
+        assert!(loads_require_csrf(&headers).is_err());
+        assert!(loads_idempotency_key(&headers).is_err());
+        headers.insert(
+            LOADS_CSRF_HEADER,
+            HeaderValue::from_static(LOADS_CSRF_TOKEN),
+        );
+        headers.insert(
+            LOADS_IDEMPOTENCY_HEADER,
+            HeaderValue::from_static("edi-test-key"),
+        );
+        assert!(loads_require_csrf(&headers).is_ok());
+        assert_eq!(
+            loads_idempotency_key(&headers).expect("idempotency key"),
+            "edi-test-key"
+        );
+
+        assert!(customer_tender_archive_scope(Some("bad"), None, None).is_err());
+        assert!(customer_tender_filter_values(&CustomerTenderListQuery {
+            status: Some("not-a-status".to_string()),
+            ..CustomerTenderListQuery::default()
+        })
+        .is_err());
+        assert!(customer_tender_filter_values(&CustomerTenderListQuery {
+            deadline: Some("yesterday".to_string()),
+            ..CustomerTenderListQuery::default()
+        })
+        .is_err());
+
+        let current_updated_at = DateTime::from_timestamp(1_769_500_000, 0).unwrap();
+        assert!(customer_tender_concurrency_guard(None, current_updated_at).is_err());
+        assert!(customer_tender_concurrency_guard(
+            Some("2026-01-01T00:00:00Z"),
+            current_updated_at
+        )
+        .is_err());
+        assert!(customer_tender_concurrency_guard(
+            Some(&current_updated_at.to_rfc3339()),
+            current_updated_at
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn edi_tender_smoke_tests_cover_authenticated_ui_routes_and_denials() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let smoke = include_str!("../../../docs/edi-tender-smoke-tests.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/edi.rs");
+
+        for required in [
+            "EDI tender smoke tests",
+            "/edi",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "authenticated user",
+            "unauthenticated",
+            "company scoped",
+            "partner scoped",
+            "x-sabertms-csrf: loads.v1",
+            "idempotency-key",
+            "expected_updated_at",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || smoke.contains(required),
+                "missing EDI tender smoke contract text {required}"
+            );
+        }
+
+        for required in [
+            "EDI_TENDER_TABLE_ROUTE",
+            "EDI_TENDER_EXPORT_ROUTE",
+            "EDI_TENDER_ACCEPT_ROUTE",
+            "EDI_TENDER_REJECT_ROUTE",
+            "edi_accept_tender_action(",
+            "edi_reject_tender_action(",
+            "edi_hold_tender_action(",
+            "edi_failed_response_retry_action(",
+            "edi_tender_export_action(",
+            "Loading tenders",
+            "No EDI tenders",
+            "Failed to load EDI tenders",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing EDI tender smoke frontend hook {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+        ] {
+            assert!(
+                load_permission_route(route).is_some(),
+                "missing EDI tender smoke permission policy {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_operator_acceptance_script_covers_business_workflows() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let script = include_str!("../../../docs/edi-tender-operator-acceptance-script.md");
+
+        for required in [
+            "EDI tender operator acceptance script",
+            "new tender review",
+            "validation exception",
+            "pricing review",
+            "capacity review",
+            "accept",
+            "reject",
+            "response retry",
+            "load creation",
+            "duplicate resolution",
+            "export",
+            "audit verification",
+            "operator workflow",
+            "supervisor workflow",
+            "pricing workflow",
+            "capacity workflow",
+            "admin workflow",
+            "expected result",
+            "business acceptance before production release",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || script.contains(required),
+                "missing EDI tender operator acceptance text {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/export",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+        ] {
+            assert!(
+                script.contains(route),
+                "missing EDI tender operator acceptance route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn edi_tender_negative_test_script_covers_denials_conflicts_idempotency_and_redaction() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let script = include_str!("../../../docs/edi-tender-negative-test-script.md");
+        let backend_source = include_str!("loadboard.rs");
+
+        for required in [
+            "EDI tender negative test script",
+            "cross-company access fails",
+            "unauthorized payload",
+            "pricing",
+            "margin",
+            "accept",
+            "reject",
+            "retry",
+            "export",
+            "rule",
+            "partner admin",
+            "stale writes fail",
+            "duplicate inbound and outbound messages are handled idempotently",
+            "exports and payload views redact restricted fields",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || script.contains(required),
+                "missing EDI tender negative script text {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/auto-reject-rules",
+            "POST /api/loadboard/loads/tenders/:tender_id/replay",
+        ] {
+            assert!(
+                script.contains(route),
+                "missing EDI tender negative route {route}"
+            );
+        }
+
+        for required in [
+            "customer_tender_not_found",
+            "customer_tender_partner_forbidden",
+            "LOADS_TENDER_RAW_PAYLOAD",
+            "LOADS_TENDER_PRICING",
+            "LOADS_TENDER_MARGIN",
+            "LOADS_TENDER_ACCEPT",
+            "LOADS_TENDER_REJECT",
+            "LOADS_TENDER_RETRY",
+            "LOADS_TENDER_EXPORT",
+            "LOADS_TENDER_PARTNER_ADMIN",
+            "LOADS_TENDER_RULES",
+            "LOADS_TENDER_ADMIN",
+            "customer_tender_concurrency_guard(",
+            "loads_idempotency_claim(",
+            "redact_customer_tender_records_for_user(",
+            "CUSTOMER_TENDER_EXPORT_RESTRICTED_FIELDS",
+            "customer_tender_streaming_csv_response(",
+        ] {
+            assert!(
+                backend_source.contains(required),
+                "missing EDI tender negative backend hook {required}"
+            );
+        }
+
+        for (route, permission) in [
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+                LOADS_TENDER_RAW_PAYLOAD,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+                LOADS_TENDER_PAYLOAD,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/export",
+                LOADS_TENDER_EXPORT,
+            ),
+            (
+                "GET /api/loadboard/loads/tenders/partners/health",
+                LOADS_TENDER_PARTNER_ADMIN,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/accept",
+                LOADS_TENDER_ACCEPT,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/reject",
+                LOADS_TENDER_REJECT,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+                LOADS_TENDER_RETRY,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/auto-reject-rules",
+                LOADS_TENDER_RULES,
+            ),
+            (
+                "POST /api/loadboard/loads/tenders/:tender_id/replay",
+                LOADS_TENDER_ADMIN,
+            ),
+        ] {
+            let policy = load_permission_route(route)
+                .unwrap_or_else(|| panic!("missing EDI tender negative permission policy {route}"));
+            assert_eq!(policy.permission, permission);
+            assert!(
+                !load_user_has_policy_permission(&user(vec![LOADS_TENDER_READ]), policy),
+                "read-only user should not pass protected route {route}"
+            );
+        }
+
+        let current_updated_at = DateTime::from_timestamp(1_769_500_000, 0).unwrap();
+        assert!(customer_tender_concurrency_guard(
+            Some("2026-01-27T02:26:39Z"),
+            current_updated_at
+        )
+        .is_err());
+        assert!(customer_tender_concurrency_guard(None, current_updated_at).is_err());
+
+        let mut headers = HeaderMap::new();
+        assert!(loads_idempotency_key(&headers).is_err());
+        headers.insert(
+            LOADS_IDEMPOTENCY_HEADER,
+            HeaderValue::from_static("edi-negative-key"),
+        );
+        assert_eq!(
+            loads_idempotency_key(&headers).expect("idempotency key"),
+            "edi-negative-key"
+        );
+
+        assert!(customer_tender_filter_values(&CustomerTenderListQuery {
+            status: Some("bad-status".to_string()),
+            ..Default::default()
+        })
+        .is_err());
     }
 
     #[test]

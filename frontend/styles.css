@@ -3927,6 +3927,7 @@ tr:focus-visible td {
 
 .edi-work-area {
   min-height: 520px;
+  min-width: 0;
 }
 
 .edi-route-note {
@@ -3936,14 +3937,112 @@ tr:focus-visible td {
   font-weight: 720;
 }
 
+.edi-layout.edi-inspector-wide.inspector-open {
+  grid-template-columns: minmax(0, 1fr) minmax(380px, 460px);
+}
+
+.edi-preference-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid #26313a;
+  background: #0a1117;
+}
+
+.edi-density-toggle,
+.edi-inspector-width-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.edi-density-toggle button,
+.edi-inspector-width-toggle button,
+.edi-column-menu summary,
+.edi-column-menu button,
+.edi-preferences-reset {
+  min-height: 28px;
+  border: 1px solid #283946;
+  background: #101820;
+  color: #c9efff;
+  padding: 0 9px;
+  font-size: 0.68rem;
+  font-weight: 850;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.edi-density-toggle button:last-child,
+.edi-inspector-width-toggle button:last-child {
+  border-left: 0;
+}
+
+.edi-density-toggle button.active,
+.edi-inspector-width-toggle button.active,
+.edi-column-menu button.active-column {
+  border-color: #4d9fbd;
+  background: #172b36;
+  color: #f3fbff;
+}
+
+.edi-column-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.edi-column-menu summary {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.edi-column-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.edi-column-menu div {
+  position: absolute;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(120px, 1fr));
+  gap: 6px;
+  width: min(440px, 82vw);
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid #26313a;
+  background: #0c141a;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.36);
+}
+
+.edi-column-menu button {
+  text-align: left;
+}
+
+.edi-column-menu button:disabled {
+  color: #8ea4b5;
+  cursor: not-allowed;
+}
+
+.edi-preferences-reset {
+  margin-left: auto;
+  border-color: #31576a;
+}
+
 .edi-table-scroll {
   max-width: 100%;
+  min-height: 360px;
+  overflow-x: auto;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .edi-command-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 9px 10px;
   border-bottom: 1px solid #26313a;
@@ -3961,10 +4060,12 @@ tr:focus-visible td {
 .edi-command-filters {
   flex: 1 1 auto;
   flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .edi-command-actions {
   flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .edi-command-bar input,
@@ -3986,7 +4087,11 @@ tr:focus-visible td {
   width: 112px;
 }
 
-.edi-command-actions button {
+.edi-command-actions button,
+.edi-command-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 30px;
   border: 1px solid #31576a;
   background: #101820;
@@ -3994,13 +4099,15 @@ tr:focus-visible td {
   padding: 0 10px;
   font-size: 0.68rem;
   font-weight: 900;
+  text-decoration: none;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
-.edi-command-actions button:disabled {
+.edi-command-actions button:disabled,
+.edi-command-actions a.disabled-action {
   border-color: #22303a;
-  color: #657785;
+  color: #8ea4b5;
   cursor: not-allowed;
 }
 
@@ -4030,7 +4137,7 @@ tr:focus-visible td {
 
 .edi-advanced-filter-panel select:disabled {
   border-color: #22303a;
-  color: #657785;
+  color: #8ea4b5;
   cursor: not-allowed;
 }
 
@@ -4095,7 +4202,7 @@ tr:focus-visible td {
 
 .edi-pagination-footer button:disabled {
   border-color: #22303a;
-  color: #657785;
+  color: #8ea4b5;
   cursor: not-allowed;
 }
 
@@ -4174,8 +4281,18 @@ tr:focus-visible td {
 
 .edi-tender-table th,
 .edi-tender-table td {
+  height: 32px;
+  padding: 0 8px;
+  font-size: 0.7rem;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.edi-density-comfortable .edi-tender-table th,
+.edi-density-comfortable .edi-tender-table td {
+  height: 38px;
+  padding: 0 10px;
+  font-size: 0.74rem;
 }
 
 .edi-tender-row a {
@@ -4188,8 +4305,30 @@ tr:focus-visible td {
   color: #d7f3fb;
 }
 
+.edi-page button:focus-visible,
+.edi-page a:focus-visible,
+.edi-page input:focus-visible,
+.edi-page select:focus-visible,
+.edi-page [tabindex]:focus-visible {
+  outline: 2px solid #9bd7f5;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(94, 199, 221, 0.24);
+}
+
+.edi-table-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
 .edi-tender-row td {
   color: #d8e4ec;
+}
+
+.edi-tender-row:focus-visible td {
+  background: #142632;
+  box-shadow:
+    inset 3px 0 0 #9bd7f5,
+    inset 0 1px 0 #3f6c80,
+    inset 0 -1px 0 #3f6c80;
 }
 
 .edi-tender-row.selected td {
@@ -4408,7 +4547,7 @@ tr:focus-visible td {
 
 .edi-inspector-action:disabled {
   border-color: #22303a;
-  color: #657785;
+  color: #8ea4b5;
   cursor: not-allowed;
 }
 
@@ -4429,7 +4568,94 @@ tr:focus-visible td {
   .edi-tender-inspector {
     border-top: 1px solid #26313a;
     border-left: 0;
-    max-height: 48vh;
+    max-height: 56vh;
+  }
+}
+
+@media (max-width: 1120px) {
+  .edi-preference-bar {
+    flex-wrap: wrap;
+  }
+
+  .edi-preferences-reset {
+    margin-left: 0;
+  }
+
+  .edi-command-bar {
+    align-items: stretch;
+  }
+
+  .edi-command-filters {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(120px, 1fr));
+    width: 100%;
+  }
+
+  .edi-command-bar input,
+  .edi-command-bar select {
+    width: 100%;
+  }
+
+  .edi-command-actions {
+    justify-content: flex-end;
+    width: 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  .edi-preference-bar {
+    align-items: stretch;
+  }
+
+  .edi-density-toggle,
+  .edi-inspector-width-toggle,
+  .edi-column-menu,
+  .edi-preferences-reset {
+    width: 100%;
+  }
+
+  .edi-density-toggle button,
+  .edi-inspector-width-toggle button,
+  .edi-column-menu summary,
+  .edi-preferences-reset {
+    justify-content: center;
+    flex: 1 1 0;
+  }
+
+  .edi-column-menu div {
+    position: static;
+    width: 100%;
+  }
+
+  .edi-command-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .edi-command-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .edi-command-actions button,
+  .edi-command-actions a {
+    justify-content: center;
+    text-align: center;
+  }
+
+  .edi-tender-inspector {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    width: 100vw;
+    height: 100vh;
+    max-height: none;
+    border-top: 0;
+    background: #081017;
+  }
+
+  .edi-tender-inspector-body {
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
   }
 }
 
