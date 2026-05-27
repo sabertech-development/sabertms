@@ -1,5 +1,7 @@
 use crate::browser_time::browser_utc_now;
 use chrono::{DateTime, Utc};
+#[cfg(test)]
+use chrono::{Datelike, Duration, FixedOffset, Timelike};
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use leptos::*;
@@ -333,6 +335,62 @@ struct EdiTenderRecord {
     #[serde(default)]
     response_deadline_at: Option<String>,
     #[serde(default)]
+    response_deadline_source: Option<String>,
+    #[serde(default)]
+    response_deadline_timezone: Option<String>,
+    #[serde(default)]
+    response_deadline_business_window: Option<String>,
+    #[serde(default)]
+    response_deadline_after_hours_rule: Option<String>,
+    #[serde(default)]
+    response_deadline_calendar_state: Option<String>,
+    #[serde(default)]
+    response_deadline_holiday_name: Option<String>,
+    #[serde(default)]
+    response_sla_state: Option<String>,
+    #[serde(default)]
+    response_sla_alert_route: Option<String>,
+    #[serde(default)]
+    response_sla_priority: Option<String>,
+    #[serde(default)]
+    response_sla_customer_critical: bool,
+    #[serde(default)]
+    response_sla_audit_state: Option<String>,
+    #[serde(default)]
+    response_sla_alerts: Vec<EdiTenderResponseSlaAlertRecord>,
+    #[serde(default)]
+    tender_version: Option<u32>,
+    #[serde(default)]
+    current_tender_version: Option<u32>,
+    #[serde(default)]
+    previous_tender_version: Option<u32>,
+    #[serde(default)]
+    superseded_by_tender_id: Option<String>,
+    #[serde(default)]
+    tender_revision_route: Option<String>,
+    #[serde(default)]
+    tender_revision_audit_state: Option<String>,
+    #[serde(default)]
+    tender_update_state: Option<String>,
+    #[serde(default)]
+    tender_revision_changes: Vec<EdiTenderRevisionChangeRecord>,
+    #[serde(default)]
+    cancellation_state: Option<String>,
+    #[serde(default)]
+    cancellation_received_at: Option<String>,
+    #[serde(default)]
+    cancellation_reason_code: Option<String>,
+    #[serde(default)]
+    cancellation_source: Option<String>,
+    #[serde(default)]
+    cancellation_route: Option<String>,
+    #[serde(default)]
+    cancellation_audit_state: Option<String>,
+    #[serde(default)]
+    cancellation_notification_state: Option<String>,
+    #[serde(default)]
+    cancellation_related_load_state: Option<String>,
+    #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
     equipment: Option<String>,
@@ -362,6 +420,28 @@ struct EdiTenderRecord {
     auto_accept_audit_state: Option<String>,
     #[serde(default)]
     auto_accept_rules: Vec<EdiTenderAutoAcceptRuleRecord>,
+    #[serde(default)]
+    auto_reject_rule_route: Option<String>,
+    #[serde(default)]
+    auto_reject_execution_route: Option<String>,
+    #[serde(default)]
+    auto_reject_execution_state: Option<String>,
+    #[serde(default)]
+    auto_reject_audit_state: Option<String>,
+    #[serde(default)]
+    auto_reject_reason_code: Option<String>,
+    #[serde(default)]
+    auto_reject_rules: Vec<EdiTenderAutoRejectRuleRecord>,
+    #[serde(default)]
+    handling_rule_route: Option<String>,
+    #[serde(default)]
+    handling_rule_conflict_route: Option<String>,
+    #[serde(default)]
+    handling_rule_conflict_state: Option<String>,
+    #[serde(default)]
+    handling_rule_audit_state: Option<String>,
+    #[serde(default)]
+    handling_rules: Vec<EdiTenderHandlingRuleRecord>,
     #[serde(default)]
     rate: Option<String>,
     #[serde(default)]
@@ -443,6 +523,24 @@ struct EdiTenderRecord {
     #[serde(default)]
     response_retry_last_failure: Option<String>,
     #[serde(default)]
+    partner_ack_state: Option<String>,
+    #[serde(default)]
+    partner_ack_control_number: Option<String>,
+    #[serde(default)]
+    partner_ack_payload_route: Option<String>,
+    #[serde(default)]
+    partner_ack_received_at: Option<String>,
+    #[serde(default)]
+    partner_ack_deadline_at: Option<String>,
+    #[serde(default)]
+    partner_ack_timeout_state: Option<String>,
+    #[serde(default)]
+    partner_ack_rejection_reason: Option<String>,
+    #[serde(default)]
+    partner_ack_audit_state: Option<String>,
+    #[serde(default)]
+    partner_ack_route: Option<String>,
+    #[serde(default)]
     task_creation_route: Option<String>,
     #[serde(default)]
     active_task_route: Option<String>,
@@ -476,6 +574,28 @@ struct EdiTenderRecord {
     raw_payload: Option<String>,
     #[serde(default)]
     raw_payload_audit_route: Option<String>,
+    #[serde(default)]
+    raw_payload_retention_window: Option<String>,
+    #[serde(default)]
+    parsed_payload_retention_window: Option<String>,
+    #[serde(default)]
+    acknowledgment_retention_window: Option<String>,
+    #[serde(default)]
+    response_payload_retention_window: Option<String>,
+    #[serde(default)]
+    parser_log_retention_window: Option<String>,
+    #[serde(default)]
+    payload_retention_hold_state: Option<String>,
+    #[serde(default)]
+    payload_retention_hold_reason: Option<String>,
+    #[serde(default)]
+    payload_cleanup_route: Option<String>,
+    #[serde(default)]
+    payload_hard_delete_route: Option<String>,
+    #[serde(default)]
+    payload_hard_delete_state: Option<String>,
+    #[serde(default)]
+    payload_retention_audit_state: Option<String>,
     #[serde(default)]
     owner: Option<String>,
     #[serde(default)]
@@ -903,6 +1023,204 @@ impl EdiTenderAutoAcceptRule {
                 .map(edi_operator_safe_error_message)
                 .unwrap_or_else(empty_value),
             blocking: record.blocking,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderAutoRejectRuleRecord {
+    category: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    blocking: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderAutoRejectRule {
+    category: String,
+    state: String,
+    detail: String,
+    blocking: bool,
+}
+
+impl EdiTenderAutoRejectRule {
+    fn from_record(record: EdiTenderAutoRejectRuleRecord) -> Self {
+        Self {
+            category: title_case_token(&record.category),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            blocking: record.blocking,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderHandlingRuleRecord {
+    scope: String,
+    category: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    blocking: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderHandlingRule {
+    scope: String,
+    category: String,
+    state: String,
+    detail: String,
+    action: String,
+    blocking: bool,
+}
+
+impl EdiTenderHandlingRule {
+    fn from_record(record: EdiTenderHandlingRuleRecord) -> Self {
+        Self {
+            scope: title_case_token(&record.scope),
+            category: title_case_token(&record.category),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            action: record
+                .action
+                .as_deref()
+                .map(normalize_edi_field_token)
+                .unwrap_or_else(empty_value),
+            blocking: record.blocking,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderResponseSlaAlertRecord {
+    kind: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderResponseSlaAlert {
+    kind: String,
+    state: String,
+    priority: String,
+    detail: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct EdiTenderRevisionChangeRecord {
+    field: String,
+    #[serde(default)]
+    previous: Option<String>,
+    #[serde(default)]
+    current: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    changed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderRevisionChange {
+    field: String,
+    previous: String,
+    current: String,
+    source: String,
+    changed_at: String,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderBusinessDeadlineCalendar {
+    timezone: String,
+    business_start_hour: u32,
+    business_end_hour: u32,
+    weekend_days: Vec<u32>,
+    holidays: Vec<String>,
+    after_hours_rule: String,
+}
+
+impl EdiTenderResponseSlaAlert {
+    fn from_record(record: EdiTenderResponseSlaAlertRecord) -> Self {
+        Self {
+            kind: title_case_token(&record.kind),
+            state: record
+                .state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            priority: record
+                .priority
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            detail: record
+                .detail
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            route: record
+                .route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+        }
+    }
+}
+
+impl EdiTenderRevisionChange {
+    fn from_record(record: EdiTenderRevisionChangeRecord) -> Self {
+        Self {
+            field: title_case_token(&record.field),
+            previous: record
+                .previous
+                .as_deref()
+                .map(edi_revision_display_value)
+                .unwrap_or_else(empty_value),
+            current: record
+                .current
+                .as_deref()
+                .map(edi_revision_display_value)
+                .unwrap_or_else(empty_value),
+            source: record
+                .source
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            changed_at: record
+                .changed_at
+                .as_deref()
+                .map(edi_revision_display_value)
+                .unwrap_or_else(empty_value),
         }
     }
 }
@@ -1552,6 +1870,34 @@ struct EdiTenderRow {
     status: String,
     response_deadline: String,
     time_remaining: String,
+    response_deadline_source: String,
+    response_deadline_timezone: String,
+    response_deadline_business_window: String,
+    response_deadline_after_hours_rule: String,
+    response_deadline_calendar_state: String,
+    response_deadline_holiday_name: String,
+    response_sla_state: String,
+    response_sla_alert_route: String,
+    response_sla_priority: String,
+    response_sla_customer_critical: bool,
+    response_sla_audit_state: String,
+    response_sla_alerts: Vec<EdiTenderResponseSlaAlert>,
+    tender_version: String,
+    current_tender_version: String,
+    previous_tender_version: String,
+    superseded_by_tender_id: String,
+    tender_revision_route: String,
+    tender_revision_audit_state: String,
+    tender_update_state: String,
+    tender_revision_changes: Vec<EdiTenderRevisionChange>,
+    cancellation_state: String,
+    cancellation_received_at: String,
+    cancellation_reason_code: String,
+    cancellation_source: String,
+    cancellation_route: String,
+    cancellation_audit_state: String,
+    cancellation_notification_state: String,
+    cancellation_related_load_state: String,
     origin: String,
     destination: String,
     pickup: String,
@@ -1573,6 +1919,17 @@ struct EdiTenderRow {
     auto_accept_execution_state: String,
     auto_accept_audit_state: String,
     auto_accept_rules: Vec<EdiTenderAutoAcceptRule>,
+    auto_reject_rule_route: String,
+    auto_reject_execution_route: String,
+    auto_reject_execution_state: String,
+    auto_reject_audit_state: String,
+    auto_reject_reason_code: String,
+    auto_reject_rules: Vec<EdiTenderAutoRejectRule>,
+    handling_rule_route: String,
+    handling_rule_conflict_route: String,
+    handling_rule_conflict_state: String,
+    handling_rule_audit_state: String,
+    handling_rules: Vec<EdiTenderHandlingRule>,
     rate: String,
     expected_revenue: String,
     fuel_surcharge: String,
@@ -1613,6 +1970,15 @@ struct EdiTenderRow {
     response_retry_state: String,
     response_retry_rate_limit_state: String,
     response_retry_last_failure: String,
+    partner_ack_state: String,
+    partner_ack_control_number: String,
+    partner_ack_payload_route: String,
+    partner_ack_received_at: String,
+    partner_ack_deadline_at: String,
+    partner_ack_timeout_state: String,
+    partner_ack_rejection_reason: String,
+    partner_ack_audit_state: String,
+    partner_ack_route: String,
     task_creation_route: String,
     active_task_route: String,
     active_task_condition: String,
@@ -1630,6 +1996,17 @@ struct EdiTenderRow {
     parsed_payload_fields: Vec<EdiTenderParsedField>,
     raw_payload: String,
     raw_payload_audit_route: String,
+    raw_payload_retention_window: String,
+    parsed_payload_retention_window: String,
+    acknowledgment_retention_window: String,
+    response_payload_retention_window: String,
+    parser_log_retention_window: String,
+    payload_retention_hold_state: String,
+    payload_retention_hold_reason: String,
+    payload_cleanup_route: String,
+    payload_hard_delete_route: String,
+    payload_hard_delete_state: String,
+    payload_retention_audit_state: String,
     owner: String,
     source: String,
     created: String,
@@ -1663,6 +2040,17 @@ impl EdiTenderRow {
             .response_deadline_at
             .as_deref()
             .map(time_remaining_label)
+            .unwrap_or_else(empty_value);
+        let response_sla_state = record
+            .response_sla_state
+            .as_deref()
+            .map(title_case_token)
+            .or_else(|| {
+                record
+                    .response_deadline_at
+                    .as_deref()
+                    .map(edi_response_sla_state)
+            })
             .unwrap_or_else(empty_value);
 
         Self {
@@ -1759,6 +2147,135 @@ impl EdiTenderRow {
             status: title_case_token(&record.state),
             response_deadline,
             time_remaining,
+            response_deadline_source: record
+                .response_deadline_source
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_deadline_timezone: record
+                .response_deadline_timezone
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            response_deadline_business_window: record
+                .response_deadline_business_window
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            response_deadline_after_hours_rule: record
+                .response_deadline_after_hours_rule
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_deadline_calendar_state: record
+                .response_deadline_calendar_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_deadline_holiday_name: record
+                .response_deadline_holiday_name
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            response_sla_state,
+            response_sla_alert_route: record
+                .response_sla_alert_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            response_sla_priority: record
+                .response_sla_priority
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_sla_customer_critical: record.response_sla_customer_critical,
+            response_sla_audit_state: record
+                .response_sla_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            response_sla_alerts: record
+                .response_sla_alerts
+                .into_iter()
+                .map(EdiTenderResponseSlaAlert::from_record)
+                .collect(),
+            tender_version: record
+                .tender_version
+                .map(|version| version.to_string())
+                .unwrap_or_else(empty_value),
+            current_tender_version: record
+                .current_tender_version
+                .map(|version| version.to_string())
+                .unwrap_or_else(empty_value),
+            previous_tender_version: record
+                .previous_tender_version
+                .map(|version| version.to_string())
+                .unwrap_or_else(empty_value),
+            superseded_by_tender_id: record
+                .superseded_by_tender_id
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            tender_revision_route: record
+                .tender_revision_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            tender_revision_audit_state: record
+                .tender_revision_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            tender_update_state: record
+                .tender_update_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            tender_revision_changes: record
+                .tender_revision_changes
+                .into_iter()
+                .map(EdiTenderRevisionChange::from_record)
+                .collect(),
+            cancellation_state: record
+                .cancellation_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            cancellation_received_at: record
+                .cancellation_received_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            cancellation_reason_code: record
+                .cancellation_reason_code
+                .as_deref()
+                .map(normalize_edi_field_token)
+                .unwrap_or_else(empty_value),
+            cancellation_source: record
+                .cancellation_source
+                .as_deref()
+                .map(edi_cancellation_source_label)
+                .unwrap_or_else(empty_value),
+            cancellation_route: record
+                .cancellation_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            cancellation_audit_state: record
+                .cancellation_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            cancellation_notification_state: record
+                .cancellation_notification_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            cancellation_related_load_state: record
+                .cancellation_related_load_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
             origin: display_text(&record.origin),
             destination: display_text(&record.destination),
             pickup: compact_timestamp(&record.pickup_at),
@@ -1849,6 +2366,61 @@ impl EdiTenderRow {
                 .auto_accept_rules
                 .into_iter()
                 .map(EdiTenderAutoAcceptRule::from_record)
+                .collect(),
+            auto_reject_rule_route: record
+                .auto_reject_rule_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            auto_reject_execution_route: record
+                .auto_reject_execution_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            auto_reject_execution_state: record
+                .auto_reject_execution_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            auto_reject_audit_state: record
+                .auto_reject_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            auto_reject_reason_code: record
+                .auto_reject_reason_code
+                .as_deref()
+                .and_then(edi_normalize_reject_reason_code)
+                .unwrap_or_else(empty_value),
+            auto_reject_rules: record
+                .auto_reject_rules
+                .into_iter()
+                .map(EdiTenderAutoRejectRule::from_record)
+                .collect(),
+            handling_rule_route: record
+                .handling_rule_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            handling_rule_conflict_route: record
+                .handling_rule_conflict_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            handling_rule_conflict_state: record
+                .handling_rule_conflict_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            handling_rule_audit_state: record
+                .handling_rule_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            handling_rules: record
+                .handling_rules
+                .into_iter()
+                .map(EdiTenderHandlingRule::from_record)
                 .collect(),
             rate: record
                 .rate
@@ -2051,6 +2623,51 @@ impl EdiTenderRow {
                 .as_deref()
                 .map(edi_redact_audit_detail)
                 .unwrap_or_else(empty_value),
+            partner_ack_state: record
+                .partner_ack_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            partner_ack_control_number: record
+                .partner_ack_control_number
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_ack_payload_route: record
+                .partner_ack_payload_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            partner_ack_received_at: record
+                .partner_ack_received_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            partner_ack_deadline_at: record
+                .partner_ack_deadline_at
+                .as_deref()
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_value),
+            partner_ack_timeout_state: record
+                .partner_ack_timeout_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            partner_ack_rejection_reason: record
+                .partner_ack_rejection_reason
+                .as_deref()
+                .map(edi_operator_safe_error_message)
+                .unwrap_or_else(empty_value),
+            partner_ack_audit_state: record
+                .partner_ack_audit_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            partner_ack_route: record
+                .partner_ack_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
             task_creation_route: record
                 .task_creation_route
                 .as_deref()
@@ -2138,6 +2755,61 @@ impl EdiTenderRow {
                 .raw_payload_audit_route
                 .as_deref()
                 .map(display_text)
+                .unwrap_or_else(empty_value),
+            raw_payload_retention_window: record
+                .raw_payload_retention_window
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            parsed_payload_retention_window: record
+                .parsed_payload_retention_window
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            acknowledgment_retention_window: record
+                .acknowledgment_retention_window
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            response_payload_retention_window: record
+                .response_payload_retention_window
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            parser_log_retention_window: record
+                .parser_log_retention_window
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_retention_hold_state: record
+                .payload_retention_hold_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            payload_retention_hold_reason: record
+                .payload_retention_hold_reason
+                .as_deref()
+                .map(edi_redact_audit_detail)
+                .unwrap_or_else(empty_value),
+            payload_cleanup_route: record
+                .payload_cleanup_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_hard_delete_route: record
+                .payload_hard_delete_route
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(empty_value),
+            payload_hard_delete_state: record
+                .payload_hard_delete_state
+                .as_deref()
+                .map(title_case_token)
+                .unwrap_or_else(empty_value),
+            payload_retention_audit_state: record
+                .payload_retention_audit_state
+                .as_deref()
+                .map(title_case_token)
                 .unwrap_or_else(empty_value),
             owner: record
                 .owner
@@ -3202,6 +3874,7 @@ fn edi_default_saved_views() -> Vec<EdiSavedView> {
         ("accepted", "Accepted", "accepted"),
         ("expiring_soon", "Expiring Soon", "expiring_soon"),
         ("failed_responses", "Failed Responses", "failed_responses"),
+        ("ack_issues", "Ack Issues", "ack_issues"),
         (
             "duplicate_conflict",
             "Duplicate / Conflict",
@@ -3353,6 +4026,7 @@ fn edi_row_matches_saved_filter(row: &EdiTenderRow, filter: &str) -> bool {
         "accepted" => edi_text_has_any(&row.status, &["accepted"]),
         "expiring_soon" => edi_text_has_any(&row.time_remaining, &["m", "h"]),
         "failed_responses" => edi_text_has_any(&row.edi_api, &["failed", "error", "rejected"]),
+        "ack_issues" => edi_partner_acknowledgment_issue(row),
         "duplicate_conflict" => !edi_text_has_any(&row.conflict, &["clear", "none", "-"]),
         _ => true,
     }
@@ -3915,6 +4589,18 @@ fn edi_tender_inspector_sections(
             rows: edi_inspector_text_rows(edi_tender_summary_rows(row, permissions)),
         },
         EdiInspectorSection {
+            title: "Response SLA",
+            rows: edi_response_sla_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Tender Versions",
+            rows: edi_tender_revision_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Cancellation",
+            rows: edi_tender_cancellation_rows(row, permissions),
+        },
+        EdiInspectorSection {
             title: "Customer / Partner",
             rows: edi_customer_partner_rows(row, permissions),
         },
@@ -3953,6 +4639,10 @@ fn edi_tender_inspector_sections(
         EdiInspectorSection {
             title: "Response History",
             rows: edi_response_history_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Partner Ack",
+            rows: edi_partner_acknowledgment_rows(row, permissions),
         },
         EdiInspectorSection {
             title: "Internal Notes",
@@ -4015,6 +4705,281 @@ fn edi_pricing_revenue_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<E
     }
 
     rows
+}
+
+fn edi_response_sla_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text("Deadline", &required_summary_value(&row.response_deadline)),
+        EdiInspectorRow::text("Time Left", &required_summary_value(&row.time_remaining)),
+        EdiInspectorRow::text(
+            "Deadline Source",
+            &display_summary_value(&row.response_deadline_source),
+        ),
+        EdiInspectorRow::text(
+            "Deadline TZ",
+            &display_summary_value(&row.response_deadline_timezone),
+        ),
+        EdiInspectorRow::text(
+            "Business Window",
+            &display_summary_value(&row.response_deadline_business_window),
+        ),
+        EdiInspectorRow::text(
+            "After Hours",
+            &display_summary_value(&row.response_deadline_after_hours_rule),
+        ),
+        EdiInspectorRow::text(
+            "Calendar State",
+            &display_summary_value(&row.response_deadline_calendar_state),
+        ),
+        EdiInspectorRow::text(
+            "Holiday",
+            &display_summary_value(&row.response_deadline_holiday_name),
+        ),
+        EdiInspectorRow::text(
+            "SLA State",
+            &required_summary_value(&row.response_sla_state),
+        ),
+        EdiInspectorRow::text(
+            "Priority",
+            &display_summary_value(&row.response_sla_priority),
+        ),
+        EdiInspectorRow::text(
+            "Customer Critical",
+            if row.response_sla_customer_critical {
+                "Yes"
+            } else {
+                "No"
+            },
+        ),
+    ];
+
+    if row.response_sla_alert_route.trim().is_empty() || row.response_sla_alert_route.trim() == "-"
+    {
+        rows.push(EdiInspectorRow::text("Alert Route", "Missing"));
+    } else if edi_can_view_response_sla_alerts(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Alert Route",
+            "Open",
+            &row.response_sla_alert_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Alert Route", "Restricted"));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "SLA Audit",
+        &display_summary_value(&row.response_sla_audit_state),
+    ));
+
+    if row.response_sla_alerts.is_empty() {
+        rows.push(EdiInspectorRow::text(
+            "Alert",
+            if edi_response_sla_alert_required(
+                &row.response_sla_state,
+                &row.response_sla_priority,
+                row.response_sla_customer_critical,
+            ) {
+                "Required"
+            } else {
+                "None"
+            },
+        ));
+    } else {
+        rows.extend(row.response_sla_alerts.iter().map(|alert| {
+            let value = format!(
+                "{} / {} / {}",
+                display_summary_value(&alert.state),
+                display_summary_value(&alert.priority),
+                display_summary_value(&alert.detail)
+            );
+            if alert.route.trim().is_empty()
+                || alert.route.trim() == "-"
+                || !edi_can_view_response_sla_alerts(permissions)
+            {
+                EdiInspectorRow::text("Deadline", &value)
+            } else {
+                EdiInspectorRow::link("Deadline", &value, &alert.route)
+            }
+        }));
+    }
+
+    rows
+}
+
+fn edi_tender_revision_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text("Version", &display_summary_value(&row.tender_version)),
+        EdiInspectorRow::text(
+            "Current Version",
+            &display_summary_value(&row.current_tender_version),
+        ),
+        EdiInspectorRow::text(
+            "Previous Version",
+            &display_summary_value(&row.previous_tender_version),
+        ),
+        EdiInspectorRow::text(
+            "Update State",
+            &display_summary_value(&row.tender_update_state),
+        ),
+        EdiInspectorRow::text(
+            "Superseded By",
+            &display_summary_value(&row.superseded_by_tender_id),
+        ),
+    ];
+
+    if row.tender_revision_route.trim().is_empty() || row.tender_revision_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Revision Route", "Missing"));
+    } else if edi_can_view_tender_revisions(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Revision Route",
+            "Open",
+            &row.tender_revision_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Revision Route", "Restricted"));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Revision Audit",
+        &display_summary_value(&row.tender_revision_audit_state),
+    ));
+
+    if row.tender_revision_changes.is_empty() {
+        rows.push(EdiInspectorRow::text("Change", "Missing"));
+    } else {
+        rows.extend(
+            row.tender_revision_changes
+                .iter()
+                .map(edi_tender_revision_change_row),
+        );
+    }
+
+    rows
+}
+
+fn edi_tender_revision_change_row(change: &EdiTenderRevisionChange) -> EdiInspectorRow {
+    let mut details = vec![format!(
+        "{} -> {}",
+        display_summary_value(&change.previous),
+        display_summary_value(&change.current)
+    )];
+    if change.source.trim() != "-" && !change.source.trim().is_empty() {
+        details.push(display_summary_value(&change.source));
+    }
+    if change.changed_at.trim() != "-" && !change.changed_at.trim().is_empty() {
+        details.push(display_summary_value(&change.changed_at));
+    }
+
+    EdiInspectorRow {
+        label: display_summary_value(&change.field),
+        value: details.join(" / "),
+        href: None,
+        action: None,
+    }
+}
+
+fn edi_can_view_tender_revisions(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_tender_cancellation_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text(
+            "Cancel State",
+            &display_summary_value(&row.cancellation_state),
+        ),
+        EdiInspectorRow::text(
+            "Received",
+            &display_summary_value(&row.cancellation_received_at),
+        ),
+        EdiInspectorRow::text(
+            "Reason",
+            &display_summary_value(&row.cancellation_reason_code),
+        ),
+        EdiInspectorRow::text("Source", &display_summary_value(&row.cancellation_source)),
+        EdiInspectorRow::text(
+            "Load Impact",
+            &display_summary_value(&row.cancellation_related_load_state),
+        ),
+        EdiInspectorRow::text(
+            "Notify",
+            &display_summary_value(&row.cancellation_notification_state),
+        ),
+    ];
+
+    if row.cancellation_route.trim().is_empty() || row.cancellation_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Cancel Route", "Missing"));
+    } else if edi_can_view_tender_cancellation(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Cancel Route",
+            "Open",
+            &row.cancellation_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Cancel Route", "Restricted"));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Cancel Audit",
+        &display_summary_value(&row.cancellation_audit_state),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Load Attention",
+        if edi_tender_cancellation_requires_load_attention(row) {
+            "Required"
+        } else {
+            "None"
+        },
+    ));
+
+    rows
+}
+
+fn edi_can_view_tender_cancellation(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_tender_cancellation_requires_load_attention(row: &EdiTenderRow) -> bool {
+    let cancellation_state = row.cancellation_state.to_ascii_lowercase();
+    let has_cancellation = cancellation_state.contains("cancel")
+        || cancellation_state.contains("void")
+        || row.status.to_ascii_lowercase().contains("cancel");
+    let related_load = row.related_load.trim();
+    let load_impact = row.cancellation_related_load_state.to_ascii_lowercase();
+
+    has_cancellation
+        && !related_load.is_empty()
+        && related_load != "-"
+        && (load_impact.contains("pending")
+            || load_impact.contains("dispatch")
+            || load_impact.contains("active")
+            || load_impact.contains("accepted")
+            || load_impact.contains("review"))
+}
+
+fn edi_cancellation_source_label(value: &str) -> String {
+    let label = title_case_token(value);
+    if label == "Edi" || label.starts_with("Edi ") {
+        label.replacen("Edi", "EDI", 1)
+    } else {
+        label
+    }
+}
+
+fn edi_can_view_response_sla_alerts(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
 }
 
 fn edi_pricing_rule_row(rule: &EdiTenderPricingRule) -> EdiInspectorRow {
@@ -4327,7 +5292,109 @@ fn edi_payload_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspec
         rows.push(EdiInspectorRow::text("Audit", "Restricted"));
     }
 
+    rows.extend(edi_payload_retention_rows(row, permissions));
+
     rows
+}
+
+fn edi_payload_retention_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    vec![
+        EdiInspectorRow::text(
+            "Raw Retention",
+            &display_summary_value(&row.raw_payload_retention_window),
+        ),
+        EdiInspectorRow::text(
+            "Parsed Retention",
+            &display_summary_value(&row.parsed_payload_retention_window),
+        ),
+        EdiInspectorRow::text(
+            "Ack Retention",
+            &display_summary_value(&row.acknowledgment_retention_window),
+        ),
+        EdiInspectorRow::text(
+            "Response Retention",
+            &display_summary_value(&row.response_payload_retention_window),
+        ),
+        EdiInspectorRow::text(
+            "Parser Log Retention",
+            &display_summary_value(&row.parser_log_retention_window),
+        ),
+        EdiInspectorRow::text(
+            "Retention Hold",
+            &display_summary_value(&row.payload_retention_hold_state),
+        ),
+        EdiInspectorRow::text(
+            "Hold Reason",
+            &display_summary_value(&row.payload_retention_hold_reason),
+        ),
+        edi_payload_cleanup_route_row(row, permissions),
+        edi_payload_hard_delete_route_row(row, permissions),
+        EdiInspectorRow::text(
+            "Retention Audit",
+            &display_summary_value(&row.payload_retention_audit_state),
+        ),
+    ]
+}
+
+fn edi_payload_cleanup_route_row(row: &EdiTenderRow, permissions: &[String]) -> EdiInspectorRow {
+    if row.payload_cleanup_route.trim().is_empty() || row.payload_cleanup_route.trim() == "-" {
+        EdiInspectorRow::text("Cleanup Route", "Missing")
+    } else if edi_can_view_payload_retention(permissions) {
+        EdiInspectorRow::link("Cleanup Route", "Open", &row.payload_cleanup_route)
+    } else {
+        EdiInspectorRow::text("Cleanup Route", "Restricted")
+    }
+}
+
+fn edi_payload_hard_delete_route_row(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> EdiInspectorRow {
+    if edi_payload_retention_hold_active(row) {
+        return EdiInspectorRow::text("Hard Delete", "Blocked By Hold");
+    }
+
+    if row.payload_hard_delete_route.trim().is_empty()
+        || row.payload_hard_delete_route.trim() == "-"
+    {
+        return EdiInspectorRow::text("Hard Delete", "Missing");
+    }
+
+    if !edi_can_manage_payload_retention(permissions) {
+        return EdiInspectorRow::text("Hard Delete", "Restricted");
+    }
+
+    if edi_text_has_any(
+        &row.payload_hard_delete_state,
+        &["eligible", "approved", "available"],
+    ) {
+        EdiInspectorRow::link("Hard Delete", "Open", &row.payload_hard_delete_route)
+    } else {
+        EdiInspectorRow::text(
+            "Hard Delete",
+            &display_summary_value(&row.payload_hard_delete_state),
+        )
+    }
+}
+
+fn edi_payload_retention_hold_active(row: &EdiTenderRow) -> bool {
+    edi_text_has_any(
+        &row.payload_retention_hold_state,
+        &["hold", "legal", "audit", "litigation"],
+    )
+}
+
+fn edi_can_view_payload_retention(permissions: &[String]) -> bool {
+    edi_can_view_parsed_payload(permissions)
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_can_manage_payload_retention(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+        || edi_has_permission(permissions, "loads.compliance")
+        || edi_has_permission(permissions, "edi.compliance")
 }
 
 fn edi_inbound_receipt_rows(receipt: &EdiTenderInboundReceipt) -> Vec<EdiInspectorRow> {
@@ -4528,6 +5595,18 @@ fn edi_related_load_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiI
         "Rollback",
         &edi_load_lifecycle_value(&row.load_rollback_state),
     ));
+    if row.cancellation_related_load_state.trim() != "-"
+        || row.cancellation_notification_state.trim() != "-"
+    {
+        rows.push(EdiInspectorRow::text(
+            "Cancellation",
+            &format!(
+                "{} / {}",
+                display_summary_value(&row.cancellation_related_load_state),
+                display_summary_value(&row.cancellation_notification_state)
+            ),
+        ));
+    }
 
     rows
 }
@@ -4588,6 +5667,91 @@ fn edi_response_history_event_row(
         href: None,
         action: None,
     }
+}
+
+fn edi_partner_acknowledgment_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text("Ack State", &display_summary_value(&row.partner_ack_state)),
+        EdiInspectorRow::text(
+            "Ack Control",
+            &display_summary_value(&row.partner_ack_control_number),
+        ),
+        EdiInspectorRow::text(
+            "Ack Received",
+            &display_summary_value(&row.partner_ack_received_at),
+        ),
+        EdiInspectorRow::text(
+            "Ack Deadline",
+            &display_summary_value(&row.partner_ack_deadline_at),
+        ),
+        EdiInspectorRow::text(
+            "Ack Timeout",
+            &display_summary_value(&row.partner_ack_timeout_state),
+        ),
+        EdiInspectorRow::text(
+            "Ack Rejection",
+            &display_summary_value(&row.partner_ack_rejection_reason),
+        ),
+    ];
+
+    rows.push(edi_ack_route_row(
+        "Ack Route",
+        &row.partner_ack_route,
+        edi_can_view_partner_acknowledgments(permissions),
+    ));
+    rows.push(edi_ack_route_row(
+        "Ack Payload",
+        &row.partner_ack_payload_route,
+        edi_can_view_partner_ack_payload(permissions),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Ack Audit",
+        &display_summary_value(&row.partner_ack_audit_state),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Ack Issue",
+        if edi_partner_acknowledgment_issue(row) {
+            "Required"
+        } else {
+            "None"
+        },
+    ));
+
+    rows
+}
+
+fn edi_ack_route_row(label: &'static str, route: &str, can_view: bool) -> EdiInspectorRow {
+    if route.trim().is_empty() || route.trim() == "-" {
+        EdiInspectorRow::text(label, "Missing")
+    } else if can_view {
+        EdiInspectorRow::link(label, "Open", route)
+    } else {
+        EdiInspectorRow::text(label, "Restricted")
+    }
+}
+
+fn edi_can_view_partner_acknowledgments(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.read")
+        || edi_has_permission(permissions, "search.read")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_can_view_partner_ack_payload(permissions: &[String]) -> bool {
+    edi_can_view_raw_payload(permissions)
+}
+
+fn edi_partner_acknowledgment_issue(row: &EdiTenderRow) -> bool {
+    edi_text_has_any(
+        &row.partner_ack_state,
+        &["missing", "rejected", "failed", "late", "timeout"],
+    ) || edi_text_has_any(
+        &row.partner_ack_timeout_state,
+        &["timed out", "timeout", "late", "expired"],
+    ) || edi_text_has_any(&row.partner_ack_rejection_reason, &["rejected", "failed"])
 }
 
 fn edi_internal_note_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
@@ -4817,6 +5981,170 @@ fn edi_auto_accept_rule_row(rule: &EdiTenderAutoAcceptRule) -> EdiInspectorRow {
     }
 }
 
+fn edi_auto_reject_rule_rows(
+    row: &EdiTenderRow,
+    permissions: &[String],
+    reject: &EdiTenderRejectAction,
+) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text(
+            "Auto Reject",
+            &display_summary_value(&row.auto_reject_execution_state),
+        ),
+        EdiInspectorRow::text(
+            "Auto Reject Guard",
+            &edi_auto_reject_guard_value(row, reject),
+        ),
+    ];
+
+    if row.auto_reject_rule_route.trim().is_empty() || row.auto_reject_rule_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Reject Rules Route", "Missing"));
+    } else if edi_can_manage_auto_reject_rules(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Reject Rules Route",
+            "Open",
+            &row.auto_reject_rule_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Reject Rules Route", "Restricted"));
+    }
+
+    if row.auto_reject_execution_route.trim().is_empty()
+        || row.auto_reject_execution_route.trim() == "-"
+    {
+        rows.push(EdiInspectorRow::text("Reject Execute Route", "Missing"));
+    } else {
+        rows.push(EdiInspectorRow::link(
+            "Reject Execute Route",
+            "Open",
+            &row.auto_reject_execution_route,
+        ));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Auto Reject Reason",
+        &display_summary_value(&row.auto_reject_reason_code),
+    ));
+    rows.push(EdiInspectorRow::text(
+        "Auto Reject Audit",
+        &display_summary_value(&row.auto_reject_audit_state),
+    ));
+
+    if row.auto_reject_rules.is_empty() {
+        rows.push(EdiInspectorRow::text("Auto Reject Rule", "Missing"));
+    } else {
+        rows.extend(row.auto_reject_rules.iter().map(edi_auto_reject_rule_row));
+    }
+
+    rows
+}
+
+fn edi_auto_reject_rule_row(rule: &EdiTenderAutoRejectRule) -> EdiInspectorRow {
+    let blocker = if rule.blocking {
+        "blocking"
+    } else {
+        "advisory"
+    };
+    EdiInspectorRow {
+        label: display_summary_value(&rule.category),
+        value: format!(
+            "{} / {} / {}",
+            display_summary_value(&rule.state),
+            blocker,
+            display_summary_value(&rule.detail)
+        ),
+        href: None,
+        action: None,
+    }
+}
+
+fn edi_lane_customer_rule_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<EdiInspectorRow> {
+    let mut rows = vec![
+        EdiInspectorRow::text(
+            "Handling Rules",
+            &display_summary_value(&row.handling_rule_conflict_state),
+        ),
+        EdiInspectorRow::text("Rule Guard", &edi_handling_rule_guard_value(row)),
+    ];
+
+    if row.handling_rule_route.trim().is_empty() || row.handling_rule_route.trim() == "-" {
+        rows.push(EdiInspectorRow::text("Rules Route", "Missing"));
+    } else if edi_can_manage_tender_handling_rules(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Rules Route",
+            "Open",
+            &row.handling_rule_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Rules Route", "Restricted"));
+    }
+
+    if row.handling_rule_conflict_route.trim().is_empty()
+        || row.handling_rule_conflict_route.trim() == "-"
+    {
+        rows.push(EdiInspectorRow::text("Conflict Route", "Missing"));
+    } else if edi_can_manage_tender_handling_rules(permissions) {
+        rows.push(EdiInspectorRow::link(
+            "Conflict Route",
+            "Open",
+            &row.handling_rule_conflict_route,
+        ));
+    } else {
+        rows.push(EdiInspectorRow::text("Conflict Route", "Restricted"));
+    }
+
+    rows.push(EdiInspectorRow::text(
+        "Rule Audit",
+        &display_summary_value(&row.handling_rule_audit_state),
+    ));
+
+    if row.handling_rules.is_empty() {
+        rows.push(EdiInspectorRow::text("Handling Rule", "Missing"));
+    } else {
+        rows.extend(row.handling_rules.iter().map(edi_handling_rule_row));
+    }
+
+    rows
+}
+
+fn edi_handling_rule_row(rule: &EdiTenderHandlingRule) -> EdiInspectorRow {
+    let blocker = if rule.blocking {
+        "blocking"
+    } else {
+        "advisory"
+    };
+    EdiInspectorRow {
+        label: format!(
+            "{} {}",
+            display_summary_value(&rule.scope),
+            display_summary_value(&rule.category)
+        ),
+        value: format!(
+            "{} / {} / {} / {}",
+            display_summary_value(&rule.state),
+            blocker,
+            display_summary_value(&rule.action),
+            display_summary_value(&rule.detail)
+        ),
+        href: None,
+        action: None,
+    }
+}
+
+fn edi_handling_rule_guard_value(row: &EdiTenderRow) -> String {
+    let blockers = row
+        .handling_rules
+        .iter()
+        .filter(|rule| rule.blocking)
+        .map(|rule| display_summary_value(&rule.category))
+        .collect::<Vec<_>>();
+    if blockers.is_empty() {
+        "None".to_string()
+    } else {
+        blockers.join(", ")
+    }
+}
+
 fn edi_auto_accept_guard_value(row: &EdiTenderRow, accept: &EdiTenderAcceptAction) -> String {
     let mut blockers = accept
         .blockers
@@ -4837,8 +6165,42 @@ fn edi_auto_accept_guard_value(row: &EdiTenderRow, accept: &EdiTenderAcceptActio
     }
 }
 
+fn edi_auto_reject_guard_value(row: &EdiTenderRow, reject: &EdiTenderRejectAction) -> String {
+    let mut blockers = reject
+        .blockers
+        .iter()
+        .map(|blocker| blocker.to_string())
+        .collect::<Vec<_>>();
+    blockers.extend(
+        row.auto_reject_rules
+            .iter()
+            .filter(|rule| rule.blocking)
+            .map(|rule| display_summary_value(&rule.category)),
+    );
+    if edi_normalize_reject_reason_code(&row.auto_reject_reason_code).is_none() {
+        blockers.push("reason".to_string());
+    }
+    if blockers.is_empty() {
+        "None".to_string()
+    } else {
+        blockers.join(", ")
+    }
+}
+
 fn edi_can_manage_auto_accept_rules(permissions: &[String]) -> bool {
     edi_has_permission(permissions, "loads.auto_accept_rules")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_can_manage_auto_reject_rules(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.auto_reject_rules")
+        || edi_has_permission(permissions, "loads.admin")
+        || edi_has_permission(permissions, "search.admin")
+}
+
+fn edi_can_manage_tender_handling_rules(permissions: &[String]) -> bool {
+    edi_has_permission(permissions, "loads.tender_rules")
         || edi_has_permission(permissions, "loads.admin")
         || edi_has_permission(permissions, "search.admin")
 }
@@ -4861,6 +6223,16 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
         "Reason required".to_string()
     } else {
         reject_blockers.join(", ")
+    };
+    let version_guard = if edi_tender_version_is_current(row) {
+        "Current".to_string()
+    } else {
+        "version".to_string()
+    };
+    let cancellation_guard = if edi_tender_cancellation_is_active(row) {
+        "canceled".to_string()
+    } else {
+        "None".to_string()
     };
     let request_change =
         edi_request_change_tender_action(row, permissions, &row.request_change_fields, None);
@@ -4991,6 +6363,8 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
                 accept.audit_attempt, accept.audit_success, accept.audit_failure
             ),
         ),
+        EdiInspectorRow::text("Version Guard", &version_guard),
+        EdiInspectorRow::text("Cancellation Guard", &cancellation_guard),
         EdiInspectorRow::action(
             reject.label,
             "Reject",
@@ -5608,6 +6982,15 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
         ),
     ];
 
+    let handling_rule_insert_at = rows
+        .iter()
+        .position(|action_row| action_row.label == "Accept Audit")
+        .map(|index| index + 1)
+        .unwrap_or(rows.len());
+    rows.splice(
+        handling_rule_insert_at..handling_rule_insert_at,
+        edi_lane_customer_rule_rows(row, permissions),
+    );
     let auto_accept_insert_at = rows
         .iter()
         .position(|action_row| action_row.label == "Reject")
@@ -5615,6 +6998,14 @@ fn edi_tender_action_rows(row: &EdiTenderRow, permissions: &[String]) -> Vec<Edi
     rows.splice(
         auto_accept_insert_at..auto_accept_insert_at,
         edi_auto_accept_rule_rows(row, permissions, &accept),
+    );
+    let auto_reject_insert_at = rows
+        .iter()
+        .position(|action_row| action_row.label == "Lifecycle State")
+        .unwrap_or(rows.len());
+    rows.splice(
+        auto_reject_insert_at..auto_reject_insert_at,
+        edi_auto_reject_rule_rows(row, permissions, &reject),
     );
 
     rows.into_iter()
@@ -5649,6 +7040,9 @@ fn edi_accept_tender_action(row: &EdiTenderRow, permissions: &[String]) -> EdiTe
     }
     if row.related_load.trim() != "-" && !row.related_load.trim().is_empty() {
         blockers.push("related_load");
+    }
+    if !edi_tender_version_is_current(row) {
+        blockers.push("version");
     }
 
     let enabled = blockers.is_empty();
@@ -5699,6 +7093,9 @@ fn edi_reject_tender_action(
     if row.related_load.trim() != "-" && !row.related_load.trim().is_empty() {
         blockers.push("related_load");
     }
+    if !edi_tender_version_is_current(row) {
+        blockers.push("version");
+    }
     if normalized_reason.is_none() {
         blockers.push("reason");
     }
@@ -5735,6 +7132,26 @@ fn edi_reject_tender_action(
         audit_failure: "customer_tender_reject_failed",
         blockers,
     }
+}
+
+fn edi_tender_version_is_current(row: &EdiTenderRow) -> bool {
+    let tender_version = row.tender_version.trim();
+    let current_version = row.current_tender_version.trim();
+    let version_mismatch = !["", "-"].contains(&tender_version)
+        && !["", "-"].contains(&current_version)
+        && tender_version != current_version;
+    let superseded = row.superseded_by_tender_id.trim();
+    let update_state = row.tender_update_state.to_ascii_lowercase();
+
+    !version_mismatch
+        && (superseded.is_empty() || superseded == "-")
+        && !update_state.contains("superseded")
+        && !update_state.contains("stale")
+}
+
+fn edi_tender_cancellation_is_active(row: &EdiTenderRow) -> bool {
+    let cancellation_state = row.cancellation_state.to_ascii_lowercase();
+    cancellation_state.contains("cancel") || row.status.to_ascii_lowercase().contains("cancel")
 }
 
 fn edi_request_change_tender_action(
@@ -6994,11 +8411,27 @@ fn edi_normalize_reject_reason_code(reason_code: &str) -> Option<String> {
         .trim_matches('_')
         .to_string();
 
-    if normalized.is_empty() || normalized == "missing_reason" {
-        None
-    } else {
+    if edi_reject_reason_code_allowed(&normalized) {
         Some(normalized)
+    } else {
+        None
     }
+}
+
+fn edi_reject_reason_code_allowed(reason_code: &str) -> bool {
+    matches!(
+        reason_code,
+        "customer_declined"
+            | "unsupported_requirements"
+            | "lane_blackout"
+            | "validation_failed"
+            | "pricing_unavailable"
+            | "capacity_unavailable"
+            | "duplicate_tender"
+            | "partner_rule"
+            | "expired_tender"
+            | "customer_rule"
+    )
 }
 
 fn edi_reject_safe_notes(notes: Option<&str>) -> String {
@@ -7552,6 +8985,17 @@ fn display_summary_value(value: &str) -> String {
         empty_value()
     } else {
         value.to_string()
+    }
+}
+
+fn edi_revision_display_value(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        empty_value()
+    } else if trimmed.contains('T') {
+        compact_timestamp(trimmed)
+    } else {
+        display_text(trimmed)
     }
 }
 
@@ -8143,7 +9587,9 @@ fn edi_visible_table_columns(permissions: &[String]) -> Vec<EdiTenderTableColumn
 fn edi_tender_severity_class(row: &EdiTenderRow) -> &'static str {
     if edi_text_has_any(&row.status, &["cancelled", "canceled"]) {
         "edi-severity-canceled"
-    } else if edi_text_has_any(&row.time_remaining, &["expired"]) {
+    } else if edi_text_has_any(&row.response_sla_state, &["expired"])
+        || edi_text_has_any(&row.time_remaining, &["expired"])
+    {
         "edi-severity-expired"
     } else if edi_text_has_any(&row.validation, &["failed", "invalid", "error"]) {
         "edi-severity-validation-failed"
@@ -8157,7 +9603,9 @@ fn edi_tender_severity_class(row: &EdiTenderRow) -> &'static str {
         "edi-severity-pricing-required"
     } else if edi_text_has_any(&row.capacity, &["needs", "required", "review"]) {
         "edi-severity-capacity-required"
-    } else if edi_text_has_any(&row.time_remaining, &["m", "h"]) {
+    } else if edi_text_has_any(&row.response_sla_state, &["expiring soon"])
+        || edi_text_has_any(&row.time_remaining, &["m", "h"])
+    {
         "edi-severity-expiring-soon"
     } else {
         "edi-severity-normal"
@@ -8284,10 +9732,14 @@ fn title_case_token(value: &str) -> String {
 }
 
 fn time_remaining_label(value: &str) -> String {
+    time_remaining_label_at(value, browser_utc_now())
+}
+
+fn time_remaining_label_at(value: &str, now: DateTime<Utc>) -> String {
     let Ok(deadline) = DateTime::parse_from_rfc3339(value) else {
         return empty_value();
     };
-    let remaining = deadline.with_timezone(&Utc) - browser_utc_now();
+    let remaining = deadline.with_timezone(&Utc) - now;
     if remaining.num_minutes() < 0 {
         return "Expired".to_string();
     }
@@ -8300,6 +9752,127 @@ fn time_remaining_label(value: &str) -> String {
     } else {
         format!("{}m", remaining.num_minutes())
     }
+}
+
+fn edi_response_sla_state(value: &str) -> String {
+    edi_response_sla_state_at(value, browser_utc_now())
+}
+
+fn edi_response_sla_state_at(value: &str, now: DateTime<Utc>) -> String {
+    let Ok(deadline) = DateTime::parse_from_rfc3339(value) else {
+        return "Missing".to_string();
+    };
+    let remaining = deadline.with_timezone(&Utc) - now;
+    if remaining.num_minutes() < 0 {
+        "Expired".to_string()
+    } else if remaining.num_minutes() <= 60 {
+        "Expiring Soon".to_string()
+    } else {
+        "Open".to_string()
+    }
+}
+
+fn edi_response_sla_alert_required(
+    response_sla_state: &str,
+    priority: &str,
+    customer_critical: bool,
+) -> bool {
+    edi_text_has_any(response_sla_state, &["expired"])
+        || (edi_text_has_any(response_sla_state, &["expiring soon"])
+            && (customer_critical || edi_text_has_any(priority, &["high", "critical"])))
+}
+
+#[cfg(test)]
+fn edi_business_deadline_at(
+    received_at: &str,
+    response_minutes: i64,
+    calendar: &EdiTenderBusinessDeadlineCalendar,
+) -> Option<String> {
+    let mut cursor = DateTime::parse_from_rfc3339(received_at).ok()?;
+    if response_minutes <= 0 {
+        return Some(edi_business_deadline_label(cursor, calendar));
+    }
+
+    let mut remaining = response_minutes;
+    let max_iterations = response_minutes.saturating_add(14 * 24 * 60).max(1);
+    let mut iterations = 0;
+    while remaining > 0 && iterations < max_iterations {
+        iterations += 1;
+        if !edi_business_calendar_is_open(cursor, calendar) {
+            cursor = edi_business_calendar_next_open(cursor, calendar);
+            continue;
+        }
+
+        let close = cursor
+            .with_hour(calendar.business_end_hour)
+            .and_then(|value| value.with_minute(0))
+            .and_then(|value| value.with_second(0))?;
+        let available = (close - cursor).num_minutes().max(0);
+        if available == 0 {
+            cursor = edi_business_calendar_next_open(cursor + Duration::minutes(1), calendar);
+            continue;
+        }
+
+        let step = available.min(remaining);
+        cursor += Duration::minutes(step);
+        remaining -= step;
+    }
+
+    (remaining == 0).then(|| edi_business_deadline_label(cursor, calendar))
+}
+
+#[cfg(test)]
+fn edi_business_deadline_label(
+    deadline: DateTime<FixedOffset>,
+    calendar: &EdiTenderBusinessDeadlineCalendar,
+) -> String {
+    format!(
+        "{} {}",
+        deadline.format("%Y-%m-%d %H:%M"),
+        display_summary_value(&calendar.timezone)
+    )
+}
+
+#[cfg(test)]
+fn edi_business_calendar_is_open(
+    value: DateTime<FixedOffset>,
+    calendar: &EdiTenderBusinessDeadlineCalendar,
+) -> bool {
+    let day = value.weekday().number_from_monday();
+    let date = value.format("%Y-%m-%d").to_string();
+    !calendar.weekend_days.contains(&day)
+        && !calendar.holidays.iter().any(|holiday| holiday == &date)
+        && value.hour() >= calendar.business_start_hour
+        && value.hour() < calendar.business_end_hour
+}
+
+#[cfg(test)]
+fn edi_business_calendar_next_open(
+    value: DateTime<FixedOffset>,
+    calendar: &EdiTenderBusinessDeadlineCalendar,
+) -> DateTime<FixedOffset> {
+    let mut cursor = value;
+    for _ in 0..14 {
+        let open = cursor
+            .with_hour(calendar.business_start_hour)
+            .and_then(|value| value.with_minute(0))
+            .and_then(|value| value.with_second(0))
+            .unwrap_or(cursor);
+        let candidate = if cursor <= open {
+            open
+        } else {
+            (cursor + Duration::days(1))
+                .with_hour(calendar.business_start_hour)
+                .and_then(|value| value.with_minute(0))
+                .and_then(|value| value.with_second(0))
+                .unwrap_or(cursor + Duration::days(1))
+        };
+        if edi_business_calendar_is_open(candidate, calendar) {
+            return candidate;
+        }
+        cursor = candidate + Duration::days(1);
+    }
+    cursor
 }
 
 #[cfg(test)]
@@ -8423,6 +9996,69 @@ mod tests {
                 appointment: Some("Required".to_string()),
             }],
             response_deadline_at: Some("2026-05-25T13:00:00Z".to_string()),
+            response_sla_state: Some("expiring_soon".to_string()),
+            response_sla_alert_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/response-sla/alerts".to_string(),
+            ),
+            response_sla_priority: Some("high".to_string()),
+            response_sla_customer_critical: true,
+            response_sla_audit_state: Some("recorded".to_string()),
+            response_sla_alerts: vec![EdiTenderResponseSlaAlertRecord {
+                kind: "deadline".to_string(),
+                state: Some("active".to_string()),
+                priority: Some("high".to_string()),
+                detail: Some("Customer-critical tender expires inside thirty minutes".to_string()),
+                route: Some(
+                    "/api/loadboard/loads/tenders/tender-123/response-sla/alerts/alert-1"
+                        .to_string(),
+                ),
+            }],
+            tender_version: Some(3),
+            current_tender_version: Some(4),
+            previous_tender_version: Some(2),
+            superseded_by_tender_id: Some("tender-123-v4".to_string()),
+            tender_revision_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/revisions".to_string(),
+            ),
+            tender_revision_audit_state: Some("recorded".to_string()),
+            tender_update_state: Some("superseded".to_string()),
+            tender_revision_changes: vec![EdiTenderRevisionChangeRecord {
+                field: "pickup_at".to_string(),
+                previous: Some("2026-05-25T14:00:00Z".to_string()),
+                current: Some("2026-05-25T16:00:00Z".to_string()),
+                source: Some("customer_204_update".to_string()),
+                changed_at: Some("2026-05-25T12:55:00Z".to_string()),
+            }],
+            cancellation_state: Some("canceled".to_string()),
+            cancellation_received_at: Some("2026-05-25T13:05:00Z".to_string()),
+            cancellation_reason_code: Some("customer_canceled".to_string()),
+            cancellation_source: Some("edi_204_cancellation".to_string()),
+            cancellation_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/cancellation".to_string(),
+            ),
+            cancellation_audit_state: Some("recorded".to_string()),
+            cancellation_notification_state: Some("owner_notified".to_string()),
+            cancellation_related_load_state: Some("cancel_pending_dispatch_review".to_string()),
+            partner_ack_state: Some("acknowledged".to_string()),
+            partner_ack_control_number: Some("ACK-204-77".to_string()),
+            partner_ack_payload_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/acknowledgments/ACK-204-77/payload"
+                    .to_string(),
+            ),
+            partner_ack_received_at: Some("2026-05-25T13:10:00Z".to_string()),
+            partner_ack_deadline_at: Some("2026-05-25T13:30:00Z".to_string()),
+            partner_ack_timeout_state: Some("on_time".to_string()),
+            partner_ack_rejection_reason: None,
+            partner_ack_audit_state: Some("recorded".to_string()),
+            partner_ack_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/acknowledgments".to_string(),
+            ),
+            response_deadline_source: Some("customer_calendar".to_string()),
+            response_deadline_timezone: Some("America/Chicago".to_string()),
+            response_deadline_business_window: Some("Mon-Fri 08:00-17:00".to_string()),
+            response_deadline_after_hours_rule: Some("next_business_open".to_string()),
+            response_deadline_calendar_state: Some("business_hours_applied".to_string()),
+            response_deadline_holiday_name: Some("Memorial Day observed".to_string()),
             mode: Some("truckload".to_string()),
             equipment: Some("dry_van".to_string()),
             weight: Some("43000".to_string()),
@@ -8447,6 +10083,45 @@ mod tests {
                 detail: Some("Customer allows auto-accept".to_string()),
                 blocking: false,
             }],
+            auto_reject_rule_route: Some(
+                "/api/loadboard/loads/tenders/auto-reject-rules".to_string(),
+            ),
+            auto_reject_execution_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/auto-reject".to_string(),
+            ),
+            auto_reject_execution_state: Some("eligible".to_string()),
+            auto_reject_audit_state: Some("recorded".to_string()),
+            auto_reject_reason_code: Some("unsupported_requirements".to_string()),
+            auto_reject_rules: vec![EdiTenderAutoRejectRuleRecord {
+                category: "requirements".to_string(),
+                state: Some("blocked".to_string()),
+                detail: Some("Customer requested unsupported hazmat handling".to_string()),
+                blocking: true,
+            }],
+            handling_rule_route: Some("/api/loadboard/loads/tenders/handling-rules".to_string()),
+            handling_rule_conflict_route: Some(
+                "/api/loadboard/loads/tenders/handling-rules/conflicts".to_string(),
+            ),
+            handling_rule_conflict_state: Some("clear".to_string()),
+            handling_rule_audit_state: Some("recorded".to_string()),
+            handling_rules: vec![
+                EdiTenderHandlingRuleRecord {
+                    scope: "customer".to_string(),
+                    category: "deadline".to_string(),
+                    state: Some("passed".to_string()),
+                    detail: Some("Customer allows two hour response window".to_string()),
+                    action: Some("deadline_policy".to_string()),
+                    blocking: false,
+                },
+                EdiTenderHandlingRuleRecord {
+                    scope: "lane".to_string(),
+                    category: "load_creation".to_string(),
+                    state: Some("blocked".to_string()),
+                    detail: Some("Dallas to Atlanta requires manual load creation".to_string()),
+                    action: Some("manual_create_load".to_string()),
+                    blocking: true,
+                },
+            ],
             rate: Some("2450.00".to_string()),
             expected_revenue: Some("2900.00".to_string()),
             fuel_surcharge: Some("350.00".to_string()),
@@ -8571,6 +10246,21 @@ mod tests {
             raw_payload_audit_route: Some(
                 "/api/loadboard/loads/tenders/tender-123/raw-payload/audit".to_string(),
             ),
+            raw_payload_retention_window: Some("90 days".to_string()),
+            parsed_payload_retention_window: Some("1 year".to_string()),
+            acknowledgment_retention_window: Some("1 year".to_string()),
+            response_payload_retention_window: Some("1 year".to_string()),
+            parser_log_retention_window: Some("30 days".to_string()),
+            payload_retention_hold_state: Some("none".to_string()),
+            payload_retention_hold_reason: None,
+            payload_cleanup_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/payload-retention/cleanup".to_string(),
+            ),
+            payload_hard_delete_route: Some(
+                "/api/loadboard/loads/tenders/tender-123/payload-retention/hard-delete".to_string(),
+            ),
+            payload_hard_delete_state: Some("restricted".to_string()),
+            payload_retention_audit_state: Some("recorded".to_string()),
             owner: Some("ops@sabertms.com".to_string()),
             references: vec!["ISA-88".to_string(), "BOL-42".to_string()],
             state: "received".to_string(),
@@ -8668,6 +10358,83 @@ mod tests {
         assert_eq!(row.owner_notification_state, "Queued");
         assert_eq!(row.status, "Received");
         assert_eq!(row.response_deadline, "2026-05-25 13:00");
+        assert_eq!(row.response_sla_state, "Expiring Soon");
+        assert_eq!(
+            row.response_sla_alert_route,
+            "/api/loadboard/loads/tenders/tender-123/response-sla/alerts"
+        );
+        assert_eq!(row.response_sla_priority, "High");
+        assert!(row.response_sla_customer_critical);
+        assert_eq!(row.response_sla_audit_state, "Recorded");
+        assert_eq!(
+            row.response_sla_alerts,
+            vec![EdiTenderResponseSlaAlert {
+                kind: "Deadline".to_string(),
+                state: "Active".to_string(),
+                priority: "High".to_string(),
+                detail: "Customer-critical tender expires inside thirty minutes".to_string(),
+                route: "/api/loadboard/loads/tenders/tender-123/response-sla/alerts/alert-1"
+                    .to_string(),
+            }]
+        );
+        assert_eq!(row.tender_version, "3");
+        assert_eq!(row.current_tender_version, "4");
+        assert_eq!(row.previous_tender_version, "2");
+        assert_eq!(row.superseded_by_tender_id, "tender-123-v4");
+        assert_eq!(
+            row.tender_revision_route,
+            "/api/loadboard/loads/tenders/tender-123/revisions"
+        );
+        assert_eq!(row.tender_revision_audit_state, "Recorded");
+        assert_eq!(row.tender_update_state, "Superseded");
+        assert_eq!(
+            row.tender_revision_changes,
+            vec![EdiTenderRevisionChange {
+                field: "Pickup At".to_string(),
+                previous: "2026-05-25 14:00".to_string(),
+                current: "2026-05-25 16:00".to_string(),
+                source: "Customer 204 Update".to_string(),
+                changed_at: "2026-05-25 12:55".to_string(),
+            }]
+        );
+        assert_eq!(row.cancellation_state, "Canceled");
+        assert_eq!(row.cancellation_received_at, "2026-05-25 13:05");
+        assert_eq!(row.cancellation_reason_code, "customer_canceled");
+        assert_eq!(row.cancellation_source, "EDI 204 Cancellation");
+        assert_eq!(
+            row.cancellation_route,
+            "/api/loadboard/loads/tenders/tender-123/cancellation"
+        );
+        assert_eq!(row.cancellation_audit_state, "Recorded");
+        assert_eq!(row.cancellation_notification_state, "Owner Notified");
+        assert_eq!(
+            row.cancellation_related_load_state,
+            "Cancel Pending Dispatch Review"
+        );
+        assert_eq!(row.partner_ack_state, "Acknowledged");
+        assert_eq!(row.partner_ack_control_number, "ACK-204-77");
+        assert_eq!(
+            row.partner_ack_payload_route,
+            "/api/loadboard/loads/tenders/tender-123/acknowledgments/ACK-204-77/payload"
+        );
+        assert_eq!(row.partner_ack_received_at, "2026-05-25 13:10");
+        assert_eq!(row.partner_ack_deadline_at, "2026-05-25 13:30");
+        assert_eq!(row.partner_ack_timeout_state, "On Time");
+        assert_eq!(row.partner_ack_rejection_reason, "-");
+        assert_eq!(row.partner_ack_audit_state, "Recorded");
+        assert_eq!(
+            row.partner_ack_route,
+            "/api/loadboard/loads/tenders/tender-123/acknowledgments"
+        );
+        assert_eq!(row.response_deadline_source, "Customer Calendar");
+        assert_eq!(row.response_deadline_timezone, "America/Chicago");
+        assert_eq!(row.response_deadline_business_window, "Mon-Fri 08:00-17:00");
+        assert_eq!(row.response_deadline_after_hours_rule, "Next Business Open");
+        assert_eq!(
+            row.response_deadline_calendar_state,
+            "Business Hours Applied"
+        );
+        assert_eq!(row.response_deadline_holiday_name, "Memorial Day observed");
         assert_eq!(row.pickup, "2026-05-25 14:00");
         assert_eq!(row.delivery, "2026-05-26 09:30");
         assert_eq!(row.route_timezone, "America/Chicago");
@@ -8714,6 +10481,57 @@ mod tests {
                 detail: "Customer allows auto-accept".to_string(),
                 blocking: false,
             }]
+        );
+        assert_eq!(
+            row.auto_reject_rule_route,
+            "/api/loadboard/loads/tenders/auto-reject-rules"
+        );
+        assert_eq!(
+            row.auto_reject_execution_route,
+            "/api/loadboard/loads/tenders/tender-123/auto-reject"
+        );
+        assert_eq!(row.auto_reject_execution_state, "Eligible");
+        assert_eq!(row.auto_reject_audit_state, "Recorded");
+        assert_eq!(row.auto_reject_reason_code, "unsupported_requirements");
+        assert_eq!(
+            row.auto_reject_rules,
+            vec![EdiTenderAutoRejectRule {
+                category: "Requirements".to_string(),
+                state: "Blocked".to_string(),
+                detail: "Customer requested unsupported hazmat handling".to_string(),
+                blocking: true,
+            }]
+        );
+        assert_eq!(
+            row.handling_rule_route,
+            "/api/loadboard/loads/tenders/handling-rules"
+        );
+        assert_eq!(
+            row.handling_rule_conflict_route,
+            "/api/loadboard/loads/tenders/handling-rules/conflicts"
+        );
+        assert_eq!(row.handling_rule_conflict_state, "Clear");
+        assert_eq!(row.handling_rule_audit_state, "Recorded");
+        assert_eq!(
+            row.handling_rules,
+            vec![
+                EdiTenderHandlingRule {
+                    scope: "Customer".to_string(),
+                    category: "Deadline".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Customer allows two hour response window".to_string(),
+                    action: "deadline_policy".to_string(),
+                    blocking: false,
+                },
+                EdiTenderHandlingRule {
+                    scope: "Lane".to_string(),
+                    category: "Load Creation".to_string(),
+                    state: "Blocked".to_string(),
+                    detail: "Dallas to Atlanta requires manual load creation".to_string(),
+                    action: "manual_create_load".to_string(),
+                    blocking: true,
+                },
+            ]
         );
         assert_eq!(row.rate, "2450.00");
         assert_eq!(row.expected_revenue, "2900.00");
@@ -8858,6 +10676,23 @@ mod tests {
             row.raw_payload_audit_route,
             "/api/loadboard/loads/tenders/tender-123/raw-payload/audit"
         );
+        assert_eq!(row.raw_payload_retention_window, "90 days");
+        assert_eq!(row.parsed_payload_retention_window, "1 year");
+        assert_eq!(row.acknowledgment_retention_window, "1 year");
+        assert_eq!(row.response_payload_retention_window, "1 year");
+        assert_eq!(row.parser_log_retention_window, "30 days");
+        assert_eq!(row.payload_retention_hold_state, "None");
+        assert_eq!(row.payload_retention_hold_reason, "-");
+        assert_eq!(
+            row.payload_cleanup_route,
+            "/api/loadboard/loads/tenders/tender-123/payload-retention/cleanup"
+        );
+        assert_eq!(
+            row.payload_hard_delete_route,
+            "/api/loadboard/loads/tenders/tender-123/payload-retention/hard-delete"
+        );
+        assert_eq!(row.payload_hard_delete_state, "Restricted");
+        assert_eq!(row.payload_retention_audit_state, "Recorded");
         assert_eq!(row.owner, "ops@sabertms.com");
         assert_eq!(row.created, "2026-05-25 12:15");
         assert_eq!(row.updated, "2026-05-25 12:45");
@@ -8925,6 +10760,7 @@ mod tests {
                 "Accepted".to_string(),
                 "Expiring Soon".to_string(),
                 "Failed Responses".to_string(),
+                "Ack Issues".to_string(),
                 "Duplicate / Conflict".to_string(),
             ]
         );
@@ -9753,6 +11589,9 @@ mod tests {
             titles,
             vec![
                 "Tender Summary",
+                "Response SLA",
+                "Tender Versions",
+                "Cancellation",
                 "Customer / Partner",
                 "Route / Stops",
                 "Shipment Requirements",
@@ -9763,6 +11602,7 @@ mod tests {
                 "Validation",
                 "Related Load",
                 "Response History",
+                "Partner Ack",
                 "Internal Notes",
                 "Audit Trail",
                 "Actions",
@@ -10102,6 +11942,7 @@ mod tests {
 
         assert_eq!(
             rows.iter()
+                .take(4)
                 .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
                 .collect::<Vec<_>>(),
             vec![
@@ -10134,6 +11975,7 @@ mod tests {
 
         assert_eq!(
             rows.iter()
+                .take(4)
                 .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
                 .collect::<Vec<_>>(),
             vec![
@@ -10385,6 +12227,71 @@ mod tests {
         assert!(malformed_rows
             .iter()
             .any(|row| row == &EdiInspectorRow::text("Raw", "Restricted")));
+    }
+
+    #[test]
+    fn edi_payload_retention_rows_show_windows_holds_cleanup_and_delete_guards() {
+        let held = EdiTenderRow {
+            tender_id: "T-960".to_string(),
+            raw_payload_retention_window: "90 days".to_string(),
+            parsed_payload_retention_window: "1 year".to_string(),
+            acknowledgment_retention_window: "1 year".to_string(),
+            response_payload_retention_window: "1 year".to_string(),
+            parser_log_retention_window: "30 days".to_string(),
+            payload_retention_hold_state: "Legal Hold".to_string(),
+            payload_retention_hold_reason: "Customer dispute".to_string(),
+            payload_cleanup_route: "/api/loadboard/loads/tenders/T-960/payload-retention/cleanup"
+                .to_string(),
+            payload_hard_delete_route:
+                "/api/loadboard/loads/tenders/T-960/payload-retention/hard-delete".to_string(),
+            payload_hard_delete_state: "Eligible".to_string(),
+            payload_retention_audit_state: "Recorded".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_payload_retention_rows(
+            &held,
+            &["loads.read".to_string(), "loads.admin".to_string()],
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Raw Retention", "90 days", None),
+                ("Parsed Retention", "1 year", None),
+                ("Ack Retention", "1 year", None),
+                ("Response Retention", "1 year", None),
+                ("Parser Log Retention", "30 days", None),
+                ("Retention Hold", "Legal Hold", None),
+                ("Hold Reason", "Customer dispute", None),
+                (
+                    "Cleanup Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-960/payload-retention/cleanup")
+                ),
+                ("Hard Delete", "Blocked By Hold", None),
+                ("Retention Audit", "Recorded", None),
+            ]
+        );
+
+        let restricted = EdiTenderRow {
+            payload_retention_hold_state: "None".to_string(),
+            payload_hard_delete_state: "Eligible".to_string(),
+            ..held.clone()
+        };
+        let restricted_rows = edi_payload_retention_rows(&restricted, &["loads.read".to_string()]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Hard Delete" && row.value == "Restricted"));
+
+        let admin_rows = edi_payload_retention_rows(&restricted, &["loads.admin".to_string()]);
+        assert!(admin_rows.iter().any(|row| {
+            row.label == "Hard Delete"
+                && row.value == "Open"
+                && row.href.as_deref()
+                    == Some("/api/loadboard/loads/tenders/T-960/payload-retention/hard-delete")
+        }));
     }
 
     #[test]
@@ -10699,6 +12606,63 @@ mod tests {
     }
 
     #[test]
+    fn edi_tender_cancellation_rows_show_load_impact_notification_and_audit() {
+        let row = EdiTenderRow {
+            tender_id: "T-940".to_string(),
+            status: "Canceled".to_string(),
+            related_load: "LD-940".to_string(),
+            related_load_route: "/loads/LD-940".to_string(),
+            cancellation_state: "Canceled".to_string(),
+            cancellation_received_at: "2026-05-25 13:05".to_string(),
+            cancellation_reason_code: "customer_canceled".to_string(),
+            cancellation_source: "EDI 204 Cancellation".to_string(),
+            cancellation_route: "/api/loadboard/loads/tenders/T-940/cancellation".to_string(),
+            cancellation_audit_state: "Recorded".to_string(),
+            cancellation_notification_state: "Owner Notified".to_string(),
+            cancellation_related_load_state: "Cancel Pending Dispatch Review".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_tender_cancellation_rows(&row, &["loads.read".to_string()]);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Cancel State", "Canceled", None),
+                ("Received", "2026-05-25 13:05", None),
+                ("Reason", "customer_canceled", None),
+                ("Source", "EDI 204 Cancellation", None),
+                ("Load Impact", "Cancel Pending Dispatch Review", None),
+                ("Notify", "Owner Notified", None),
+                (
+                    "Cancel Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-940/cancellation")
+                ),
+                ("Cancel Audit", "Recorded", None),
+                ("Load Attention", "Required", None),
+            ]
+        );
+
+        let restricted_rows = edi_tender_cancellation_rows(&row, &[]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Cancel Route" && row.value == "Restricted"));
+
+        let related_rows = edi_related_load_rows(&row, &["loads.read".to_string()]);
+        assert!(related_rows.iter().any(|row| {
+            row.label == "Cancellation"
+                && row.value == "Cancel Pending Dispatch Review / Owner Notified"
+        }));
+
+        let action_rows = edi_tender_action_rows(&row, &["loads.create".to_string()]);
+        assert!(action_rows
+            .iter()
+            .any(|row| row.label == "Cancellation Guard" && row.value == "canceled"));
+    }
+
+    #[test]
     fn edi_response_history_rows_sort_events_and_redact_restricted_payload_details() {
         let row = EdiTenderRow {
             response_history: vec![
@@ -10802,6 +12766,104 @@ mod tests {
                 EdiInspectorRow::text("Updated", "2026-05-25 12:45"),
             ]
         );
+    }
+
+    #[test]
+    fn edi_partner_acknowledgment_rows_link_control_payloads_and_saved_view_issues() {
+        let acknowledged = EdiTenderRow {
+            tender_id: "T-950".to_string(),
+            partner_ack_state: "Acknowledged".to_string(),
+            partner_ack_control_number: "ACK-204-77".to_string(),
+            partner_ack_payload_route:
+                "/api/loadboard/loads/tenders/T-950/acknowledgments/ACK-204-77/payload".to_string(),
+            partner_ack_received_at: "2026-05-25 13:10".to_string(),
+            partner_ack_deadline_at: "2026-05-25 13:30".to_string(),
+            partner_ack_timeout_state: "On Time".to_string(),
+            partner_ack_rejection_reason: "-".to_string(),
+            partner_ack_audit_state: "Recorded".to_string(),
+            partner_ack_route: "/api/loadboard/loads/tenders/T-950/acknowledgments".to_string(),
+            response_history: vec![EdiTenderResponseEvent {
+                kind: "Partner Acknowledgment".to_string(),
+                actor: "stloads".to_string(),
+                source: "STLoads".to_string(),
+                timestamp: "2026-05-25 13:10".to_string(),
+                channel: "API".to_string(),
+                control_number: "ACK-204-77".to_string(),
+                result: "Accepted".to_string(),
+                detail: "990 accepted by partner".to_string(),
+            }],
+            ..test_edi_row()
+        };
+
+        let rows = edi_partner_acknowledgment_rows(
+            &acknowledged,
+            &["loads.read".to_string(), "loads.raw_payload".to_string()],
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Ack State", "Acknowledged", None),
+                ("Ack Control", "ACK-204-77", None),
+                ("Ack Received", "2026-05-25 13:10", None),
+                ("Ack Deadline", "2026-05-25 13:30", None),
+                ("Ack Timeout", "On Time", None),
+                ("Ack Rejection", "-", None),
+                (
+                    "Ack Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-950/acknowledgments")
+                ),
+                (
+                    "Ack Payload",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-950/acknowledgments/ACK-204-77/payload")
+                ),
+                ("Ack Audit", "Recorded", None),
+                ("Ack Issue", "None", None),
+            ]
+        );
+
+        let restricted = edi_partner_acknowledgment_rows(&acknowledged, &[]);
+        assert!(restricted
+            .iter()
+            .any(|row| row.label == "Ack Payload" && row.value == "Restricted"));
+
+        let missing = EdiTenderRow {
+            tender_id: "T-951".to_string(),
+            partner_ack_state: "Missing".to_string(),
+            partner_ack_timeout_state: "Timed Out".to_string(),
+            partner_ack_deadline_at: "2026-05-25 13:30".to_string(),
+            ..test_edi_row()
+        };
+        let rejected = EdiTenderRow {
+            tender_id: "T-952".to_string(),
+            partner_ack_state: "Rejected".to_string(),
+            partner_ack_rejection_reason: "Partner rejected response".to_string(),
+            ..test_edi_row()
+        };
+        let ok = EdiTenderRow {
+            tender_id: "T-953".to_string(),
+            partner_ack_state: "Acknowledged".to_string(),
+            partner_ack_timeout_state: "On Time".to_string(),
+            ..test_edi_row()
+        };
+
+        let ack_issues = edi_apply_saved_view(
+            &[missing.clone(), rejected.clone(), ok.clone()],
+            "ack_issues",
+        );
+        assert_eq!(
+            ack_issues
+                .iter()
+                .map(|row| row.tender_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["T-951", "T-952"]
+        );
+        assert!(edi_partner_acknowledgment_issue(&missing));
+        assert!(edi_partner_acknowledgment_issue(&rejected));
+        assert!(!edi_partner_acknowledgment_issue(&ok));
     }
 
     #[test]
@@ -11176,6 +13238,97 @@ mod tests {
     }
 
     #[test]
+    fn edi_tender_update_versioning_shows_changes_and_blocks_stale_actions() {
+        let stale = EdiTenderRow {
+            tender_id: "T-930".to_string(),
+            status: "Pending Review".to_string(),
+            response_deadline: "2026-05-25 13:30".to_string(),
+            tender_version: "3".to_string(),
+            current_tender_version: "4".to_string(),
+            previous_tender_version: "2".to_string(),
+            superseded_by_tender_id: "T-930-v4".to_string(),
+            tender_revision_route: "/api/loadboard/loads/tenders/T-930/revisions".to_string(),
+            tender_revision_audit_state: "Recorded".to_string(),
+            tender_update_state: "Superseded".to_string(),
+            tender_revision_changes: vec![EdiTenderRevisionChange {
+                field: "Pickup At".to_string(),
+                previous: "2026-05-25 14:00".to_string(),
+                current: "2026-05-25 16:00".to_string(),
+                source: "Customer 204 Update".to_string(),
+                changed_at: "2026-05-25 12:55".to_string(),
+            }],
+            ..test_edi_row()
+        };
+
+        let rows = edi_tender_revision_rows(&stale, &["loads.read".to_string()]);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Version", "3", None),
+                ("Current Version", "4", None),
+                ("Previous Version", "2", None),
+                ("Update State", "Superseded", None),
+                ("Superseded By", "T-930-v4", None),
+                (
+                    "Revision Route",
+                    "Open",
+                    Some("/api/loadboard/loads/tenders/T-930/revisions")
+                ),
+                ("Revision Audit", "Recorded", None),
+                (
+                    "Pickup At",
+                    "2026-05-25 14:00 -> 2026-05-25 16:00 / Customer 204 Update / 2026-05-25 12:55",
+                    None
+                ),
+            ]
+        );
+
+        let restricted_rows = edi_tender_revision_rows(&stale, &[]);
+        assert!(restricted_rows
+            .iter()
+            .any(|row| row.label == "Revision Route" && row.value == "Restricted"));
+
+        let accept = edi_accept_tender_action(&stale, &["loads.create".to_string()]);
+        assert!(!accept.enabled);
+        assert!(accept.blockers.contains(&"version"));
+
+        let reject = edi_reject_tender_action(
+            &stale,
+            &["loads.create".to_string()],
+            "customer_declined",
+            None,
+        );
+        assert!(!reject.enabled);
+        assert!(reject.blockers.contains(&"version"));
+
+        let fresh = EdiTenderRow {
+            tender_version: "4".to_string(),
+            current_tender_version: "4".to_string(),
+            previous_tender_version: "3".to_string(),
+            superseded_by_tender_id: "-".to_string(),
+            tender_update_state: "Current".to_string(),
+            ..stale.clone()
+        };
+        assert!(edi_accept_tender_action(&fresh, &["loads.create".to_string()]).enabled);
+        assert!(
+            edi_reject_tender_action(
+                &fresh,
+                &["loads.create".to_string()],
+                "customer_declined",
+                None,
+            )
+            .enabled
+        );
+
+        let action_rows = edi_tender_action_rows(&stale, &["loads.create".to_string()]);
+        assert!(action_rows
+            .iter()
+            .any(|row| row.label == "Version Guard" && row.value == "version"));
+    }
+
+    #[test]
     fn edi_accept_tender_action_requires_permission_and_eligibility_contract() {
         let eligible = EdiTenderRow {
             tender_id: "T-900".to_string(),
@@ -11525,6 +13678,91 @@ mod tests {
         assert_eq!(action.audit_failure, "customer_tender_reject_failed");
         assert!(action.blockers.is_empty());
 
+        assert_eq!(
+            edi_normalize_reject_reason_code("Unsupported Requirements"),
+            Some("unsupported_requirements".to_string())
+        );
+        assert_eq!(edi_normalize_reject_reason_code("drop table tenders"), None);
+
+        let auto_reject = EdiTenderRow {
+            auto_reject_rule_route: "/api/loadboard/loads/tenders/auto-reject-rules".to_string(),
+            auto_reject_execution_route: "/api/loadboard/loads/tenders/T-901/auto-reject"
+                .to_string(),
+            auto_reject_execution_state: "Eligible".to_string(),
+            auto_reject_audit_state: "Recorded".to_string(),
+            auto_reject_reason_code: "unsupported_requirements".to_string(),
+            auto_reject_rules: vec![
+                EdiTenderAutoRejectRule {
+                    category: "Requirements".to_string(),
+                    state: "Blocked".to_string(),
+                    detail: "Unsupported hazmat requirement".to_string(),
+                    blocking: true,
+                },
+                EdiTenderAutoRejectRule {
+                    category: "Lane".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Lane rule evaluated".to_string(),
+                    blocking: false,
+                },
+            ],
+            ..eligible.clone()
+        };
+        let auto_reject_action = edi_reject_tender_action(
+            &auto_reject,
+            &["loads.create".to_string()],
+            &auto_reject.auto_reject_reason_code,
+            None,
+        );
+        assert!(auto_reject_action.enabled);
+        let auto_reject_rows = edi_auto_reject_rule_rows(
+            &auto_reject,
+            &["loads.auto_reject_rules".to_string()],
+            &auto_reject_action,
+        );
+        let rendered = auto_reject_rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&("Auto Reject", "Eligible", None)));
+        assert!(rendered.contains(&(
+            "Reject Rules Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/auto-reject-rules")
+        )));
+        assert!(rendered.contains(&(
+            "Reject Execute Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/T-901/auto-reject")
+        )));
+        assert!(rendered.contains(&("Auto Reject Reason", "unsupported_requirements", None)));
+        assert!(rendered.contains(&("Auto Reject Audit", "Recorded", None)));
+        assert!(rendered.contains(&("Auto Reject Guard", "Requirements", None)));
+        assert!(rendered.contains(&(
+            "Requirements",
+            "Blocked / blocking / Unsupported hazmat requirement",
+            None
+        )));
+        assert!(rendered.contains(&("Lane", "Passed / advisory / Lane rule evaluated", None)));
+
+        let unsafe_reason = EdiTenderRow {
+            auto_reject_reason_code: "manual free text".to_string(),
+            ..auto_reject.clone()
+        };
+        let unsafe_action = edi_reject_tender_action(
+            &unsafe_reason,
+            &["loads.create".to_string()],
+            &unsafe_reason.auto_reject_reason_code,
+            None,
+        );
+        let unsafe_rows = edi_auto_reject_rule_rows(
+            &unsafe_reason,
+            &["loads.auto_reject_rules".to_string()],
+            &unsafe_action,
+        );
+        assert!(unsafe_rows
+            .iter()
+            .any(|row| row.label == "Auto Reject Guard" && row.value.contains("reason")));
+
         let missing_reason =
             edi_reject_tender_action(&eligible, &["loads.create".to_string()], "", None);
         assert!(!missing_reason.enabled);
@@ -11566,6 +13804,241 @@ mod tests {
             .any(|row| row.label == "Reject" && row.action.is_some()));
         assert!(rows.iter().any(|row| row.label == "Reject Reason"));
         assert!(rows.iter().any(|row| row.label == "Reject Audit"));
+    }
+
+    #[test]
+    fn edi_lane_and_customer_rules_render_routes_conflicts_and_audit_contract() {
+        let row = EdiTenderRow {
+            tender_id: "T-910".to_string(),
+            customer: "Acme Foods".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            mode: "Truckload".to_string(),
+            equipment: "Dry Van".to_string(),
+            handling_rule_route: "/api/loadboard/loads/tenders/handling-rules".to_string(),
+            handling_rule_conflict_route: "/api/loadboard/loads/tenders/handling-rules/conflicts"
+                .to_string(),
+            handling_rule_conflict_state: "Conflict".to_string(),
+            handling_rule_audit_state: "Recorded".to_string(),
+            handling_rules: vec![
+                EdiTenderHandlingRule {
+                    scope: "Customer".to_string(),
+                    category: "Pricing".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Customer requires pricing desk review under 12 percent margin"
+                        .to_string(),
+                    action: "pricing_review".to_string(),
+                    blocking: false,
+                },
+                EdiTenderHandlingRule {
+                    scope: "Lane".to_string(),
+                    category: "Capacity".to_string(),
+                    state: "Blocked".to_string(),
+                    detail: "Dallas to Atlanta requires carrier confirmation".to_string(),
+                    action: "capacity_review".to_string(),
+                    blocking: true,
+                },
+                EdiTenderHandlingRule {
+                    scope: "Customer".to_string(),
+                    category: "Response Channel".to_string(),
+                    state: "Passed".to_string(),
+                    detail: "Respond through partner API".to_string(),
+                    action: "partner_api_response".to_string(),
+                    blocking: false,
+                },
+            ],
+            ..test_edi_row()
+        };
+
+        let rows = edi_lane_customer_rule_rows(&row, &["loads.tender_rules".to_string()]);
+        let rendered = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+            .collect::<Vec<_>>();
+
+        assert!(rendered.contains(&("Handling Rules", "Conflict", None)));
+        assert!(rendered.contains(&(
+            "Rules Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/handling-rules")
+        )));
+        assert!(rendered.contains(&(
+            "Conflict Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/handling-rules/conflicts")
+        )));
+        assert!(rendered.contains(&("Rule Audit", "Recorded", None)));
+        assert!(rendered.contains(&("Rule Guard", "Capacity", None)));
+        assert!(rendered.contains(&(
+            "Customer Pricing",
+            "Passed / advisory / pricing_review / Customer requires pricing desk review under 12 percent margin",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Lane Capacity",
+            "Blocked / blocking / capacity_review / Dallas to Atlanta requires carrier confirmation",
+            None
+        )));
+        assert!(rendered.contains(&(
+            "Customer Response Channel",
+            "Passed / advisory / partner_api_response / Respond through partner API",
+            None
+        )));
+
+        let restricted = edi_lane_customer_rule_rows(&row, &[]);
+        assert!(restricted
+            .iter()
+            .any(|row| row.label == "Rules Route" && row.value == "Restricted"));
+
+        let action_rows = edi_tender_action_rows(&row, &["loads.tender_rules".to_string()]);
+        assert!(action_rows
+            .iter()
+            .any(|row| row.label == "Handling Rules" && row.value == "Conflict"));
+        assert!(action_rows
+            .iter()
+            .any(|row| row.label == "Rule Guard" && row.value == "Capacity"));
+    }
+
+    #[test]
+    fn edi_response_sla_tracks_deadline_boundaries_and_alerts() {
+        let now = DateTime::parse_from_rfc3339("2026-05-25T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        assert_eq!(
+            time_remaining_label_at("2026-05-25T11:59:00Z", now),
+            "Expired"
+        );
+        assert_eq!(time_remaining_label_at("2026-05-25T12:00:00Z", now), "0m");
+        assert_eq!(time_remaining_label_at("2026-05-25T12:59:00Z", now), "59m");
+        assert_eq!(time_remaining_label_at("2026-05-25T13:00:00Z", now), "1h");
+        assert_eq!(time_remaining_label_at("2026-05-26T12:00:00Z", now), "1d");
+
+        assert_eq!(
+            edi_response_sla_state_at("2026-05-25T11:59:00Z", now),
+            "Expired"
+        );
+        assert_eq!(
+            edi_response_sla_state_at("2026-05-25T12:30:00Z", now),
+            "Expiring Soon"
+        );
+        assert_eq!(
+            edi_response_sla_state_at("2026-05-25T14:01:00Z", now),
+            "Open"
+        );
+        assert_eq!(edi_response_sla_state_at("not-a-date", now), "Missing");
+        assert!(edi_response_sla_alert_required(
+            "Expiring Soon",
+            "High",
+            true
+        ));
+        assert!(edi_response_sla_alert_required("Expired", "Normal", false));
+        assert!(!edi_response_sla_alert_required("Open", "High", true));
+
+        let row = EdiTenderRow {
+            response_deadline: "2026-05-25 12:30".to_string(),
+            time_remaining: "30m".to_string(),
+            response_sla_state: "Expiring Soon".to_string(),
+            response_sla_alert_route: "/api/loadboard/loads/tenders/T-920/response-sla/alerts"
+                .to_string(),
+            response_sla_priority: "High".to_string(),
+            response_sla_customer_critical: true,
+            response_sla_audit_state: "Recorded".to_string(),
+            response_sla_alerts: vec![EdiTenderResponseSlaAlert {
+                kind: "Deadline".to_string(),
+                state: "Active".to_string(),
+                priority: "High".to_string(),
+                detail: "Customer-critical tender expires inside thirty minutes".to_string(),
+                route: "/api/loadboard/loads/tenders/T-920/response-sla/alerts/alert-1".to_string(),
+            }],
+            ..test_edi_row()
+        };
+
+        let rows = edi_response_sla_rows(&row, &["loads.read".to_string()]);
+        let rendered = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.href.as_deref()))
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&("SLA State", "Expiring Soon", None)));
+        assert!(rendered.contains(&("Time Left", "30m", None)));
+        assert!(rendered.contains(&("Priority", "High", None)));
+        assert!(rendered.contains(&("Customer Critical", "Yes", None)));
+        assert!(rendered.contains(&(
+            "Alert Route",
+            "Open",
+            Some("/api/loadboard/loads/tenders/T-920/response-sla/alerts")
+        )));
+        assert!(rendered.contains(&("SLA Audit", "Recorded", None)));
+        assert!(rendered.contains(&(
+            "Deadline",
+            "Active / High / Customer-critical tender expires inside thirty minutes",
+            Some("/api/loadboard/loads/tenders/T-920/response-sla/alerts/alert-1")
+        )));
+
+        let restricted = edi_response_sla_rows(&row, &[]);
+        assert!(restricted
+            .iter()
+            .any(|row| row.label == "Alert Route" && row.value == "Restricted"));
+        assert_eq!(
+            edi_tender_severity_class(&row),
+            "edi-severity-expiring-soon"
+        );
+
+        let expired = EdiTenderRow {
+            response_sla_state: "Expired".to_string(),
+            time_remaining: "0m".to_string(),
+            ..row
+        };
+        assert_eq!(edi_tender_severity_class(&expired), "edi-severity-expired");
+    }
+
+    #[test]
+    fn edi_business_hours_deadline_logic_respects_calendars_timezones_and_after_hours() {
+        let calendar = EdiTenderBusinessDeadlineCalendar {
+            timezone: "America/Chicago".to_string(),
+            business_start_hour: 8,
+            business_end_hour: 17,
+            weekend_days: vec![6, 7],
+            holidays: vec!["2026-05-25".to_string()],
+            after_hours_rule: "next_business_open".to_string(),
+        };
+
+        assert_eq!(
+            edi_business_deadline_at("2026-05-22T16:30:00-05:00", 120, &calendar),
+            Some("2026-05-26 09:30 America/Chicago".to_string())
+        );
+        assert_eq!(
+            edi_business_deadline_at("2026-05-23T10:00:00-05:00", 60, &calendar),
+            Some("2026-05-26 09:00 America/Chicago".to_string())
+        );
+        assert_eq!(
+            edi_business_deadline_at("2026-05-26T07:15:00-05:00", 45, &calendar),
+            Some("2026-05-26 08:45 America/Chicago".to_string())
+        );
+        assert_eq!(edi_business_deadline_at("not-a-date", 45, &calendar), None);
+
+        let row = EdiTenderRow {
+            response_deadline: "2026-05-26 09:30".to_string(),
+            response_deadline_source: "Customer Calendar".to_string(),
+            response_deadline_timezone: "America/Chicago".to_string(),
+            response_deadline_business_window: "Mon-Fri 08:00-17:00".to_string(),
+            response_deadline_after_hours_rule: "Next Business Open".to_string(),
+            response_deadline_calendar_state: "Holiday Skipped".to_string(),
+            response_deadline_holiday_name: "Memorial Day observed".to_string(),
+            ..test_edi_row()
+        };
+
+        let rows = edi_response_sla_rows(&row, &["loads.read".to_string()]);
+        let rendered = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&("Deadline Source", "Customer Calendar")));
+        assert!(rendered.contains(&("Deadline TZ", "America/Chicago")));
+        assert!(rendered.contains(&("Business Window", "Mon-Fri 08:00-17:00")));
+        assert!(rendered.contains(&("After Hours", "Next Business Open")));
+        assert!(rendered.contains(&("Calendar State", "Holiday Skipped")));
+        assert!(rendered.contains(&("Holiday", "Memorial Day observed")));
     }
 
     #[test]
@@ -12814,6 +15287,34 @@ mod tests {
             status: "Received".to_string(),
             response_deadline: "-".to_string(),
             time_remaining: "-".to_string(),
+            response_deadline_source: "-".to_string(),
+            response_deadline_timezone: "-".to_string(),
+            response_deadline_business_window: "-".to_string(),
+            response_deadline_after_hours_rule: "-".to_string(),
+            response_deadline_calendar_state: "-".to_string(),
+            response_deadline_holiday_name: "-".to_string(),
+            response_sla_state: "-".to_string(),
+            response_sla_alert_route: "-".to_string(),
+            response_sla_priority: "-".to_string(),
+            response_sla_customer_critical: false,
+            response_sla_audit_state: "-".to_string(),
+            response_sla_alerts: Vec::new(),
+            tender_version: "-".to_string(),
+            current_tender_version: "-".to_string(),
+            previous_tender_version: "-".to_string(),
+            superseded_by_tender_id: "-".to_string(),
+            tender_revision_route: "-".to_string(),
+            tender_revision_audit_state: "-".to_string(),
+            tender_update_state: "-".to_string(),
+            tender_revision_changes: Vec::new(),
+            cancellation_state: "-".to_string(),
+            cancellation_received_at: "-".to_string(),
+            cancellation_reason_code: "-".to_string(),
+            cancellation_source: "-".to_string(),
+            cancellation_route: "-".to_string(),
+            cancellation_audit_state: "-".to_string(),
+            cancellation_notification_state: "-".to_string(),
+            cancellation_related_load_state: "-".to_string(),
             origin: "Dallas, TX".to_string(),
             destination: "Austin, TX".to_string(),
             pickup: "-".to_string(),
@@ -12835,6 +15336,17 @@ mod tests {
             auto_accept_execution_state: "-".to_string(),
             auto_accept_audit_state: "-".to_string(),
             auto_accept_rules: Vec::new(),
+            auto_reject_rule_route: "-".to_string(),
+            auto_reject_execution_route: "-".to_string(),
+            auto_reject_execution_state: "-".to_string(),
+            auto_reject_audit_state: "-".to_string(),
+            auto_reject_reason_code: "-".to_string(),
+            auto_reject_rules: Vec::new(),
+            handling_rule_route: "-".to_string(),
+            handling_rule_conflict_route: "-".to_string(),
+            handling_rule_conflict_state: "-".to_string(),
+            handling_rule_audit_state: "-".to_string(),
+            handling_rules: Vec::new(),
             rate: "-".to_string(),
             expected_revenue: "-".to_string(),
             fuel_surcharge: "-".to_string(),
@@ -12875,6 +15387,15 @@ mod tests {
             response_retry_state: "-".to_string(),
             response_retry_rate_limit_state: "-".to_string(),
             response_retry_last_failure: "-".to_string(),
+            partner_ack_state: "-".to_string(),
+            partner_ack_control_number: "-".to_string(),
+            partner_ack_payload_route: "-".to_string(),
+            partner_ack_received_at: "-".to_string(),
+            partner_ack_deadline_at: "-".to_string(),
+            partner_ack_timeout_state: "-".to_string(),
+            partner_ack_rejection_reason: "-".to_string(),
+            partner_ack_audit_state: "-".to_string(),
+            partner_ack_route: "-".to_string(),
             task_creation_route: EDI_TENDER_TASK_CREATE_ROUTE.to_string(),
             active_task_route: "-".to_string(),
             active_task_condition: "-".to_string(),
@@ -12892,6 +15413,17 @@ mod tests {
             parsed_payload_fields: Vec::new(),
             raw_payload: "-".to_string(),
             raw_payload_audit_route: "-".to_string(),
+            raw_payload_retention_window: "-".to_string(),
+            parsed_payload_retention_window: "-".to_string(),
+            acknowledgment_retention_window: "-".to_string(),
+            response_payload_retention_window: "-".to_string(),
+            parser_log_retention_window: "-".to_string(),
+            payload_retention_hold_state: "-".to_string(),
+            payload_retention_hold_reason: "-".to_string(),
+            payload_cleanup_route: "-".to_string(),
+            payload_hard_delete_route: "-".to_string(),
+            payload_hard_delete_state: "-".to_string(),
+            payload_retention_audit_state: "-".to_string(),
             owner: "-".to_string(),
             source: "EDI".to_string(),
             created: "-".to_string(),

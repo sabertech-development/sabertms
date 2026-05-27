@@ -3219,11 +3219,11 @@ fn load_board_operator_action_button(
                     let request = match request {
                         Ok(request) => request.send().await,
                         Err(_) => {
-                            if let Some(snapshot) = optimistic_snapshot.take() {
-                                loads.update(|rows| {
-                                    load_board_rollback_safe_optimistic_action(rows, snapshot);
-                                });
-                            }
+                            load_board_rollback_optimistic_if_needed(
+                                &mut optimistic_snapshot,
+                                loads,
+                                None,
+                            );
                             action_message.set(Some("Backend unavailable".to_string()));
                             return;
                         }
@@ -3234,23 +3234,23 @@ fn load_board_operator_action_button(
                             refresh_tick.update(|tick| *tick += 1);
                         }
                         Ok(response) => {
-                            if let Some(snapshot) = optimistic_snapshot.take() {
-                                loads.update(|rows| {
-                                    load_board_rollback_safe_optimistic_action(rows, snapshot);
-                                });
-                            }
                             let status = response.status();
+                            load_board_rollback_optimistic_if_needed(
+                                &mut optimistic_snapshot,
+                                loads,
+                                Some(status),
+                            );
                             action_message.set(Some(load_board_action_error_message(status, action)));
                             if load_board_action_response_requires_refresh(status) {
                                 refresh_tick.update(|tick| *tick += 1);
                             }
                         }
                         Err(_) => {
-                            if let Some(snapshot) = optimistic_snapshot.take() {
-                                loads.update(|rows| {
-                                    load_board_rollback_safe_optimistic_action(rows, snapshot);
-                                });
-                            }
+                            load_board_rollback_optimistic_if_needed(
+                                &mut optimistic_snapshot,
+                                loads,
+                                None,
+                            );
                             action_message.set(Some("Backend unavailable".to_string()));
                         }
                     }
@@ -3298,6 +3298,27 @@ fn load_board_rollback_safe_optimistic_action(
     };
     *load = snapshot.previous;
     true
+}
+
+fn load_board_rollback_optimistic_if_needed(
+    snapshot: &mut Option<LoadBoardOptimisticSnapshot>,
+    loads: RwSignal<Vec<LoadBoardLoad>>,
+    status: Option<u16>,
+) {
+    if !load_board_action_should_rollback_optimistic_failure(status) {
+        return;
+    }
+    if let Some(snapshot) = snapshot.take() {
+        loads.update(|rows| {
+            load_board_rollback_safe_optimistic_action(rows, snapshot);
+        });
+    }
+}
+
+fn load_board_action_should_rollback_optimistic_failure(status: Option<u16>) -> bool {
+    status
+        .map(|status| !(200..300).contains(&status))
+        .unwrap_or(true)
 }
 
 fn load_board_safe_optimistic_state(
@@ -5159,6 +5180,10 @@ fn load_board_operator_code_label(value: &str) -> String {
         "Sync issue".to_string()
     } else if lower.contains("webhook_event_type") {
         "Webhook event".to_string()
+    } else if lower.contains("provider_response_body") {
+        "Provider response".to_string()
+    } else if lower.contains("raw_payload") {
+        "Provider detail".to_string()
     } else if lower.contains("validation_failed") {
         "Validation failed".to_string()
     } else if lower.contains("provider_rejected") || lower.contains("provider rejected") {
@@ -5195,12 +5220,26 @@ fn load_board_humanize_code(value: &str) -> String {
 }
 
 fn load_board_operator_message_label(value: &str) -> String {
-    value
+    let mapped = value
         .replace("stloads_push_queued", "Waiting for STLoads")
         .replace("loadboard_source_id", "Board record")
         .replace("sync_error_id", "Sync issue")
         .replace("webhook_event_type", "Webhook event")
-        .replace("validation_failed", "Validation failed")
+        .replace("provider_response_body", "Provider response")
+        .replace("raw_payload", "Provider detail")
+        .replace("validation_failed", "Validation failed");
+
+    mapped
+        .split_whitespace()
+        .map(|token| {
+            if token.contains('_') || token.contains('-') {
+                load_board_operator_code_label(token)
+            } else {
+                token.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn load_board_webhook_status_label(status: &str) -> String {
@@ -6804,6 +6843,7 @@ fn readiness_label(value: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn load_with_state(stloads_state: Option<&str>) -> LoadBoardLoad {
         LoadBoardLoad {
@@ -6884,6 +6924,49 @@ mod tests {
             }),
             "Status update"
         );
+    }
+
+    #[test]
+    fn normal_visible_row_copy_does_not_expose_raw_machine_codes() {
+        let load = load_with_state(Some("stloads_push_failed_provider_rejected"));
+        let event = StloadsWebhookEvent {
+            id: "event-raw-copy".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            load_id: load.id.clone(),
+            load_number: load.load_number.clone(),
+            status: "stloads_webhook_status_received".to_string(),
+            result: "validation_failed".to_string(),
+            message: "provider_response_body raw_payload sync_error_id validation_failed"
+                .to_string(),
+            remote_record_id: Some("remote-1".to_string()),
+            actor_email: None,
+            received_at: "2026-05-25T10:00:00Z".to_string(),
+        };
+        let normal_permissions = vec!["loads.read".to_string()];
+        let visible_copy = vec![
+            load_board_status_label(&load).to_string(),
+            load_board_action_state(&load).to_string(),
+            sync_error_reason(&load).to_string(),
+            load_board_webhook_status_label(&event.status),
+            load_board_webhook_result_label(&event.result),
+            load_board_operator_message_label(&financial_text_visibility_label_for_permissions(
+                &event.message,
+                &normal_permissions,
+            )),
+        ];
+
+        for value in visible_copy {
+            let lower = value.to_ascii_lowercase();
+            assert!(
+                !lower.contains('_')
+                    && !lower.contains("raw_payload")
+                    && !lower.contains("provider_response_body")
+                    && !lower.contains("sync_error_id")
+                    && !lower.contains("validation_failed")
+                    && !lower.contains("stloads_webhook"),
+                "normal row copy exposed raw code: {value}"
+            );
+        }
     }
 
     #[test]
@@ -7030,6 +7113,41 @@ mod tests {
                 .expect("stale data should be visible")
                 .label,
             "Stale data"
+        );
+    }
+
+    #[test]
+    fn load_board_state_regression_covers_empty_loading_error_stale_partial_and_degraded() {
+        let empty =
+            load_board_empty_state(LoadBoardView::SyncErrors, 0, &LoadBoardFilters::default());
+        assert_eq!(empty.title, "No sync errors");
+        assert_eq!(load_board_page_state(true, false, 0, None), "Loading");
+
+        let backend_error =
+            load_board_error_state_for_status(500, LoadBoardErrorSurface::BoardRead);
+        assert_eq!(backend_error.label, "Backend unavailable");
+        assert!(backend_error.retryable);
+
+        let degraded =
+            load_board_degraded_state(4, None, Some("Webhook events unavailable".to_string()))
+                .expect("existing rows should remain visible when STLoads is degraded");
+        assert_eq!(degraded.label, "STLoads unavailable");
+        assert_eq!(degraded.message, "Showing last Saber TMS board state.");
+        assert_eq!(
+            load_board_table_shell_class(4, None, Some("Webhook events unavailable".to_string()),),
+            "loadboards-table-scroll loadboards-table-stale"
+        );
+
+        let stale_policy = load_board_refresh_failure_policy(4, true, 2);
+        assert!(stale_policy.preserve_rows);
+        assert!(stale_policy.preserve_selection);
+        assert!(stale_policy.preserve_inspector_events);
+        assert_eq!(stale_policy.banner_label, "Stale data");
+
+        assert_eq!(load_board_partial_failure_label(2, 1), "Partial failure");
+        assert_eq!(
+            load_board_bulk_queue_result_message(2, 1, 1),
+            "Partial failure; Queued 2 for STLoads; 1 failed; 1 skipped"
         );
     }
 
@@ -7638,10 +7756,33 @@ mod tests {
     }
 
     #[test]
+    fn optimistic_rollback_policy_covers_all_failed_operator_action_paths() {
+        assert!(!load_board_action_should_rollback_optimistic_failure(Some(
+            200
+        )));
+        assert!(!load_board_action_should_rollback_optimistic_failure(Some(
+            202
+        )));
+
+        for status in [400, 401, 403, 409, 422, 429, 500, 503] {
+            assert!(
+                load_board_action_should_rollback_optimistic_failure(Some(status)),
+                "status {status} should rollback optimistic state"
+            );
+        }
+
+        assert!(load_board_action_should_rollback_optimistic_failure(None));
+    }
+
+    #[test]
     fn permission_gates_cover_board_read_mutations_retries_export_and_financial_fields() {
-        let ready = load_with_state(None);
-        let posted = load_with_state(Some("posted"));
-        let failed = load_with_state(Some("failed"));
+        let mut ready = load_with_state(None);
+        ready.updated_at = "2026-05-27T02:00:00Z".to_string();
+        let mut posted = load_with_state(Some("posted"));
+        posted.updated_at = "2026-05-27T02:00:00Z".to_string();
+        let mut failed = load_with_state(Some("failed"));
+        failed.updated_at = "2026-05-27T02:00:00Z".to_string();
+        let now = Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap();
         let read_only = vec!["loads.read".to_string()];
         let push_only = vec!["loads.push".to_string()];
         let stloads = vec!["loads.stloads".to_string()];
@@ -7666,21 +7807,33 @@ mod tests {
         assert!(load_board_can_read_board_state(&admin));
         assert!(!load_board_can_push_to_stloads(&ready, &read_only));
         assert!(load_board_can_push_to_stloads(&ready, &stloads));
-        assert!(load_board_action_enabled(
-            LoadBoardOperatorAction::Withdraw,
-            &posted,
-            &stloads
-        ));
-        assert!(load_board_action_enabled(
-            LoadBoardOperatorAction::Close,
-            &posted,
-            &stloads
-        ));
-        assert!(load_board_action_enabled(
-            LoadBoardOperatorAction::Requeue,
-            &failed,
-            &stloads
-        ));
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Withdraw,
+                &posted,
+                &stloads,
+                now,
+            ),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Close,
+                &posted,
+                &stloads,
+                now,
+            ),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Requeue,
+                &failed,
+                &stloads,
+                now,
+            ),
+            "Ready"
+        );
         assert!(!load_board_webhook_event_retry_allowed(
             &retryable_event,
             &read_only
@@ -7707,6 +7860,139 @@ mod tests {
             margin_visibility_label_for_permissions(Some("240"), &finance),
             "Ready"
         );
+    }
+
+    #[test]
+    fn permission_gate_regression_covers_financial_technical_mutations_and_export() {
+        let mut ready = load_with_state(None);
+        ready.updated_at = "2026-05-27T02:00:00Z".to_string();
+        let mut posted = load_with_state(Some("posted"));
+        posted.updated_at = "2026-05-27T02:00:00Z".to_string();
+        let mut failed = load_with_state(Some("failed"));
+        failed.updated_at = "2026-05-27T02:00:00Z".to_string();
+
+        let read_only = vec!["loads.read".to_string()];
+        let finance = vec!["loads.financials".to_string()];
+        let support = vec!["support.loadboards".to_string()];
+        let export = vec!["loads.export".to_string()];
+        let admin = vec!["loads.admin".to_string()];
+        let push_only = vec!["loads.push".to_string()];
+        let withdraw_only = vec!["loads.withdraw".to_string()];
+        let close_only = vec!["loads.close".to_string()];
+        let retry_only = vec!["loads.retry".to_string()];
+
+        assert_eq!(
+            rate_visibility_label_for_permissions(Some("1800"), &read_only),
+            "Restricted"
+        );
+        assert_eq!(
+            margin_visibility_label_for_permissions(Some("240"), &read_only),
+            "Restricted"
+        );
+        assert_eq!(
+            financial_text_visibility_label_for_permissions("Posted rate $1,800", &read_only),
+            "Financial detail restricted"
+        );
+        assert_eq!(
+            rate_visibility_label_for_permissions(Some("1800"), &finance),
+            "Rate set"
+        );
+        assert_eq!(
+            margin_visibility_label_for_permissions(Some("240"), &admin),
+            "Ready"
+        );
+
+        assert!(!load_board_can_view_technical_details(&read_only));
+        assert!(!load_board_can_view_technical_details(&finance));
+        assert!(load_board_can_view_technical_details(&support));
+        assert!(load_board_can_view_technical_details(&admin));
+
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Push,
+                &ready,
+                &read_only,
+                Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap(),
+            ),
+            "Not permitted"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Push,
+                &ready,
+                &push_only,
+                Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap(),
+            ),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Withdraw,
+                &posted,
+                &withdraw_only,
+                Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap(),
+            ),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Close,
+                &posted,
+                &close_only,
+                Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap(),
+            ),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Requeue,
+                &failed,
+                &retry_only,
+                Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap(),
+            ),
+            "Ready"
+        );
+        assert_eq!(
+            load_board_action_disabled_reason_at(
+                LoadBoardOperatorAction::Close,
+                &posted,
+                &push_only,
+                Utc.with_ymd_and_hms(2026, 5, 27, 2, 5, 0).unwrap(),
+            ),
+            "Not permitted"
+        );
+
+        let rows = vec![ready.clone()];
+        let denied_export = load_board_bulk_export(
+            &rows,
+            &LoadBoardFilters::default(),
+            LoadBoardView::All,
+            &read_only,
+            false,
+        );
+        assert!(!denied_export.enabled);
+        assert_eq!(denied_export.reason, "Not permitted");
+
+        let loading_export = load_board_bulk_export(
+            &rows,
+            &LoadBoardFilters::default(),
+            LoadBoardView::All,
+            &export,
+            true,
+        );
+        assert!(!loading_export.enabled);
+        assert_eq!(loading_export.reason, "Loading");
+
+        let allowed_export = load_board_bulk_export(
+            &rows,
+            &LoadBoardFilters::default(),
+            LoadBoardView::All,
+            &export,
+            false,
+        );
+        assert!(allowed_export.enabled);
+        assert_eq!(allowed_export.reason, "Ready");
+        assert!(allowed_export.url.starts_with(LOAD_BOARD_EXPORT_ROUTE));
     }
 
     #[test]
@@ -8918,6 +9204,116 @@ mod tests {
         assert_eq!(restored.cursor, Some(150));
         assert_eq!(restored.webhook_cursor, Some(225));
         assert!(!restored.inspector_open);
+    }
+
+    #[test]
+    fn load_board_operator_state_regression_covers_filters_sort_paging_preferences_and_url() {
+        let mut target = load_with_state(Some("posted"));
+        target.id = "load-target".to_string();
+        target.load_number = "SBR-500".to_string();
+        target.customer = Some("Acme Distribution".to_string());
+        target.origin = Some("Dallas, TX".to_string());
+        target.destination = Some("Atlanta, GA".to_string());
+        target.equipment_requirements = Some("Dry van".to_string());
+        target.owner = Some("operator@saber.test".to_string());
+        target.updated_at = "2026-05-27T14:00:00Z".to_string();
+
+        let mut other = load_with_state(Some("failed"));
+        other.id = "load-other".to_string();
+        other.load_number = "SBR-499".to_string();
+        other.customer = Some("Northwind".to_string());
+        other.origin = Some("Austin, TX".to_string());
+        other.destination = Some("Miami, FL".to_string());
+        other.equipment_requirements = Some("Reefer".to_string());
+        other.owner = Some("other@saber.test".to_string());
+        other.updated_at = "2026-05-26T14:00:00Z".to_string();
+
+        let mut filters = LoadBoardFilters {
+            search: "SBR-500".to_string(),
+            board_status: "Posted".to_string(),
+            customer: "Acme".to_string(),
+            lane: "Atlanta".to_string(),
+            equipment: "Dry".to_string(),
+            posted_by: "operator@".to_string(),
+            date_from: "2026-05-27".to_string(),
+            date_to: "2026-05-27".to_string(),
+            sort: "customer_asc".to_string(),
+            ..LoadBoardFilters::default()
+        };
+        filters.flags.booked = false;
+
+        let filtered = load_board_apply_filters(vec![other, target.clone()], &filters);
+        assert_eq!(filtered, vec![target.clone()]);
+
+        let queued_view = load_board_saved_view_by_id("queued");
+        assert_eq!(queued_view.view, LoadBoardView::PostingQueue);
+        assert_eq!(
+            load_board_saved_view_route_contract(&queued_view),
+            "GET /api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"
+        );
+
+        assert_eq!(
+            load_board_loads_page_route(Some(75)),
+            "/api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc&cursor=75"
+        );
+        assert_eq!(
+            load_board_webhook_events_page_route(Some(75)),
+            "/api/loadboard/stloads/events?limit=75&cursor=75"
+        );
+        assert_eq!(load_board_sort_label("customer_asc"), "Customer A-Z");
+
+        let mut handoff_columns = load_board_handoff_column_preferences();
+        load_board_toggle_column(&mut handoff_columns, LoadBoardColumnId::Carrier);
+        assert!(load_board_column_visible(
+            &handoff_columns,
+            LoadBoardColumnId::Load
+        ));
+        assert!(!load_board_column_visible(
+            &handoff_columns,
+            LoadBoardColumnId::Carrier
+        ));
+        assert_eq!(
+            load_board_table_class(false, LoadBoardDensity::Compact),
+            "loadboards-table loadboards-density-compact"
+        );
+
+        let state = LoadBoardUrlState {
+            selected_saved_view: queued_view.id.to_string(),
+            selected_id: Some(target.id.clone()),
+            filters: filters.clone(),
+            cursor: Some(75),
+            webhook_cursor: Some(75),
+            inspector_open: false,
+        };
+        let query = load_board_url_state_to_query(&state);
+        let restored = load_board_url_state_from_query(&query).unwrap();
+        assert_eq!(restored.selected_saved_view, queued_view.id);
+        assert_eq!(restored.selected_id.as_deref(), Some("load-target"));
+        assert_eq!(restored.filters, filters);
+        assert_eq!(restored.cursor, Some(75));
+        assert_eq!(restored.webhook_cursor, Some(75));
+        assert!(!restored.inspector_open);
+
+        let preferences = LoadBoardPreferences {
+            selected_saved_view: restored.selected_saved_view,
+            filters: restored.filters,
+            density: LoadBoardDensity::Compact,
+            handoff_columns,
+            webhook_columns: load_board_webhook_column_preferences(),
+            inspector_width_px: 460,
+            inspector_open: restored.inspector_open,
+        };
+        let restored_preferences = load_board_preferences_from_storage(
+            &load_board_preferences_storage_value(&preferences),
+        )
+        .unwrap();
+        assert_eq!(restored_preferences.selected_saved_view, "queued");
+        assert_eq!(restored_preferences.filters.search, "SBR-500");
+        assert_eq!(restored_preferences.density, LoadBoardDensity::Compact);
+        assert!(!load_board_column_visible(
+            &restored_preferences.handoff_columns,
+            LoadBoardColumnId::Carrier
+        ));
     }
 
     #[test]

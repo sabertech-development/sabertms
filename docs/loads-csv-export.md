@@ -55,6 +55,20 @@ Every successful export writes `search_audit_log` with route `GET /api/loadboard
 
 Audit failures return `load_export_audit_failed`. Exports must not silently bypass audit.
 
+## Load Boards Export Contract Tests
+
+Load Boards export contract tests verify permission checks, filters, redaction, row limits, and audit log creation for `GET /api/loadboard/loads/export`.
+
+The tests cover:
+
+- `loads.export` and legacy `search.export` permission acceptance.
+- Denial when a user only has read permission.
+- Filter binding for search, status, date range, customer, carrier, owner, lane, pickup, delivery, document, tracking, accounting, STLoads state, references, archive scope, and selected ids.
+- `LOADS_EXPORT_MAX_ROWS` enforcement through the backend query limit and audit metadata.
+- Profitability redaction for users without accounting or financial permission.
+- Allowlisted CSV headers only, with restricted ids, internal notes, credentials, tokens, cookies, authorization values, and API keys excluded.
+- `search_audit_log` evidence with route, operation, company, selected count, filters, row count, duration, and correlation id.
+
 ## Release Gate
 
 Production release is blocked when export permission, company scope, row cap, safe filename, CSV escaping, allowlisted headers, selected id validation, or audit evidence is missing.

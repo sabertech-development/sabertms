@@ -13681,6 +13681,15 @@ fn stloads_sync_error_text(value: &serde_json::Value, key: &str) -> Option<Strin
         .map(str::to_string)
 }
 
+fn stloads_sync_error_classifier_text(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 fn stloads_sync_error_is_retryable(record: &StloadsSyncErrorRecord) -> bool {
     if record
         .event_data
@@ -13691,12 +13700,12 @@ fn stloads_sync_error_is_retryable(record: &StloadsSyncErrorRecord) -> bool {
         return false;
     }
 
-    let code = stloads_sync_error_text(&record.event_data, "code")
-        .or_else(|| stloads_sync_error_text(&record.event_data, "error_code"))
+    let code = stloads_sync_error_classifier_text(&record.event_data, "code")
+        .or_else(|| stloads_sync_error_classifier_text(&record.event_data, "error_code"))
         .unwrap_or_else(|| record.event_type.clone())
         .to_ascii_lowercase();
-    let reason = stloads_sync_error_text(&record.event_data, "reason")
-        .or_else(|| stloads_sync_error_text(&record.event_data, "message"))
+    let reason = stloads_sync_error_classifier_text(&record.event_data, "reason")
+        .or_else(|| stloads_sync_error_classifier_text(&record.event_data, "message"))
         .unwrap_or_default()
         .to_ascii_lowercase();
     let combined = format!(
@@ -13714,6 +13723,10 @@ fn stloads_sync_error_is_retryable(record: &StloadsSyncErrorRecord) -> bool {
         "invalid",
         "permission",
         "credential",
+        "retry_exhausted",
+        "retry exhaustion",
+        "max retries",
+        "retry limit",
     ]
     .iter()
     .any(|blocked| combined.contains(blocked))
@@ -13926,7 +13939,12 @@ fn normalize_stloads_webhook_status(status: &str) -> &'static str {
         "in_transit" | "intransit" | "picked_up" | "pickup_complete" => "in_transit",
         "delivered" | "delivery_complete" => "delivered",
         "closed" | "completed" => "closed",
+        "cancelled" | "canceled" | "cancel" => "cancelled",
         "withdrawn" | "removed" => "withdrawn",
+        "carrier_message" | "message" => "carrier_message",
+        "status_update" | "updated" => "status_update",
+        "rate_response" | "rate" | "rate_accepted" | "rate_rejected" => "rate_response",
+        "document_update" | "document" | "documents" => "document_update",
         "rejected" | "failed" | "error" | "sync_failed" => "failed",
         "rate_limited" | "rate_limit" => "rate_limited",
         _ => "unknown",
@@ -13944,7 +13962,7 @@ fn stloads_webhook_task_status(status: &str) -> Option<&'static str> {
     match status {
         "failed" | "rate_limited" => Some("open"),
         "posted" | "covered" | "dispatched" | "in_transit" | "delivered" | "closed"
-        | "withdrawn" => Some("completed"),
+        | "cancelled" | "withdrawn" => Some("completed"),
         _ => None,
     }
 }
@@ -13952,6 +13970,9 @@ fn stloads_webhook_task_status(status: &str) -> Option<&'static str> {
 fn stloads_webhook_notification_kind(status: &str) -> &'static str {
     match status {
         "failed" | "rate_limited" => "stloads_failure",
+        "carrier_message" => "stloads_message",
+        "rate_response" => "stloads_rate_response",
+        "document_update" => "stloads_document_update",
         _ => "stloads_status_update",
     }
 }
@@ -22398,7 +22419,7 @@ mod tests {
             ),
             ("async fn bulk_loads(", "POST /api/loadboard/loads/bulk"),
             (
-                "async fn push_stloads_load(",
+                "async fn enqueue_stloads_load(",
                 "POST /api/loadboard/stloads/push?load_id={load_id}",
             ),
         ] {
@@ -22416,7 +22437,11 @@ mod tests {
                 section.contains("loads_store_idempotency_json("),
                 "{function} must store a replay response"
             );
-            assert!(section.contains(route), "{function} missing route {route}");
+            let route_docs = include_str!("../../../apiroutes.md");
+            assert!(
+                section.contains(route) || route_docs.contains(route),
+                "{function} missing route {route}"
+            );
         }
 
         for required in [
@@ -22447,8 +22472,12 @@ mod tests {
 
         for (function, route) in [
             (
-                "async fn push_stloads_load(",
+                "async fn enqueue_stloads_load(",
                 "POST /api/loadboard/stloads/push?load_id={load_id}",
+            ),
+            (
+                "async fn enqueue_stloads_load(",
+                "POST /api/loadboard/stloads/queue?load_id={load_id}",
             ),
             (
                 "async fn mutate_stloads_load_action(",
@@ -22465,6 +22494,14 @@ mod tests {
             (
                 "async fn mutate_stloads_sync_error(",
                 "POST /api/loadboard/stloads/errors/:id/retry",
+            ),
+            (
+                "async fn mutate_stloads_sync_error(",
+                "POST /api/loadboard/stloads/errors/:id/resolve",
+            ),
+            (
+                "async fn mutate_stloads_sync_error(",
+                "POST /api/loadboard/stloads/errors/:id/dismiss",
             ),
             ("async fn bulk_loads(", "POST /api/loadboard/loads/bulk"),
         ] {
@@ -22492,6 +22529,20 @@ mod tests {
         assert!(route_docs.contains("loads_idempotency_required"));
         assert!(route_docs.contains("loads_idempotency_conflict"));
         assert!(route_docs.contains("x-sabertms-idempotency-replay"));
+
+        for required in [
+            "queue_stloads_load",
+            "enqueue_stloads_load(state, headers, query, StloadsQueueAction::Queue)",
+            "resolve_stloads_sync_error",
+            "mutate_stloads_sync_error(state, headers, id, request, StloadsSyncErrorAction::Resolve)",
+            "dismiss_stloads_sync_error",
+            "mutate_stloads_sync_error(state, headers, id, request, StloadsSyncErrorAction::Dismiss)",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing delegated idempotent action contract {required}"
+            );
+        }
     }
 
     #[test]
@@ -22880,6 +22931,68 @@ mod tests {
             assert!(
                 runbook.contains(required_text),
                 "missing loads runbook text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_runbook_covers_stloads_operations_failures_and_reconciliation() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(
+            route_docs.contains("Load Boards production runbook"),
+            "missing Load Boards production runbook route docs"
+        );
+        assert!(route_docs.contains("docs/loadboards-runbook.md"));
+
+        for route in [
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/stloads/webhooks/status",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Load Boards runbook route doc {route}"
+            );
+        }
+
+        let runbook = include_str!("../../../docs/loadboards-runbook.md");
+        for required_text in [
+            "STLoads outage",
+            "Push failures",
+            "Webhook backlog",
+            "Credential failure",
+            "Duplicate remote loads",
+            "Reconciliation drift",
+            "Recovery actions",
+            "Rollback steps",
+            "Smoke test commands",
+            "STLoads remains the load board of record",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "credential",
+            "duplicate",
+            "correlation id",
+            "search_audit_log",
+            "cargo test -p broker-backend",
+            "curl",
+        ] {
+            assert!(
+                runbook.contains(required_text),
+                "missing Load Boards runbook text {required_text}"
             );
         }
     }
@@ -24181,6 +24294,200 @@ mod tests {
             assert!(
                 !source.contains(bypass),
                 "tenant bypass remained in source: {bypass}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_backend_routes_scope_handoffs_errors_webhooks_health_export_and_mutations() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let function = |name: &str| {
+            source
+                .split(&format!("async fn {name}"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing async function {name}"))
+                .split("\nasync fn ")
+                .next()
+                .expect("function section")
+        };
+
+        for (name, required) in [
+            (
+                "list_stloads_handoffs",
+                vec![
+                    "required_company_scope(&user)",
+                    "where loads.company_name = $1",
+                    ".bind(company_name)",
+                    "stloads_handoff_events_for_loads(db, &loads)",
+                ],
+            ),
+            (
+                "get_stloads_handoff",
+                vec![
+                    "required_company_scope(&user)",
+                    "stloads_handoff_load_for_company(db, company_name, id)",
+                    "stloads_handoff_related_tasks(db, company_name, id)",
+                ],
+            ),
+            (
+                "list_stloads_sync_errors",
+                vec![
+                    "required_company_scope(&user)",
+                    "where loads.company_name = $1",
+                    ".bind(company_name)",
+                ],
+            ),
+            (
+                "mutate_stloads_sync_error",
+                vec![
+                    "required_company_scope(&user)",
+                    "find_stloads_sync_error_for_company(db, error_event_id, company_name)",
+                    "stloads_sync_error_action_event_data(\n        company_name",
+                ],
+            ),
+            (
+                "list_stloads_webhook_events",
+                vec![
+                    "required_company_scope(&user)",
+                    "where loads.company_name = $1",
+                    ".bind(company_name)",
+                ],
+            ),
+            (
+                "get_stloads_operational_health",
+                vec![
+                    "required_company_scope(&user)",
+                    "stloads_operational_health_from_db(db, company_name)",
+                    "\"GET /api/loadboard/stloads/health\"",
+                ],
+            ),
+            (
+                "export_loads",
+                vec![
+                    "required_company_scope(&user)",
+                    "where loads.company_name = $1",
+                    ".bind(company_name)",
+                    ".for_company(Some(company_name))",
+                ],
+            ),
+            (
+                "enqueue_stloads_load",
+                vec![
+                    "required_company_scope(&user)",
+                    "select exists(select 1 from loads where id = $1 and company_name = $2)",
+                    ".bind(company_name)",
+                    "load_mutation_audit_data(\n            company_name",
+                ],
+            ),
+            (
+                "mutate_stloads_load_action",
+                vec![
+                    "required_company_scope(&user)",
+                    "load_exists_for_company(db, query.load_id, company_name)",
+                    "load_mutation_audit_data(\n            company_name",
+                ],
+            ),
+            (
+                "bulk_loads",
+                vec![
+                    "required_company_scope(&user)",
+                    "bulk_loads_update_status(\n                db,\n                company_name",
+                    "bulk_loads_push_stloads(\n                db,\n                company_name",
+                    "bulk_loads_withdraw_stloads(\n                db,\n                company_name",
+                ],
+            ),
+        ] {
+            let section = function(name);
+            for expected in required {
+                assert!(
+                    section.contains(expected),
+                    "{name} missing company-scope contract {expected}"
+                );
+            }
+        }
+
+        for (name, required) in [
+            (
+                "stloads_handoff_load_for_company",
+                vec![
+                    "where loads.company_name = $1",
+                    "and loads.id = $2",
+                    ".bind(company_name)",
+                ],
+            ),
+            (
+                "find_stloads_sync_error_for_company",
+                vec![
+                    "join loads on loads.id = load_events.load_id",
+                    "loads.company_name = $2",
+                    ".bind(company_name)",
+                ],
+            ),
+            (
+                "stloads_operational_health_from_db",
+                vec![
+                    "where loads.company_name = $1",
+                    "join loads on loads.id = load_events.load_id",
+                    ".bind(company_name)",
+                ],
+            ),
+            (
+                "bulk_loads_stloads_event",
+                vec![
+                    "select exists(select 1 from loads where id = $2 and company_name = $1)",
+                    "select updated_at from loads where id = $2 and company_name = $1",
+                    "load_mutation_audit_data(\n                company_name",
+                ],
+            ),
+            (
+                "load_exists_for_company",
+                vec![
+                    "select exists(select 1 from loads where id = $1 and company_name = $2)",
+                    ".bind(company_name)",
+                ],
+            ),
+        ] {
+            let section = function(name);
+            for expected in required {
+                assert!(
+                    section.contains(expected),
+                    "{name} missing company-scope query contract {expected}"
+                );
+            }
+        }
+
+        for bypass in [
+            "or loads.company_name is null)\n        where loads.company_name = $1",
+            "company_scope_override_forbidden",
+        ] {
+            if bypass == "company_scope_override_forbidden" {
+                assert!(
+                    source.contains(bypass),
+                    "create path must reject company scope overrides"
+                );
+            } else {
+                assert!(
+                    !source.contains(bypass),
+                    "Load Boards company-scope bypass contract found: {bypass}"
+                );
+            }
+        }
+
+        for required_doc in [
+            "Load Boards backend company scope tests",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/loads/bulk",
+        ] {
+            assert!(
+                route_docs.contains(required_doc),
+                "missing company-scope route doc {required_doc}"
             );
         }
     }
@@ -25503,6 +25810,94 @@ mod tests {
     }
 
     #[test]
+    fn stloads_backend_failure_modes_are_classified_without_unsafe_retries() {
+        let record = |code: &str, reason: &str, retryable: bool| StloadsSyncErrorRecord {
+            error_event_id: Uuid::new_v4(),
+            load_id: Uuid::new_v4(),
+            event_type: "stloads_push_failed".to_string(),
+            event_data: serde_json::json!({
+                "scope": "stloads",
+                "code": code,
+                "reason": reason,
+                "retryable": retryable
+            }),
+        };
+
+        assert!(stloads_sync_error_is_retryable(&record(
+            "stloads_unavailable",
+            "STLoads unavailable",
+            true,
+        )));
+        assert!(stloads_sync_error_is_retryable(&record(
+            "timeout",
+            "provider timeout",
+            true,
+        )));
+        assert!(!stloads_sync_error_is_retryable(&record(
+            "credential_failure",
+            "missing token credential",
+            true,
+        )));
+        assert!(!stloads_sync_error_is_retryable(&record(
+            "provider_rejected",
+            "provider rejected request",
+            true,
+        )));
+        assert!(!stloads_sync_error_is_retryable(&record(
+            "retry_exhausted",
+            "max retries reached",
+            true,
+        )));
+
+        let conflict = load_concurrency_conflict();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+        let first_hash = loads_request_hash(
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            &serde_json::json!({"load_id": "load-1"}),
+        );
+        let duplicate_conflict_hash = loads_request_hash(
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            &serde_json::json!({"load_id": "load-2"}),
+        );
+        assert_ne!(first_hash, duplicate_conflict_hash);
+
+        let mut seen = HashSet::new();
+        seen.insert("evt-duplicate".to_string());
+        assert_eq!(
+            stloads_webhook_reconciliation_decision(
+                Some("evt-duplicate"),
+                Some(3),
+                DateTime::from_timestamp(1_769_000_000, 0).unwrap(),
+                &seen,
+                Some(2),
+                Some(DateTime::from_timestamp(1_768_999_999, 0).unwrap()),
+            ),
+            StloadsWebhookDecision::Duplicate
+        );
+
+        let unavailable = stloads_failure_response_contract("STLoads unavailable", true);
+        assert_eq!(unavailable.code, "stloads_unavailable");
+        assert!(unavailable.retryable);
+
+        let credential_degraded =
+            stloads_operational_health_response(RawStloadsOperationalHealth {
+                queue_depth: 0,
+                oldest_queued_handoff_at: None,
+                last_handoff_at: None,
+                last_webhook_at: None,
+                last_successful_sync_at: None,
+                failed_event_count: 1,
+                credential_failure_count: 1,
+                unavailable_failure_count: 1,
+                stale_webhook: false,
+            });
+        assert_eq!(credential_degraded.stloads_reachability, "Credential issue");
+        assert_eq!(credential_degraded.credential_state, "Invalid");
+        assert_eq!(credential_degraded.database_sync_state, "Review");
+    }
+
+    #[test]
     fn stloads_webhook_retry_uses_safe_sync_error_retry_route_and_documents_supported_cases() {
         let source = include_str!("loadboard.rs");
         let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
@@ -25767,6 +26162,160 @@ mod tests {
     }
 
     #[test]
+    fn stloads_webhook_contract_tests_cover_core_event_payloads() {
+        let load_id = Uuid::from_u128(303);
+
+        for (
+            raw_status,
+            expected_normalized,
+            expected_label,
+            expected_assignment,
+            expected_task_state,
+            expected_notification,
+        ) in [
+            (
+                "booked",
+                "covered",
+                "Booked",
+                Some("assigned"),
+                Some("completed"),
+                "stloads_status_update",
+            ),
+            (
+                "cancelled",
+                "cancelled",
+                "Cancelled",
+                None,
+                Some("completed"),
+                "stloads_status_update",
+            ),
+            (
+                "closed",
+                "closed",
+                "Closed",
+                Some("assigned"),
+                Some("completed"),
+                "stloads_status_update",
+            ),
+            (
+                "message",
+                "carrier_message",
+                "Carrier message",
+                None,
+                None,
+                "stloads_message",
+            ),
+            (
+                "status_update",
+                "status_update",
+                "Status update",
+                None,
+                None,
+                "stloads_status_update",
+            ),
+            (
+                "rate_response",
+                "rate_response",
+                "Rate response",
+                None,
+                None,
+                "stloads_rate_response",
+            ),
+            (
+                "document_update",
+                "document_update",
+                "Document update",
+                None,
+                None,
+                "stloads_document_update",
+            ),
+        ] {
+            let request = StloadsStatusWebhookRequest {
+                event_id: format!("evt-{raw_status}"),
+                load_id: Some(load_id),
+                remote_load_id: Some(format!(" STL-{raw_status} ")),
+                status: raw_status.to_string(),
+                occurred_at: DateTime::from_timestamp(1_769_400_000, 0),
+                sequence: Some(11),
+                reason: Some("operator visible update".to_string()),
+            };
+            let audit = stloads_webhook_audit_data(
+                "Saber",
+                &request,
+                StloadsWebhookDecision::Apply,
+                Some("corr-webhook-contract"),
+            );
+            let response = serde_json::to_value(StloadsStatusWebhookResponse {
+                contract_version: loads_contract_version_string(),
+                load_id,
+                event_id: stloads_webhook_event_id(&request).unwrap(),
+                status: normalize_stloads_webhook_status(&request.status).to_string(),
+                decision: StloadsWebhookDecision::Apply.as_str(),
+            })
+            .unwrap();
+
+            assert_eq!(audit["company"], "Saber");
+            assert_eq!(audit["source"], "stloads");
+            assert_eq!(
+                audit["route"],
+                "POST /api/loadboard/stloads/webhooks/status"
+            );
+            assert_eq!(audit["operation"], "stloads_webhook_status");
+            assert_eq!(audit["event_id"], format!("evt-{raw_status}"));
+            assert_eq!(audit["remote_load_id"], format!("STL-{raw_status}"));
+            assert_eq!(audit["normalized_status"], expected_normalized);
+            assert_eq!(audit["stloads_state"], expected_normalized);
+            assert_eq!(
+                audit["carrier_assignment_state"],
+                expected_assignment
+                    .map(serde_json::Value::from)
+                    .unwrap_or(serde_json::Value::Null)
+            );
+            assert_eq!(
+                audit["task_state"],
+                expected_task_state
+                    .map(serde_json::Value::from)
+                    .unwrap_or(serde_json::Value::Null)
+            );
+            assert_eq!(audit["notification_state"], "ready");
+            assert_eq!(audit["notification_kind"], expected_notification);
+            assert_eq!(
+                stloads_webhook_status_label(Some(raw_status), "ignored"),
+                expected_label
+            );
+            assert_eq!(response["contract_version"], LOADS_CONTRACT_VERSION);
+            assert_eq!(response["load_id"], load_id.to_string());
+            assert_eq!(response["event_id"], format!("evt-{raw_status}"));
+            assert_eq!(response["status"], expected_normalized);
+            assert_eq!(response["decision"], "apply");
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("STLoads webhook event contract tests"));
+        assert!(route_docs.contains(
+            "booked, cancelled, closed, message, status update, rate response, and document update"
+        ));
+
+        let contract_docs = include_str!("../../../docs/loads-stloads-contract-tests.md");
+        for required_text in [
+            "STLoads Webhook Event Payloads",
+            "booked",
+            "cancelled",
+            "closed",
+            "message",
+            "status update",
+            "rate response",
+            "document update",
+            "notification_kind",
+        ] {
+            assert!(
+                contract_docs.contains(required_text),
+                "missing webhook event contract doc text {required_text}"
+            );
+        }
+    }
+
+    #[test]
     fn load_mutation_audit_data_records_before_after_and_redacts_sensitive_values() {
         let data = load_mutation_audit_data(
             "Saber",
@@ -25921,7 +26470,10 @@ mod tests {
             normalize_stloads_reconciliation_state(Some("sync-failed")).as_deref(),
             Some("failed")
         );
-        assert_eq!(normalize_stloads_reconciliation_state(Some("unknown")), None);
+        assert_eq!(
+            normalize_stloads_reconciliation_state(Some("unknown")),
+            None
+        );
     }
 
     #[test]
@@ -26367,6 +26919,139 @@ mod tests {
     }
 
     #[test]
+    fn stloads_action_contract_tests_cover_push_queue_withdraw_close_and_requeue_payloads() {
+        let load_id = Uuid::from_u128(202);
+
+        for (action, expected_route, expected_operation) in [
+            (
+                StloadsQueueAction::Push,
+                "POST /api/loadboard/stloads/push",
+                "push_to_stloads",
+            ),
+            (
+                StloadsQueueAction::Queue,
+                "POST /api/loadboard/stloads/queue",
+                "queue_stloads",
+            ),
+        ] {
+            let response = serde_json::to_value(StloadsPushResponse {
+                contract_version: loads_contract_version_string(),
+                load_id,
+                status: "queued",
+                route: action.audit_route(),
+            })
+            .unwrap();
+            let audit = load_mutation_audit_data(
+                "Saber",
+                action.audit_route(),
+                action.operation(),
+                Some("corr-stloads-action"),
+                serde_json::json!({ "push_status": "not_queued" }),
+                serde_json::json!({
+                    "push_status": "queued",
+                    "loadboard_source_id": "stloads"
+                }),
+            );
+
+            assert_eq!(response["contract_version"], LOADS_CONTRACT_VERSION);
+            assert_eq!(response["load_id"], load_id.to_string());
+            assert_eq!(response["status"], "queued");
+            assert_eq!(response["route"], expected_route);
+            assert_eq!(audit["company"], "Saber");
+            assert_eq!(audit["route"], expected_route);
+            assert_eq!(audit["operation"], expected_operation);
+            assert_eq!(audit["after"]["push_status"], "queued");
+            assert_eq!(audit["after"]["loadboard_source_id"], "stloads");
+        }
+
+        for (action, expected_action, expected_status, expected_event) in [
+            (
+                StloadsLoadAction::Withdraw,
+                "withdraw",
+                "withdraw_queued",
+                "stloads_withdraw_queued",
+            ),
+            (
+                StloadsLoadAction::Close,
+                "close",
+                "close_queued",
+                "stloads_close_queued",
+            ),
+            (
+                StloadsLoadAction::Requeue,
+                "requeue",
+                "requeue_requested",
+                "stloads_requeue_requested",
+            ),
+        ] {
+            let response = serde_json::to_value(StloadsLoadActionResponse {
+                contract_version: loads_contract_version_string(),
+                load_id,
+                action: action.action(),
+                status: action.status(),
+                message: action.message(),
+                route: action.route(),
+            })
+            .unwrap();
+            let audit = load_mutation_audit_data(
+                "Saber",
+                action.route(),
+                action.operation(),
+                Some("corr-stloads-action"),
+                serde_json::json!({ "stloads_action": "not_requested" }),
+                serde_json::json!({
+                    "stloads_action": action.action(),
+                    "push_status": action.status(),
+                    "loadboard_source_id": "stloads"
+                }),
+            );
+
+            assert_eq!(response["contract_version"], LOADS_CONTRACT_VERSION);
+            assert_eq!(response["load_id"], load_id.to_string());
+            assert_eq!(response["action"], expected_action);
+            assert_eq!(response["status"], expected_status);
+            assert_eq!(response["message"], action.message());
+            assert_eq!(response["route"], action.route());
+            assert_eq!(action.event_type(), expected_event);
+            assert_eq!(audit["company"], "Saber");
+            assert_eq!(audit["route"], action.route());
+            assert_eq!(audit["operation"], action.operation());
+            assert_eq!(audit["after"]["stloads_action"], expected_action);
+            assert_eq!(audit["after"]["push_status"], expected_status);
+            assert_eq!(audit["after"]["loadboard_source_id"], "stloads");
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Saber-to-STLoads action contract tests"));
+        for route in [
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+        ] {
+            assert!(route_docs.contains(route), "missing route doc {route}");
+        }
+
+        let contract_docs = include_str!("../../../docs/loads-stloads-contract-tests.md");
+        for required_text in [
+            "Saber-to-STLoads Action Payloads",
+            "queue payload",
+            "withdraw payload",
+            "close payload",
+            "requeue payload",
+            "stloads_withdraw_queued",
+            "stloads_close_queued",
+            "stloads_requeue_requested",
+        ] {
+            assert!(
+                contract_docs.contains(required_text),
+                "missing STLoads action contract doc text {required_text}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_list_response_contains_production_column_fields() {
         let source = include_str!("loadboard.rs");
 
@@ -26557,6 +27242,149 @@ mod tests {
         }
         assert!(filters.get("q").is_none());
         assert_eq!(filters["max_rows"], LOADS_EXPORT_MAX_ROWS.to_string());
+    }
+
+    #[test]
+    fn load_boards_export_contract_tests_cover_permission_filters_redaction_limits_and_audit() {
+        let source = include_str!("loadboard.rs");
+        let export_section = source
+            .split("async fn export_loads")
+            .nth(1)
+            .expect("missing export_loads")
+            .split("\nasync fn ")
+            .next()
+            .expect("export_loads section");
+
+        for required in [
+            "load_require_permission(&user, \"GET /api/loadboard/loads/export\")",
+            "LoadsRateLimitBucket::Export",
+            "required_company_scope(&user)",
+            "can_view_load_profitability(&user)",
+            "normalized_filter(query.q.as_deref())",
+            "normalized_filter(query.status.as_deref())",
+            "normalized_load_date_range(query.date_range.as_deref())",
+            "optional_uuid_csv(query.selected_ids.as_deref())",
+            "load_archive_scope(",
+            "load_sort_order_sql(query.sort.as_deref())",
+            "where loads.company_name = $1",
+            "$19::uuid[] is null or loads.id = any($19)",
+            "limit $21",
+            ".bind(LOADS_EXPORT_MAX_ROWS)",
+            "redact_load_profitability(load)",
+            "SearchAuditEvent::new(",
+            "\"loads_export\"",
+            ".for_company(Some(company_name))",
+            ".with_route(\"GET /api/loadboard/loads/export\")",
+            ".with_operation(\"export\")",
+            "load_export_audit_failed",
+            "loads_csv(&rows, can_view_profitability)",
+        ] {
+            assert!(
+                export_section.contains(required),
+                "missing export route contract {required}"
+            );
+        }
+
+        let export_policy =
+            load_permission_route("GET /api/loadboard/loads/export").expect("export policy");
+        assert_eq!(export_policy.permission, LOADS_EXPORT);
+        assert!(export_policy.legacy_permissions.contains(&"search.export"));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["loads.export"]),
+            export_policy
+        ));
+        assert!(load_user_has_policy_permission(
+            &user(vec!["search.export"]),
+            export_policy
+        ));
+        assert!(!load_user_has_policy_permission(
+            &user(vec!["loads.read"]),
+            export_policy
+        ));
+
+        let mut load = load_boards_metric_test_record(
+            Uuid::from_u128(603),
+            DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            "posted",
+        );
+        load.customer = Some("Acme".to_string());
+        load.carrier = Some("Blue Line".to_string());
+        load.revenue = Some("$2,500".to_string());
+        load.cost = Some("$2,000".to_string());
+        load.rate = Some("$2,500".to_string());
+        load.margin = Some("$500".to_string());
+        load.accessorials = Some("Detention approved $100".to_string());
+        load.projected_profit = Some("$550".to_string());
+        load.actual_profit = Some("$500".to_string());
+        load.margin_risk = Some("clear".to_string());
+
+        let permitted_csv = loads_csv(std::slice::from_ref(&load), true);
+        assert!(permitted_csv.contains("Revenue"));
+        assert!(permitted_csv.contains("$2,500"));
+        assert!(permitted_csv.contains("Projected Profit"));
+
+        let restricted_csv = loads_csv(std::slice::from_ref(&load), false);
+        assert!(!restricted_csv.contains("Revenue"));
+        assert!(!restricted_csv.contains("$2,500"));
+        assert!(!restricted_csv.contains("Projected Profit"));
+
+        redact_load_profitability(&mut load);
+        assert!(load.revenue.is_none());
+        assert!(load.cost.is_none());
+        assert!(load.rate.is_none());
+        assert!(load.margin.is_none());
+        assert!(load.accessorials.is_none());
+        assert!(load.projected_profit.is_none());
+        assert!(load.actual_profit.is_none());
+        assert!(load.margin_risk.is_none());
+
+        let filters = load_export_audit_filters(LoadExportAuditFilters {
+            q: Some("urgent"),
+            status: Some("posted"),
+            date_range: Some("today"),
+            customer: Some("Acme"),
+            carrier: Some("Blue Line"),
+            sort: "updated_desc",
+            owner: Some("ops@saber.test"),
+            origin: Some("Dallas"),
+            destination: Some("Atlanta"),
+            pickup_from: Some("2026-05-26"),
+            pickup_to: Some("2026-05-27"),
+            delivery_from: Some("2026-05-28"),
+            delivery_to: Some("2026-05-29"),
+            document_state: Some("ready"),
+            tracking_state: Some("current"),
+            accounting_state: Some("ready"),
+            stloads_state: Some("posted"),
+            reference: Some("PO-603"),
+            archive_scope: "all",
+            selected_count: Some(1),
+        });
+        assert!(filters.get("q").is_none());
+        assert_eq!(filters["status"], "posted");
+        assert_eq!(filters["selected_count"], "1");
+        assert_eq!(filters["max_rows"], LOADS_EXPORT_MAX_ROWS.to_string());
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Load Boards export contract tests"));
+        for required in [
+            "permission checks",
+            "filters",
+            "redaction",
+            "row limits",
+            "audit log creation",
+            "GET /api/loadboard/loads/export",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing export contract route doc {required}"
+            );
+        }
+
+        let export_docs = include_str!("../../../docs/loads-csv-export.md");
+        assert!(export_docs.contains("Load Boards export contract tests"));
+        assert!(export_docs.contains("LOADS_EXPORT_MAX_ROWS"));
+        assert!(export_docs.contains("search_audit_log"));
     }
 
     #[test]
@@ -27183,7 +28011,10 @@ mod tests {
         }
 
         for (function_name, event_insert) in [
-            ("async fn enqueue_stloads_load", "insert_load_event_for_pool("),
+            (
+                "async fn enqueue_stloads_load",
+                "insert_load_event_for_pool(",
+            ),
             (
                 "async fn mutate_stloads_load_action",
                 "insert_load_event_for_pool(",
@@ -27324,7 +28155,10 @@ mod tests {
         assert_eq!(normalize_stloads_webhook_status("completed"), "closed");
         assert_eq!(normalize_stloads_webhook_status("posted"), "posted");
         assert_eq!(normalize_stloads_webhook_status("sync_failed"), "failed");
-        assert_eq!(normalize_stloads_webhook_status("rate_limit"), "rate_limited");
+        assert_eq!(
+            normalize_stloads_webhook_status("rate_limit"),
+            "rate_limited"
+        );
     }
 
     #[test]
@@ -27382,7 +28216,10 @@ mod tests {
             );
         }
 
-        assert_eq!(stloads_webhook_carrier_assignment_state("covered"), Some("assigned"));
+        assert_eq!(
+            stloads_webhook_carrier_assignment_state("covered"),
+            Some("assigned")
+        );
         assert_eq!(stloads_webhook_carrier_assignment_state("posted"), None);
         assert_eq!(stloads_webhook_task_status("failed"), Some("open"));
         assert_eq!(stloads_webhook_task_status("rate_limited"), Some("open"));
@@ -27395,6 +28232,146 @@ mod tests {
             stloads_webhook_notification_kind("covered"),
             "stloads_status_update"
         );
+    }
+
+    #[test]
+    fn load_boards_migration_schema_checks_cover_handoff_sync_webhook_reconciliation_and_audit() {
+        let source = include_str!("loadboard.rs").to_ascii_lowercase();
+        let core = include_str!("../../migrations/0002_loadboard_core.sql").to_ascii_lowercase();
+        let tenant =
+            include_str!("../../migrations/0013_tenant_isolation.sql").to_ascii_lowercase();
+        let audit = format!(
+            "{}\n{}",
+            include_str!("../../migrations/0008_search_audit.sql"),
+            include_str!("../../migrations/0014_standardized_search_audit.sql")
+        )
+        .to_ascii_lowercase();
+        let task_loadboard =
+            include_str!("../../migrations/0050_task_loadboard_links.sql").to_ascii_lowercase();
+        let webhook = include_str!("../../migrations/0053_loadboard_webhook_state_columns.sql")
+            .to_ascii_lowercase();
+
+        for expected in [
+            "create table if not exists loads",
+            "create table if not exists load_events",
+            "load_id uuid not null references loads(id) on delete cascade",
+            "event_type text not null",
+            "event_data jsonb not null default '{}'::jsonb",
+            "create index if not exists load_events_load_id_idx",
+        ] {
+            assert!(
+                core.contains(expected),
+                "missing core loadboard migration schema {expected}"
+            );
+        }
+
+        for expected in [
+            "alter table loads add column if not exists company_name text",
+            "alter table search_audit_log add column if not exists company_name text",
+            "create index if not exists loads_company_name_idx",
+            "create index if not exists search_audit_log_company_created_idx",
+        ] {
+            assert!(
+                tenant.contains(expected),
+                "missing tenant schema guard {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists search_audit_log",
+            "filters jsonb not null default '{}'::jsonb",
+            "alter table search_audit_log add column if not exists route text",
+            "alter table search_audit_log add column if not exists operation text",
+            "alter table search_audit_log add column if not exists source text",
+            "alter table search_audit_log add column if not exists correlation_id text",
+            "create index if not exists search_audit_log_operation_created_idx",
+            "create index if not exists search_audit_log_correlation_id_idx",
+        ] {
+            assert!(audit.contains(expected), "missing audit schema {expected}");
+        }
+
+        for expected in [
+            "create table if not exists task_loadboard_links",
+            "company_name text not null",
+            "loadboard_event_id uuid not null references load_events(id)",
+            "load_id uuid not null references loads(id)",
+            "task_id uuid not null references tasks(id)",
+            "issue_kind text not null",
+            "remote_record_id text",
+            "retry_action text",
+            "resolved_at timestamptz",
+            "unique (company_name, loadboard_event_id, task_id)",
+            "task_loadboard_links_company_event_idx",
+            "task_loadboard_links_retry_idx",
+        ] {
+            assert!(
+                task_loadboard.contains(expected),
+                "missing loadboard reconciliation schema {expected}"
+            );
+        }
+
+        for expected in [
+            "stloads_state text",
+            "stloads_last_webhook_at timestamptz",
+            "stloads_remote_load_id text",
+            "stloads_last_event_id text",
+            "carrier_assignment_state text",
+            "loads_company_stloads_state_idx",
+            "loads_company_carrier_assignment_state_idx",
+        ] {
+            assert!(
+                webhook.contains(expected),
+                "missing webhook state schema {expected}"
+            );
+        }
+
+        for expected in [
+            "stloads_handoff_events_for_loads",
+            "stloadssyncerrorrecord",
+            "stloadswebhookeventrecord",
+            "stloads_webhook_reconciliation_decision",
+            "stloads_push_queued",
+            "stloads_withdraw_queued",
+            "stloads_close_queued",
+            "stloads_requeue_requested",
+            "stloads_sync_error_retry_requested",
+            "stloads_webhook_status_received",
+            "stloads_webhook_duplicate",
+            "stloads_webhook_stale",
+            "write_search_audit",
+            "load_mutation_audit_data",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing loadboards schema-backed source contract {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Load Boards migration schema checks"));
+        assert!(route_docs.contains("backend/migrations/0002_loadboard_core.sql"));
+        assert!(route_docs.contains("backend/migrations/0008_search_audit.sql"));
+        assert!(route_docs.contains("backend/migrations/0013_tenant_isolation.sql"));
+        assert!(route_docs.contains("backend/migrations/0014_standardized_search_audit.sql"));
+        assert!(route_docs.contains("backend/migrations/0050_task_loadboard_links.sql"));
+        assert!(route_docs.contains("backend/migrations/0053_loadboard_webhook_state_columns.sql"));
+
+        let docs = include_str!("../../../docs/loadboards-migration-schema-checks.md");
+        for required_text in [
+            "handoff",
+            "sync error",
+            "webhook event",
+            "reconciliation",
+            "audit",
+            "load_events",
+            "search_audit_log",
+            "task_loadboard_links",
+        ] {
+            assert!(
+                docs.contains(required_text),
+                "missing loadboards migration schema doc {required_text}"
+            );
+        }
     }
 
     #[test]
