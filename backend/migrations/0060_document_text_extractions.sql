@@ -16,6 +16,8 @@ create table if not exists document_text_extractions (
     )
 );
 
+create extension if not exists pg_trgm with schema public;
+
 create unique index if not exists document_text_extractions_document_idx
     on document_text_extractions(company_name, document_id);
 
