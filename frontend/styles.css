@@ -522,6 +522,36 @@
   font-size: 0.82rem;
 }
 
+.tracking-inspector-list-row-large-shift {
+  border-color: #655437;
+  background: #15120d;
+}
+
+.tracking-inspector-list-row-large-shift strong {
+  color: #f1d38c;
+}
+
+.tracking-inspector-list-row-alert {
+  border-color: #6d3f45;
+  background: #150f12;
+}
+
+.tracking-inspector-list-row-alert strong {
+  color: #f0b4bd;
+}
+
+.tracking-inline-link {
+  color: #8dc7e8;
+  font-weight: 900;
+  text-decoration: none;
+}
+
+.tracking-inline-link:hover,
+.tracking-inline-link:focus-visible {
+  color: #c7eaff;
+  text-decoration: underline;
+}
+
 .tracking-inspector-actions {
   display: flex;
   flex-wrap: wrap;
