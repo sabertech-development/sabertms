@@ -16,14 +16,13 @@ create table if not exists document_text_extractions (
     )
 );
 
-create extension if not exists pg_trgm with schema public;
-
 create unique index if not exists document_text_extractions_document_idx
     on document_text_extractions(company_name, document_id);
 
 create index if not exists document_text_extractions_search_idx
-    on document_text_extractions using gin (redacted_text gin_trgm_ops)
-    where extraction_status = 'completed';
+    on document_text_extractions(company_name, updated_at desc)
+    where extraction_status = 'completed'
+      and redacted_text is not null;
 
 create index if not exists document_text_extractions_status_idx
     on document_text_extractions(company_name, extraction_status, updated_at desc);
