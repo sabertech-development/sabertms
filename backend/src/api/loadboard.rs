@@ -1749,6 +1749,7 @@ pub struct LoadReconciliationFailuresResponse {
 pub struct LoadDocumentChecklistItem {
     pub kind: String,
     pub label: String,
+    pub group: String,
     pub state: String,
     pub document_id: Option<Uuid>,
     pub file_name: Option<String>,
@@ -1758,12 +1759,23 @@ pub struct LoadDocumentChecklistItem {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LoadDocumentChecklistGroup {
+    pub group: String,
+    pub label: String,
+    pub items: Vec<LoadDocumentChecklistItem>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct LoadDocumentsResponse {
     pub contract_version: String,
     pub load_id: Uuid,
     pub required: Vec<LoadDocumentChecklistItem>,
     pub received: Vec<LoadDocumentChecklistItem>,
+    pub approved: Vec<LoadDocumentChecklistItem>,
+    pub rejected: Vec<LoadDocumentChecklistItem>,
+    pub expired: Vec<LoadDocumentChecklistItem>,
     pub missing: Vec<LoadDocumentChecklistItem>,
+    pub groups: Vec<LoadDocumentChecklistGroup>,
     pub readiness: String,
     pub close_blocked: bool,
     pub billing_blocked: bool,
@@ -20978,28 +20990,35 @@ fn load_documents_response(
     let required_document_types = normalize_required_document_types(required_document_types);
     let mut required = Vec::new();
     let mut received = Vec::new();
+    let mut approved = Vec::new();
+    let mut rejected = Vec::new();
+    let mut expired = Vec::new();
     let mut missing = Vec::new();
 
     for kind in required_document_types {
-        let received_document = documents.iter().find(|document| {
+        let matching_document = documents.iter().find(|document| {
             normalize_document_kind(&document.document_type) == kind
-                && document_status_is_received(&document.status)
+                && !document_status_is_removed(&document.status)
         });
+        let group = document_kind_group(&kind);
 
-        let item = match received_document {
+        let item = match matching_document {
             Some(document) => LoadDocumentChecklistItem {
                 kind: kind.clone(),
                 label: document_kind_label(&kind),
-                state: "received".to_string(),
+                group: group.to_string(),
+                state: document_checklist_state(&document.status).to_string(),
                 document_id: Some(document.id),
                 file_name: Some(document.file_name.clone()),
                 route_target: Some(format!("/documents/{}", document.id)),
-                blocks_close: false,
-                blocks_billing: false,
+                blocks_close: document_checklist_state_blocks(&document.status),
+                blocks_billing: document_kind_blocks_billing(&kind)
+                    && document_checklist_state_blocks(&document.status),
             },
             None => LoadDocumentChecklistItem {
                 kind: kind.clone(),
                 label: document_kind_label(&kind),
+                group: group.to_string(),
                 state: "missing".to_string(),
                 document_id: None,
                 file_name: None,
@@ -21010,21 +21029,28 @@ fn load_documents_response(
         };
 
         required.push(item.clone());
-        if item.document_id.is_some() {
-            received.push(item);
-        } else {
-            missing.push(item);
+        match item.state.as_str() {
+            "approved" => approved.push(item.clone()),
+            "received" => received.push(item.clone()),
+            "rejected" => rejected.push(item.clone()),
+            "expired" => expired.push(item.clone()),
+            "missing" => missing.push(item.clone()),
+            _ => {}
         }
     }
 
-    let close_blocked = missing.iter().any(|item| item.blocks_close);
-    let billing_blocked = missing.iter().any(|item| item.blocks_billing);
+    let close_blocked = required.iter().any(|item| item.blocks_close);
+    let billing_blocked = required.iter().any(|item| item.blocks_billing);
 
     LoadDocumentsResponse {
         contract_version: loads_contract_version_string(),
         load_id,
+        groups: load_document_checklist_groups(&required),
         required,
         received,
+        approved,
+        rejected,
+        expired,
         missing,
         readiness: if close_blocked || billing_blocked {
             "blocked".to_string()
@@ -22286,10 +22312,13 @@ fn validate_load_document_status(status: Option<&str>) -> String {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        Some("received") | Some("ready") | Some("complete") | Some("completed")
-        | Some("approved") | Some("active") => "received".to_string(),
+        Some("approved") | Some("active") => "approved".to_string(),
+        Some("received") | Some("ready") | Some("complete") | Some("completed") => {
+            "received".to_string()
+        }
         Some("pending") | Some("missing") | Some("needed") => "pending".to_string(),
         Some("rejected") => "rejected".to_string(),
+        Some("expired") => "expired".to_string(),
         _ => "received".to_string(),
     }
 }
@@ -22324,11 +22353,83 @@ fn document_status_is_received(status: &str) -> bool {
     )
 }
 
+fn document_status_is_removed(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "removed" | "deleted" | "void" | "voided"
+    )
+}
+
+fn document_checklist_state(status: &str) -> &'static str {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "approved" | "active" => "approved",
+        "rejected" => "rejected",
+        "expired" => "expired",
+        "received" | "ready" | "complete" | "completed" => "received",
+        "pending" | "missing" | "needed" => "missing",
+        _ => "received",
+    }
+}
+
+fn document_checklist_state_blocks(status: &str) -> bool {
+    matches!(
+        document_checklist_state(status),
+        "missing" | "rejected" | "expired"
+    )
+}
+
 fn document_kind_blocks_billing(kind: &str) -> bool {
     matches!(
         normalize_document_kind(kind).as_str(),
-        "pod" | "bol" | "invoice" | "lumper_receipt"
+        "pod" | "bol" | "invoice" | "lumper_receipt" | "rate_confirmation"
     )
+}
+
+fn document_kind_group(kind: &str) -> &'static str {
+    match normalize_document_kind(kind).as_str() {
+        "pod" | "invoice" | "lumper_receipt" | "rate_confirmation" | "accessorial_proof" => {
+            "billing"
+        }
+        "carrier_packet" | "insurance" | "w_9" => "carrier",
+        "hazmat_certification" | "scale_ticket" => "compliance",
+        "bol" => "load",
+        "customer_packet" | "customer_rate_confirmation" => "customer",
+        _ => "load",
+    }
+}
+
+fn document_checklist_group_label(group: &str) -> &'static str {
+    match group {
+        "billing" => "Billing",
+        "carrier" => "Carrier",
+        "compliance" => "Compliance",
+        "customer" => "Customer",
+        _ => "Load",
+    }
+}
+
+fn load_document_checklist_groups(
+    items: &[LoadDocumentChecklistItem],
+) -> Vec<LoadDocumentChecklistGroup> {
+    ["load", "customer", "carrier", "billing", "compliance"]
+        .into_iter()
+        .filter_map(|group| {
+            let group_items = items
+                .iter()
+                .filter(|item| item.group == group)
+                .cloned()
+                .collect::<Vec<_>>();
+            if group_items.is_empty() {
+                None
+            } else {
+                Some(LoadDocumentChecklistGroup {
+                    group: group.to_string(),
+                    label: document_checklist_group_label(group).to_string(),
+                    items: group_items,
+                })
+            }
+        })
+        .collect()
 }
 
 fn required_company_scope(user: &AuthUser) -> Result<&str, Response> {
@@ -28405,7 +28506,11 @@ mod tests {
             load_id: Uuid::from_u128(10),
             required: Vec::new(),
             received: Vec::new(),
+            approved: Vec::new(),
+            rejected: Vec::new(),
+            expired: Vec::new(),
             missing: Vec::new(),
+            groups: Vec::new(),
             readiness: "ready".to_string(),
             close_blocked: false,
             billing_blocked: false,
@@ -32740,7 +32845,8 @@ mod tests {
         );
 
         assert_eq!(response.required.len(), 3);
-        assert_eq!(response.received.len(), 2);
+        assert_eq!(response.received.len(), 1);
+        assert_eq!(response.approved.len(), 1);
         assert_eq!(response.missing.len(), 1);
         assert_eq!(response.missing[0].kind, "pod");
         assert_eq!(response.missing[0].label, "POD");
@@ -32751,6 +32857,86 @@ mod tests {
             response.received[0].route_target.as_deref(),
             Some("/documents/00000000-0000-0000-0000-000000000001")
         );
+        assert_eq!(
+            response.approved[0].route_target.as_deref(),
+            Some("/documents/00000000-0000-0000-0000-000000000002")
+        );
+    }
+
+    #[test]
+    fn load_document_checklist_groups_required_documents_and_tracks_review_states() {
+        let load_id = Uuid::from_u128(43);
+        let documents = vec![
+            RawLoadDocumentRecord {
+                id: Uuid::from_u128(10),
+                file_name: "pod.pdf".to_string(),
+                document_type: "pod".to_string(),
+                status: "approved".to_string(),
+            },
+            RawLoadDocumentRecord {
+                id: Uuid::from_u128(11),
+                file_name: "insurance.pdf".to_string(),
+                document_type: "insurance".to_string(),
+                status: "expired".to_string(),
+            },
+            RawLoadDocumentRecord {
+                id: Uuid::from_u128(12),
+                file_name: "carrier-packet.pdf".to_string(),
+                document_type: "carrier_packet".to_string(),
+                status: "rejected".to_string(),
+            },
+        ];
+
+        let response = load_documents_response(
+            load_id,
+            &[
+                "pod".to_string(),
+                "invoice".to_string(),
+                "insurance".to_string(),
+                "carrier_packet".to_string(),
+                "rate_confirmation".to_string(),
+            ],
+            &documents,
+        );
+
+        assert_eq!(response.approved.len(), 1);
+        assert_eq!(response.rejected.len(), 1);
+        assert_eq!(response.expired.len(), 1);
+        assert_eq!(response.missing.len(), 2);
+        assert_eq!(response.readiness, "blocked");
+
+        let billing = response
+            .groups
+            .iter()
+            .find(|group| group.group == "billing")
+            .expect("billing group");
+        assert_eq!(billing.items.len(), 3);
+        assert!(billing
+            .items
+            .iter()
+            .any(|item| item.kind == "pod" && item.state == "approved"));
+        assert!(billing
+            .items
+            .iter()
+            .any(|item| item.kind == "invoice" && item.state == "missing"));
+        assert!(billing
+            .items
+            .iter()
+            .any(|item| item.kind == "rate_confirmation" && item.state == "missing"));
+
+        let carrier = response
+            .groups
+            .iter()
+            .find(|group| group.group == "carrier")
+            .expect("carrier group");
+        assert!(carrier
+            .items
+            .iter()
+            .any(|item| item.kind == "insurance" && item.state == "expired"));
+        assert!(carrier
+            .items
+            .iter()
+            .any(|item| item.kind == "carrier_packet" && item.state == "rejected"));
     }
 
     #[test]
@@ -33108,9 +33294,10 @@ mod tests {
         );
         assert!(validate_load_document_file_name("../pod.pdf").is_err());
         assert!(validate_load_document_file_name("token-secret.pdf").is_err());
-        assert_eq!(validate_load_document_status(Some("approved")), "received");
+        assert_eq!(validate_load_document_status(Some("approved")), "approved");
         assert_eq!(validate_load_document_status(Some("missing")), "pending");
         assert_eq!(validate_load_document_status(Some("rejected")), "rejected");
+        assert_eq!(validate_load_document_status(Some("expired")), "expired");
     }
 
     #[test]

@@ -3,7 +3,8 @@ use axum::{routing::get, Router};
 use crate::{
     api::{
         auth::auth_routes, carriers::carrier_routes, contacts::contact_routes,
-        customers::customer_routes, dashboard::dashboard_routes, documents::document_routes,
+        customers::customer_routes, dashboard::dashboard_routes,
+        document_templates::document_template_routes, documents::document_routes,
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
         messages::message_routes, recent_searches::recent_search_routes, search::search_routes,
         search_alerts::search_alert_routes, search_quality::search_quality_routes,
@@ -18,6 +19,7 @@ pub mod contacts;
 pub mod customers;
 pub mod dashboard;
 pub mod dashboard_types;
+pub mod document_templates;
 pub mod documents;
 pub mod invoices;
 pub mod loadboard;
@@ -41,6 +43,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/locations", location_routes())
         .nest("/contacts", contact_routes())
         .nest("/documents", document_routes())
+        .nest("/document-templates", document_template_routes())
         .nest("/messages", message_routes())
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
@@ -255,7 +258,85 @@ mod route_integration_tests {
             (Method::GET, format!("/api/carriers/{id}"), None),
             (Method::GET, format!("/api/locations/{id}"), None),
             (Method::GET, format!("/api/contacts/{id}"), None),
+            (Method::GET, "/api/documents".to_string(), None),
+            (
+                Method::POST,
+                "/api/documents".to_string(),
+                Some(
+                    r#"{"document_type":"pod","linked_record_type":"load","linked_record_id":"00000000-0000-0000-0000-000000000001","file_name":"pod.pdf","content_type":"application/pdf","file_size_bytes":1024,"source":"upload"}"#,
+                ),
+            ),
             (Method::GET, format!("/api/documents/{id}"), None),
+            (
+                Method::GET,
+                "/api/document-templates?sort=updated_desc".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/document-templates/categories".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/document-templates/merge-fields".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/document-templates/{id}/editor"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/merge-fields/validate"),
+                Some(
+                    r#"{"template_type":"rate_confirmation","draft":{"template_type":"rate_confirmation","template_body":"{{load.number}} {{carrier.name}} {{pricing.total_rate}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/preview"),
+                Some(
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/generate/pdf"),
+                Some(
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/export/docx"),
+                Some(
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"Header","footer":"Footer","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"}}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/document-templates/{id}/versions"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/versions/compare"),
+                Some(r#"{"from_version":"v1","to_version":"v2"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/state"),
+                Some(r#"{"current_status":"draft","target_status":"active","reason":"Ready"}"#),
+            ),
+            (
+                Method::PUT,
+                format!("/api/document-templates/{id}/editor"),
+                Some(
+                    r#"{"template_body":"Body","header":"Header","footer":"Footer","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"}"#,
+                ),
+            ),
             (Method::GET, format!("/api/messages/{id}"), None),
             (Method::GET, "/api/tasks".to_string(), None),
             (

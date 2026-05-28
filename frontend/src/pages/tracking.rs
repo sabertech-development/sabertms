@@ -77,6 +77,250 @@ struct TrackingSavedView {
     query: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TrackingExceptionTaxonomy {
+    key: &'static str,
+    label: &'static str,
+    row_severity: &'static str,
+    saved_view_id: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStaleDetectionInput {
+    now: String,
+    status: String,
+    customer: Option<String>,
+    carrier: Option<String>,
+    mode: Option<String>,
+    priority: Option<String>,
+    pickup_at: Option<String>,
+    last_tracking_at: Option<String>,
+    next_expected_at: Option<String>,
+    create_or_update_task: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStaleDetectionResult {
+    state: &'static str,
+    threshold_minutes: i64,
+    reason: String,
+    task_condition: Option<String>,
+    task_action: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLatePickupRiskInput {
+    now: String,
+    status: String,
+    pickup_at: Option<String>,
+    pickup_arrival_status: Option<String>,
+    eta: Option<String>,
+    current_location_at: Option<String>,
+    current_location_freshness: Option<String>,
+    last_check_call_at: Option<String>,
+    carrier_response_state: Option<String>,
+    create_or_update_task: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLatePickupRiskResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLateDeliveryRiskInput {
+    now: String,
+    status: String,
+    delivery_at: Option<String>,
+    delivery_arrival_status: Option<String>,
+    eta: Option<String>,
+    current_location_at: Option<String>,
+    current_location_freshness: Option<String>,
+    last_check_call_at: Option<String>,
+    route_progress_state: Option<String>,
+    route_progress_percent: Option<i32>,
+    weather_risk_state: Option<String>,
+    provider_signal_state: Option<String>,
+    carrier_response_state: Option<String>,
+    create_or_update_task: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLateDeliveryRiskResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingDetentionRiskInput {
+    now: String,
+    status: String,
+    stop_status: Option<String>,
+    stop_kind: String,
+    arrived_at: Option<String>,
+    appointment_start: Option<String>,
+    appointment_end: Option<String>,
+    departed_at: Option<String>,
+    facility_free_minutes: Option<i64>,
+    facility_detention_grace_minutes: Option<i64>,
+    create_or_update_task: bool,
+    link_billing_accessorial: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingDetentionRiskResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+    billing_action: &'static str,
+    dwell_minutes: i64,
+    detention_minutes: i64,
+    timer_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingRoutePoint {
+    latitude: f64,
+    longitude: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingRouteDeviationInput {
+    status: String,
+    current_latitude: Option<f64>,
+    current_longitude: Option<f64>,
+    current_location_source: Option<String>,
+    current_location_confidence: Option<u8>,
+    expected_route_points: Vec<TrackingRoutePoint>,
+    deviation_threshold_miles: f64,
+    create_or_update_task: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingRouteDeviationResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+    confidence: u8,
+    source: String,
+    nearest_route_distance_miles: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingTemperatureExceptionInput {
+    now: String,
+    status: String,
+    equipment_type: Option<String>,
+    reading_fahrenheit: Option<f64>,
+    minimum_fahrenheit: Option<f64>,
+    maximum_fahrenheit: Option<f64>,
+    reading_at: Option<String>,
+    source: Option<String>,
+    sensor_state: Option<String>,
+    customer_history_allowed: bool,
+    create_or_update_task: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingTemperatureExceptionResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+    reading_label: String,
+    threshold_label: String,
+    source: String,
+    timestamp: String,
+    customer_history_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingDriverContactAttempt {
+    attempted_at: String,
+    method: String,
+    outcome: String,
+    note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingDriverUnreachableInput {
+    now: String,
+    status: String,
+    attempts: Vec<TrackingDriverContactAttempt>,
+    failed_attempt_threshold: usize,
+    escalation_attempt_threshold: usize,
+    create_or_update_task: bool,
+    escalation_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingDriverUnreachableResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+    escalation_action: &'static str,
+    failed_attempts: usize,
+    last_attempt_label: String,
+    audit_summary: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingCarrierUpdateAttempt {
+    attempted_at: String,
+    channel: String,
+    outcome: String,
+    requested_update: String,
+    note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingCarrierNonResponsiveInput {
+    now: String,
+    status: String,
+    carrier_name: Option<String>,
+    attempts: Vec<TrackingCarrierUpdateAttempt>,
+    failed_attempt_threshold: usize,
+    escalation_attempt_threshold: usize,
+    create_or_update_task: bool,
+    escalation_enabled: bool,
+    performance_reporting_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackingCarrierNonResponsiveResult {
+    state: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    task_action: &'static str,
+    escalation_action: &'static str,
+    failed_attempts: usize,
+    last_attempt_label: String,
+    performance_event: Option<String>,
+    audit_summary: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct TrackingCustomView {
     id: String,
@@ -656,6 +900,28 @@ struct TrackingAttachmentSubmissionPlan {
     body: String,
     metadata_effect: &'static str,
     security_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingGpsRefreshDraft {
+    provider: String,
+    action: String,
+    requested_at: String,
+    rate_limit_state: String,
+    sync_state: String,
+    last_failure_reason: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingGpsRefreshSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    retry_state_effect: &'static str,
+    provider_effect: &'static str,
     audit_effect: &'static str,
 }
 
@@ -1592,7 +1858,7 @@ fn tracking_row(
             <td data-label="Confidence">{operator_text(load.eta_confidence.as_deref())}</td>
             <td data-label="Next Call">{format_optional_timestamp(load.next_check_call_due.as_deref())}</td>
             <td data-label="GPS">{operator_text(load.gps_status.as_deref())}</td>
-            <td data-label="Exception">{operator_text(load.exception_state.as_deref())}</td>
+            <td data-label="Exception">{tracking_exception_label(load.exception_state.as_deref())}</td>
             <td data-label="Temp">{operator_text(load.temperature_status.as_deref())}</td>
             <td data-label="Tracking">{tracking_state_label(load.tracking.as_deref())}</td>
             <td data-label="Owner">{operator_text(load.owner.as_deref())}</td>
@@ -1687,7 +1953,7 @@ fn tracking_inspector(
                 <dt>"Tracking"</dt>
                 <dd>{tracking_state_label(load.tracking.as_deref())}</dd>
                 <dt>"Exception"</dt>
-                <dd>{operator_text(load.exception_state.as_deref())}</dd>
+                <dd>{tracking_exception_label(load.exception_state.as_deref())}</dd>
                 <dt>"Temp"</dt>
                 <dd>{operator_text(load.temperature_status.as_deref())}</dd>
             </dl>
@@ -4267,6 +4533,103 @@ fn tracking_attachment_route_suffix(operation: &str) -> Result<&'static str, Str
     }
 }
 
+fn tracking_gps_refresh_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingGpsRefreshDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingGpsRefreshSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+    tracking_validate_gps_refresh_eligibility(load)?;
+
+    let provider = tracking_required_draft_value(&draft.provider, "provider")?;
+    let action = tracking_required_draft_value(&draft.action, "action")?;
+    let route_suffix = tracking_gps_refresh_route_suffix(&action)?;
+    let requested_at = tracking_required_draft_timestamp(&draft.requested_at, "requested_at")?;
+    tracking_validate_gps_refresh_rate_limit(&draft.rate_limit_state)?;
+    let rate_limit_state =
+        tracking_required_draft_value(&draft.rate_limit_state, "rate_limit_state")?;
+    let sync_state = tracking_required_draft_value(&draft.sync_state, "sync_state")?;
+    tracking_validate_gps_refresh_sync_state(&action, &sync_state)?;
+    let last_failure_reason =
+        tracking_required_draft_value(&draft.last_failure_reason, "last_failure_reason")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let fields = [
+        format!("\"provider\":\"{}\"", tracking_json_string(&provider)),
+        format!("\"action\":\"{}\"", tracking_json_string(&action)),
+        format!(
+            "\"requested_at\":\"{}\"",
+            tracking_json_string(&requested_at)
+        ),
+        format!(
+            "\"rate_limit_state\":\"{}\"",
+            tracking_json_string(&rate_limit_state)
+        ),
+        format!("\"sync_state\":\"{}\"", tracking_json_string(&sync_state)),
+        format!(
+            "\"last_failure_reason\":\"{}\"",
+            tracking_json_string(&last_failure_reason)
+        ),
+    ];
+
+    Ok(TrackingGpsRefreshSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/gps/{route_suffix}",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        retry_state_effect: "GPS refresh records retry state and last failure reason",
+        provider_effect: "eligible visibility provider sync is queued",
+        audit_effect: "GPS refresh or retry requires audit event",
+    })
+}
+
+fn tracking_validate_gps_refresh_eligibility(load: &TrackingLoadRecord) -> Result<(), String> {
+    let service_state = normalized_timeline_detail(load.location_service_state.as_deref())
+        .or_else(|| normalized_timeline_detail(load.gps_status.as_deref()))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        service_state.as_str(),
+        "disabled" | "unavailable" | "not eligible" | "not_eligible" | "missing"
+    ) {
+        Err("visibility_provider_sync_not_eligible".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn tracking_gps_refresh_route_suffix(action: &str) -> Result<&'static str, String> {
+    match action.to_ascii_lowercase().as_str() {
+        "refresh" => Ok("refresh"),
+        "retry" => Ok("retry"),
+        _ => Err("invalid_tracking_gps_action".to_string()),
+    }
+}
+
+fn tracking_validate_gps_refresh_rate_limit(rate_limit_state: &str) -> Result<(), String> {
+    let state = tracking_required_draft_value(rate_limit_state, "rate_limit_state")?;
+    if state.eq_ignore_ascii_case("blocked") || state.eq_ignore_ascii_case("limited") {
+        Err("tracking_gps_refresh_rate_limited".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn tracking_validate_gps_refresh_sync_state(action: &str, sync_state: &str) -> Result<(), String> {
+    let sync_state = sync_state.to_ascii_lowercase();
+    match action.to_ascii_lowercase().as_str() {
+        "refresh" if matches!(sync_state.as_str(), "eligible" | "stale" | "ready") => Ok(()),
+        "retry" if matches!(sync_state.as_str(), "failed" | "retryable") => Ok(()),
+        _ => Err("visibility_provider_sync_not_eligible".to_string()),
+    }
+}
+
 fn tracking_milestone_is_recorded(value: Option<&str>) -> bool {
     normalized_timeline_detail(value)
         .map(|value| {
@@ -4533,6 +4896,14 @@ fn tracking_row_class(load: &TrackingLoadRecord) -> String {
 }
 
 fn tracking_row_severity(load: &TrackingLoadRecord) -> &'static str {
+    if let Some(taxonomy) = load
+        .exception_state
+        .as_deref()
+        .and_then(tracking_exception_taxonomy)
+    {
+        return taxonomy.row_severity;
+    }
+
     let values = [
         load.tracking.as_deref(),
         load.exception_state.as_deref(),
@@ -4578,6 +4949,1655 @@ fn tracking_row_severity(load: &TrackingLoadRecord) -> &'static str {
     } else {
         ""
     }
+}
+
+fn tracking_exception_taxonomy(value: &str) -> Option<TrackingExceptionTaxonomy> {
+    match tracking_exception_key(value).as_str() {
+        "no_tracking_update" | "tracking_gap" | "missing" => Some(TrackingExceptionTaxonomy {
+            key: "no_tracking_update",
+            label: "No tracking update",
+            row_severity: "stale",
+            saved_view_id: "needs_update",
+        }),
+        "gps_offline" | "no_gps" | "gps_failed" => Some(TrackingExceptionTaxonomy {
+            key: "gps_offline",
+            label: "GPS offline",
+            row_severity: "gps",
+            saved_view_id: "no_gps",
+        }),
+        "gps_stale" | "stale_gps" => Some(TrackingExceptionTaxonomy {
+            key: "gps_stale",
+            label: "GPS stale",
+            row_severity: "gps",
+            saved_view_id: "no_gps",
+        }),
+        "late_pickup_risk" | "late_pickup" => Some(TrackingExceptionTaxonomy {
+            key: "late_pickup_risk",
+            label: "Late pickup risk",
+            row_severity: "late-risk",
+            saved_view_id: "late_pickup",
+        }),
+        "late_delivery_risk" | "late_delivery" | "late_risk" => Some(TrackingExceptionTaxonomy {
+            key: "late_delivery_risk",
+            label: "Late delivery risk",
+            row_severity: "late-risk",
+            saved_view_id: "late_delivery",
+        }),
+        "missed_appointment" => Some(TrackingExceptionTaxonomy {
+            key: "missed_appointment",
+            label: "Missed appointment",
+            row_severity: "late-risk",
+            saved_view_id: "late_delivery",
+        }),
+        "detention_risk" | "detention" => Some(TrackingExceptionTaxonomy {
+            key: "detention_risk",
+            label: "Detention risk",
+            row_severity: "detention",
+            saved_view_id: "needs_update",
+        }),
+        "route_deviation" => Some(TrackingExceptionTaxonomy {
+            key: "route_deviation",
+            label: "Route deviation",
+            row_severity: "route",
+            saved_view_id: "needs_update",
+        }),
+        "temperature_exception" | "temperature_critical" => Some(TrackingExceptionTaxonomy {
+            key: "temperature_exception",
+            label: "Temperature exception",
+            row_severity: "temperature",
+            saved_view_id: "needs_update",
+        }),
+        "driver_unreachable" => Some(TrackingExceptionTaxonomy {
+            key: "driver_unreachable",
+            label: "Driver unreachable",
+            row_severity: "customer",
+            saved_view_id: "needs_update",
+        }),
+        "carrier_non_responsive" | "carrier_nonresponsive" => Some(TrackingExceptionTaxonomy {
+            key: "carrier_non_responsive",
+            label: "Carrier non-responsive",
+            row_severity: "customer",
+            saved_view_id: "needs_update",
+        }),
+        "customer_escalation" | "customer" => Some(TrackingExceptionTaxonomy {
+            key: "customer_escalation",
+            label: "Customer escalation",
+            row_severity: "customer",
+            saved_view_id: "customer_escalations",
+        }),
+        "stloads_sync_failure" | "stloads_failed" | "sync_failed" | "loadboard_failed" => {
+            Some(TrackingExceptionTaxonomy {
+                key: "stloads_sync_failure",
+                label: "STLoads sync failure",
+                row_severity: "stloads",
+                saved_view_id: "stloads_visibility",
+            })
+        }
+        _ => None,
+    }
+}
+
+fn tracking_exception_key(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn tracking_exception_label(value: Option<&str>) -> String {
+    value
+        .and_then(tracking_exception_taxonomy)
+        .map(|taxonomy| taxonomy.label.to_string())
+        .unwrap_or_else(|| operator_text(value))
+}
+
+fn tracking_stale_detection(
+    input: &TrackingStaleDetectionInput,
+) -> Result<TrackingStaleDetectionResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+    let threshold_minutes = tracking_stale_threshold_minutes(input);
+
+    if tracking_terminal_status(&input.status) {
+        return Ok(TrackingStaleDetectionResult {
+            state: "current",
+            threshold_minutes,
+            reason: "Tracking closed for terminal load".to_string(),
+            task_condition: None,
+            task_action: "none",
+        });
+    }
+
+    if input
+        .last_tracking_at
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        && input.pickup_at.as_deref().unwrap_or("").trim().is_empty()
+    {
+        return Ok(TrackingStaleDetectionResult {
+            state: "current",
+            threshold_minutes,
+            reason: "Tracking not required before pickup is scheduled".to_string(),
+            task_condition: None,
+            task_action: "none",
+        });
+    }
+
+    if input
+        .last_tracking_at
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+    {
+        return Ok(tracking_stale_result(
+            "missing",
+            threshold_minutes,
+            "Active load has no tracking update".to_string(),
+            Some("tracking_gap"),
+            input.create_or_update_task,
+        ));
+    }
+
+    let last_tracking_at = tracking_parse_policy_timestamp(
+        input.last_tracking_at.as_deref().unwrap_or_default(),
+        "invalid_last_tracking_at",
+    )?;
+
+    if let Some(next_expected_at) = input
+        .next_expected_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let next_expected_at =
+            tracking_parse_policy_timestamp(next_expected_at, "invalid_next_expected_at")?;
+        if next_expected_at < now {
+            return Ok(tracking_stale_result(
+                "stale",
+                threshold_minutes,
+                "Expected tracking update is overdue".to_string(),
+                Some("stale_tracking"),
+                input.create_or_update_task,
+            ));
+        }
+    }
+
+    let age_seconds = (now - last_tracking_at).num_seconds();
+    if age_seconds > threshold_minutes * 60 {
+        return Ok(tracking_stale_result(
+            "stale",
+            threshold_minutes,
+            format!("Last tracking update is older than {threshold_minutes} minutes"),
+            Some("stale_tracking"),
+            input.create_or_update_task,
+        ));
+    }
+
+    Ok(TrackingStaleDetectionResult {
+        state: "current",
+        threshold_minutes,
+        reason: "Tracking is current".to_string(),
+        task_condition: None,
+        task_action: "none",
+    })
+}
+
+fn tracking_stale_result(
+    state: &'static str,
+    threshold_minutes: i64,
+    reason: String,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+) -> TrackingStaleDetectionResult {
+    TrackingStaleDetectionResult {
+        state,
+        threshold_minutes,
+        reason,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task {
+            "create_or_update"
+        } else {
+            "none"
+        },
+    }
+}
+
+fn tracking_stale_threshold_minutes(input: &TrackingStaleDetectionInput) -> i64 {
+    let mut thresholds = vec![tracking_status_stale_threshold_minutes(&input.status)];
+
+    if let Some(mode) = input.mode.as_deref() {
+        thresholds.push(match tracking_policy_token(mode).as_str() {
+            "expedited" | "team" => 120,
+            "parcel" | "small_package" => 180,
+            "ltl" => 360,
+            "intermodal" | "rail" => 480,
+            _ => 360,
+        });
+    }
+
+    if let Some(priority) = input.priority.as_deref() {
+        thresholds.push(match tracking_policy_token(priority).as_str() {
+            "critical" | "hot" => 60,
+            "high" | "expedite" => 120,
+            "low" => 480,
+            _ => 360,
+        });
+    }
+
+    if let Some(customer) = input.customer.as_deref() {
+        let customer = tracking_policy_token(customer);
+        if customer.contains("high_touch")
+            || customer.contains("critical")
+            || customer.contains("vip")
+        {
+            thresholds.push(120);
+        }
+    }
+
+    if let Some(carrier) = input.carrier.as_deref() {
+        let carrier = tracking_policy_token(carrier);
+        if carrier.contains("manual") || carrier.contains("watch") {
+            thresholds.push(180);
+        }
+    }
+
+    thresholds.into_iter().min().unwrap_or(360)
+}
+
+fn tracking_status_stale_threshold_minutes(status: &str) -> i64 {
+    match tracking_policy_token(status).as_str() {
+        "in_transit" | "dispatched" => 240,
+        "covered" | "assigned" => 360,
+        "tendered" | "planned" => 480,
+        _ => 360,
+    }
+}
+
+fn tracking_terminal_status(status: &str) -> bool {
+    matches!(
+        tracking_policy_token(status).as_str(),
+        "delivered" | "closed" | "cancelled" | "canceled" | "void"
+    )
+}
+
+fn tracking_policy_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn tracking_parse_policy_timestamp(
+    value: &str,
+    error: &'static str,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::DateTime::parse_from_rfc3339(value.trim()).map_err(|_| error.to_string())
+}
+
+fn tracking_late_pickup_risk_detection(
+    input: &TrackingLatePickupRiskInput,
+) -> Result<TrackingLatePickupRiskResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+
+    if tracking_terminal_status(&input.status) || tracking_pickup_completed(input) {
+        return Ok(tracking_late_pickup_result(
+            "clear",
+            "Pickup is complete or load is closed".to_string(),
+            "",
+            None,
+            None,
+            false,
+        ));
+    }
+
+    let Some(pickup_at) = input
+        .pickup_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(tracking_late_pickup_result(
+            "clear",
+            "Pickup appointment is not scheduled",
+            "",
+            None,
+            None,
+            false,
+        ));
+    };
+    let pickup_at = tracking_parse_policy_timestamp(pickup_at, "invalid_pickup_at")?;
+
+    if now > pickup_at {
+        return Ok(tracking_late_pickup_result(
+            "late",
+            "Pickup appointment is past due",
+            "late-risk",
+            Some("late_pickup"),
+            Some("late_risk"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if let Some(eta) = input
+        .eta
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let eta = tracking_parse_policy_timestamp(eta, "invalid_eta")?;
+        if eta > pickup_at {
+            return Ok(tracking_late_pickup_result(
+                "risk",
+                "ETA is after the pickup appointment",
+                "late-risk",
+                Some("late_pickup"),
+                Some("late_risk"),
+                input.create_or_update_task,
+            ));
+        }
+    }
+
+    if tracking_token_matches(
+        input.carrier_response_state.as_deref(),
+        &["unresponsive", "no_response", "carrier_non_responsive"],
+    ) {
+        return Ok(tracking_late_pickup_result(
+            "risk",
+            "Carrier has not responded",
+            "customer",
+            Some("late_pickup"),
+            Some("late_risk"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_token_matches(
+        input.current_location_freshness.as_deref(),
+        &["missing", "stale", "offline"],
+    ) {
+        return Ok(tracking_late_pickup_result(
+            "watch",
+            "Current location is stale or missing",
+            "stale",
+            Some("needs_update"),
+            Some("stale_tracking"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_optional_timestamp_age_minutes(input.last_check_call_at.as_deref(), now)?
+        > Some(120)
+    {
+        return Ok(tracking_late_pickup_result(
+            "watch",
+            "Check call is older than 120 minutes",
+            "check-call",
+            Some("check_call_due"),
+            Some("tracking_gap"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_optional_timestamp_age_minutes(input.current_location_at.as_deref(), now)?
+        > Some(180)
+    {
+        return Ok(tracking_late_pickup_result(
+            "watch",
+            "Current location update is older than 180 minutes",
+            "stale",
+            Some("needs_update"),
+            Some("stale_tracking"),
+            input.create_or_update_task,
+        ));
+    }
+
+    Ok(tracking_late_pickup_result(
+        "clear",
+        "Pickup risk is clear",
+        "",
+        None,
+        None,
+        false,
+    ))
+}
+
+fn tracking_late_pickup_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+) -> TrackingLatePickupRiskResult {
+    TrackingLatePickupRiskResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+    }
+}
+
+fn tracking_pickup_completed(input: &TrackingLatePickupRiskInput) -> bool {
+    tracking_token_matches(
+        input.pickup_arrival_status.as_deref(),
+        &["arrived", "departed", "complete", "completed"],
+    )
+}
+
+fn tracking_late_delivery_risk_detection(
+    input: &TrackingLateDeliveryRiskInput,
+) -> Result<TrackingLateDeliveryRiskResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+
+    if tracking_terminal_status(&input.status) || tracking_delivery_completed(input) {
+        return Ok(tracking_late_delivery_result(
+            "clear",
+            "Delivery is complete or load is closed",
+            "",
+            None,
+            None,
+            false,
+        ));
+    }
+
+    let Some(delivery_at) = input
+        .delivery_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(tracking_late_delivery_result(
+            "clear",
+            "Delivery appointment is not scheduled",
+            "",
+            None,
+            None,
+            false,
+        ));
+    };
+    let delivery_at = tracking_parse_policy_timestamp(delivery_at, "invalid_delivery_at")?;
+
+    if now > delivery_at {
+        return Ok(tracking_late_delivery_result(
+            "late",
+            "Delivery appointment is past due",
+            "late-risk",
+            Some("late_delivery"),
+            Some("late_risk"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if let Some(eta) = input
+        .eta
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let eta = tracking_parse_policy_timestamp(eta, "invalid_eta")?;
+        if eta > delivery_at {
+            return Ok(tracking_late_delivery_result(
+                "risk",
+                "ETA is after the delivery appointment",
+                "late-risk",
+                Some("late_delivery"),
+                Some("late_risk"),
+                input.create_or_update_task,
+            ));
+        }
+    }
+
+    if tracking_route_progress_behind(input) {
+        return Ok(tracking_late_delivery_result(
+            "risk",
+            "Route progress is behind the delivery plan",
+            "late-risk",
+            Some("late_delivery"),
+            Some("late_risk"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_token_matches(
+        input.carrier_response_state.as_deref(),
+        &["unresponsive", "no_response", "carrier_non_responsive"],
+    ) {
+        return Ok(tracking_late_delivery_result(
+            "risk",
+            "Carrier has not responded",
+            "customer",
+            Some("late_delivery"),
+            Some("late_risk"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_weather_or_provider_risk(input) {
+        return Ok(tracking_late_delivery_result(
+            "watch",
+            "Weather or provider signal may delay delivery",
+            "late-risk",
+            Some("late_delivery"),
+            Some("late_risk"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_token_matches(
+        input.current_location_freshness.as_deref(),
+        &["missing", "stale", "offline"],
+    ) {
+        return Ok(tracking_late_delivery_result(
+            "watch",
+            "Current location is stale or missing",
+            "stale",
+            Some("needs_update"),
+            Some("stale_tracking"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_optional_timestamp_age_minutes(input.last_check_call_at.as_deref(), now)?
+        > Some(240)
+    {
+        return Ok(tracking_late_delivery_result(
+            "watch",
+            "Check call is older than 240 minutes",
+            "check-call",
+            Some("check_call_due"),
+            Some("tracking_gap"),
+            input.create_or_update_task,
+        ));
+    }
+
+    if tracking_optional_timestamp_age_minutes(input.current_location_at.as_deref(), now)?
+        > Some(240)
+    {
+        return Ok(tracking_late_delivery_result(
+            "watch",
+            "Current location update is older than 240 minutes",
+            "stale",
+            Some("needs_update"),
+            Some("stale_tracking"),
+            input.create_or_update_task,
+        ));
+    }
+
+    Ok(tracking_late_delivery_result(
+        "clear",
+        "Delivery risk is clear",
+        "",
+        None,
+        None,
+        false,
+    ))
+}
+
+fn tracking_late_delivery_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+) -> TrackingLateDeliveryRiskResult {
+    TrackingLateDeliveryRiskResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+    }
+}
+
+fn tracking_delivery_completed(input: &TrackingLateDeliveryRiskInput) -> bool {
+    tracking_token_matches(
+        input.delivery_arrival_status.as_deref(),
+        &["arrived", "departed", "delivered", "complete", "completed"],
+    )
+}
+
+fn tracking_route_progress_behind(input: &TrackingLateDeliveryRiskInput) -> bool {
+    tracking_token_matches(
+        input.route_progress_state.as_deref(),
+        &["behind", "delayed", "off_track", "not_on_track"],
+    ) || input
+        .route_progress_percent
+        .map(|percent| percent < 50)
+        .unwrap_or(false)
+}
+
+fn tracking_weather_or_provider_risk(input: &TrackingLateDeliveryRiskInput) -> bool {
+    tracking_token_matches(
+        input.weather_risk_state.as_deref(),
+        &["risk", "warning", "severe", "delay", "delayed"],
+    ) || tracking_token_matches(
+        input.provider_signal_state.as_deref(),
+        &["risk", "warning", "degraded", "delayed", "provider_delay"],
+    )
+}
+
+fn tracking_detention_risk_detection(
+    input: &TrackingDetentionRiskInput,
+) -> Result<TrackingDetentionRiskResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+
+    if tracking_terminal_status(&input.status) {
+        return Ok(tracking_detention_result(
+            "clear",
+            "Load is closed",
+            "",
+            None,
+            None,
+            false,
+            false,
+            0,
+            0,
+        ));
+    }
+
+    let Some(arrived_at) = input
+        .arrived_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(tracking_detention_result(
+            "clear",
+            "Arrival has not been recorded",
+            "",
+            None,
+            None,
+            false,
+            false,
+            0,
+            0,
+        ));
+    };
+    let arrived_at = tracking_parse_policy_timestamp(arrived_at, "invalid_arrived_at")?;
+
+    let departed_at = input
+        .departed_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| tracking_parse_policy_timestamp(value, "invalid_departed_at"))
+        .transpose()?;
+
+    let timer_end = departed_at.unwrap_or(now);
+    let dwell_minutes = (timer_end - arrived_at).num_minutes().max(0);
+    let free_minutes = input.facility_free_minutes.unwrap_or(120).max(0);
+    let grace_minutes = input.facility_detention_grace_minutes.unwrap_or(30).max(0);
+    let detention_minutes = (dwell_minutes - free_minutes).max(0);
+
+    if tracking_stop_completed(input) {
+        return Ok(tracking_detention_result(
+            "clear",
+            "Stop is complete",
+            "",
+            None,
+            None,
+            false,
+            false,
+            dwell_minutes,
+            detention_minutes,
+        ));
+    }
+
+    if tracking_arrived_before_appointment(input, arrived_at)? {
+        return Ok(tracking_detention_result(
+            "watch",
+            "Driver arrived before the appointment window",
+            "detention",
+            Some("needs_update"),
+            Some("detention_risk"),
+            input.create_or_update_task,
+            false,
+            dwell_minutes,
+            detention_minutes,
+        ));
+    }
+
+    if detention_minutes > 0 {
+        return Ok(tracking_detention_result(
+            "risk",
+            "Detention time is accruing",
+            "detention",
+            Some("needs_update"),
+            Some("detention_risk"),
+            input.create_or_update_task,
+            input.link_billing_accessorial,
+            dwell_minutes,
+            detention_minutes,
+        ));
+    }
+
+    if dwell_minutes + grace_minutes > free_minutes {
+        return Ok(tracking_detention_result(
+            "watch",
+            "Facility free time is nearly exhausted",
+            "detention",
+            Some("needs_update"),
+            Some("detention_risk"),
+            input.create_or_update_task,
+            false,
+            dwell_minutes,
+            detention_minutes,
+        ));
+    }
+
+    Ok(tracking_detention_result(
+        "clear",
+        "Detention risk is clear",
+        "",
+        None,
+        None,
+        false,
+        false,
+        dwell_minutes,
+        detention_minutes,
+    ))
+}
+
+fn tracking_detention_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+    link_billing_accessorial: bool,
+    dwell_minutes: i64,
+    detention_minutes: i64,
+) -> TrackingDetentionRiskResult {
+    TrackingDetentionRiskResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        billing_action: if link_billing_accessorial && detention_minutes > 0 {
+            "prepare_accessorial"
+        } else {
+            "none"
+        },
+        dwell_minutes,
+        detention_minutes,
+        timer_label: tracking_duration_label(dwell_minutes, "on site"),
+    }
+}
+
+fn tracking_stop_completed(input: &TrackingDetentionRiskInput) -> bool {
+    input
+        .departed_at
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        || tracking_token_matches(
+            input.stop_status.as_deref(),
+            &["departed", "complete", "completed"],
+        )
+}
+
+fn tracking_arrived_before_appointment(
+    input: &TrackingDetentionRiskInput,
+    arrived_at: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<bool, String> {
+    let Some(appointment_start) = input
+        .appointment_start
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(false);
+    };
+    let appointment_start =
+        tracking_parse_policy_timestamp(appointment_start, "invalid_appointment_start")?;
+    Ok(arrived_at < appointment_start)
+}
+
+fn tracking_duration_label(minutes: i64, suffix: &str) -> String {
+    let safe_minutes = minutes.max(0);
+    let hours = safe_minutes / 60;
+    let remaining_minutes = safe_minutes % 60;
+    if hours > 0 {
+        format!("{hours}h {remaining_minutes}m {suffix}")
+    } else {
+        format!("{remaining_minutes}m {suffix}")
+    }
+}
+
+fn tracking_route_deviation_detection(
+    input: &TrackingRouteDeviationInput,
+) -> Result<TrackingRouteDeviationResult, String> {
+    let source = input
+        .current_location_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("unknown")
+        .to_string();
+    let confidence = input.current_location_confidence.unwrap_or(0);
+
+    if tracking_terminal_status(&input.status) {
+        return Ok(tracking_route_deviation_result(
+            "clear",
+            "Route tracking closed for terminal load",
+            "",
+            None,
+            None,
+            false,
+            confidence,
+            source,
+            0.0,
+        ));
+    }
+
+    if input.expected_route_points.is_empty() {
+        return Ok(tracking_route_deviation_result(
+            "clear",
+            "Expected route is not available",
+            "",
+            None,
+            None,
+            false,
+            0,
+            source,
+            0.0,
+        ));
+    }
+
+    let Some(latitude) = input.current_latitude else {
+        return Ok(tracking_route_deviation_result(
+            "clear",
+            "Current location is not available",
+            "",
+            None,
+            None,
+            false,
+            0,
+            source,
+            0.0,
+        ));
+    };
+    let Some(longitude) = input.current_longitude else {
+        return Ok(tracking_route_deviation_result(
+            "clear",
+            "Current location is not available",
+            "",
+            None,
+            None,
+            false,
+            0,
+            source,
+            0.0,
+        ));
+    };
+
+    if !tracking_valid_coordinate(latitude, longitude) {
+        return Err("invalid_current_location".to_string());
+    }
+    if input
+        .expected_route_points
+        .iter()
+        .any(|point| !tracking_valid_coordinate(point.latitude, point.longitude))
+    {
+        return Err("invalid_expected_route".to_string());
+    }
+
+    if confidence < 50 {
+        return Ok(tracking_route_deviation_result(
+            "watch",
+            "Location confidence is too low for route deviation",
+            "stale",
+            Some("needs_update"),
+            None,
+            false,
+            confidence,
+            source,
+            0.0,
+        ));
+    }
+
+    let nearest_distance = input
+        .expected_route_points
+        .iter()
+        .map(|point| tracking_distance_miles(latitude, longitude, point.latitude, point.longitude))
+        .fold(f64::INFINITY, f64::min);
+
+    if nearest_distance > input.deviation_threshold_miles.max(1.0) {
+        return Ok(tracking_route_deviation_result(
+            "risk",
+            "Current location is off the expected route",
+            "route",
+            Some("needs_update"),
+            Some("route_deviation"),
+            input.create_or_update_task,
+            confidence,
+            source,
+            nearest_distance,
+        ));
+    }
+
+    Ok(tracking_route_deviation_result(
+        "clear",
+        "Route position is within expected range",
+        "",
+        None,
+        None,
+        false,
+        confidence,
+        source,
+        nearest_distance,
+    ))
+}
+
+fn tracking_route_deviation_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+    confidence: u8,
+    source: String,
+    nearest_route_distance_miles: f64,
+) -> TrackingRouteDeviationResult {
+    TrackingRouteDeviationResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        confidence,
+        source,
+        nearest_route_distance_miles,
+    }
+}
+
+fn tracking_valid_coordinate(latitude: f64, longitude: f64) -> bool {
+    latitude.is_finite()
+        && longitude.is_finite()
+        && (-90.0..=90.0).contains(&latitude)
+        && (-180.0..=180.0).contains(&longitude)
+}
+
+fn tracking_distance_miles(
+    latitude_a: f64,
+    longitude_a: f64,
+    latitude_b: f64,
+    longitude_b: f64,
+) -> f64 {
+    let earth_radius_miles = 3958.8_f64;
+    let lat_a = latitude_a.to_radians();
+    let lat_b = latitude_b.to_radians();
+    let delta_lat = (latitude_b - latitude_a).to_radians();
+    let delta_lon = (longitude_b - longitude_a).to_radians();
+    let haversine = (delta_lat / 2.0).sin().powi(2)
+        + lat_a.cos() * lat_b.cos() * (delta_lon / 2.0).sin().powi(2);
+    2.0 * earth_radius_miles * haversine.sqrt().asin()
+}
+
+fn tracking_temperature_exception_detection(
+    input: &TrackingTemperatureExceptionInput,
+) -> Result<TrackingTemperatureExceptionResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+    let source = input
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("unknown")
+        .to_string();
+    let timestamp = format_optional_timestamp(input.reading_at.as_deref());
+    let reading_label = input
+        .reading_fahrenheit
+        .map(|value| format!("{value:.1} F"))
+        .unwrap_or_else(|| "Missing".to_string());
+    let threshold_label =
+        tracking_temperature_threshold_label(input.minimum_fahrenheit, input.maximum_fahrenheit);
+    let customer_history_label = if input.customer_history_allowed {
+        "Available"
+    } else {
+        "Restricted"
+    }
+    .to_string();
+
+    if tracking_terminal_status(&input.status) {
+        return Ok(tracking_temperature_result(
+            "clear",
+            "Temperature tracking closed for terminal load",
+            "",
+            None,
+            None,
+            false,
+            reading_label,
+            threshold_label,
+            source,
+            timestamp,
+            customer_history_label,
+        ));
+    }
+
+    if !tracking_temperature_required(input.equipment_type.as_deref()) {
+        return Ok(tracking_temperature_result(
+            "clear",
+            "Temperature tracking is not required for this equipment",
+            "",
+            None,
+            None,
+            false,
+            reading_label,
+            threshold_label,
+            source,
+            timestamp,
+            customer_history_label,
+        ));
+    }
+
+    if tracking_token_matches(
+        input.sensor_state.as_deref(),
+        &["offline", "failed", "missing", "sensor_gap"],
+    ) {
+        return Ok(tracking_temperature_result(
+            "watch",
+            "Temperature sensor is offline",
+            "temperature",
+            Some("needs_update"),
+            Some("tracking_gap"),
+            input.create_or_update_task,
+            reading_label,
+            threshold_label,
+            source,
+            timestamp,
+            customer_history_label,
+        ));
+    }
+
+    let Some(reading) = input.reading_fahrenheit else {
+        return Ok(tracking_temperature_result(
+            "watch",
+            "Temperature reading is missing",
+            "temperature",
+            Some("needs_update"),
+            Some("tracking_gap"),
+            input.create_or_update_task,
+            reading_label,
+            threshold_label,
+            source,
+            timestamp,
+            customer_history_label,
+        ));
+    };
+
+    if !reading.is_finite() {
+        return Err("invalid_temperature_reading".to_string());
+    }
+
+    if tracking_optional_timestamp_age_minutes(input.reading_at.as_deref(), now)? > Some(120) {
+        return Ok(tracking_temperature_result(
+            "watch",
+            "Temperature sensor has not updated",
+            "temperature",
+            Some("needs_update"),
+            Some("tracking_gap"),
+            input.create_or_update_task,
+            reading_label,
+            threshold_label,
+            source,
+            timestamp,
+            customer_history_label,
+        ));
+    }
+
+    if let Some(minimum) = input.minimum_fahrenheit {
+        if reading < minimum {
+            return Ok(tracking_temperature_result(
+                "exception",
+                "Temperature is below minimum threshold",
+                "temperature",
+                Some("needs_update"),
+                Some("temperature_exception"),
+                input.create_or_update_task,
+                reading_label,
+                threshold_label,
+                source,
+                timestamp,
+                customer_history_label,
+            ));
+        }
+    }
+
+    if let Some(maximum) = input.maximum_fahrenheit {
+        if reading > maximum {
+            return Ok(tracking_temperature_result(
+                "exception",
+                "Temperature is above maximum threshold",
+                "temperature",
+                Some("needs_update"),
+                Some("temperature_exception"),
+                input.create_or_update_task,
+                reading_label,
+                threshold_label,
+                source,
+                timestamp,
+                customer_history_label,
+            ));
+        }
+    }
+
+    Ok(tracking_temperature_result(
+        "clear",
+        "Temperature is within threshold",
+        "",
+        None,
+        None,
+        false,
+        reading_label,
+        threshold_label,
+        source,
+        timestamp,
+        customer_history_label,
+    ))
+}
+
+fn tracking_temperature_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+    reading_label: String,
+    threshold_label: String,
+    source: String,
+    timestamp: String,
+    customer_history_label: String,
+) -> TrackingTemperatureExceptionResult {
+    TrackingTemperatureExceptionResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        reading_label,
+        threshold_label,
+        source,
+        timestamp,
+        customer_history_label,
+    }
+}
+
+fn tracking_temperature_required(equipment_type: Option<&str>) -> bool {
+    tracking_token_matches(
+        equipment_type,
+        &[
+            "reefer",
+            "refrigerated",
+            "temperature_controlled",
+            "temp_controlled",
+        ],
+    )
+}
+
+fn tracking_temperature_threshold_label(minimum: Option<f64>, maximum: Option<f64>) -> String {
+    match (minimum, maximum) {
+        (Some(minimum), Some(maximum)) => format!("{minimum:.1} F to {maximum:.1} F"),
+        (Some(minimum), None) => format!("Minimum {minimum:.1} F"),
+        (None, Some(maximum)) => format!("Maximum {maximum:.1} F"),
+        (None, None) => "No threshold".to_string(),
+    }
+}
+
+fn tracking_driver_unreachable_workflow(
+    input: &TrackingDriverUnreachableInput,
+) -> Result<TrackingDriverUnreachableResult, String> {
+    let _now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+    let audit_summary = tracking_driver_contact_audit_summary(&input.attempts)?;
+    let last_attempt_label = input
+        .attempts
+        .iter()
+        .filter_map(|attempt| {
+            tracking_parse_policy_timestamp(&attempt.attempted_at, "invalid_contact_attempt_at")
+                .ok()
+        })
+        .max()
+        .map(|timestamp| format_short_timestamp(&timestamp.to_rfc3339()))
+        .unwrap_or_else(|| "-".to_string());
+
+    if tracking_terminal_status(&input.status) {
+        return Ok(tracking_driver_unreachable_result(
+            "clear",
+            "Driver contact closed for terminal load",
+            "",
+            None,
+            None,
+            false,
+            false,
+            0,
+            last_attempt_label,
+            audit_summary,
+        ));
+    }
+
+    if input
+        .attempts
+        .iter()
+        .any(|attempt| tracking_driver_contact_success(&attempt.outcome))
+    {
+        return Ok(tracking_driver_unreachable_result(
+            "clear",
+            "Driver contact is resolved",
+            "",
+            None,
+            None,
+            false,
+            false,
+            0,
+            last_attempt_label,
+            audit_summary,
+        ));
+    }
+
+    let failed_attempts = input
+        .attempts
+        .iter()
+        .filter(|attempt| tracking_driver_contact_failure(&attempt.outcome))
+        .count();
+
+    if failed_attempts >= input.escalation_attempt_threshold.max(1) {
+        return Ok(tracking_driver_unreachable_result(
+            "escalate",
+            "Driver unreachable escalation threshold reached",
+            "customer",
+            Some("needs_update"),
+            Some("driver_unreachable"),
+            input.create_or_update_task,
+            input.escalation_enabled,
+            failed_attempts,
+            last_attempt_label,
+            audit_summary,
+        ));
+    }
+
+    if failed_attempts >= input.failed_attempt_threshold.max(1) {
+        return Ok(tracking_driver_unreachable_result(
+            "unresolved",
+            "Driver is unreachable after configured attempts",
+            "customer",
+            Some("needs_update"),
+            Some("driver_unreachable"),
+            input.create_or_update_task,
+            false,
+            failed_attempts,
+            last_attempt_label,
+            audit_summary,
+        ));
+    }
+
+    if failed_attempts > 0 {
+        return Ok(tracking_driver_unreachable_result(
+            "watch",
+            "Driver contact attempts are unresolved",
+            "check-call",
+            Some("check_call_due"),
+            None,
+            false,
+            false,
+            failed_attempts,
+            last_attempt_label,
+            audit_summary,
+        ));
+    }
+
+    Ok(tracking_driver_unreachable_result(
+        "clear",
+        "Driver contact is current",
+        "",
+        None,
+        None,
+        false,
+        false,
+        0,
+        last_attempt_label,
+        audit_summary,
+    ))
+}
+
+fn tracking_driver_unreachable_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+    escalation_enabled: bool,
+    failed_attempts: usize,
+    last_attempt_label: String,
+    audit_summary: Vec<String>,
+) -> TrackingDriverUnreachableResult {
+    TrackingDriverUnreachableResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        escalation_action: if escalation_enabled && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        failed_attempts,
+        last_attempt_label,
+        audit_summary,
+    }
+}
+
+fn tracking_driver_contact_audit_summary(
+    attempts: &[TrackingDriverContactAttempt],
+) -> Result<Vec<String>, String> {
+    attempts
+        .iter()
+        .map(|attempt| {
+            let attempted_at = tracking_parse_policy_timestamp(
+                &attempt.attempted_at,
+                "invalid_contact_attempt_at",
+            )?;
+            Ok(format!(
+                "{} | {} | {}",
+                format_short_timestamp(&attempted_at.to_rfc3339()),
+                tracking_policy_token(&attempt.method),
+                tracking_policy_token(&attempt.outcome)
+            ))
+        })
+        .collect()
+}
+
+fn tracking_driver_contact_success(outcome: &str) -> bool {
+    matches!(
+        tracking_policy_token(outcome).as_str(),
+        "answered" | "reached" | "connected" | "resolved" | "callback"
+    )
+}
+
+fn tracking_driver_contact_failure(outcome: &str) -> bool {
+    matches!(
+        tracking_policy_token(outcome).as_str(),
+        "no_answer" | "failed" | "voicemail" | "busy" | "undelivered" | "no_response"
+    )
+}
+
+fn tracking_carrier_non_responsive_workflow(
+    input: &TrackingCarrierNonResponsiveInput,
+) -> Result<TrackingCarrierNonResponsiveResult, String> {
+    let _now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+    let audit_summary = tracking_carrier_update_audit_summary(&input.attempts)?;
+    let last_attempt_label = input
+        .attempts
+        .iter()
+        .filter_map(|attempt| {
+            tracking_parse_policy_timestamp(
+                &attempt.attempted_at,
+                "invalid_carrier_update_attempt_at",
+            )
+            .ok()
+        })
+        .max()
+        .map(|timestamp| format_short_timestamp(&timestamp.to_rfc3339()))
+        .unwrap_or_else(|| "-".to_string());
+
+    if tracking_terminal_status(&input.status) {
+        return Ok(tracking_carrier_non_responsive_result(
+            "clear",
+            "Carrier update workflow closed for terminal load",
+            "",
+            None,
+            None,
+            false,
+            false,
+            0,
+            last_attempt_label,
+            None,
+            audit_summary,
+        ));
+    }
+
+    if input
+        .attempts
+        .iter()
+        .any(|attempt| tracking_carrier_update_success(&attempt.outcome))
+    {
+        return Ok(tracking_carrier_non_responsive_result(
+            "clear",
+            "Carrier update request is resolved",
+            "",
+            None,
+            None,
+            false,
+            false,
+            0,
+            last_attempt_label,
+            None,
+            audit_summary,
+        ));
+    }
+
+    let failed_attempts = input
+        .attempts
+        .iter()
+        .filter(|attempt| tracking_carrier_update_unresolved(&attempt.outcome))
+        .count();
+
+    if failed_attempts >= input.escalation_attempt_threshold.max(1) {
+        let performance_event = tracking_carrier_performance_event(input, failed_attempts);
+        return Ok(tracking_carrier_non_responsive_result(
+            "escalate",
+            "Carrier non-response escalation threshold reached",
+            "customer",
+            Some("needs_update"),
+            Some("carrier_non_responsive"),
+            input.create_or_update_task,
+            input.escalation_enabled,
+            failed_attempts,
+            last_attempt_label,
+            performance_event,
+            audit_summary,
+        ));
+    }
+
+    if failed_attempts >= input.failed_attempt_threshold.max(1) {
+        let performance_event = tracking_carrier_performance_event(input, failed_attempts);
+        return Ok(tracking_carrier_non_responsive_result(
+            "unresolved",
+            "Carrier is non-responsive after configured update requests",
+            "customer",
+            Some("needs_update"),
+            Some("carrier_non_responsive"),
+            input.create_or_update_task,
+            false,
+            failed_attempts,
+            last_attempt_label,
+            performance_event,
+            audit_summary,
+        ));
+    }
+
+    if failed_attempts > 0 {
+        return Ok(tracking_carrier_non_responsive_result(
+            "watch",
+            "Carrier update requests are unresolved",
+            "check-call",
+            Some("needs_update"),
+            None,
+            false,
+            false,
+            failed_attempts,
+            last_attempt_label,
+            None,
+            audit_summary,
+        ));
+    }
+
+    Ok(tracking_carrier_non_responsive_result(
+        "clear",
+        "Carrier update request is current",
+        "",
+        None,
+        None,
+        false,
+        false,
+        0,
+        last_attempt_label,
+        None,
+        audit_summary,
+    ))
+}
+
+fn tracking_carrier_non_responsive_result(
+    state: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    create_or_update_task: bool,
+    escalation_enabled: bool,
+    failed_attempts: usize,
+    last_attempt_label: String,
+    performance_event: Option<String>,
+    audit_summary: Vec<String>,
+) -> TrackingCarrierNonResponsiveResult {
+    TrackingCarrierNonResponsiveResult {
+        state,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        task_action: if create_or_update_task && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        escalation_action: if escalation_enabled && task_condition.is_some() {
+            "create_or_update"
+        } else {
+            "none"
+        },
+        failed_attempts,
+        last_attempt_label,
+        performance_event,
+        audit_summary,
+    }
+}
+
+fn tracking_carrier_update_audit_summary(
+    attempts: &[TrackingCarrierUpdateAttempt],
+) -> Result<Vec<String>, String> {
+    attempts
+        .iter()
+        .map(|attempt| {
+            let attempted_at = tracking_parse_policy_timestamp(
+                &attempt.attempted_at,
+                "invalid_carrier_update_attempt_at",
+            )?;
+            Ok(format!(
+                "{} | {} | {} | {}",
+                format_short_timestamp(&attempted_at.to_rfc3339()),
+                tracking_policy_token(&attempt.channel),
+                tracking_policy_token(&attempt.outcome),
+                tracking_policy_token(&attempt.requested_update)
+            ))
+        })
+        .collect()
+}
+
+fn tracking_carrier_update_success(outcome: &str) -> bool {
+    matches!(
+        tracking_policy_token(outcome).as_str(),
+        "received" | "responded" | "answered" | "updated" | "resolved"
+    )
+}
+
+fn tracking_carrier_update_unresolved(outcome: &str) -> bool {
+    matches!(
+        tracking_policy_token(outcome).as_str(),
+        "no_response" | "no_answer" | "failed" | "pending" | "voicemail" | "timeout"
+    )
+}
+
+fn tracking_carrier_performance_event(
+    input: &TrackingCarrierNonResponsiveInput,
+    failed_attempts: usize,
+) -> Option<String> {
+    if !input.performance_reporting_enabled {
+        return None;
+    }
+    let carrier = input
+        .carrier_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Unknown carrier");
+    Some(format!(
+        "carrier_non_responsive:{carrier}:{failed_attempts}"
+    ))
+}
+
+fn tracking_token_matches(value: Option<&str>, matches: &[&str]) -> bool {
+    value
+        .map(tracking_policy_token)
+        .map(|token| matches.iter().any(|candidate| token == *candidate))
+        .unwrap_or(false)
+}
+
+fn tracking_optional_timestamp_age_minutes(
+    value: Option<&str>,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<Option<i64>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let timestamp = tracking_parse_policy_timestamp(value, "invalid_tracking_timestamp")?;
+    Ok(Some((now - timestamp).num_minutes()))
 }
 
 fn tracking_severity_token(value: &str) -> String {
@@ -4631,6 +6651,889 @@ mod tests {
         assert_eq!(tracking_state_label(Some("missing")), "Missing");
         assert_eq!(tracking_state_label(Some("tracking_gap")), "Tracking gap");
         assert_eq!(tracking_state_label(None), "-");
+    }
+
+    #[test]
+    fn tracking_exception_taxonomy_classifies_required_exception_keys() {
+        let expected = [
+            (
+                "no_tracking_update",
+                "No tracking update",
+                "stale",
+                "needs_update",
+            ),
+            ("gps_offline", "GPS offline", "gps", "no_gps"),
+            ("gps_stale", "GPS stale", "gps", "no_gps"),
+            (
+                "late_pickup_risk",
+                "Late pickup risk",
+                "late-risk",
+                "late_pickup",
+            ),
+            (
+                "late_delivery_risk",
+                "Late delivery risk",
+                "late-risk",
+                "late_delivery",
+            ),
+            (
+                "missed_appointment",
+                "Missed appointment",
+                "late-risk",
+                "late_delivery",
+            ),
+            (
+                "detention_risk",
+                "Detention risk",
+                "detention",
+                "needs_update",
+            ),
+            (
+                "route_deviation",
+                "Route deviation",
+                "route",
+                "needs_update",
+            ),
+            (
+                "temperature_exception",
+                "Temperature exception",
+                "temperature",
+                "needs_update",
+            ),
+            (
+                "driver_unreachable",
+                "Driver unreachable",
+                "customer",
+                "needs_update",
+            ),
+            (
+                "carrier_non_responsive",
+                "Carrier non-responsive",
+                "customer",
+                "needs_update",
+            ),
+            (
+                "customer_escalation",
+                "Customer escalation",
+                "customer",
+                "customer_escalations",
+            ),
+            (
+                "stloads_sync_failure",
+                "STLoads sync failure",
+                "stloads",
+                "stloads_visibility",
+            ),
+        ];
+
+        for (key, label, severity, saved_view) in expected {
+            let taxonomy = tracking_exception_taxonomy(key).expect("stable taxonomy key");
+            assert_eq!(taxonomy.key, key);
+            assert_eq!(taxonomy.label, label);
+            assert_eq!(taxonomy.row_severity, severity);
+            assert_eq!(taxonomy.saved_view_id, saved_view);
+        }
+
+        assert!(tracking_exception_taxonomy("unknown_exception").is_none());
+
+        let mut load = tracking_test_load();
+        load.exception_state = Some("carrier_non_responsive".to_string());
+        assert_eq!(
+            tracking_row_class(&load),
+            "tracking-row tracking-row-customer"
+        );
+
+        load.exception_state = Some("stloads_sync_failure".to_string());
+        assert_eq!(
+            tracking_row_class(&load),
+            "tracking-row tracking-row-stloads"
+        );
+    }
+
+    #[test]
+    fn tracking_stale_detection_applies_thresholds_and_task_policy_boundaries() {
+        let base = TrackingStaleDetectionInput {
+            now: "2026-05-27T20:00:00Z".to_string(),
+            status: "in_transit".to_string(),
+            customer: Some("Acme high touch".to_string()),
+            carrier: Some("Manual carrier".to_string()),
+            mode: Some("expedited".to_string()),
+            priority: Some("critical".to_string()),
+            pickup_at: Some("2026-05-27T08:00:00Z".to_string()),
+            last_tracking_at: Some("2026-05-27T19:00:00Z".to_string()),
+            next_expected_at: None,
+            create_or_update_task: true,
+        };
+
+        let fresh = tracking_stale_detection(&base).expect("fresh policy");
+        assert_eq!(fresh.state, "current");
+        assert_eq!(fresh.threshold_minutes, 60);
+        assert_eq!(fresh.reason, "Tracking is current");
+        assert_eq!(fresh.task_action, "none");
+
+        let mut stale = base.clone();
+        stale.last_tracking_at = Some("2026-05-27T18:59:59Z".to_string());
+        let stale_result = tracking_stale_detection(&stale).expect("stale policy");
+        assert_eq!(stale_result.state, "stale");
+        assert_eq!(
+            stale_result.reason,
+            "Last tracking update is older than 60 minutes"
+        );
+        assert_eq!(
+            stale_result.task_condition,
+            Some("stale_tracking".to_string())
+        );
+        assert_eq!(stale_result.task_action, "create_or_update");
+
+        let mut missing = base.clone();
+        missing.last_tracking_at = None;
+        let missing_result = tracking_stale_detection(&missing).expect("missing policy");
+        assert_eq!(missing_result.state, "missing");
+        assert_eq!(missing_result.reason, "Active load has no tracking update");
+        assert_eq!(
+            missing_result.task_condition,
+            Some("tracking_gap".to_string())
+        );
+        assert_eq!(missing_result.task_action, "create_or_update");
+
+        let mut next_expected = base.clone();
+        next_expected.last_tracking_at = Some("2026-05-27T19:50:00Z".to_string());
+        next_expected.next_expected_at = Some("2026-05-27T19:45:00Z".to_string());
+        let expected_result =
+            tracking_stale_detection(&next_expected).expect("next expected policy");
+        assert_eq!(expected_result.state, "stale");
+        assert_eq!(
+            expected_result.reason,
+            "Expected tracking update is overdue"
+        );
+
+        let mut terminal = base.clone();
+        terminal.status = "delivered".to_string();
+        terminal.last_tracking_at = None;
+        let terminal_result = tracking_stale_detection(&terminal).expect("terminal policy");
+        assert_eq!(terminal_result.state, "current");
+        assert_eq!(terminal_result.reason, "Tracking closed for terminal load");
+        assert_eq!(terminal_result.task_action, "none");
+
+        let mut invalid = base;
+        invalid.now = "not-a-date".to_string();
+        assert_eq!(
+            tracking_stale_detection(&invalid).unwrap_err(),
+            "invalid_tracking_now"
+        );
+    }
+
+    #[test]
+    fn tracking_late_pickup_risk_uses_eta_check_calls_location_and_carrier_response() {
+        let base = TrackingLatePickupRiskInput {
+            now: "2026-05-27T20:00:00Z".to_string(),
+            status: "dispatched".to_string(),
+            pickup_at: Some("2026-05-27T21:00:00Z".to_string()),
+            pickup_arrival_status: None,
+            eta: Some("2026-05-27T20:45:00Z".to_string()),
+            current_location_at: Some("2026-05-27T19:00:00Z".to_string()),
+            current_location_freshness: Some("current".to_string()),
+            last_check_call_at: Some("2026-05-27T19:15:00Z".to_string()),
+            carrier_response_state: Some("responsive".to_string()),
+            create_or_update_task: true,
+        };
+
+        let clear = tracking_late_pickup_risk_detection(&base).expect("clear pickup risk");
+        assert_eq!(clear.state, "clear");
+        assert_eq!(clear.reason, "Pickup risk is clear");
+        assert_eq!(clear.task_action, "none");
+
+        let mut late = base.clone();
+        late.now = "2026-05-27T21:01:00Z".to_string();
+        let late_result = tracking_late_pickup_risk_detection(&late).expect("late pickup");
+        assert_eq!(late_result.state, "late");
+        assert_eq!(late_result.reason, "Pickup appointment is past due");
+        assert_eq!(late_result.row_severity, "late-risk");
+        assert_eq!(late_result.saved_view_id, Some("late_pickup"));
+        assert_eq!(late_result.task_condition, Some("late_risk".to_string()));
+        assert_eq!(late_result.task_action, "create_or_update");
+
+        let mut eta = base.clone();
+        eta.eta = Some("2026-05-27T21:30:00Z".to_string());
+        let eta_result = tracking_late_pickup_risk_detection(&eta).expect("eta pickup risk");
+        assert_eq!(eta_result.state, "risk");
+        assert_eq!(eta_result.reason, "ETA is after the pickup appointment");
+
+        let mut carrier = base.clone();
+        carrier.carrier_response_state = Some("carrier_non_responsive".to_string());
+        let carrier_result =
+            tracking_late_pickup_risk_detection(&carrier).expect("carrier pickup risk");
+        assert_eq!(carrier_result.state, "risk");
+        assert_eq!(carrier_result.reason, "Carrier has not responded");
+        assert_eq!(carrier_result.row_severity, "customer");
+
+        let mut location = base.clone();
+        location.current_location_freshness = Some("stale".to_string());
+        let location_result =
+            tracking_late_pickup_risk_detection(&location).expect("location pickup risk");
+        assert_eq!(location_result.state, "watch");
+        assert_eq!(
+            location_result.reason,
+            "Current location is stale or missing"
+        );
+        assert_eq!(
+            location_result.task_condition,
+            Some("stale_tracking".to_string())
+        );
+
+        let mut check_call = base.clone();
+        check_call.last_check_call_at = Some("2026-05-27T17:59:00Z".to_string());
+        let check_call_result =
+            tracking_late_pickup_risk_detection(&check_call).expect("check call pickup risk");
+        assert_eq!(check_call_result.state, "watch");
+        assert_eq!(
+            check_call_result.reason,
+            "Check call is older than 120 minutes"
+        );
+        assert_eq!(check_call_result.saved_view_id, Some("check_call_due"));
+
+        let mut completed = base.clone();
+        completed.pickup_arrival_status = Some("arrived".to_string());
+        completed.eta = Some("2026-05-27T22:00:00Z".to_string());
+        let completed_result =
+            tracking_late_pickup_risk_detection(&completed).expect("completed pickup");
+        assert_eq!(completed_result.state, "clear");
+        assert_eq!(
+            completed_result.reason,
+            "Pickup is complete or load is closed"
+        );
+
+        let mut invalid = base;
+        invalid.pickup_at = Some("not-a-date".to_string());
+        assert_eq!(
+            tracking_late_pickup_risk_detection(&invalid).unwrap_err(),
+            "invalid_pickup_at"
+        );
+    }
+
+    #[test]
+    fn tracking_late_delivery_risk_uses_eta_progress_weather_location_and_check_calls() {
+        let base = TrackingLateDeliveryRiskInput {
+            now: "2026-05-27T20:00:00Z".to_string(),
+            status: "in_transit".to_string(),
+            delivery_at: Some("2026-05-28T02:00:00Z".to_string()),
+            delivery_arrival_status: None,
+            eta: Some("2026-05-28T01:30:00Z".to_string()),
+            current_location_at: Some("2026-05-27T19:15:00Z".to_string()),
+            current_location_freshness: Some("current".to_string()),
+            last_check_call_at: Some("2026-05-27T19:30:00Z".to_string()),
+            route_progress_state: Some("on_track".to_string()),
+            route_progress_percent: Some(82),
+            weather_risk_state: Some("clear".to_string()),
+            provider_signal_state: Some("healthy".to_string()),
+            carrier_response_state: Some("responsive".to_string()),
+            create_or_update_task: true,
+        };
+
+        let clear = tracking_late_delivery_risk_detection(&base).expect("clear delivery risk");
+        assert_eq!(clear.state, "clear");
+        assert_eq!(clear.reason, "Delivery risk is clear");
+        assert_eq!(clear.task_action, "none");
+
+        let mut late = base.clone();
+        late.now = "2026-05-28T02:01:00Z".to_string();
+        let late_result = tracking_late_delivery_risk_detection(&late).expect("late delivery");
+        assert_eq!(late_result.state, "late");
+        assert_eq!(late_result.reason, "Delivery appointment is past due");
+        assert_eq!(late_result.row_severity, "late-risk");
+        assert_eq!(late_result.saved_view_id, Some("late_delivery"));
+        assert_eq!(late_result.task_condition, Some("late_risk".to_string()));
+        assert_eq!(late_result.task_action, "create_or_update");
+
+        let mut eta = base.clone();
+        eta.eta = Some("2026-05-28T03:00:00Z".to_string());
+        let eta_result = tracking_late_delivery_risk_detection(&eta).expect("eta delivery risk");
+        assert_eq!(eta_result.state, "risk");
+        assert_eq!(eta_result.reason, "ETA is after the delivery appointment");
+
+        let mut progress = base.clone();
+        progress.route_progress_state = Some("behind".to_string());
+        progress.route_progress_percent = Some(35);
+        let progress_result =
+            tracking_late_delivery_risk_detection(&progress).expect("progress delivery risk");
+        assert_eq!(progress_result.state, "risk");
+        assert_eq!(
+            progress_result.reason,
+            "Route progress is behind the delivery plan"
+        );
+
+        let mut weather = base.clone();
+        weather.weather_risk_state = Some("severe".to_string());
+        let weather_result =
+            tracking_late_delivery_risk_detection(&weather).expect("weather delivery risk");
+        assert_eq!(weather_result.state, "watch");
+        assert_eq!(
+            weather_result.reason,
+            "Weather or provider signal may delay delivery"
+        );
+        assert_eq!(weather_result.saved_view_id, Some("late_delivery"));
+
+        let mut location = base.clone();
+        location.current_location_freshness = Some("stale".to_string());
+        let location_result =
+            tracking_late_delivery_risk_detection(&location).expect("location delivery risk");
+        assert_eq!(location_result.state, "watch");
+        assert_eq!(
+            location_result.reason,
+            "Current location is stale or missing"
+        );
+        assert_eq!(
+            location_result.task_condition,
+            Some("stale_tracking".to_string())
+        );
+
+        let mut check_call = base.clone();
+        check_call.last_check_call_at = Some("2026-05-27T15:59:00Z".to_string());
+        let check_call_result =
+            tracking_late_delivery_risk_detection(&check_call).expect("check call delivery risk");
+        assert_eq!(check_call_result.state, "watch");
+        assert_eq!(
+            check_call_result.reason,
+            "Check call is older than 240 minutes"
+        );
+        assert_eq!(check_call_result.saved_view_id, Some("check_call_due"));
+
+        let mut completed = base.clone();
+        completed.delivery_arrival_status = Some("delivered".to_string());
+        completed.eta = Some("2026-05-28T03:00:00Z".to_string());
+        let completed_result =
+            tracking_late_delivery_risk_detection(&completed).expect("completed delivery");
+        assert_eq!(completed_result.state, "clear");
+        assert_eq!(
+            completed_result.reason,
+            "Delivery is complete or load is closed"
+        );
+
+        let mut invalid = base;
+        invalid.delivery_at = Some("not-a-date".to_string());
+        assert_eq!(
+            tracking_late_delivery_risk_detection(&invalid).unwrap_err(),
+            "invalid_delivery_at"
+        );
+    }
+
+    #[test]
+    fn tracking_detention_risk_uses_arrival_windows_dwell_rules_and_stop_status() {
+        let base = TrackingDetentionRiskInput {
+            now: "2026-05-27T20:00:00Z".to_string(),
+            status: "at_pickup".to_string(),
+            stop_status: Some("arrived".to_string()),
+            stop_kind: "pickup".to_string(),
+            arrived_at: Some("2026-05-27T18:30:00Z".to_string()),
+            appointment_start: Some("2026-05-27T18:00:00Z".to_string()),
+            appointment_end: Some("2026-05-27T19:00:00Z".to_string()),
+            departed_at: None,
+            facility_free_minutes: Some(120),
+            facility_detention_grace_minutes: Some(30),
+            create_or_update_task: true,
+            link_billing_accessorial: true,
+        };
+
+        let clear = tracking_detention_risk_detection(&base).expect("clear detention risk");
+        assert_eq!(clear.state, "clear");
+        assert_eq!(clear.reason, "Detention risk is clear");
+        assert_eq!(clear.dwell_minutes, 90);
+        assert_eq!(clear.detention_minutes, 0);
+        assert_eq!(clear.timer_label, "1h 30m on site");
+        assert_eq!(clear.task_action, "none");
+        assert_eq!(clear.billing_action, "none");
+
+        let mut warning = base.clone();
+        warning.now = "2026-05-27T20:15:00Z".to_string();
+        let warning_result =
+            tracking_detention_risk_detection(&warning).expect("detention warning");
+        assert_eq!(warning_result.state, "watch");
+        assert_eq!(
+            warning_result.reason,
+            "Facility free time is nearly exhausted"
+        );
+        assert_eq!(warning_result.row_severity, "detention");
+        assert_eq!(warning_result.saved_view_id, Some("needs_update"));
+        assert_eq!(
+            warning_result.task_condition,
+            Some("detention_risk".to_string())
+        );
+        assert_eq!(warning_result.task_action, "create_or_update");
+        assert_eq!(warning_result.billing_action, "none");
+
+        let mut risk = base.clone();
+        risk.now = "2026-05-27T21:20:00Z".to_string();
+        let risk_result = tracking_detention_risk_detection(&risk).expect("detention risk");
+        assert_eq!(risk_result.state, "risk");
+        assert_eq!(risk_result.reason, "Detention time is accruing");
+        assert_eq!(risk_result.dwell_minutes, 170);
+        assert_eq!(risk_result.detention_minutes, 50);
+        assert_eq!(risk_result.timer_label, "2h 50m on site");
+        assert_eq!(risk_result.billing_action, "prepare_accessorial");
+
+        let mut early = base.clone();
+        early.now = "2026-05-27T17:30:00Z".to_string();
+        early.arrived_at = Some("2026-05-27T17:15:00Z".to_string());
+        let early_result = tracking_detention_risk_detection(&early).expect("early arrival");
+        assert_eq!(early_result.state, "watch");
+        assert_eq!(
+            early_result.reason,
+            "Driver arrived before the appointment window"
+        );
+        assert_eq!(early_result.detention_minutes, 0);
+
+        let mut departed = risk.clone();
+        departed.stop_status = Some("departed".to_string());
+        departed.departed_at = Some("2026-05-27T20:30:00Z".to_string());
+        let departed_result = tracking_detention_risk_detection(&departed).expect("departed stop");
+        assert_eq!(departed_result.state, "clear");
+        assert_eq!(departed_result.reason, "Stop is complete");
+        assert_eq!(departed_result.dwell_minutes, 120);
+        assert_eq!(departed_result.task_action, "none");
+
+        let mut missing_arrival = base.clone();
+        missing_arrival.arrived_at = None;
+        let missing_result =
+            tracking_detention_risk_detection(&missing_arrival).expect("missing arrival");
+        assert_eq!(missing_result.state, "clear");
+        assert_eq!(missing_result.reason, "Arrival has not been recorded");
+
+        let mut invalid = base;
+        invalid.arrived_at = Some("not-a-date".to_string());
+        assert_eq!(
+            tracking_detention_risk_detection(&invalid).unwrap_err(),
+            "invalid_arrived_at"
+        );
+    }
+
+    #[test]
+    fn tracking_route_deviation_compares_location_to_expected_route_with_confidence() {
+        let route = vec![
+            TrackingRoutePoint {
+                latitude: 32.7767,
+                longitude: -96.7970,
+            },
+            TrackingRoutePoint {
+                latitude: 31.9686,
+                longitude: -97.1340,
+            },
+            TrackingRoutePoint {
+                latitude: 30.2672,
+                longitude: -97.7431,
+            },
+        ];
+        let base = TrackingRouteDeviationInput {
+            status: "in_transit".to_string(),
+            current_latitude: Some(31.9687),
+            current_longitude: Some(-97.1342),
+            current_location_source: Some("gps".to_string()),
+            current_location_confidence: Some(91),
+            expected_route_points: route.clone(),
+            deviation_threshold_miles: 25.0,
+            create_or_update_task: true,
+        };
+
+        let clear = tracking_route_deviation_detection(&base).expect("clear route deviation");
+        assert_eq!(clear.state, "clear");
+        assert_eq!(clear.reason, "Route position is within expected range");
+        assert_eq!(clear.row_severity, "");
+        assert_eq!(clear.task_action, "none");
+        assert_eq!(clear.confidence, 91);
+        assert_eq!(clear.source, "gps");
+        assert!(clear.nearest_route_distance_miles < 1.0);
+
+        let mut deviated = base.clone();
+        deviated.current_latitude = Some(29.7604);
+        deviated.current_longitude = Some(-95.3698);
+        let deviated_result =
+            tracking_route_deviation_detection(&deviated).expect("route deviation");
+        assert_eq!(deviated_result.state, "risk");
+        assert_eq!(
+            deviated_result.reason,
+            "Current location is off the expected route"
+        );
+        assert_eq!(deviated_result.row_severity, "route");
+        assert_eq!(deviated_result.saved_view_id, Some("needs_update"));
+        assert_eq!(
+            deviated_result.task_condition,
+            Some("route_deviation".to_string())
+        );
+        assert_eq!(deviated_result.task_action, "create_or_update");
+        assert!(deviated_result.nearest_route_distance_miles > 100.0);
+
+        let mut low_confidence = deviated.clone();
+        low_confidence.current_location_confidence = Some(42);
+        let low_confidence_result =
+            tracking_route_deviation_detection(&low_confidence).expect("low confidence route");
+        assert_eq!(low_confidence_result.state, "watch");
+        assert_eq!(
+            low_confidence_result.reason,
+            "Location confidence is too low for route deviation"
+        );
+        assert_eq!(low_confidence_result.task_action, "none");
+
+        let mut missing_route = base.clone();
+        missing_route.expected_route_points.clear();
+        let missing_route_result =
+            tracking_route_deviation_detection(&missing_route).expect("missing route");
+        assert_eq!(missing_route_result.state, "clear");
+        assert_eq!(
+            missing_route_result.reason,
+            "Expected route is not available"
+        );
+        assert_eq!(missing_route_result.confidence, 0);
+        assert_eq!(missing_route_result.task_action, "none");
+
+        let mut terminal = deviated.clone();
+        terminal.status = "delivered".to_string();
+        let terminal_result = tracking_route_deviation_detection(&terminal).expect("closed route");
+        assert_eq!(terminal_result.state, "clear");
+        assert_eq!(
+            terminal_result.reason,
+            "Route tracking closed for terminal load"
+        );
+
+        let mut invalid = base;
+        invalid.current_latitude = Some(95.0);
+        assert_eq!(
+            tracking_route_deviation_detection(&invalid).unwrap_err(),
+            "invalid_current_location"
+        );
+    }
+
+    #[test]
+    fn tracking_temperature_exception_tracks_thresholds_sensor_gaps_and_customer_redaction() {
+        let base = TrackingTemperatureExceptionInput {
+            now: "2026-05-28T14:00:00Z".to_string(),
+            status: "in_transit".to_string(),
+            equipment_type: Some("reefer".to_string()),
+            reading_fahrenheit: Some(35.2),
+            minimum_fahrenheit: Some(33.0),
+            maximum_fahrenheit: Some(38.0),
+            reading_at: Some("2026-05-28T13:40:00Z".to_string()),
+            source: Some("carrier_telematics".to_string()),
+            sensor_state: Some("online".to_string()),
+            customer_history_allowed: false,
+            create_or_update_task: true,
+        };
+
+        let clear = tracking_temperature_exception_detection(&base).expect("clear temp");
+        assert_eq!(clear.state, "clear");
+        assert_eq!(clear.reason, "Temperature is within threshold");
+        assert_eq!(clear.reading_label, "35.2 F");
+        assert_eq!(clear.threshold_label, "33.0 F to 38.0 F");
+        assert_eq!(clear.source, "carrier_telematics");
+        assert_eq!(clear.timestamp, "2026-05-28 13:40");
+        assert_eq!(clear.customer_history_label, "Restricted");
+        assert_eq!(clear.task_action, "none");
+
+        let mut high = base.clone();
+        high.reading_fahrenheit = Some(41.4);
+        high.customer_history_allowed = true;
+        let high_result =
+            tracking_temperature_exception_detection(&high).expect("high temp exception");
+        assert_eq!(high_result.state, "exception");
+        assert_eq!(high_result.reason, "Temperature is above maximum threshold");
+        assert_eq!(high_result.row_severity, "temperature");
+        assert_eq!(high_result.saved_view_id, Some("needs_update"));
+        assert_eq!(
+            high_result.task_condition,
+            Some("temperature_exception".to_string())
+        );
+        assert_eq!(high_result.task_action, "create_or_update");
+        assert_eq!(high_result.customer_history_label, "Available");
+
+        let mut low = base.clone();
+        low.reading_fahrenheit = Some(29.9);
+        let low_result =
+            tracking_temperature_exception_detection(&low).expect("low temp exception");
+        assert_eq!(low_result.state, "exception");
+        assert_eq!(low_result.reason, "Temperature is below minimum threshold");
+
+        let mut stale = base.clone();
+        stale.reading_at = Some("2026-05-28T11:59:00Z".to_string());
+        let stale_result =
+            tracking_temperature_exception_detection(&stale).expect("stale temp sensor");
+        assert_eq!(stale_result.state, "watch");
+        assert_eq!(stale_result.reason, "Temperature sensor has not updated");
+        assert_eq!(
+            stale_result.task_condition,
+            Some("tracking_gap".to_string())
+        );
+
+        let mut offline = base.clone();
+        offline.sensor_state = Some("offline".to_string());
+        let offline_result =
+            tracking_temperature_exception_detection(&offline).expect("offline temp sensor");
+        assert_eq!(offline_result.state, "watch");
+        assert_eq!(offline_result.reason, "Temperature sensor is offline");
+
+        let mut dry_van = base.clone();
+        dry_van.equipment_type = Some("dry van".to_string());
+        let dry_van_result =
+            tracking_temperature_exception_detection(&dry_van).expect("unsupported equipment");
+        assert_eq!(dry_van_result.state, "clear");
+        assert_eq!(
+            dry_van_result.reason,
+            "Temperature tracking is not required for this equipment"
+        );
+
+        let mut missing = base.clone();
+        missing.reading_fahrenheit = None;
+        let missing_result =
+            tracking_temperature_exception_detection(&missing).expect("missing temp");
+        assert_eq!(missing_result.state, "watch");
+        assert_eq!(missing_result.reason, "Temperature reading is missing");
+
+        let mut invalid = base;
+        invalid.now = "not-a-date".to_string();
+        assert_eq!(
+            tracking_temperature_exception_detection(&invalid).unwrap_err(),
+            "invalid_tracking_now"
+        );
+    }
+
+    #[test]
+    fn tracking_driver_unreachable_tracks_attempts_thresholds_tasks_and_audit() {
+        let base = TrackingDriverUnreachableInput {
+            now: "2026-05-28T14:00:00Z".to_string(),
+            status: "in_transit".to_string(),
+            attempts: vec![
+                TrackingDriverContactAttempt {
+                    attempted_at: "2026-05-28T13:00:00Z".to_string(),
+                    method: "phone".to_string(),
+                    outcome: "no_answer".to_string(),
+                    note: Some("Called mobile".to_string()),
+                },
+                TrackingDriverContactAttempt {
+                    attempted_at: "2026-05-28T13:20:00Z".to_string(),
+                    method: "text".to_string(),
+                    outcome: "failed".to_string(),
+                    note: Some("No response from driver".to_string()),
+                },
+            ],
+            failed_attempt_threshold: 3,
+            escalation_attempt_threshold: 4,
+            create_or_update_task: true,
+            escalation_enabled: true,
+        };
+
+        let watch = tracking_driver_unreachable_workflow(&base).expect("driver watch");
+        assert_eq!(watch.state, "watch");
+        assert_eq!(watch.reason, "Driver contact attempts are unresolved");
+        assert_eq!(watch.row_severity, "check-call");
+        assert_eq!(watch.saved_view_id, Some("check_call_due"));
+        assert_eq!(watch.task_action, "none");
+        assert_eq!(watch.escalation_action, "none");
+        assert_eq!(watch.failed_attempts, 2);
+        assert_eq!(watch.last_attempt_label, "2026-05-28 13:20");
+        assert_eq!(
+            watch.audit_summary,
+            vec![
+                "2026-05-28 13:00 | phone | no_answer".to_string(),
+                "2026-05-28 13:20 | text | failed".to_string()
+            ]
+        );
+        assert!(!watch.audit_summary.join(" ").contains("mobile"));
+        assert!(!watch.audit_summary.join(" ").contains("No response"));
+
+        let mut task = base.clone();
+        task.attempts.push(TrackingDriverContactAttempt {
+            attempted_at: "2026-05-28T13:40:00Z".to_string(),
+            method: "phone".to_string(),
+            outcome: "voicemail".to_string(),
+            note: None,
+        });
+        let task_result = tracking_driver_unreachable_workflow(&task).expect("driver task");
+        assert_eq!(task_result.state, "unresolved");
+        assert_eq!(
+            task_result.reason,
+            "Driver is unreachable after configured attempts"
+        );
+        assert_eq!(task_result.row_severity, "customer");
+        assert_eq!(task_result.saved_view_id, Some("needs_update"));
+        assert_eq!(
+            task_result.task_condition,
+            Some("driver_unreachable".to_string())
+        );
+        assert_eq!(task_result.task_action, "create_or_update");
+        assert_eq!(task_result.escalation_action, "none");
+
+        let mut escalate = task.clone();
+        escalate.attempts.push(TrackingDriverContactAttempt {
+            attempted_at: "2026-05-28T13:55:00Z".to_string(),
+            method: "carrier_portal".to_string(),
+            outcome: "failed".to_string(),
+            note: None,
+        });
+        let escalation_result =
+            tracking_driver_unreachable_workflow(&escalate).expect("driver escalation");
+        assert_eq!(escalation_result.state, "escalate");
+        assert_eq!(
+            escalation_result.reason,
+            "Driver unreachable escalation threshold reached"
+        );
+        assert_eq!(escalation_result.task_action, "create_or_update");
+        assert_eq!(escalation_result.escalation_action, "create_or_update");
+
+        let mut answered = escalate.clone();
+        answered.attempts.push(TrackingDriverContactAttempt {
+            attempted_at: "2026-05-28T13:59:00Z".to_string(),
+            method: "phone".to_string(),
+            outcome: "answered".to_string(),
+            note: Some("Driver called back".to_string()),
+        });
+        let answered_result =
+            tracking_driver_unreachable_workflow(&answered).expect("driver answered");
+        assert_eq!(answered_result.state, "clear");
+        assert_eq!(answered_result.reason, "Driver contact is resolved");
+        assert_eq!(answered_result.task_action, "none");
+
+        let mut terminal = escalate.clone();
+        terminal.status = "delivered".to_string();
+        let terminal_result =
+            tracking_driver_unreachable_workflow(&terminal).expect("terminal driver workflow");
+        assert_eq!(terminal_result.state, "clear");
+        assert_eq!(
+            terminal_result.reason,
+            "Driver contact closed for terminal load"
+        );
+
+        let mut invalid = base;
+        invalid.attempts[0].attempted_at = "not-a-date".to_string();
+        assert_eq!(
+            tracking_driver_unreachable_workflow(&invalid).unwrap_err(),
+            "invalid_contact_attempt_at"
+        );
+    }
+
+    #[test]
+    fn tracking_carrier_non_responsive_tracks_update_attempts_escalation_and_performance() {
+        let base = TrackingCarrierNonResponsiveInput {
+            now: "2026-05-28T15:00:00Z".to_string(),
+            status: "in_transit".to_string(),
+            carrier_name: Some("Blue Line Logistics".to_string()),
+            attempts: vec![
+                TrackingCarrierUpdateAttempt {
+                    attempted_at: "2026-05-28T14:00:00Z".to_string(),
+                    channel: "phone".to_string(),
+                    outcome: "no_response".to_string(),
+                    requested_update: "eta".to_string(),
+                    note: Some("Dispatcher voicemail".to_string()),
+                },
+                TrackingCarrierUpdateAttempt {
+                    attempted_at: "2026-05-28T14:20:00Z".to_string(),
+                    channel: "email".to_string(),
+                    outcome: "pending".to_string(),
+                    requested_update: "location".to_string(),
+                    note: Some("Ops inbox".to_string()),
+                },
+            ],
+            failed_attempt_threshold: 3,
+            escalation_attempt_threshold: 4,
+            create_or_update_task: true,
+            escalation_enabled: true,
+            performance_reporting_enabled: true,
+        };
+
+        let watch = tracking_carrier_non_responsive_workflow(&base).expect("carrier watch");
+        assert_eq!(watch.state, "watch");
+        assert_eq!(watch.reason, "Carrier update requests are unresolved");
+        assert_eq!(watch.row_severity, "check-call");
+        assert_eq!(watch.saved_view_id, Some("needs_update"));
+        assert_eq!(watch.task_action, "none");
+        assert_eq!(watch.escalation_action, "none");
+        assert_eq!(watch.failed_attempts, 2);
+        assert_eq!(watch.last_attempt_label, "2026-05-28 14:20");
+        assert_eq!(watch.performance_event, None);
+        assert_eq!(
+            watch.audit_summary,
+            vec![
+                "2026-05-28 14:00 | phone | no_response | eta".to_string(),
+                "2026-05-28 14:20 | email | pending | location".to_string()
+            ]
+        );
+        assert!(!watch.audit_summary.join(" ").contains("Dispatcher"));
+        assert!(!watch.audit_summary.join(" ").contains("Ops inbox"));
+
+        let mut task = base.clone();
+        task.attempts.push(TrackingCarrierUpdateAttempt {
+            attempted_at: "2026-05-28T14:35:00Z".to_string(),
+            channel: "portal".to_string(),
+            outcome: "failed".to_string(),
+            requested_update: "tracking".to_string(),
+            note: None,
+        });
+        let task_result = tracking_carrier_non_responsive_workflow(&task).expect("carrier task");
+        assert_eq!(task_result.state, "unresolved");
+        assert_eq!(
+            task_result.reason,
+            "Carrier is non-responsive after configured update requests"
+        );
+        assert_eq!(task_result.row_severity, "customer");
+        assert_eq!(task_result.saved_view_id, Some("needs_update"));
+        assert_eq!(
+            task_result.task_condition,
+            Some("carrier_non_responsive".to_string())
+        );
+        assert_eq!(task_result.task_action, "create_or_update");
+        assert_eq!(task_result.escalation_action, "none");
+        assert_eq!(
+            task_result.performance_event,
+            Some("carrier_non_responsive:Blue Line Logistics:3".to_string())
+        );
+
+        let mut escalate = task.clone();
+        escalate.attempts.push(TrackingCarrierUpdateAttempt {
+            attempted_at: "2026-05-28T14:50:00Z".to_string(),
+            channel: "phone".to_string(),
+            outcome: "no_answer".to_string(),
+            requested_update: "eta".to_string(),
+            note: None,
+        });
+        let escalation_result =
+            tracking_carrier_non_responsive_workflow(&escalate).expect("carrier escalation");
+        assert_eq!(escalation_result.state, "escalate");
+        assert_eq!(
+            escalation_result.reason,
+            "Carrier non-response escalation threshold reached"
+        );
+        assert_eq!(escalation_result.task_action, "create_or_update");
+        assert_eq!(escalation_result.escalation_action, "create_or_update");
+
+        let mut responded = escalate.clone();
+        responded.attempts.push(TrackingCarrierUpdateAttempt {
+            attempted_at: "2026-05-28T14:55:00Z".to_string(),
+            channel: "phone".to_string(),
+            outcome: "received".to_string(),
+            requested_update: "eta".to_string(),
+            note: Some("Carrier gave ETA".to_string()),
+        });
+        let responded_result =
+            tracking_carrier_non_responsive_workflow(&responded).expect("carrier responded");
+        assert_eq!(responded_result.state, "clear");
+        assert_eq!(
+            responded_result.reason,
+            "Carrier update request is resolved"
+        );
+        assert_eq!(responded_result.task_action, "none");
+
+        let mut terminal = escalate.clone();
+        terminal.status = "delivered".to_string();
+        let terminal_result =
+            tracking_carrier_non_responsive_workflow(&terminal).expect("terminal carrier workflow");
+        assert_eq!(terminal_result.state, "clear");
+        assert_eq!(
+            terminal_result.reason,
+            "Carrier update workflow closed for terminal load"
+        );
+
+        let mut invalid = base;
+        invalid.attempts[0].attempted_at = "not-a-date".to_string();
+        assert_eq!(
+            tracking_carrier_non_responsive_workflow(&invalid).unwrap_err(),
+            "invalid_carrier_update_attempt_at"
+        );
     }
 
     #[test]
@@ -6545,6 +9448,111 @@ mod tests {
         assert_eq!(
             tracking_attachment_submission_plan(&load, &bad_type, permissions).unwrap_err(),
             "invalid_tracking_attachment_file_type"
+        );
+    }
+
+    #[test]
+    fn tracking_gps_refresh_submission_enforces_eligibility_rate_limits_and_audit() {
+        let mut load = tracking_test_load_with_id("load-121");
+        load.location_service_state = Some("eligible".to_string());
+        load.gps_status = Some("stale".to_string());
+
+        let draft = TrackingGpsRefreshDraft {
+            provider: "visibility_provider".to_string(),
+            action: "refresh".to_string(),
+            requested_at: "2026-05-27T23:00:00Z".to_string(),
+            rate_limit_state: "ready".to_string(),
+            sync_state: "eligible".to_string(),
+            last_failure_reason: "Provider timeout".to_string(),
+            idempotency_key: "gps-refresh-load-121-20260527T230000Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_gps_refresh_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_gps_refresh_submission_plan(&load, &draft, permissions)
+            .expect("GPS refresh plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-121/tracking/gps/refresh"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "gps-refresh-load-121-20260527T230000Z".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"provider\":\"visibility_provider\""));
+        assert!(plan.body.contains("\"action\":\"refresh\""));
+        assert!(plan
+            .body
+            .contains("\"requested_at\":\"2026-05-27T23:00:00Z\""));
+        assert!(plan
+            .body
+            .contains("\"last_failure_reason\":\"Provider timeout\""));
+        assert_eq!(
+            plan.retry_state_effect,
+            "GPS refresh records retry state and last failure reason"
+        );
+        assert_eq!(
+            plan.provider_effect,
+            "eligible visibility provider sync is queued"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "GPS refresh or retry requires audit event"
+        );
+
+        let retry = TrackingGpsRefreshDraft {
+            action: "retry".to_string(),
+            sync_state: "failed".to_string(),
+            idempotency_key: "gps-retry-load-121-20260527T230000Z".to_string(),
+            ..draft.clone()
+        };
+        let retry_plan = tracking_gps_refresh_submission_plan(&load, &retry, permissions)
+            .expect("GPS retry plan");
+        assert_eq!(
+            retry_plan.route,
+            "POST /api/loadboard/loads/load-121/tracking/gps/retry"
+        );
+
+        let limited = TrackingGpsRefreshDraft {
+            rate_limit_state: "blocked".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_gps_refresh_submission_plan(&load, &limited, permissions).unwrap_err(),
+            "tracking_gps_refresh_rate_limited"
+        );
+
+        let mut ineligible_load = load.clone();
+        ineligible_load.location_service_state = Some("disabled".to_string());
+        assert_eq!(
+            tracking_gps_refresh_submission_plan(&ineligible_load, &draft, permissions)
+                .unwrap_err(),
+            "visibility_provider_sync_not_eligible"
+        );
+
+        let invalid_action = TrackingGpsRefreshDraft {
+            action: "restart".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_gps_refresh_submission_plan(&load, &invalid_action, permissions).unwrap_err(),
+            "invalid_tracking_gps_action"
         );
     }
 

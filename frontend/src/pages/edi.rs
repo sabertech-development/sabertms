@@ -13680,12 +13680,14 @@ mod tests {
                 "Capacity Check",
                 "Duplicate / Conflict",
                 "Payload",
+                "Legal Hold",
                 "Validation",
                 "Related Load",
                 "Response History",
                 "Partner Ack",
                 "Internal Notes",
                 "Audit Trail",
+                "Degradation",
                 "Actions",
             ]
         );
@@ -14349,11 +14351,7 @@ mod tests {
                 ("Parser Log Retention", "30 days", None),
                 ("Retention Hold", "Legal Hold", None),
                 ("Hold Reason", "Customer dispute", None),
-                (
-                    "Cleanup Route",
-                    "Open",
-                    Some("/api/loadboard/loads/tenders/T-960/payload-retention/cleanup")
-                ),
+                ("Cleanup Route", "Blocked By Hold", None),
                 ("Hard Delete", "Blocked By Hold", None),
                 ("Retention Audit", "Recorded", None),
             ]
