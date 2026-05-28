@@ -540,6 +540,47 @@
   color: #f0b4bd;
 }
 
+.tracking-stop-card {
+  display: grid;
+  gap: 6px;
+}
+
+.tracking-stop-card-alert {
+  border-left: 2px solid #b8616d;
+  padding-left: 8px;
+}
+
+.tracking-stop-timeline-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  margin-left: 14px;
+  border: 1px solid #17222c;
+  background: #080d12;
+  padding: 7px 10px;
+}
+
+.tracking-stop-timeline-row span,
+.tracking-stop-timeline-empty {
+  color: #7f93a4;
+  font-size: 0.7rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.tracking-stop-timeline-row strong {
+  color: #cdd9e2;
+  font-size: 0.8rem;
+}
+
+.tracking-stop-timeline-empty {
+  margin: 0 0 0 14px;
+  border: 1px solid #17222c;
+  padding: 7px 10px;
+  background: #080d12;
+}
+
 .tracking-inline-link {
   color: #8dc7e8;
   font-weight: 900;

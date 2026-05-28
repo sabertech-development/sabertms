@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
+    api::carriers::{carrier_status_blocks_dispatch, carrier_type_dispatch_eligible},
     api::permissions::{
         has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
@@ -14829,6 +14830,11 @@ async fn create_load(
     {
         return response;
     }
+    if let Err(response) =
+        validate_create_load_carrier_status_for_company(db, company_name, &request).await
+    {
+        return response;
+    }
 
     let idempotency =
         match loads_idempotency_claim(db, &user, &headers, "POST /api/loadboard/loads", &request)
@@ -15857,6 +15863,70 @@ fn validate_create_load_carrier_assignment(request: &CreateLoadRequest) -> Vec<&
     }
 
     errors
+}
+
+async fn validate_create_load_carrier_status_for_company(
+    db: &PgPool,
+    company_name: &str,
+    request: &CreateLoadRequest,
+) -> Result<(), Response> {
+    if normalize_create_load_carrier_assignment_state(request.carrier_assignment_state.as_deref())
+        != "dispatch_ready"
+    {
+        return Ok(());
+    }
+
+    let Some(carrier) = create_load_clean_operator_text(request.carrier.as_deref()) else {
+        return Ok(());
+    };
+
+    let carrier = sqlx::query_as::<_, (String, Option<String>)>(
+        r#"
+        select status, carrier_type
+        from carriers
+        where company_name = $1
+          and (
+              lower(trim(name)) = lower(trim($2))
+              or lower(trim(coalesce(dba_name, ''))) = lower(trim($2))
+          )
+        order by updated_at desc, id desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_status_lookup_failed",
+        )
+    })?;
+
+    if carrier
+        .as_ref()
+        .map(|carrier| carrier.0.as_str())
+        .is_some_and(|carrier_status| carrier_status_blocks_dispatch(carrier_status))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_status_blocks_dispatch",
+        ));
+    }
+
+    if carrier
+        .as_ref()
+        .and_then(|carrier| carrier.1.as_deref())
+        .is_some_and(|carrier_type| !carrier_type_dispatch_eligible(carrier_type))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_type_assignment_ineligible",
+        ));
+    }
+
+    Ok(())
 }
 
 fn create_load_carrier_assignment_event_data(request: &CreateLoadRequest) -> serde_json::Value {
@@ -27481,6 +27551,18 @@ mod tests {
             validate_create_load_carrier_assignment(&request),
             vec!["carrier_compliance_missing"]
         );
+    }
+
+    #[test]
+    fn create_load_carrier_assignment_checks_known_carrier_status_before_dispatch() {
+        let source = include_str!("loadboard.rs");
+
+        assert!(source.contains("validate_create_load_carrier_status_for_company"));
+        assert!(source.contains("carrier_status_blocks_dispatch"));
+        assert!(source.contains("carrier_status_blocks_dispatch(carrier_status)"));
+        assert!(source.contains("\"carrier_status_blocks_dispatch\""));
+        assert!(source.contains("carrier_type_dispatch_eligible"));
+        assert!(source.contains("\"carrier_type_assignment_ineligible\""));
     }
 
     #[test]

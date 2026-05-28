@@ -15,6 +15,7 @@ const TASK_SESSION_ROUTE: &str = "/api/auth/session";
 const TASK_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
 const TASK_CSRF_HEADER: &str = "x-sabertms-csrf";
 const TASK_CSRF_TOKEN: &str = "dashboard.v1";
+const TASK_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const DEFAULT_TASK_PAGE_LIMIT: &str = "50";
 const DEFAULT_TASK_SAVED_VIEW_ID: &str = "my_tasks";
 const DEFAULT_TASK_DENSITY: &str = "dense";
@@ -385,6 +386,15 @@ struct TaskCommandPermissions {
     can_create: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct TaskCreateCommandPayload {
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_record_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_record_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TaskFilterChip {
     id: &'static str,
@@ -599,6 +609,83 @@ pub fn TasksPage() -> impl IntoView {
     let auth_navigate = navigate.clone();
     let data_navigate = navigate.clone();
     let navigate_for_keyboard = navigate.clone();
+
+    let create_task_from_command_bar = move || {
+        if !tasks_command_permissions(&permissions.get_untracked()).can_create {
+            mutation_feedback.set(Some(TaskMutationFeedback {
+                kind: "error",
+                message: "Task not created",
+                detail: "New Task requires permission".to_string(),
+                route: "POST /api/dashboard/actions/create-task".to_string(),
+                draft: None,
+            }));
+            return;
+        }
+
+        mutation_feedback.set(Some(TaskMutationFeedback {
+            kind: "pending",
+            message: "Creating task",
+            detail: "Posting New task to the task action route".to_string(),
+            route: "POST /api/dashboard/actions/create-task".to_string(),
+            draft: None,
+        }));
+
+        spawn_local(async move {
+            let payload = task_create_command_payload();
+            let request = Request::post("/api/dashboard/actions/create-task")
+                .header(TASK_CSRF_HEADER, TASK_CSRF_TOKEN)
+                .header(
+                    TASK_IDEMPOTENCY_HEADER,
+                    &task_create_command_idempotency_key(),
+                )
+                .json(&payload);
+
+            let result = match request {
+                Ok(request) => request.send().await,
+                Err(_) => {
+                    let _ = mutation_feedback.try_set(Some(TaskMutationFeedback {
+                        kind: "error",
+                        message: "Task not created",
+                        detail: "The create request could not be prepared".to_string(),
+                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        draft: None,
+                    }));
+                    return;
+                }
+            };
+
+            match result {
+                Ok(response) if response.ok() => {
+                    let _ = mutation_feedback.try_set(Some(TaskMutationFeedback {
+                        kind: "success",
+                        message: "Task created",
+                        detail: "New task was created and the task list is refreshing".to_string(),
+                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        draft: None,
+                    }));
+                    let _ = refresh_token.try_update(|token| *token += 1);
+                }
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = mutation_feedback.try_set(Some(TaskMutationFeedback {
+                        kind: "error",
+                        message: "Task not created",
+                        detail: "New Task requires permission".to_string(),
+                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        draft: None,
+                    }));
+                }
+                _ => {
+                    let _ = mutation_feedback.try_set(Some(TaskMutationFeedback {
+                        kind: "error",
+                        message: "Task not created",
+                        detail: "The create task action failed".to_string(),
+                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        draft: None,
+                    }));
+                }
+            }
+        });
+    };
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -1339,6 +1426,7 @@ pub fn TasksPage() -> impl IntoView {
                             data-duplicate-route=move || task_duplicate_warning_route(&command_filters.get())
                             aria-label="Create task"
                             disabled=move || !tasks_command_permissions(&permissions.get()).can_create
+                            on:click=move |_| create_task_from_command_bar()
                             title=move || {
                                 if tasks_command_permissions(&permissions.get()).can_create {
                                     "POST /api/dashboard/actions/create-task"
@@ -4355,6 +4443,22 @@ fn tasks_command_permissions(permissions: &[String]) -> TaskCommandPermissions {
             || has_task_permission(permissions, "tasks.admin")
             || has_task_permission(permissions, "search.admin"),
     }
+}
+
+fn task_create_command_payload() -> TaskCreateCommandPayload {
+    TaskCreateCommandPayload {
+        title: "New task".to_string(),
+        source_record_kind: None,
+        source_record_id: None,
+    }
+}
+
+fn task_create_command_idempotency_key() -> String {
+    format!(
+        "tasks-command-create-{}-{}",
+        js_sys::Date::now() as u64,
+        (js_sys::Math::random() * 1_000_000.0) as u64
+    )
 }
 
 fn task_service_level_widgets_visible(
@@ -8000,6 +8104,10 @@ mod tests {
     fn tasks_command_bar_defines_required_controls_and_permission_gates() {
         let styles = include_str!("../../styles.css");
         let source = include_str!("tasks.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production tasks source");
 
         for expected in [
             "aria-label=\"Task search\"",
@@ -8025,6 +8133,10 @@ mod tests {
                 "missing task command control {expected}"
             );
         }
+        assert!(
+            production_source.contains("on:click=move |_| create_task_from_command_bar()"),
+            "New Task button must invoke the create-task action"
+        );
 
         assert!(styles.contains(".tasks-command-bar"));
         assert!(styles.contains(".tasks-command-filters"));
@@ -8041,6 +8153,15 @@ mod tests {
 
         let exporter = tasks_command_permissions(&["search.export".to_string()]);
         assert!(exporter.can_export);
+    }
+
+    #[test]
+    fn tasks_command_bar_create_payload_uses_dashboard_task_action_defaults() {
+        let payload = task_create_command_payload();
+
+        assert_eq!(payload.title, "New task");
+        assert_eq!(payload.source_record_kind, None);
+        assert_eq!(payload.source_record_id, None);
     }
 
     #[test]

@@ -1,16 +1,93 @@
-use crate::page_frame::{FeaturePage, PageSpec};
 use gloo_net::http::Request;
 use leptos::*;
-use leptos_router::{use_navigate, use_params_map};
+use leptos_router::{use_navigate, use_params_map, use_query_map};
 use serde::Deserialize;
 use wasm_bindgen_futures::spawn_local;
 
-const TABS: &[&str] = &["Locations", "Facilities", "Import"];
-const COLUMNS: &[&str] = &[
-    "Location", "Type", "City", "State", "Postal", "Contact", "Hours",
+const LOCATION_LIST_ROUTE: &str = "/api/locations?q=&limit=25";
+const TABS: &[&str] = &["Directory", "Facilities", "Import"];
+const LOCATION_TYPE_FILTERS: &[(&str, &str)] = &[
+    ("", "All types"),
+    ("shipper", "Shipper"),
+    ("receiver", "Receiver"),
+    ("yard", "Yard"),
+    ("terminal", "Terminal"),
+    ("port", "Port"),
+    ("rail_ramp", "Rail ramp"),
+    ("warehouse", "Warehouse"),
+    ("cross_dock", "Cross-dock"),
+    ("shop", "Shop"),
+    ("customer_facility", "Customer facility"),
+    ("carrier_facility", "Carrier facility"),
+    ("other", "Other"),
 ];
-const INSPECTOR: &[&str] = &["Location", "Address", "Contacts", "Hours", "Notes"];
-
+const LOCATION_STATUS_FILTERS: &[(&str, &str)] = &[
+    ("", "All statuses"),
+    ("active", "Active"),
+    ("inactive", "Inactive"),
+    ("blocked", "Blocked"),
+    ("needs_review", "Needs review"),
+    ("archived", "Archived"),
+    ("geocode_review", "Geocode review"),
+];
+const LOCATION_APPOINTMENT_FILTERS: &[(&str, &str)] = &[
+    ("", "Any appointment"),
+    ("required", "Required"),
+    ("not_required", "Not required"),
+];
+const LOCATION_FLAG_FILTERS: &[(&str, &str)] = &[
+    ("missing_hours", "Missing hours"),
+    ("missing_geocode", "Missing geocode"),
+    ("geofence_missing", "Geofence missing"),
+    ("blocked", "Blocked"),
+    ("needs_review", "Needs review"),
+];
+const LOCATION_SORT_OPTIONS: &[(&str, &str)] = &[
+    ("name_asc", "Name A-Z"),
+    ("name_desc", "Name Z-A"),
+    ("type_asc", "Type A-Z"),
+    ("type_desc", "Type Z-A"),
+    ("status_asc", "Status A-Z"),
+    ("status_desc", "Status Z-A"),
+    ("city_asc", "City A-Z"),
+    ("city_desc", "City Z-A"),
+    ("state_asc", "State A-Z"),
+    ("state_desc", "State Z-A"),
+    ("timezone_asc", "Timezone A-Z"),
+    ("timezone_desc", "Timezone Z-A"),
+    ("last_load_asc", "Last load A-Z"),
+    ("last_load_desc", "Last load Z-A"),
+    ("open_loads_asc", "Open loads low-high"),
+    ("open_loads_desc", "Open loads high-low"),
+    ("owner_asc", "Owner A-Z"),
+    ("owner_desc", "Owner Z-A"),
+    ("risk_asc", "Risk A-Z"),
+    ("risk_desc", "Risk Z-A"),
+    ("updated_asc", "Updated oldest"),
+    ("updated_desc", "Updated newest"),
+];
+const LOCATION_PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
+const COLUMNS: &[&str] = &[
+    "Location",
+    "Type",
+    "Status",
+    "Address",
+    "City",
+    "State",
+    "ZIP",
+    "Timezone",
+    "Primary Contact",
+    "Customer",
+    "Carrier",
+    "Appointment",
+    "Hours",
+    "Dock",
+    "Geofence",
+    "Last Load",
+    "Open Loads",
+    "Risk",
+    "Owner",
+];
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct LocationDetail {
@@ -24,9 +101,442 @@ struct LocationDetail {
     updated_at: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct LocationListResponse {
+    #[serde(default)]
+    locations: Vec<LocationRow>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct LocationRow {
+    id: String,
+    name: String,
+    #[serde(default)]
+    location_type: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    postal_code: Option<String>,
+    country: String,
+    updated_at: String,
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default)]
+    primary_contact: Option<String>,
+    #[serde(default)]
+    linked_customer: Option<String>,
+    #[serde(default)]
+    linked_carrier: Option<String>,
+    #[serde(default)]
+    appointment_required: Option<bool>,
+    #[serde(default)]
+    hours_status: Option<String>,
+    #[serde(default)]
+    dock_restrictions: Option<String>,
+    #[serde(default)]
+    geofence_status: Option<String>,
+    #[serde(default)]
+    last_load: Option<String>,
+    #[serde(default)]
+    open_loads: Option<i64>,
+    #[serde(default)]
+    risk_flags: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    legal_name: Option<String>,
+    #[serde(default)]
+    geocode_state: Option<String>,
+    #[serde(default)]
+    geofence_radius: Option<String>,
+    #[serde(default)]
+    after_hours_contact: Option<String>,
+    #[serde(default)]
+    linked_customers: Option<String>,
+    #[serde(default)]
+    linked_carriers: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    dispatch_instructions: Option<String>,
+    #[serde(default)]
+    restricted_instructions: Option<String>,
+    #[serde(default)]
+    precise_coordinates: Option<String>,
+    #[serde(default)]
+    audit_summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LocationSessionResponse {
+    user: Option<LocationSessionUser>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LocationSessionUser {
+    #[serde(default)]
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum LocationShellState {
+    Loading,
+    Empty,
+    Ready,
+    Error(String),
+    PermissionDenied,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct LocationFilters {
+    location_type: String,
+    status: String,
+    state: String,
+    region: String,
+    customer: String,
+    carrier: String,
+    appointment_required: String,
+    missing_hours: bool,
+    missing_geocode: bool,
+    geofence_missing: bool,
+    blocked: bool,
+    needs_review: bool,
+    owner: String,
+    selected_id: String,
+    sort: String,
+    limit: usize,
+    cursor: usize,
+}
+
 #[component]
 pub fn LocationsPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Locations", eyebrow: "Network", primary_action: "New Location", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    let navigate = use_navigate();
+    let locations = create_rw_signal(Vec::<LocationRow>::new());
+    let state = create_rw_signal(LocationShellState::Loading);
+    let permissions = create_rw_signal(Vec::<String>::new());
+    let query = use_query_map();
+    let query_for_filters = query.clone();
+    let filters = create_memo(move |_| {
+        location_filters_from_query(&query_for_filters.get().to_query_string())
+    });
+
+    create_effect(move |_| {
+        state.set(LocationShellState::Loading);
+        locations.set(Vec::new());
+        let route = location_list_route(&filters.get());
+
+        spawn_local(async move {
+            match Request::get(&route).send().await {
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    state.try_set(LocationShellState::PermissionDenied);
+                }
+                Ok(response) if response.ok() => {
+                    match response.json::<LocationListResponse>().await {
+                        Ok(payload) if payload.locations.is_empty() => {
+                            locations.try_set(payload.locations);
+                            state.try_set(LocationShellState::Empty);
+                        }
+                        Ok(payload) => {
+                            locations.try_set(payload.locations);
+                            state.try_set(LocationShellState::Ready);
+                        }
+                        Err(_) => {
+                            state.try_set(LocationShellState::Error(
+                                "Locations unavailable.".to_string(),
+                            ));
+                        }
+                    }
+                }
+                Ok(_) | Err(_) => {
+                    state.try_set(LocationShellState::Error(
+                        "Locations unavailable.".to_string(),
+                    ));
+                }
+            }
+        });
+    });
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            if let Ok(response) = Request::get("/api/auth/session").send().await {
+                if response.ok() {
+                    if let Ok(session) = response.json::<LocationSessionResponse>().await {
+                        permissions.try_set(
+                            session
+                                .user
+                                .map(|user| user.permissions)
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+            }
+        });
+    });
+
+    view! {
+        <section class="feature-page">
+            <header class="feature-header">
+                <div>
+                    <p class="eyebrow">"Network"</p>
+                    <h1>"Locations"</h1>
+                </div>
+                <button class="primary-action" type="button">"New Location"</button>
+            </header>
+
+            <section class="feature-layout">
+                <section class="work-area">
+                    <nav class="queue-tabs" aria-label="Location sections">
+                        {TABS.iter().enumerate().map(|(index, tab)| view! {
+                            <button type="button" class:active=move || index == 0>{*tab}</button>
+                        }).collect_view()}
+                    </nav>
+                    <div class="grid-header">
+                        <h2>"Location Directory"</h2>
+                        <div class="grid-tools">
+                            <button type="button">"Columns"</button>
+                            <button type="button">"Export"</button>
+                        </div>
+                    </div>
+                    <div class="filter-bar" aria-label="Location filters">
+                        <label>
+                            <span>"Type"</span>
+                            <select
+                                prop:value=move || filters.get().location_type
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "type", &value), Default::default());
+                                    }
+                                }
+                            >
+                                {LOCATION_TYPE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Status"</span>
+                            <select
+                                prop:value=move || filters.get().status
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "status", &value), Default::default());
+                                    }
+                                }
+                            >
+                                {LOCATION_STATUS_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"State"</span>
+                            <input
+                                type="search"
+                                placeholder="State"
+                                prop:value=move || filters.get().state
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "state", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                        <label>
+                            <span>"Region"</span>
+                            <input
+                                type="search"
+                                placeholder="Region"
+                                prop:value=move || filters.get().region
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "region", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                        <label>
+                            <span>"Customer"</span>
+                            <input
+                                type="search"
+                                placeholder="Customer"
+                                prop:value=move || filters.get().customer
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "customer", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                        <label>
+                            <span>"Carrier"</span>
+                            <input
+                                type="search"
+                                placeholder="Carrier"
+                                prop:value=move || filters.get().carrier
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "carrier", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                        <label>
+                            <span>"Appointment"</span>
+                            <select
+                                prop:value=move || filters.get().appointment_required
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "appointment_required", &value), Default::default());
+                                    }
+                                }
+                            >
+                                {LOCATION_APPOINTMENT_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Owner"</span>
+                            <input
+                                type="search"
+                                placeholder="Owner"
+                                prop:value=move || filters.get().owner
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "owner", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                    </div>
+                    <div class="filter-bar" aria-label="Location flag filters">
+                        {LOCATION_FLAG_FILTERS.iter().map(|(key, label)| {
+                            let query = query.clone();
+                            let navigate = navigate.clone();
+                            view! {
+                                <label class="inline-check">
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=move || location_filter_flag(&filters.get(), key)
+                                        on:change=move |event| {
+                                            let value = if event_target_checked(&event) { "true" } else { "" };
+                                            navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), key, value), Default::default());
+                                        }
+                                    />
+                                    <span>{*label}</span>
+                                </label>
+                            }
+                        }).collect_view()}
+                    </div>
+                    <div class="filter-bar" aria-label="Location sorting and pagination">
+                        <label>
+                            <span>"Sort"</span>
+                            <select
+                                prop:value=move || filters.get().sort
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "sort", &value), Default::default());
+                                    }
+                                }
+                            >
+                                {LOCATION_SORT_OPTIONS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Rows"</span>
+                            <select
+                                prop:value=move || filters.get().limit.to_string()
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "limit", &value), Default::default());
+                                    }
+                                }
+                            >
+                                {LOCATION_PAGE_LIMITS.iter().map(|limit| view! { <option value=limit.to_string()>{limit.to_string()}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <button
+                            type="button"
+                            on:click={
+                                let navigate = navigate.clone();
+                                let query = query.clone();
+                                move |_| {
+                                    let current = location_filters_from_query(&query.get_untracked().to_query_string());
+                                    navigate(&location_pagination_url(&query.get_untracked().to_query_string(), location_previous_cursor(&current)), Default::default());
+                                }
+                            }
+                        >
+                            "Previous"
+                        </button>
+                        <button
+                            type="button"
+                            on:click={
+                                let navigate = navigate.clone();
+                                let query = query.clone();
+                                move |_| {
+                                    let current = location_filters_from_query(&query.get_untracked().to_query_string());
+                                    navigate(&location_pagination_url(&query.get_untracked().to_query_string(), location_next_cursor(&current)), Default::default());
+                                }
+                            }
+                        >
+                            "Next"
+                        </button>
+                    </div>
+                    <div class="table-wrap">
+                        {move || {
+                            let selected_id = query
+                                .get()
+                                .get("selected_id")
+                                .cloned()
+                                .unwrap_or_default();
+                            location_shell_body(
+                                state.get(),
+                                location_page_rows(&location_visible_rows(&locations.get(), &filters.get()), &filters.get()),
+                                selected_id,
+                            )
+                        }}
+                    </div>
+                </section>
+
+                <aside class="preview-panel" aria-label="Location inspector">
+                    {move || {
+                        let selected = selected_location_row(&locations.get(), &filters.get().selected_id);
+                        location_inspector_panel(selected.as_ref(), &permissions.get())
+                    }}
+                </aside>
+            </section>
+        </section>
+    }
 }
 
 #[component]
@@ -127,6 +637,13 @@ fn optional_value(value: Option<String>) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
+fn optional_or(value: Option<String>, fallback: &str) -> String {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 fn compact_date(value: &str) -> String {
     value
         .split_once('.')
@@ -134,6 +651,655 @@ fn compact_date(value: &str) -> String {
         .unwrap_or(value)
         .replace('T', " ")
         .replace('Z', "")
+}
+
+fn location_shell_body(
+    state: LocationShellState,
+    locations: Vec<LocationRow>,
+    selected_id: String,
+) -> View {
+    match state {
+        LocationShellState::Loading => {
+            view! { <div class="preview-message">"Loading locations."</div> }.into_view()
+        }
+        LocationShellState::PermissionDenied => {
+            view! { <div class="search-alert">"Location access denied."</div> }.into_view()
+        }
+        LocationShellState::Error(message) => {
+            view! { <div class="search-alert">{message}</div> }.into_view()
+        }
+        LocationShellState::Empty => {
+            view! { <div class="preview-message">"No locations returned."</div> }.into_view()
+        }
+        LocationShellState::Ready => view! {
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        {COLUMNS.iter().map(|column| view! { <th>{*column}</th> }).collect_view()}
+                    </tr>
+                </thead>
+                <tbody>
+                    {locations.into_iter().map(|location| {
+                        let is_selected = location.id == selected_id;
+                        let href = location_selected_url(&location.id);
+                        let mut cells = location_directory_cells(&location);
+                        let name = cells.remove(0);
+
+                        view! {
+                            <tr class:active-row=is_selected aria-selected=is_selected.to_string()>
+                                <td><a href=href>{name}</a></td>
+                                {cells.into_iter().map(|cell| view! { <td>{cell}</td> }).collect_view()}
+                            </tr>
+                        }
+                    }).collect_view()}
+                </tbody>
+            </table>
+        }
+        .into_view(),
+    }
+}
+
+fn location_directory_cells(location: &LocationRow) -> Vec<String> {
+    vec![
+        location.name.clone(),
+        optional_value(location.location_type.clone()),
+        optional_value(location.status.clone()),
+        optional_value(location.address.clone()),
+        optional_value(location.city.clone()),
+        optional_value(location.state.clone()),
+        optional_value(location.postal_code.clone()),
+        optional_value(location.timezone.clone()),
+        optional_value(location.primary_contact.clone()),
+        optional_value(location.linked_customer.clone()),
+        optional_value(location.linked_carrier.clone()),
+        match location.appointment_required {
+            Some(true) => "Required".to_string(),
+            Some(false) => "Not required".to_string(),
+            None => "-".to_string(),
+        },
+        optional_value(location.hours_status.clone()),
+        optional_value(location.dock_restrictions.clone()),
+        optional_value(location.geofence_status.clone()),
+        optional_value(location.last_load.clone()),
+        location
+            .open_loads
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        optional_value(location.risk_flags.clone()),
+        optional_value(location.owner.clone()),
+    ]
+}
+
+fn location_selected_url(id: &str) -> String {
+    format!("/locations?selected_id={}", location_url_component(id))
+}
+
+fn selected_location_row(rows: &[LocationRow], selected_id: &str) -> Option<LocationRow> {
+    let selected_id = selected_id.trim();
+    if selected_id.is_empty() {
+        return rows.first().cloned();
+    }
+
+    rows.iter().find(|row| row.id == selected_id).cloned()
+}
+
+fn location_inspector_panel(selected: Option<&LocationRow>, permissions: &[String]) -> View {
+    if let Some(location) = selected {
+        view! {
+            <div class="preview-header">
+                <p class="eyebrow">"Inspector"</p>
+                <h2>{location.name.clone()}</h2>
+            </div>
+            <dl class="inspector-list">
+                {location_profile_rows(location, permissions).into_iter().map(|(label, value)| view! {
+                    <div>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                    </div>
+                }).collect_view()}
+            </dl>
+            <div class="related-links">
+                {location_profile_links(location).into_iter().map(|(label, href)| view! {
+                    <a href=href>{label}</a>
+                }).collect_view()}
+            </div>
+        }
+        .into_view()
+    } else {
+        view! {
+            <div class="preview-header">
+                <p class="eyebrow">"Inspector"</p>
+                <h2>"Location profile"</h2>
+            </div>
+            <div class="preview-message">"No location selected."</div>
+        }
+        .into_view()
+    }
+}
+
+fn location_profile_rows(location: &LocationRow, permissions: &[String]) -> Vec<(String, String)> {
+    vec![
+        ("Facility".to_string(), location.name.clone()),
+        (
+            "Legal/entity".to_string(),
+            optional_value(location.legal_name.clone()),
+        ),
+        (
+            "Type".to_string(),
+            optional_value(location.location_type.clone()),
+        ),
+        (
+            "Status".to_string(),
+            optional_value(location.status.clone()),
+        ),
+        ("Address".to_string(), location_profile_address(location)),
+        (
+            "Timezone".to_string(),
+            optional_value(location.timezone.clone()),
+        ),
+        (
+            "Geocode".to_string(),
+            optional_value(location.geocode_state.clone()),
+        ),
+        (
+            "Coordinates".to_string(),
+            location_precise_coordinates_value(location.precise_coordinates.clone(), permissions),
+        ),
+        (
+            "Geofence radius".to_string(),
+            optional_value(location.geofence_radius.clone()),
+        ),
+        (
+            "Primary contact".to_string(),
+            optional_value(location.primary_contact.clone()),
+        ),
+        (
+            "After-hours".to_string(),
+            optional_value(location.after_hours_contact.clone()),
+        ),
+        (
+            "Customers".to_string(),
+            optional_or(
+                location.linked_customers.clone(),
+                &optional_value(location.linked_customer.clone()),
+            ),
+        ),
+        (
+            "Carriers".to_string(),
+            optional_or(
+                location.linked_carriers.clone(),
+                &optional_value(location.linked_carrier.clone()),
+            ),
+        ),
+        ("Owner".to_string(), optional_value(location.owner.clone())),
+        ("Notes".to_string(), optional_value(location.notes.clone())),
+        (
+            "Dispatch".to_string(),
+            optional_value(location.dispatch_instructions.clone()),
+        ),
+        (
+            "Restricted instructions".to_string(),
+            location_restricted_instruction_value(
+                location.restricted_instructions.clone(),
+                permissions,
+            ),
+        ),
+        (
+            "Audit".to_string(),
+            optional_or(
+                location.audit_summary.clone(),
+                &format!("Updated {}", compact_date(&location.updated_at)),
+            ),
+        ),
+    ]
+}
+
+fn location_profile_address(location: &LocationRow) -> String {
+    let mut parts = Vec::new();
+    for value in [
+        location.address.as_deref(),
+        location.city.as_deref(),
+        location.state.as_deref(),
+        location.postal_code.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !value.trim().is_empty() {
+            parts.push(value.trim().to_string());
+        }
+    }
+
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn location_profile_links(location: &LocationRow) -> Vec<(String, String)> {
+    vec![
+        (
+            "Loads".to_string(),
+            format!("/loads?location={}", location_url_component(&location.name)),
+        ),
+        (
+            "Documents".to_string(),
+            format!(
+                "/documents?location={}",
+                location_url_component(&location.name)
+            ),
+        ),
+        (
+            "Tasks".to_string(),
+            format!("/tasks?related_type=location&related={}", location.id),
+        ),
+        (
+            "Customers".to_string(),
+            format!(
+                "/customers?location={}",
+                location_url_component(&location.name)
+            ),
+        ),
+        (
+            "Carriers".to_string(),
+            format!(
+                "/carriers?location={}",
+                location_url_component(&location.name)
+            ),
+        ),
+        (
+            "Audit".to_string(),
+            format!("/locations/{}/audit", location.id),
+        ),
+    ]
+}
+
+fn location_precise_coordinates_value(value: Option<String>, permissions: &[String]) -> String {
+    if location_can_view_precise_coordinates(permissions) {
+        optional_value(value)
+    } else {
+        "Restricted".to_string()
+    }
+}
+
+fn location_restricted_instruction_value(value: Option<String>, permissions: &[String]) -> String {
+    if location_can_view_restricted_instructions(permissions) {
+        optional_value(value)
+    } else {
+        "Restricted".to_string()
+    }
+}
+
+fn location_can_view_precise_coordinates(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "locations.coordinates" | "locations.admin" | "search.admin"
+        )
+    })
+}
+
+fn location_can_view_restricted_instructions(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "locations.instructions" | "locations.admin" | "search.admin"
+        )
+    })
+}
+
+fn location_url_component(value: &str) -> String {
+    value
+        .bytes()
+        .flat_map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                vec![byte as char]
+            }
+            _ => format!("%{byte:02X}").chars().collect(),
+        })
+        .collect()
+}
+
+fn location_filter_url_with(query: &str, key: &str, value: &str) -> String {
+    let mut pairs = location_query_pairs(query);
+    pairs.retain(|(existing, _)| existing != key);
+    if !value.trim().is_empty() {
+        pairs.push((key.to_string(), value.trim().to_string()));
+    }
+
+    if pairs.is_empty() {
+        "/locations".to_string()
+    } else {
+        format!("/locations?{}", location_serialize_query_pairs(&pairs))
+    }
+}
+
+fn location_filters_from_query(query: &str) -> LocationFilters {
+    LocationFilters {
+        location_type: location_query_value(query, "type"),
+        status: location_query_value(query, "status"),
+        state: location_query_value(query, "state"),
+        region: location_query_value(query, "region"),
+        customer: location_query_value(query, "customer"),
+        carrier: location_query_value(query, "carrier"),
+        appointment_required: location_query_value(query, "appointment_required"),
+        missing_hours: location_bool_query_value(query, "missing_hours"),
+        missing_geocode: location_bool_query_value(query, "missing_geocode"),
+        geofence_missing: location_bool_query_value(query, "geofence_missing"),
+        blocked: location_bool_query_value(query, "blocked"),
+        needs_review: location_bool_query_value(query, "needs_review"),
+        owner: location_query_value(query, "owner"),
+        selected_id: location_query_value(query, "selected_id"),
+        sort: location_sort_token(location_query_value(query, "sort")),
+        limit: location_limit_value(query),
+        cursor: location_cursor_value(query),
+    }
+}
+
+fn location_matches_filters(location: &LocationRow, filters: &LocationFilters) -> bool {
+    location_filter_matches(location.location_type.as_deref(), &filters.location_type)
+        && location_filter_matches(location.status.as_deref(), &filters.status)
+        && location_filter_matches(location.state.as_deref(), &filters.state)
+        && location_region_matches(location, &filters.region)
+        && location_filter_contains(location.linked_customer.as_deref(), &filters.customer)
+        && location_filter_contains(location.linked_carrier.as_deref(), &filters.carrier)
+        && location_filter_contains(location.owner.as_deref(), &filters.owner)
+        && location_appointment_matches(
+            location.appointment_required,
+            &filters.appointment_required,
+        )
+        && (!filters.missing_hours || location_has_missing_hours(location))
+        && (!filters.missing_geocode || location_has_missing_geocode(location))
+        && (!filters.geofence_missing || location_has_missing_geofence(location))
+        && (!filters.blocked || location_is_blocked(location))
+        && (!filters.needs_review || location_needs_review(location))
+}
+
+fn location_visible_rows(locations: &[LocationRow], filters: &LocationFilters) -> Vec<LocationRow> {
+    let mut rows = locations
+        .iter()
+        .filter(|location| location_matches_filters(location, filters))
+        .cloned()
+        .collect::<Vec<_>>();
+    location_sort_rows(&mut rows, &filters.sort);
+    rows
+}
+
+fn location_page_rows(locations: &[LocationRow], filters: &LocationFilters) -> Vec<LocationRow> {
+    locations
+        .iter()
+        .skip(filters.cursor)
+        .take(filters.limit)
+        .cloned()
+        .collect()
+}
+
+fn location_filter_flag(filters: &LocationFilters, key: &str) -> bool {
+    match key {
+        "missing_hours" => filters.missing_hours,
+        "missing_geocode" => filters.missing_geocode,
+        "geofence_missing" => filters.geofence_missing,
+        "blocked" => filters.blocked,
+        "needs_review" => filters.needs_review,
+        _ => false,
+    }
+}
+
+fn location_list_route(filters: &LocationFilters) -> String {
+    let mut pairs = vec![("q".to_string(), String::new())];
+    for (key, value) in [
+        ("type", filters.location_type.as_str()),
+        ("status", filters.status.as_str()),
+        ("state", filters.state.as_str()),
+        ("region", filters.region.as_str()),
+        ("customer", filters.customer.as_str()),
+        ("carrier", filters.carrier.as_str()),
+        (
+            "appointment_required",
+            filters.appointment_required.as_str(),
+        ),
+        ("owner", filters.owner.as_str()),
+        ("sort", filters.sort.as_str()),
+    ] {
+        if !value.trim().is_empty() {
+            pairs.push((key.to_string(), value.trim().to_string()));
+        }
+    }
+    pairs.push(("limit".to_string(), filters.limit.to_string()));
+    if filters.cursor > 0 {
+        pairs.push(("cursor".to_string(), filters.cursor.to_string()));
+    }
+    for (key, value) in [
+        ("missing_hours", filters.missing_hours),
+        ("missing_geocode", filters.missing_geocode),
+        ("geofence_missing", filters.geofence_missing),
+        ("blocked", filters.blocked),
+        ("needs_review", filters.needs_review),
+    ] {
+        if value {
+            pairs.push((key.to_string(), "true".to_string()));
+        }
+    }
+
+    format!("/api/locations?{}", location_serialize_query_pairs(&pairs))
+}
+
+fn location_sort_rows(rows: &mut [LocationRow], sort: &str) {
+    let descending = sort.ends_with("_desc");
+    rows.sort_by(|left, right| {
+        let ordering = location_sort_value(left, sort).cmp(&location_sort_value(right, sort));
+        let ordering = if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        };
+        ordering.then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+fn location_sort_value(location: &LocationRow, sort: &str) -> String {
+    match sort.trim_end_matches("_asc").trim_end_matches("_desc") {
+        "name" => location.name.clone(),
+        "type" => location.location_type.clone().unwrap_or_default(),
+        "status" => location.status.clone().unwrap_or_default(),
+        "city" => location.city.clone().unwrap_or_default(),
+        "state" => location.state.clone().unwrap_or_default(),
+        "timezone" => location.timezone.clone().unwrap_or_default(),
+        "last_load" => location.last_load.clone().unwrap_or_default(),
+        "open_loads" => location
+            .open_loads
+            .map(|count| format!("{count:020}"))
+            .unwrap_or_default(),
+        "owner" => location.owner.clone().unwrap_or_default(),
+        "risk" => location.risk_flags.clone().unwrap_or_default(),
+        "updated" => location.updated_at.clone(),
+        _ => location.name.clone(),
+    }
+    .to_ascii_lowercase()
+}
+
+fn location_sort_token(value: String) -> String {
+    match value.trim() {
+        "name_asc" | "name_desc" | "type_asc" | "type_desc" | "status_asc" | "status_desc"
+        | "city_asc" | "city_desc" | "state_asc" | "state_desc" | "timezone_asc"
+        | "timezone_desc" | "last_load_asc" | "last_load_desc" | "open_loads_asc"
+        | "open_loads_desc" | "owner_asc" | "owner_desc" | "risk_asc" | "risk_desc"
+        | "updated_asc" | "updated_desc" => value.trim().to_string(),
+        _ => "name_asc".to_string(),
+    }
+}
+
+fn location_limit_value(query: &str) -> usize {
+    let parsed = location_query_value(query, "limit")
+        .parse::<usize>()
+        .unwrap_or(25)
+        .clamp(1, 100);
+    LOCATION_PAGE_LIMITS
+        .iter()
+        .copied()
+        .find(|limit| *limit == parsed)
+        .unwrap_or(if parsed == 100 { 100 } else { 25 })
+}
+
+fn location_cursor_value(query: &str) -> usize {
+    location_query_value(query, "cursor")
+        .parse::<usize>()
+        .unwrap_or_default()
+        .min(10_000)
+}
+
+fn location_previous_cursor(filters: &LocationFilters) -> usize {
+    filters.cursor.saturating_sub(filters.limit)
+}
+
+fn location_next_cursor(filters: &LocationFilters) -> usize {
+    (filters.cursor + filters.limit).min(10_000)
+}
+
+fn location_pagination_url(query: &str, cursor: usize) -> String {
+    location_filter_url_with(query, "cursor", &cursor.to_string())
+}
+
+fn location_filter_matches(value: Option<&str>, filter: &str) -> bool {
+    filter.trim().is_empty()
+        || value
+            .map(|value| value.eq_ignore_ascii_case(filter.trim()))
+            .unwrap_or(false)
+}
+
+fn location_filter_contains(value: Option<&str>, filter: &str) -> bool {
+    let filter = filter.trim();
+    filter.is_empty()
+        || value
+            .map(|value| location_filter_text_contains(value, filter))
+            .unwrap_or(false)
+}
+
+fn location_appointment_matches(value: Option<bool>, filter: &str) -> bool {
+    match filter.trim() {
+        "" => true,
+        "required" => value == Some(true),
+        "not_required" => value == Some(false),
+        _ => true,
+    }
+}
+
+fn location_has_missing_hours(location: &LocationRow) -> bool {
+    location
+        .hours_status
+        .as_deref()
+        .map(|value| value.trim().is_empty() || location_filter_text_contains(value, "missing"))
+        .unwrap_or(true)
+}
+
+fn location_has_missing_geocode(location: &LocationRow) -> bool {
+    location
+        .risk_flags
+        .as_deref()
+        .map(|value| location_filter_text_contains(value, "missing geocode"))
+        .unwrap_or(false)
+}
+
+fn location_has_missing_geofence(location: &LocationRow) -> bool {
+    location
+        .geofence_status
+        .as_deref()
+        .map(|value| value.trim().is_empty() || location_filter_text_contains(value, "missing"))
+        .unwrap_or(true)
+}
+
+fn location_is_blocked(location: &LocationRow) -> bool {
+    location_filter_contains(location.status.as_deref(), "blocked")
+        || location_filter_contains(location.risk_flags.as_deref(), "blocked")
+}
+
+fn location_needs_review(location: &LocationRow) -> bool {
+    location_filter_contains(location.status.as_deref(), "needs_review")
+        || location_filter_contains(location.status.as_deref(), "needs review")
+        || location_filter_contains(location.risk_flags.as_deref(), "needs review")
+}
+
+fn location_region_matches(location: &LocationRow, filter: &str) -> bool {
+    let filter = filter.trim();
+    if filter.is_empty() {
+        return true;
+    }
+
+    location_filter_contains(location.city.as_deref(), filter)
+        || location_filter_contains(location.state.as_deref(), filter)
+        || location_filter_contains(location.address.as_deref(), filter)
+        || location_state_region(location.state.as_deref())
+            .map(|region| location_filter_text_contains(region, filter))
+            .unwrap_or(false)
+}
+
+fn location_state_region(state: Option<&str>) -> Option<&'static str> {
+    match state?.trim().to_ascii_uppercase().as_str() {
+        "AL" | "AR" | "FL" | "GA" | "LA" | "MS" | "NC" | "SC" | "TN" | "TX" => Some("South"),
+        "CT" | "DC" | "DE" | "MA" | "MD" | "ME" | "NH" | "NJ" | "NY" | "PA" | "RI" | "VA"
+        | "VT" | "WV" => Some("Northeast"),
+        "IA" | "IL" | "IN" | "KS" | "MI" | "MN" | "MO" | "ND" | "NE" | "OH" | "SD" | "WI" => {
+            Some("Midwest")
+        }
+        "AK" | "AZ" | "CA" | "CO" | "HI" | "ID" | "MT" | "NM" | "NV" | "OR" | "UT" | "WA"
+        | "WY" => Some("West"),
+        _ => None,
+    }
+}
+
+fn location_filter_text_contains(value: &str, filter: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    let filter = filter.trim().to_ascii_lowercase();
+    value.contains(&filter) || value.replace(' ', "_").contains(&filter)
+}
+
+fn location_query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| {
+            let mut pieces = part.splitn(2, '=');
+            let key = pieces.next()?.trim();
+            if key.is_empty() {
+                return None;
+            }
+            Some((
+                key.to_string(),
+                pieces.next().unwrap_or_default().to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn location_query_value(query: &str, key: &str) -> String {
+    location_query_pairs(query)
+        .into_iter()
+        .find(|(existing, _)| existing == key)
+        .map(|(_, value)| value.replace('+', " "))
+        .unwrap_or_default()
+}
+
+fn location_bool_query_value(query: &str, key: &str) -> bool {
+    matches!(
+        location_query_value(query, key).trim(),
+        "true" | "1" | "yes" | "on"
+    )
+}
+
+fn location_serialize_query_pairs(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                location_url_component(key),
+                location_url_component(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 fn detail_panel(
@@ -157,11 +1323,396 @@ mod tests {
     use super::*;
 
     #[test]
+    fn locations_shell_uses_real_route_and_no_demo_empty_copy() {
+        let source = include_str!("locations.rs");
+        let demo_marker = ["De", "mo"].concat();
+        let sample_marker = ["Sam", "ple"].concat();
+
+        assert_eq!(LOCATION_LIST_ROUTE, "/api/locations?q=&limit=25");
+        assert!(source.contains("No locations returned."));
+        assert!(!source.contains(&demo_marker));
+        assert!(!source.contains(&sample_marker));
+    }
+
+    #[test]
+    fn locations_shell_covers_required_states() {
+        let source = include_str!("locations.rs");
+
+        assert!(source.contains("LocationShellState::Loading"));
+        assert!(source.contains("LocationShellState::Empty"));
+        assert!(source.contains("LocationShellState::Error"));
+        assert!(source.contains("LocationShellState::PermissionDenied"));
+    }
+
+    #[test]
+    fn location_directory_cells_map_all_required_columns() {
+        let location = LocationRow {
+            id: "location-1".to_string(),
+            name: "Dallas Cold Dock".to_string(),
+            location_type: Some("Warehouse".to_string()),
+            status: Some("active".to_string()),
+            address: Some("100 Cold Way".to_string()),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75201".to_string()),
+            country: "US".to_string(),
+            updated_at: "2026-05-28T12:00:00Z".to_string(),
+            timezone: Some("America/Chicago".to_string()),
+            primary_contact: Some("Dock desk".to_string()),
+            linked_customer: Some("Acme Foods".to_string()),
+            linked_carrier: Some("Blue Line".to_string()),
+            appointment_required: Some(true),
+            hours_status: Some("Current".to_string()),
+            dock_restrictions: Some("53 ft only".to_string()),
+            geofence_status: Some("Enabled".to_string()),
+            last_load: Some("SBR-1001".to_string()),
+            open_loads: Some(4),
+            risk_flags: Some("Missing after-hours".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            legal_name: None,
+            geocode_state: None,
+            geofence_radius: None,
+            after_hours_contact: None,
+            linked_customers: None,
+            linked_carriers: None,
+            notes: None,
+            dispatch_instructions: None,
+            restricted_instructions: None,
+            precise_coordinates: None,
+            audit_summary: None,
+        };
+
+        let cells = location_directory_cells(&location);
+
+        assert_eq!(cells.len(), COLUMNS.len());
+        assert_eq!(cells[0], "Dallas Cold Dock");
+        assert_eq!(cells[1], "Warehouse");
+        assert_eq!(cells[2], "active");
+        assert_eq!(cells[3], "100 Cold Way");
+        assert_eq!(cells[4], "Dallas");
+        assert_eq!(cells[5], "TX");
+        assert_eq!(cells[6], "75201");
+        assert_eq!(cells[7], "America/Chicago");
+        assert_eq!(cells[11], "Required");
+        assert_eq!(cells[16], "4");
+        assert_eq!(cells[18], "ops@saber.test");
+    }
+
+    #[test]
+    fn location_selected_url_preserves_selected_state() {
+        assert_eq!(
+            location_selected_url("location 1"),
+            "/locations?selected_id=location%201"
+        );
+    }
+
+    #[test]
+    fn location_filter_url_updates_one_filter_without_resetting_others() {
+        assert_eq!(
+            location_filter_url_with(
+                "type=shipper&status=active&state=TX&owner=Ops&selected_id=loc-1",
+                "owner",
+                "Risk"
+            ),
+            "/locations?type=shipper&status=active&state=TX&selected_id=loc-1&owner=Risk"
+        );
+        assert_eq!(
+            location_filter_url_with(
+                "type=shipper&status=active&state=TX&owner=Ops&selected_id=loc-1",
+                "status",
+                ""
+            ),
+            "/locations?type=shipper&state=TX&owner=Ops&selected_id=loc-1"
+        );
+    }
+
+    #[test]
+    fn location_filters_match_required_type_status_state_flags_and_owner() {
+        let location = LocationRow {
+            id: "location-1".to_string(),
+            name: "Dallas Cold Dock".to_string(),
+            location_type: Some("shipper".to_string()),
+            status: Some("blocked".to_string()),
+            address: Some("100 Cold Way".to_string()),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75201".to_string()),
+            country: "US".to_string(),
+            updated_at: "2026-05-28T12:00:00Z".to_string(),
+            timezone: Some("America/Chicago".to_string()),
+            primary_contact: Some("Dock desk".to_string()),
+            linked_customer: Some("Acme Foods".to_string()),
+            linked_carrier: Some("Blue Line".to_string()),
+            appointment_required: Some(true),
+            hours_status: Some("Missing".to_string()),
+            dock_restrictions: Some("53 ft only".to_string()),
+            geofence_status: Some("Missing".to_string()),
+            last_load: Some("SBR-1001".to_string()),
+            open_loads: Some(4),
+            risk_flags: Some("missing geocode needs review".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            legal_name: None,
+            geocode_state: None,
+            geofence_radius: None,
+            after_hours_contact: None,
+            linked_customers: None,
+            linked_carriers: None,
+            notes: None,
+            dispatch_instructions: None,
+            restricted_instructions: None,
+            precise_coordinates: None,
+            audit_summary: None,
+        };
+
+        let filters = location_filters_from_query(
+            "type=shipper&status=blocked&state=TX&region=South&customer=Acme&carrier=Blue&appointment_required=required&missing_hours=true&missing_geocode=true&geofence_missing=true&blocked=true&needs_review=true&owner=ops",
+        );
+
+        assert!(location_matches_filters(&location, &filters));
+        assert!(!location_matches_filters(
+            &location,
+            &location_filters_from_query("owner=risk")
+        ));
+    }
+
+    #[test]
+    fn location_list_route_forwards_filter_contract() {
+        let route = location_list_route(&location_filters_from_query(
+            "type=receiver&status=active&state=GA&region=Southeast&customer=Acme&carrier=Blue&appointment_required=not_required&missing_hours=true&missing_geocode=true&geofence_missing=true&blocked=true&needs_review=true&owner=ops",
+        ));
+
+        assert!(route.contains("q="));
+        assert!(route.contains("limit=25"));
+        assert!(route.contains("type=receiver"));
+        assert!(route.contains("status=active"));
+        assert!(route.contains("state=GA"));
+        assert!(route.contains("region=Southeast"));
+        assert!(route.contains("customer=Acme"));
+        assert!(route.contains("carrier=Blue"));
+        assert!(route.contains("appointment_required=not_required"));
+        assert!(route.contains("missing_hours=true"));
+        assert!(route.contains("missing_geocode=true"));
+        assert!(route.contains("geofence_missing=true"));
+        assert!(route.contains("blocked=true"));
+        assert!(route.contains("needs_review=true"));
+        assert!(route.contains("owner=ops"));
+    }
+
+    #[test]
+    fn location_sort_rows_supports_stable_required_keys() {
+        let mut rows = vec![
+            LocationRow {
+                id: "2".to_string(),
+                name: "Beta Yard".to_string(),
+                location_type: Some("yard".to_string()),
+                status: Some("active".to_string()),
+                address: Some("2 Yard Rd".to_string()),
+                city: Some("Austin".to_string()),
+                state: Some("TX".to_string()),
+                postal_code: Some("78701".to_string()),
+                country: "US".to_string(),
+                updated_at: "2026-05-25T12:00:00Z".to_string(),
+                timezone: Some("America/Chicago".to_string()),
+                primary_contact: None,
+                linked_customer: None,
+                linked_carrier: None,
+                appointment_required: Some(false),
+                hours_status: Some("Current".to_string()),
+                dock_restrictions: None,
+                geofence_status: Some("Enabled".to_string()),
+                last_load: Some("SBR-1002".to_string()),
+                open_loads: Some(2),
+                risk_flags: Some("Low".to_string()),
+                owner: Some("z@saber.test".to_string()),
+                legal_name: None,
+                geocode_state: None,
+                geofence_radius: None,
+                after_hours_contact: None,
+                linked_customers: None,
+                linked_carriers: None,
+                notes: None,
+                dispatch_instructions: None,
+                restricted_instructions: None,
+                precise_coordinates: None,
+                audit_summary: None,
+            },
+            LocationRow {
+                id: "1".to_string(),
+                name: "Acme Dock".to_string(),
+                location_type: Some("shipper".to_string()),
+                status: Some("blocked".to_string()),
+                address: Some("1 Dock St".to_string()),
+                city: Some("Dallas".to_string()),
+                state: Some("TX".to_string()),
+                postal_code: Some("75201".to_string()),
+                country: "US".to_string(),
+                updated_at: "2026-05-27T12:00:00Z".to_string(),
+                timezone: Some("America/Chicago".to_string()),
+                primary_contact: None,
+                linked_customer: None,
+                linked_carrier: None,
+                appointment_required: Some(true),
+                hours_status: Some("Missing".to_string()),
+                dock_restrictions: None,
+                geofence_status: Some("Missing".to_string()),
+                last_load: Some("SBR-1009".to_string()),
+                open_loads: Some(9),
+                risk_flags: Some("High".to_string()),
+                owner: Some("a@saber.test".to_string()),
+                legal_name: None,
+                geocode_state: None,
+                geofence_radius: None,
+                after_hours_contact: None,
+                linked_customers: None,
+                linked_carriers: None,
+                notes: None,
+                dispatch_instructions: None,
+                restricted_instructions: None,
+                precise_coordinates: None,
+                audit_summary: None,
+            },
+        ];
+
+        location_sort_rows(&mut rows, "open_loads_desc");
+        assert_eq!(rows[0].id, "1");
+        location_sort_rows(&mut rows, "owner_desc");
+        assert_eq!(rows[0].id, "2");
+        location_sort_rows(&mut rows, "updated_desc");
+        assert_eq!(rows[0].id, "1");
+    }
+
+    #[test]
+    fn location_pagination_bounds_cursor_and_preserves_selection() {
+        let filters = location_filters_from_query("limit=999&cursor=75&selected_id=loc-1");
+
+        assert_eq!(filters.limit, 100);
+        assert_eq!(filters.cursor, 75);
+        assert_eq!(location_previous_cursor(&filters), 0);
+        assert_eq!(location_next_cursor(&filters), 175);
+        assert_eq!(
+            location_pagination_url("status=active&selected_id=loc-1&cursor=75", 175),
+            "/locations?status=active&selected_id=loc-1&cursor=175"
+        );
+    }
+
+    #[test]
+    fn location_list_route_forwards_sort_and_cursor_contract() {
+        let route = location_list_route(&location_filters_from_query(
+            "sort=updated_desc&limit=50&cursor=100&selected_id=loc-1",
+        ));
+
+        assert!(route.contains("sort=updated_desc"));
+        assert!(route.contains("limit=50"));
+        assert!(route.contains("cursor=100"));
+        assert!(!route.contains("selected_id=loc-1"));
+    }
+
+    #[test]
+    fn location_profile_rows_gate_restricted_fields_and_include_profile() {
+        let location = location_profile_fixture();
+
+        let restricted = location_profile_rows(&location, &[]);
+        assert!(restricted.contains(&("Facility".to_string(), "Dallas Cold Dock".to_string())));
+        assert!(restricted.contains(&("Legal/entity".to_string(), "Acme Cold LLC".to_string())));
+        assert!(restricted.contains(&("Geocode".to_string(), "low confidence".to_string())));
+        assert!(restricted.contains(&("Coordinates".to_string(), "Restricted".to_string())));
+        assert!(restricted.contains(&(
+            "Restricted instructions".to_string(),
+            "Restricted".to_string()
+        )));
+
+        let allowed = location_profile_rows(
+            &location,
+            &[
+                "locations.coordinates".to_string(),
+                "locations.instructions".to_string(),
+            ],
+        );
+        assert!(allowed.contains(&("Coordinates".to_string(), "32.7767,-96.7970".to_string())));
+        assert!(allowed.contains(&(
+            "Restricted instructions".to_string(),
+            "Gate code in credential vault".to_string()
+        )));
+    }
+
+    #[test]
+    fn location_profile_links_cover_related_workflows() {
+        let location = location_profile_fixture();
+        let links = location_profile_links(&location);
+
+        assert!(links.contains(&(
+            "Loads".to_string(),
+            "/loads?location=Dallas%20Cold%20Dock".to_string()
+        )));
+        assert!(links.contains(&(
+            "Documents".to_string(),
+            "/documents?location=Dallas%20Cold%20Dock".to_string()
+        )));
+        assert!(links.contains(&(
+            "Tasks".to_string(),
+            "/tasks?related_type=location&related=location-1".to_string()
+        )));
+        assert!(links.contains(&(
+            "Audit".to_string(),
+            "/locations/location-1/audit".to_string()
+        )));
+    }
+
+    #[test]
+    fn selected_location_row_preserves_url_selection_without_placeholder() {
+        let rows = vec![location_profile_fixture()];
+
+        assert_eq!(
+            selected_location_row(&rows, "location-1").map(|row| row.id),
+            Some("location-1".to_string())
+        );
+        assert!(selected_location_row(&rows, "missing").is_none());
+    }
+
+    #[test]
     fn location_detail_error_message_handles_not_found() {
         assert_eq!(detail_error_message(404, "Location"), "Location not found");
         assert_eq!(
             detail_error_message(500, "Location"),
             "Location unavailable"
         );
+    }
+
+    fn location_profile_fixture() -> LocationRow {
+        LocationRow {
+            id: "location-1".to_string(),
+            name: "Dallas Cold Dock".to_string(),
+            location_type: Some("shipper".to_string()),
+            status: Some("active".to_string()),
+            address: Some("100 Cold Way".to_string()),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75201".to_string()),
+            country: "US".to_string(),
+            updated_at: "2026-05-28T12:00:00Z".to_string(),
+            timezone: Some("America/Chicago".to_string()),
+            primary_contact: Some("Dock desk".to_string()),
+            linked_customer: Some("Acme Foods".to_string()),
+            linked_carrier: Some("Blue Line".to_string()),
+            appointment_required: Some(true),
+            hours_status: Some("Current".to_string()),
+            dock_restrictions: Some("53 ft only".to_string()),
+            geofence_status: Some("Enabled".to_string()),
+            last_load: Some("SBR-1001".to_string()),
+            open_loads: Some(4),
+            risk_flags: Some("Missing after-hours".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            legal_name: Some("Acme Cold LLC".to_string()),
+            geocode_state: Some("low confidence".to_string()),
+            geofence_radius: Some("500m".to_string()),
+            after_hours_contact: Some("Guard desk".to_string()),
+            linked_customers: Some("Acme Foods, Beta Grocery".to_string()),
+            linked_carriers: Some("Blue Line, Roadrunner".to_string()),
+            notes: Some("Confirm freezer dock before arrival".to_string()),
+            dispatch_instructions: Some("Call dock desk at arrival".to_string()),
+            restricted_instructions: Some("Gate code in credential vault".to_string()),
+            precise_coordinates: Some("32.7767,-96.7970".to_string()),
+            audit_summary: Some("Updated by ops".to_string()),
+        }
     }
 }

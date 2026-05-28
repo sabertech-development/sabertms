@@ -2,8 +2,8 @@ use axum::{routing::get, Router};
 
 use crate::{
     api::{
-        auth::auth_routes, carriers::carrier_routes, contacts::contact_routes,
-        customers::customer_routes, dashboard::dashboard_routes,
+        assets::asset_routes, auth::auth_routes, carriers::carrier_routes,
+        contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
         messages::message_routes, recent_searches::recent_search_routes, search::search_routes,
@@ -13,6 +13,7 @@ use crate::{
     state::AppState,
 };
 
+pub mod assets;
 pub mod auth;
 pub mod carriers;
 pub mod contacts;
@@ -40,6 +41,7 @@ pub fn api_routes() -> Router<AppState> {
         .route("/health", get(health))
         .nest("/auth", auth_routes())
         .nest("/customers", customer_routes())
+        .nest("/assets", asset_routes())
         .nest("/carriers", carrier_routes())
         .nest("/shippers", shipper_routes())
         .nest("/locations", location_routes())
@@ -209,6 +211,7 @@ mod route_integration_tests {
                 "/api/dashboard/stream?sections=summary,loads".to_string(),
                 None,
             ),
+            (Method::GET, "/api/assets".to_string(), None),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,
@@ -257,7 +260,19 @@ mod route_integration_tests {
                 ),
             ),
             (Method::GET, format!("/api/customers/{id}"), None),
+            (
+                Method::POST,
+                "/api/carriers".to_string(),
+                Some(
+                    r#"{"legal_name":"Blue Line Transport","status":"onboarding","owner":"Ops","carrier_type":"motor_carrier","dispatch_contact":"dispatch@saber.test","mc_number":"123456"}"#,
+                ),
+            ),
             (Method::GET, format!("/api/carriers/{id}"), None),
+            (
+                Method::PATCH,
+                format!("/api/carriers/{id}"),
+                Some(r#"{"status":"compliance_hold","owner":"Carrier Ops"}"#),
+            ),
             (Method::GET, format!("/api/locations/{id}"), None),
             (Method::GET, format!("/api/contacts/{id}"), None),
             (Method::GET, "/api/documents".to_string(), None),
