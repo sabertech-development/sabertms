@@ -566,6 +566,8 @@ pub struct LoadRecord {
     pub delivery_at: Option<DateTime<Utc>>,
     pub carrier: Option<String>,
     pub driver_contact: Option<String>,
+    #[serde(default)]
+    pub current_location: Option<String>,
     pub customer_contact: Option<String>,
     pub carrier_contact: Option<String>,
     pub after_hours_contact: Option<String>,
@@ -5915,6 +5917,13 @@ async fn list_loads(
         query.status.as_deref(),
         query.q.as_deref(),
     );
+    if query
+        .sort
+        .as_deref()
+        .is_some_and(|sort| !load_sort_is_valid(sort))
+    {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_sort");
+    }
     let order_by = load_sort_order_sql(query.sort.as_deref());
     let page_window = load_page_window(query.limit, query.cursor);
 
@@ -5933,6 +5942,7 @@ async fn list_loads(
             schedule_event.delivery_at,
             carrier_event.carrier,
             driver_contact.driver_contact,
+            tracking_event.current_location,
             contact_event.customer_contact,
             contact_event.carrier_contact,
             contact_event.after_hours_contact,
@@ -6290,7 +6300,53 @@ async fn list_loads(
               and (documents.company_name = loads.company_name or loads.company_name is null)
         ) document_state on true
         left join lateral (
-            select nullif(coalesce(
+            select
+                nullif(coalesce(
+                    load_events.event_data->>'current_location',
+                    load_events.event_data->>'location',
+                    load_events.event_data->>'city_state',
+                    load_events.event_data->>'city',
+                    load_events.event_data->>'last_known_location'
+                ), '') as current_location,
+                case
+                    when coalesce(
+                        load_events.event_data->>'eta_at',
+                        load_events.event_data->>'eta',
+                        load_events.event_data->>'estimated_arrival'
+                    ) ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(
+                        load_events.event_data->>'eta_at',
+                        load_events.event_data->>'eta',
+                        load_events.event_data->>'estimated_arrival'
+                    )::timestamptz
+                    else null
+                end as eta_at,
+                nullif(coalesce(
+                    load_events.event_data->>'eta_confidence',
+                    load_events.event_data->>'eta_confidence_state',
+                    load_events.event_data->>'confidence'
+                ), '') as eta_confidence,
+                case
+                    when coalesce(
+                        load_events.event_data->>'next_check_call_due_at',
+                        load_events.event_data->>'next_check_call_due',
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    ) ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(
+                        load_events.event_data->>'next_check_call_due_at',
+                        load_events.event_data->>'next_check_call_due',
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    )::timestamptz
+                    else null
+                end as next_check_call_due_at,
+                nullif(coalesce(
+                    load_events.event_data->>'gps_status',
+                    load_events.event_data->>'gps_state',
+                    load_events.event_data->>'provider_status'
+                ), '') as gps_status,
+                nullif(coalesce(
                 case
                     when coalesce(
                         load_events.event_data->>'next_expected_at',
@@ -6320,6 +6376,22 @@ async fn list_loads(
                   or load_events.event_type ilike '%check_call%'
                   or load_events.event_data ? 'tracking_state'
                   or load_events.event_data ? 'tracking'
+                  or load_events.event_data ? 'current_location'
+                  or load_events.event_data ? 'location'
+                  or load_events.event_data ? 'city_state'
+                  or load_events.event_data ? 'city'
+                  or load_events.event_data ? 'last_known_location'
+                  or load_events.event_data ? 'eta_at'
+                  or load_events.event_data ? 'eta'
+                  or load_events.event_data ? 'estimated_arrival'
+                  or load_events.event_data ? 'eta_confidence'
+                  or load_events.event_data ? 'eta_confidence_state'
+                  or load_events.event_data ? 'confidence'
+                  or load_events.event_data ? 'next_check_call_due_at'
+                  or load_events.event_data ? 'next_check_call_due'
+                  or load_events.event_data ? 'gps_status'
+                  or load_events.event_data ? 'gps_state'
+                  or load_events.event_data ? 'provider_status'
                   or load_events.event_data ? 'next_expected_at'
                   or load_events.event_data ? 'next_tracking_update'
               )
@@ -6395,6 +6467,9 @@ async fn list_loads(
               or coalesce(destination.city || ', ' || destination.state, destination.name) ilike '%' || $2 || '%'
               or carrier_event.carrier ilike '%' || $2 || '%'
               or driver_contact.driver_contact ilike '%' || $2 || '%'
+              or tracking_event.current_location ilike '%' || $2 || '%'
+              or tracking_event.tracking ilike '%' || $2 || '%'
+              or exception_event.exception_state ilike '%' || $2 || '%'
               or contact_event.customer_contact ilike '%' || $2 || '%'
               or contact_event.carrier_contact ilike '%' || $2 || '%'
               or contact_event.after_hours_contact ilike '%' || $2 || '%'
@@ -6771,6 +6846,13 @@ async fn export_loads(
         query.status.as_deref(),
         query.q.as_deref(),
     );
+    if query
+        .sort
+        .as_deref()
+        .is_some_and(|sort| !load_sort_is_valid(sort))
+    {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_sort");
+    }
     let order_by = load_sort_order_sql(query.sort.as_deref());
 
     let sql = r#"
@@ -7133,7 +7215,46 @@ async fn export_loads(
               and (documents.company_name = loads.company_name or loads.company_name is null)
         ) document_state on true
         left join lateral (
-            select nullif(coalesce(
+            select
+                case
+                    when coalesce(
+                        load_events.event_data->>'eta_at',
+                        load_events.event_data->>'eta',
+                        load_events.event_data->>'estimated_arrival'
+                    ) ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(
+                        load_events.event_data->>'eta_at',
+                        load_events.event_data->>'eta',
+                        load_events.event_data->>'estimated_arrival'
+                    )::timestamptz
+                    else null
+                end as eta_at,
+                nullif(coalesce(
+                    load_events.event_data->>'eta_confidence',
+                    load_events.event_data->>'eta_confidence_state',
+                    load_events.event_data->>'confidence'
+                ), '') as eta_confidence,
+                case
+                    when coalesce(
+                        load_events.event_data->>'next_check_call_due_at',
+                        load_events.event_data->>'next_check_call_due',
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    ) ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(
+                        load_events.event_data->>'next_check_call_due_at',
+                        load_events.event_data->>'next_check_call_due',
+                        load_events.event_data->>'next_expected_at',
+                        load_events.event_data->>'next_tracking_update'
+                    )::timestamptz
+                    else null
+                end as next_check_call_due_at,
+                nullif(coalesce(
+                    load_events.event_data->>'gps_status',
+                    load_events.event_data->>'gps_state',
+                    load_events.event_data->>'provider_status'
+                ), '') as gps_status,
+                nullif(coalesce(
                 case
                     when coalesce(
                         load_events.event_data->>'next_expected_at',
@@ -7163,6 +7284,17 @@ async fn export_loads(
                   or load_events.event_type ilike '%check_call%'
                   or load_events.event_data ? 'tracking_state'
                   or load_events.event_data ? 'tracking'
+                  or load_events.event_data ? 'eta_at'
+                  or load_events.event_data ? 'eta'
+                  or load_events.event_data ? 'estimated_arrival'
+                  or load_events.event_data ? 'eta_confidence'
+                  or load_events.event_data ? 'eta_confidence_state'
+                  or load_events.event_data ? 'confidence'
+                  or load_events.event_data ? 'next_check_call_due_at'
+                  or load_events.event_data ? 'next_check_call_due'
+                  or load_events.event_data ? 'gps_status'
+                  or load_events.event_data ? 'gps_state'
+                  or load_events.event_data ? 'provider_status'
                   or load_events.event_data ? 'next_expected_at'
                   or load_events.event_data ? 'next_tracking_update'
               )
@@ -22705,7 +22837,12 @@ fn normalized_load_date_range(value: Option<&str>) -> Option<String> {
 }
 
 fn load_sort_token(value: Option<&str>) -> &'static str {
-    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+    match value
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .map(|value| value.replace('-', "_"))
+        .as_deref()
+    {
         Some("load_asc") => "load_asc",
         Some("load_desc") => "load_desc",
         Some("status_asc") => "status_asc",
@@ -22725,10 +22862,24 @@ fn load_sort_token(value: Option<&str>) -> &'static str {
         Some("updated_asc") => "updated_asc",
         Some("owner_asc") => "owner_asc",
         Some("owner_desc") => "owner_desc",
+        Some("eta_asc") => "eta_asc",
+        Some("eta_desc") => "eta_desc",
+        Some("eta_confidence_asc") => "eta_confidence_asc",
+        Some("eta_confidence_desc") => "eta_confidence_desc",
+        Some("next_check_call_asc") => "next_check_call_asc",
+        Some("next_check_call_desc") => "next_check_call_desc",
+        Some("gps_status_asc") => "gps_status_asc",
+        Some("gps_status_desc") => "gps_status_desc",
+        Some("exception_asc") => "exception_asc",
+        Some("exception_desc") => "exception_desc",
         Some("stloads_asc") => "stloads_asc",
         Some("stloads_desc") => "stloads_desc",
         Some("updated_desc") | Some(_) | None => "updated_desc",
     }
+}
+
+fn load_sort_is_valid(value: &str) -> bool {
+    load_sort_token(Some(value)) == value.trim().to_ascii_lowercase().replace('-', "_")
 }
 
 fn customer_tender_sort_token(value: Option<&str>) -> &'static str {
@@ -22829,6 +22980,22 @@ fn load_sort_order_sql(value: Option<&str>) -> &'static str {
         "updated_asc" => "loads.updated_at asc nulls last, loads.id asc",
         "owner_asc" => "lower(load_owner.email) asc nulls last, loads.id asc",
         "owner_desc" => "lower(load_owner.email) desc nulls last, loads.id asc",
+        "eta_asc" => "tracking_event.eta_at asc nulls last, loads.id asc",
+        "eta_desc" => "tracking_event.eta_at desc nulls last, loads.id asc",
+        "eta_confidence_asc" => "lower(tracking_event.eta_confidence) asc nulls last, loads.id asc",
+        "eta_confidence_desc" => {
+            "lower(tracking_event.eta_confidence) desc nulls last, loads.id asc"
+        }
+        "next_check_call_asc" => {
+            "tracking_event.next_check_call_due_at asc nulls last, loads.id asc"
+        }
+        "next_check_call_desc" => {
+            "tracking_event.next_check_call_due_at desc nulls last, loads.id asc"
+        }
+        "gps_status_asc" => "lower(tracking_event.gps_status) asc nulls last, loads.id asc",
+        "gps_status_desc" => "lower(tracking_event.gps_status) desc nulls last, loads.id asc",
+        "exception_asc" => "lower(exception_event.exception_state) asc nulls last, loads.id asc",
+        "exception_desc" => "lower(exception_event.exception_state) desc nulls last, loads.id asc",
         "stloads_asc" => "lower(loadboard_event.stloads_state) asc nulls last, loads.id asc",
         "stloads_desc" => "lower(loadboard_event.stloads_state) desc nulls last, loads.id asc",
         _ => "loads.updated_at desc nulls last, loads.id asc",
@@ -28185,6 +28352,7 @@ mod tests {
             delivery_at: None,
             carrier: None,
             driver_contact: None,
+            current_location: None,
             customer_contact: None,
             carrier_contact: None,
             after_hours_contact: None,
@@ -28663,6 +28831,7 @@ mod tests {
                 delivery_at: None,
                 carrier: None,
                 driver_contact: None,
+                current_location: None,
                 customer_contact: None,
                 carrier_contact: None,
                 after_hours_contact: None,
@@ -28714,6 +28883,7 @@ mod tests {
                 delivery_at: None,
                 carrier: None,
                 driver_contact: None,
+                current_location: None,
                 customer_contact: None,
                 carrier_contact: None,
                 after_hours_contact: None,
@@ -43043,6 +43213,7 @@ mod tests {
             delivery_at: None,
             carrier: None,
             driver_contact: None,
+            current_location: None,
             customer_contact: None,
             carrier_contact: None,
             after_hours_contact: None,
@@ -43107,6 +43278,7 @@ mod tests {
             delivery_at: None,
             carrier: None,
             driver_contact: None,
+            current_location: None,
             customer_contact: None,
             carrier_contact: None,
             after_hours_contact: None,
@@ -43181,6 +43353,7 @@ mod tests {
             delivery_at: None,
             carrier: None,
             driver_contact: None,
+            current_location: None,
             customer_contact: None,
             carrier_contact: None,
             after_hours_contact: None,
@@ -43583,9 +43756,18 @@ mod tests {
             "load_rate_sort desc nulls last, loads.id asc"
         );
         assert_eq!(
-            load_sort_order_sql(Some("bad desc; drop table loads")),
-            "loads.updated_at desc nulls last, loads.id asc"
+            load_sort_order_sql(Some("eta_desc")),
+            "tracking_event.eta_at desc nulls last, loads.id asc"
         );
+        assert_eq!(
+            load_sort_order_sql(Some("next_check_call_asc")),
+            "tracking_event.next_check_call_due_at asc nulls last, loads.id asc"
+        );
+        assert_eq!(
+            load_sort_order_sql(Some("exception_desc")),
+            "lower(exception_event.exception_state) desc nulls last, loads.id asc"
+        );
+        assert!(!load_sort_is_valid("bad desc; drop table loads"));
     }
 
     #[test]
@@ -43598,6 +43780,9 @@ mod tests {
             "order by {order_by}",
             "(case when nullif(regexp_replace(financial_event.rate",
             "loadboard_event.stloads_state",
+            "invalid_load_sort",
+            "tracking_event.eta_at",
+            "tracking_event.next_check_call_due_at",
         ] {
             assert!(source.contains(field), "missing {field}");
         }
