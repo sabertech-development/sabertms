@@ -106,6 +106,8 @@ struct CarrierDetail {
     audit_summary: Option<String>,
     tax_id: Option<String>,
     banking_profile: Option<String>,
+    packet_state: Option<String>,
+    onboarding_progress_percent: Option<i32>,
 }
 
 #[allow(dead_code)]
@@ -1077,6 +1079,10 @@ fn carrier_profile_rows(record: &CarrierDetail, permissions: &[String]) -> Vec<(
             optional_value(record.operating_regions.clone()),
         ),
         (
+            "Onboarding".to_string(),
+            carrier_onboarding_progress(record),
+        ),
+        (
             "Equipment".to_string(),
             optional_value(record.equipment_offered.clone()),
         ),
@@ -1150,6 +1156,33 @@ fn carrier_risk_note_value(value: Option<String>, permissions: &[String]) -> Str
     } else {
         "Restricted".to_string()
     }
+}
+
+fn carrier_onboarding_progress(record: &CarrierDetail) -> String {
+    match (
+        record.packet_state.as_deref(),
+        record.onboarding_progress_percent,
+    ) {
+        (Some(state), Some(percent)) => format!("{} {}%", carrier_label(state), percent),
+        (Some(state), None) => carrier_label(state),
+        (None, Some(percent)) => format!("{percent}%"),
+        (None, None) => "—".to_string(),
+    }
+}
+
+fn carrier_label(value: &str) -> String {
+    value
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn carrier_can_view_sensitive_profile(permissions: &[String]) -> bool {
@@ -1490,6 +1523,8 @@ mod tests {
             audit_summary: Some("Updated by Ops".to_string()),
             tax_id: Some("12-3456789".to_string()),
             banking_profile: Some("ACH configured".to_string()),
+            packet_state: Some("in_progress".to_string()),
+            onboarding_progress_percent: Some(60),
         };
 
         let restricted = carrier_profile_rows(&record, &[]);
@@ -1498,6 +1533,7 @@ mod tests {
         assert!(restricted.contains(&("Tax".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Banking".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Risk notes".to_string(), "Restricted".to_string())));
+        assert!(restricted.contains(&("Onboarding".to_string(), "In Progress 60%".to_string())));
 
         let permitted = carrier_profile_rows(
             &record,

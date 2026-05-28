@@ -764,6 +764,64 @@ struct TrackingIntegrationFailureRow {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingMapPoint {
+    label: String,
+    latitude: String,
+    longitude: String,
+    detail: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingMapPanelModel {
+    status: &'static str,
+    current_point: Option<TrackingMapPoint>,
+    route_context: Vec<String>,
+    context_rows: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingEmptyStateModel {
+    title: &'static str,
+    detail: &'static str,
+    clear_route: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrackingLoadingScope {
+    Initial,
+    Refresh,
+    Pagination,
+    Inspector,
+    GpsRefresh,
+    Map,
+    Mutation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLoadingStateModel {
+    label: &'static str,
+    detail: &'static str,
+    aria_label: &'static str,
+    row_class: &'static str,
+    preserves_columns: usize,
+    blocks_table: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingErrorStateModel {
+    title: &'static str,
+    detail: &'static str,
+    aria_label: &'static str,
+    severity_class: &'static str,
+    retry_label: Option<&'static str>,
+    preserves_columns: usize,
+    preserve_existing_rows: bool,
+    blocks_table: bool,
+    can_retry: bool,
+    operator_safe: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TrackingContactRow {
     label: String,
     detail: String,
@@ -1391,6 +1449,7 @@ struct TrackingCommandFilters {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct TrackingCommandPermissions {
+    can_view_tracking: bool,
     can_filter: bool,
     can_export: bool,
     can_create: bool,
@@ -1400,6 +1459,23 @@ struct TrackingCommandPermissions {
     can_view_documents: bool,
     can_view_sensitive_audit: bool,
     can_update_tracking: bool,
+    can_update_eta: bool,
+    can_update_location: bool,
+    can_create_check_call: bool,
+    can_update_milestone: bool,
+    can_manage_exception: bool,
+    can_send_customer_update: bool,
+    can_retry_integration: bool,
+    can_view_map: bool,
+    can_admin_tracking: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingInspectorActionLink {
+    label: String,
+    route: Option<String>,
+    enabled: bool,
+    reason: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1430,6 +1506,7 @@ pub fn TrackingPage() -> impl IntoView {
     let permissions = create_rw_signal(Vec::<String>::new());
     let command_filters = create_rw_signal(tracking_filters_from_query_string(&initial_query));
     let custom_view_name = create_rw_signal(String::new());
+    let map_collapsed = create_rw_signal(false);
     let navigation_token = create_rw_signal(0_u64);
     let tracking_state = create_resource(
         move || {
@@ -1444,6 +1521,7 @@ pub fn TrackingPage() -> impl IntoView {
             load_tracking_table(&view_id, &custom_views, &filters).await
         },
     );
+    let tracking_loading = tracking_state.loading();
 
     create_effect(move |_| {
         let query = query_map.get().to_query_string();
@@ -1547,11 +1625,12 @@ pub fn TrackingPage() -> impl IntoView {
                             <h2>"Tracking Console"</h2>
                         </div>
                         <div class="tracking-panel-status">
-                            {move || match tracking_state.get() {
-                                Some(Ok(state)) if state.next_cursor.is_some() => "More available".to_string(),
-                                Some(Ok(_)) => "Current page".to_string(),
-                                Some(Err(_)) => "Unavailable".to_string(),
-                                None => "Loading".to_string(),
+                            {move || {
+                                tracking_panel_status(
+                                    tracking_state.get(),
+                                    &command_filters.get(),
+                                    tracking_loading.get(),
+                                )
                             }}
                         </div>
                     </div>
@@ -2040,6 +2119,97 @@ pub fn TrackingPage() -> impl IntoView {
                         </button>
                     </div>
 
+                    {move || {
+                        let selected = tracking_state
+                            .get()
+                            .and_then(Result::ok)
+                            .and_then(|state| tracking_selected_load(&state.loads, &command_filters.get().selected_id));
+                        if tracking_loading.get() && selected.is_none() && !command_filters.get().selected_id.is_empty() && !map_collapsed.get() {
+                            return view! {
+                                <section class="tracking-map-panel" aria-label="Tracking map panel">
+                                    <div class="tracking-map-header">
+                                        <div>
+                                            <p class="eyebrow">"Map"</p>
+                                            <h3>"Loading map"</h3>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="secondary-action"
+                                            on:click=move |_| map_collapsed.set(true)
+                                        >
+                                            "Hide map"
+                                        </button>
+                                    </div>
+                                    <div class="tracking-map-body tracking-map-body-loading">
+                                        {tracking_loading_state_view(tracking_loading_state_model(TrackingLoadingScope::Map))}
+                                    </div>
+                                </section>
+                            }.into_view();
+                        }
+                        match tracking_map_panel_model(
+                            selected.as_ref(),
+                            tracking_command_permissions(&permissions.get()),
+                            map_collapsed.get(),
+                        ) {
+                            None => view! {
+                                <div class="tracking-map-collapsed">
+                                    <button
+                                        type="button"
+                                        class="secondary-action"
+                                        on:click=move |_| map_collapsed.set(false)
+                                    >
+                                        "Show map"
+                                    </button>
+                                </div>
+                            }.into_view(),
+                            Some(model) => view! {
+                                <section class="tracking-map-panel" aria-label="Tracking map panel">
+                                    <div class="tracking-map-header">
+                                        <div>
+                                            <p class="eyebrow">"Map"</p>
+                                            <h3>{model.status}</h3>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="secondary-action"
+                                            on:click=move |_| map_collapsed.set(true)
+                                        >
+                                            "Hide map"
+                                        </button>
+                                    </div>
+                                    <div class="tracking-map-body">
+                                        <div class="tracking-map-stage" class:tracking-map-stage-empty=model.current_point.is_none()>
+                                            {if let Some(point) = model.current_point.clone() {
+                                                view! {
+                                                    <div class="tracking-map-point">
+                                                        <span>{point.label}</span>
+                                                        <strong>{point.latitude}", "{point.longitude}</strong>
+                                                        <small>{point.detail}</small>
+                                                    </div>
+                                                }.into_view()
+                                            } else {
+                                                view! { <p class="tracking-map-empty">"No permitted map point returned."</p> }.into_view()
+                                            }}
+                                            {if model.route_context.is_empty() {
+                                                view! { <p class="tracking-map-route-empty">"No route context returned."</p> }.into_view()
+                                            } else {
+                                                model.route_context.clone().into_iter().map(|route| view! {
+                                                    <div class="tracking-map-route">{route}</div>
+                                                }).collect_view().into_view()
+                                            }}
+                                        </div>
+                                        <dl class="tracking-map-context">
+                                            {model.context_rows.into_iter().map(|row| view! {
+                                                <dt>{row.0}</dt>
+                                                <dd>{row.1}</dd>
+                                            }).collect_view()}
+                                        </dl>
+                                    </div>
+                                </section>
+                            }.into_view(),
+                        }
+                    }}
+
                     <div class="tracking-table-scroll">
                         <table class="tracking-table">
                             <thead>
@@ -2073,17 +2243,34 @@ pub fn TrackingPage() -> impl IntoView {
                                 move || match tracking_state.get() {
                                     None => view! {
                                         <tr>
-                                            <td colspan=TRACKING_COLUMNS.to_string() class="tracking-state-row">"Loading"</td>
+                                            <td colspan=TRACKING_COLUMNS.to_string() class="tracking-state-row tracking-loading-row">
+                                                {tracking_loading_state_view(tracking_loading_state_model(
+                                                    tracking_loading_scope_for_filters(&command_filters.get())
+                                                ))}
+                                            </td>
                                         </tr>
                                     }.into_view(),
-                                    Some(Err(message)) => view! {
+                                    Some(Err(message)) => {
+                                        let error = tracking_error_state_model(&message, false);
+                                        view! {
                                         <tr>
-                                            <td colspan=TRACKING_COLUMNS.to_string() class="tracking-state-row tracking-error-row">{message}</td>
+                                            <td colspan=TRACKING_COLUMNS.to_string() class="tracking-state-row tracking-error-row">
+                                                {tracking_error_state_view(error, {
+                                                    let retry_refresh_key = refresh_key;
+                                                    move || retry_refresh_key.update(|key| *key = key.saturating_add(1))
+                                                })}
+                                            </td>
                                         </tr>
-                                    }.into_view(),
+                                    }.into_view()
+                                    },
                                     Some(Ok(state)) if state.loads.is_empty() => view! {
                                         <tr>
-                                            <td colspan=TRACKING_COLUMNS.to_string() class="tracking-state-row">"No records"</td>
+                                            <td colspan=TRACKING_COLUMNS.to_string() class="tracking-state-row">
+                                                {tracking_empty_state_view(tracking_empty_state_model(
+                                                    &selected_view.get(),
+                                                    &command_filters.get(),
+                                                ))}
+                                            </td>
                                         </tr>
                                     }.into_view(),
                                     Some(Ok(state)) => {
@@ -2207,6 +2394,15 @@ pub fn TrackingPage() -> impl IntoView {
                             .get()
                             .and_then(Result::ok)
                             .and_then(|state| tracking_selected_load(&state.loads, &command_filters.get().selected_id));
+                        if tracking_loading.get() && selected.is_none() && !command_filters.get().selected_id.is_empty() {
+                            return view! {
+                                <div class="inspector-header">
+                                    <p class="eyebrow">"Inspector"</p>
+                                    <h2>"Loading details"</h2>
+                                </div>
+                                {tracking_loading_state_view(tracking_loading_state_model(TrackingLoadingScope::Inspector))}
+                            }.into_view();
+                        }
                         match selected {
                             Some(load) => tracking_inspector(load, tracking_command_permissions(&permissions.get())).into_view(),
                             None => view! {
@@ -2341,7 +2537,7 @@ fn tracking_inspector(
     let integration_failure_rows = tracking_integration_failure_rows(&load, permissions);
     let eta_history_rows = tracking_eta_history_rows(&load, permissions);
     let timeline_rows = tracking_inspector_timeline_rows(&load);
-    let action_links = tracking_inspector_action_links(&load);
+    let action_links = tracking_inspector_action_links(&load, permissions);
 
     view! {
         <div class="inspector-header">
@@ -2733,8 +2929,22 @@ fn tracking_inspector(
         <section class="tracking-inspector-section">
             <h3>"Actions"</h3>
             <div class="tracking-inspector-actions">
-                {action_links.into_iter().map(|link| view! {
-                    <a href=link.1>{link.0}</a>
+                {action_links.into_iter().map(|link| {
+                    if let Some(route) = link.route {
+                        view! { <a href=route>{link.label}</a> }.into_view()
+                    } else {
+                        view! {
+                            <button
+                                type="button"
+                                class="disabled-action"
+                                disabled=true
+                                title=link.reason.unwrap_or("Permission required")
+                                aria-label=format!("{} unavailable", link.label)
+                            >
+                                {link.label}
+                            </button>
+                        }.into_view()
+                    }
                 }).collect_view()}
             </div>
         </section>
@@ -3079,6 +3289,328 @@ fn tracking_page_summary(
     }
 }
 
+fn tracking_empty_state_model(
+    selected_view: &str,
+    filters: &TrackingCommandFilters,
+) -> TrackingEmptyStateModel {
+    let default_view = tracking_normalized_view_id(Some(selected_view)) == TRACKING_DEFAULT_VIEW;
+    let no_operator_filters = tracking_active_filter_chips(filters).is_empty()
+        && filters.cursor.trim().is_empty()
+        && filters.selected_id.trim().is_empty();
+
+    if default_view && no_operator_filters {
+        TrackingEmptyStateModel {
+            title: "No tracking records",
+            detail: "No tracking records returned.",
+            clear_route: None,
+        }
+    } else {
+        TrackingEmptyStateModel {
+            title: "No matches",
+            detail: "Clear filters to broaden results.",
+            clear_route: Some("/tracking".to_string()),
+        }
+    }
+}
+
+fn tracking_empty_state_view(model: TrackingEmptyStateModel) -> impl IntoView {
+    view! {
+        <div class="tracking-empty-state" class:tracking-no-results=model.clear_route.is_some()>
+            <strong>{model.title}</strong>
+            <span>{model.detail}</span>
+            {model.clear_route.map(|route| view! {
+                <a href=route>"Clear filters"</a>
+            })}
+        </div>
+    }
+}
+
+fn tracking_loading_scope_for_filters(filters: &TrackingCommandFilters) -> TrackingLoadingScope {
+    if filters.cursor.trim().is_empty() {
+        TrackingLoadingScope::Initial
+    } else {
+        TrackingLoadingScope::Pagination
+    }
+}
+
+fn tracking_loading_state_model(scope: TrackingLoadingScope) -> TrackingLoadingStateModel {
+    match scope {
+        TrackingLoadingScope::Initial => TrackingLoadingStateModel {
+            label: "Loading",
+            detail: "Getting tracking records.",
+            aria_label: "Tracking records loading",
+            row_class: "tracking-loading-initial",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: true,
+        },
+        TrackingLoadingScope::Refresh => TrackingLoadingStateModel {
+            label: "Refreshing",
+            detail: "Keeping current rows.",
+            aria_label: "Tracking records refreshing",
+            row_class: "tracking-loading-refresh",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: false,
+        },
+        TrackingLoadingScope::Pagination => TrackingLoadingStateModel {
+            label: "Loading page",
+            detail: "Getting next rows.",
+            aria_label: "Tracking page loading",
+            row_class: "tracking-loading-page",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: true,
+        },
+        TrackingLoadingScope::Inspector => TrackingLoadingStateModel {
+            label: "Loading details",
+            detail: "Getting selected load.",
+            aria_label: "Tracking inspector loading",
+            row_class: "tracking-loading-inspector",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: false,
+        },
+        TrackingLoadingScope::GpsRefresh => TrackingLoadingStateModel {
+            label: "Syncing GPS",
+            detail: "Queuing GPS update.",
+            aria_label: "Tracking GPS refresh loading",
+            row_class: "tracking-loading-gps",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: false,
+        },
+        TrackingLoadingScope::Map => TrackingLoadingStateModel {
+            label: "Loading map",
+            detail: "Getting route view.",
+            aria_label: "Tracking map loading",
+            row_class: "tracking-loading-map",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: false,
+        },
+        TrackingLoadingScope::Mutation => TrackingLoadingStateModel {
+            label: "Saving",
+            detail: "Applying change.",
+            aria_label: "Tracking change saving",
+            row_class: "tracking-loading-mutation",
+            preserves_columns: TRACKING_COLUMNS,
+            blocks_table: false,
+        },
+    }
+}
+
+fn tracking_loading_state_view(model: TrackingLoadingStateModel) -> impl IntoView {
+    view! {
+        <div
+            class=format!("tracking-loading-state {}", model.row_class)
+            role="status"
+            aria-label=model.aria_label
+        >
+            <strong>{model.label}</strong>
+            <span>{model.detail}</span>
+            <i class="tracking-loading-bar" aria-hidden="true"></i>
+        </div>
+    }
+}
+
+fn tracking_error_state_model(message: &str, has_existing_rows: bool) -> TrackingErrorStateModel {
+    let normalized = message.trim().to_ascii_lowercase();
+    let mut model = if normalized.contains("permission") || normalized.contains("forbidden") {
+        TrackingErrorStateModel {
+            title: "Access required",
+            detail: "You do not have permission to view tracking.",
+            aria_label: "Tracking permission error",
+            severity_class: "tracking-error-permission",
+            retry_label: None,
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: false,
+            blocks_table: true,
+            can_retry: false,
+            operator_safe: true,
+        }
+    } else if normalized.contains("offline")
+        || normalized.contains("connection")
+        || normalized.contains("network")
+    {
+        TrackingErrorStateModel {
+            title: "Connection lost",
+            detail: "Check connection and retry.",
+            aria_label: "Tracking connection error",
+            severity_class: "tracking-error-offline",
+            retry_label: Some("Retry"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("stale") || normalized.contains("changed") {
+        TrackingErrorStateModel {
+            title: "Data changed",
+            detail: "Refresh to get the latest tracking record.",
+            aria_label: "Tracking stale data error",
+            severity_class: "tracking-error-stale",
+            retry_label: Some("Refresh"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("partial") {
+        TrackingErrorStateModel {
+            title: "Some tracking data unavailable",
+            detail: "Loaded records remain visible.",
+            aria_label: "Tracking partial failure",
+            severity_class: "tracking-error-partial",
+            retry_label: Some("Retry failed"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("rate") || normalized.contains("too many") {
+        TrackingErrorStateModel {
+            title: "Too many requests",
+            detail: "Wait a moment and retry.",
+            aria_label: "Tracking rate limit error",
+            severity_class: "tracking-error-rate-limit",
+            retry_label: Some("Retry later"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("visibility provider")
+        || normalized.contains("provider unavailable")
+    {
+        TrackingErrorStateModel {
+            title: "Visibility provider unavailable",
+            detail: "Tracking can continue without provider data.",
+            aria_label: "Tracking visibility provider error",
+            severity_class: "tracking-error-provider",
+            retry_label: Some("Retry provider"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("map") {
+        TrackingErrorStateModel {
+            title: "Map unavailable",
+            detail: "Tracking records remain available.",
+            aria_label: "Tracking map error",
+            severity_class: "tracking-error-map",
+            retry_label: Some("Retry map"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("related load") || normalized.contains("load no longer") {
+        TrackingErrorStateModel {
+            title: "Load no longer available",
+            detail: "Clear selection or refresh tracking.",
+            aria_label: "Tracking related load error",
+            severity_class: "tracking-error-related-load",
+            retry_label: Some("Clear selection"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else if normalized.contains("database") || normalized.contains("unavailable") {
+        TrackingErrorStateModel {
+            title: "Tracking unavailable",
+            detail: "Backend is unavailable.",
+            aria_label: "Tracking backend error",
+            severity_class: "tracking-error-backend",
+            retry_label: Some("Retry"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    } else {
+        TrackingErrorStateModel {
+            title: "Tracking unavailable",
+            detail: "Try again or contact support.",
+            aria_label: "Tracking error",
+            severity_class: "tracking-error-unknown",
+            retry_label: Some("Retry"),
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: true,
+            operator_safe: true,
+        }
+    };
+
+    if has_existing_rows && model.can_retry {
+        model.preserve_existing_rows = true;
+        model.blocks_table = false;
+    }
+
+    model
+}
+
+fn tracking_error_state_view<F>(model: TrackingErrorStateModel, on_retry: F) -> impl IntoView
+where
+    F: Fn() + Clone + 'static,
+{
+    let retry_label = model.retry_label;
+    view! {
+        <div
+            class=format!("tracking-error-state {}", model.severity_class)
+            role="alert"
+            aria-label=model.aria_label
+        >
+            <strong>{model.title}</strong>
+            <span>{model.detail}</span>
+            {retry_label.map(|label| {
+                let on_retry = on_retry.clone();
+                view! {
+                    <button
+                        type="button"
+                        class="secondary-action tracking-error-action"
+                        on:click=move |_| on_retry()
+                    >
+                        {label}
+                    </button>
+                }
+            })}
+        </div>
+    }
+}
+
+fn tracking_panel_status(
+    state: Option<Result<TrackingTableState, String>>,
+    filters: &TrackingCommandFilters,
+    is_loading: bool,
+) -> String {
+    if is_loading {
+        if state.is_some() {
+            return tracking_loading_state_model(TrackingLoadingScope::Refresh)
+                .label
+                .to_string();
+        }
+
+        return tracking_loading_state_model(tracking_loading_scope_for_filters(filters))
+            .label
+            .to_string();
+    }
+
+    match state {
+        Some(Ok(state)) if state.next_cursor.is_some() => "More available".to_string(),
+        Some(Ok(_)) => "Current page".to_string(),
+        Some(Err(_)) => "Unavailable".to_string(),
+        None => tracking_loading_state_model(tracking_loading_scope_for_filters(filters))
+            .label
+            .to_string(),
+    }
+}
+
 fn tracking_sort_token(value: &str) -> String {
     match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "load_asc" => "load_asc",
@@ -3301,19 +3833,33 @@ fn decode_query_value(value: &str) -> String {
 }
 
 fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermissions {
+    let can_view_tracking = has_tracking_permission(permissions, "loads.read")
+        || has_tracking_permission(permissions, "search.loads")
+        || has_tracking_permission(permissions, "search.read")
+        || has_tracking_permission(permissions, "loads.tracking.read")
+        || has_tracking_permission(permissions, "loads.admin")
+        || has_tracking_permission(permissions, "search.admin")
+        || has_tracking_permission(permissions, "loads.tracking.admin");
+    let can_update_tracking = has_tracking_permission(permissions, "loads.tracking")
+        || has_tracking_permission(permissions, "loads.admin")
+        || has_tracking_permission(permissions, "search.admin")
+        || has_tracking_permission(permissions, "loads.tracking.admin");
+    let can_admin_tracking = has_tracking_permission(permissions, "loads.tracking.admin")
+        || has_tracking_permission(permissions, "loads.admin")
+        || has_tracking_permission(permissions, "search.admin");
+
     TrackingCommandPermissions {
-        can_filter: has_tracking_permission(permissions, "loads.read")
-            || has_tracking_permission(permissions, "search.loads")
-            || has_tracking_permission(permissions, "search.read")
-            || has_tracking_permission(permissions, "loads.admin")
-            || has_tracking_permission(permissions, "search.admin"),
+        can_view_tracking,
+        can_filter: can_view_tracking,
         can_export: has_tracking_permission(permissions, "loads.export")
             || has_tracking_permission(permissions, "search.export")
             || has_tracking_permission(permissions, "loads.admin")
-            || has_tracking_permission(permissions, "search.admin"),
+            || has_tracking_permission(permissions, "search.admin")
+            || can_admin_tracking,
         can_create: has_tracking_permission(permissions, "tasks.create")
             || has_tracking_permission(permissions, "tasks.admin")
-            || has_tracking_permission(permissions, "search.admin"),
+            || has_tracking_permission(permissions, "search.admin")
+            || can_admin_tracking,
         can_view_contact: has_tracking_permission(permissions, "loads.contact")
             || has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
@@ -3329,9 +3875,28 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
             || has_tracking_permission(permissions, "search.admin"),
         can_view_sensitive_audit: has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
-        can_update_tracking: has_tracking_permission(permissions, "loads.tracking")
-            || has_tracking_permission(permissions, "loads.admin")
-            || has_tracking_permission(permissions, "search.admin"),
+        can_update_tracking,
+        can_update_eta: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.eta"),
+        can_update_location: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.location"),
+        can_create_check_call: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.check_call"),
+        can_update_milestone: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.milestone"),
+        can_manage_exception: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.exception"),
+        can_send_customer_update: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.customer_update"),
+        can_retry_integration: can_update_tracking
+            || has_tracking_permission(permissions, "loads.tracking.retry"),
+        can_view_map: can_view_tracking
+            && (has_tracking_permission(permissions, "loads.tracking.map")
+                || has_tracking_permission(permissions, "loads.location.precise")
+                || has_tracking_permission(permissions, "loads.admin")
+                || has_tracking_permission(permissions, "search.admin")
+                || can_admin_tracking),
+        can_admin_tracking,
     }
 }
 
@@ -3654,6 +4219,186 @@ fn tracking_stop_risk_reason(value: Option<&str>) -> String {
     } else {
         tracking_operator_label(value)
     }
+}
+
+fn tracking_map_panel_model(
+    load: Option<&TrackingLoadRecord>,
+    permissions: TrackingCommandPermissions,
+    collapsed: bool,
+) -> Option<TrackingMapPanelModel> {
+    if collapsed {
+        return None;
+    }
+
+    let Some(load) = load else {
+        return Some(TrackingMapPanelModel {
+            status: "No selection",
+            current_point: None,
+            route_context: Vec::new(),
+            context_rows: vec![(
+                "Selection".to_string(),
+                "Select a tracking record.".to_string(),
+            )],
+        });
+    };
+
+    let service_unavailable =
+        tracking_map_service_unavailable(load.location_service_state.as_deref());
+    let current_location = operator_text(load.current_location.as_deref());
+    let route_context = tracking_map_route_context(load);
+    let mut context_rows = Vec::new();
+
+    for (label, value) in [
+        ("Origin", operator_text(load.origin.as_deref())),
+        ("Current", current_location.clone()),
+        ("Destination", operator_text(load.destination.as_deref())),
+        (
+            "Source",
+            operator_text(load.current_location_source.as_deref()),
+        ),
+        (
+            "Freshness",
+            operator_text(load.current_location_freshness.as_deref()),
+        ),
+        (
+            "Updated",
+            format_optional_timestamp(load.current_location_at.as_deref()),
+        ),
+    ] {
+        if value != "-" {
+            context_rows.push((label.to_string(), value));
+        }
+    }
+
+    if let Some(next_stop) = tracking_map_next_stop_context(load) {
+        context_rows.push(("Next Stop".to_string(), next_stop));
+    }
+
+    let current_point = tracking_map_current_point(load, permissions);
+    let status = if service_unavailable {
+        "Map unavailable"
+    } else if !permissions.can_view_precise_location
+        && tracking_has_current_coordinates(load)
+        && current_location != "-"
+    {
+        "Precise location restricted"
+    } else if current_point.is_some() {
+        "Map ready"
+    } else {
+        "No map data returned"
+    };
+
+    Some(TrackingMapPanelModel {
+        status,
+        current_point,
+        route_context,
+        context_rows,
+    })
+}
+
+fn tracking_map_current_point(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Option<TrackingMapPoint> {
+    if !permissions.can_view_precise_location {
+        return None;
+    }
+
+    let latitude =
+        tracking_valid_map_coordinate(load.current_location_latitude.as_deref(), -90.0, 90.0)?;
+    let longitude =
+        tracking_valid_map_coordinate(load.current_location_longitude.as_deref(), -180.0, 180.0)?;
+    let detail = [
+        normalized_timeline_detail(load.current_location.as_deref()),
+        normalized_timeline_detail(load.current_location_source.as_deref()),
+        {
+            let timestamp = format_optional_timestamp(load.current_location_at.as_deref());
+            (timestamp != "-").then_some(timestamp)
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" | ");
+
+    Some(TrackingMapPoint {
+        label: "Current".to_string(),
+        latitude,
+        longitude,
+        detail: if detail.is_empty() {
+            "Current location".to_string()
+        } else {
+            detail
+        },
+    })
+}
+
+fn tracking_valid_map_coordinate(value: Option<&str>, min: f64, max: f64) -> Option<String> {
+    let value = normalized_timeline_detail(value)?;
+    let parsed = value.parse::<f64>().ok()?;
+    (min..=max).contains(&parsed).then_some(value)
+}
+
+fn tracking_has_current_coordinates(load: &TrackingLoadRecord) -> bool {
+    normalized_timeline_detail(load.current_location_latitude.as_deref()).is_some()
+        && normalized_timeline_detail(load.current_location_longitude.as_deref()).is_some()
+}
+
+fn tracking_map_service_unavailable(value: Option<&str>) -> bool {
+    matches!(
+        value
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "unavailable" | "failed" | "offline" | "provider_unavailable" | "service_unavailable"
+    )
+}
+
+fn tracking_map_route_context(load: &TrackingLoadRecord) -> Vec<String> {
+    let route = [
+        normalized_timeline_detail(load.origin.as_deref()),
+        normalized_timeline_detail(load.current_location.as_deref()),
+        normalized_timeline_detail(load.destination.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+
+    if route.len() >= 2 {
+        vec![route.join(" -> ")]
+    } else {
+        Vec::new()
+    }
+}
+
+fn tracking_map_next_stop_context(load: &TrackingLoadRecord) -> Option<String> {
+    let mut stops = load.tracking_stops.clone();
+    stops.sort_by_key(|stop| stop.stop_sequence);
+
+    stops.into_iter().find_map(|stop| {
+        let arrival = stop.arrival_status.unwrap_or_default().to_ascii_lowercase();
+        let departure = stop
+            .departure_status
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let completed = matches!(arrival.as_str(), "arrived" | "complete" | "completed")
+            && matches!(departure.as_str(), "departed" | "complete" | "completed");
+        if completed {
+            return None;
+        }
+
+        let location = operator_text(stop.location.as_deref());
+        Some(format!(
+            "Stop {} {}",
+            stop.stop_sequence,
+            if location == "-" {
+                "pending".to_string()
+            } else {
+                location
+            }
+        ))
+    })
 }
 
 fn tracking_operator_label(value: &str) -> String {
@@ -7275,26 +8020,111 @@ fn tracking_required_timestamp(value: Option<&str>) -> String {
     }
 }
 
-fn tracking_inspector_action_links(load: &TrackingLoadRecord) -> Vec<(String, String)> {
+fn tracking_enabled_action(label: &str, route: &str) -> TrackingInspectorActionLink {
+    TrackingInspectorActionLink {
+        label: label.to_string(),
+        route: Some(route.to_string()),
+        enabled: true,
+        reason: None,
+    }
+}
+
+fn tracking_restricted_action(label: &str, reason: &'static str) -> TrackingInspectorActionLink {
+    TrackingInspectorActionLink {
+        label: label.to_string(),
+        route: None,
+        enabled: false,
+        reason: Some(reason),
+    }
+}
+
+fn tracking_permission_action(
+    enabled: bool,
+    label: &str,
+    route: String,
+    reason: &'static str,
+) -> TrackingInspectorActionLink {
+    if enabled {
+        tracking_enabled_action(label, &route)
+    } else {
+        tracking_restricted_action(label, reason)
+    }
+}
+
+fn tracking_inspector_action_links(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Vec<TrackingInspectorActionLink> {
     let encoded_id = urlencoding::encode(&load.id);
-    vec![
-        (
-            "Create task".to_string(),
+    let mut actions = vec![
+        tracking_permission_action(
+            permissions.can_create,
+            "Create task",
             format!("/tasks?type=tracking_check&related_type=load&related={encoded_id}"),
+            "Task create permission required",
         ),
-        (
-            "Open timeline".to_string(),
-            format!("/loads/{encoded_id}?section=events&category=tracking"),
+        tracking_enabled_action(
+            "Open timeline",
+            &format!("/loads/{encoded_id}?section=events&category=tracking"),
         ),
-        (
-            "Customer update history".to_string(),
+        tracking_permission_action(
+            permissions.can_create_check_call,
+            "Check call",
+            format!("/loads/{encoded_id}?section=tracking&action=check_call"),
+            "Check call permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_update_eta,
+            "Update ETA",
+            format!("/loads/{encoded_id}?section=tracking&action=eta"),
+            "ETA update permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_update_location,
+            "Update location",
+            format!("/loads/{encoded_id}?section=tracking&action=location"),
+            "Location update permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_update_milestone,
+            "Milestone",
+            format!("/loads/{encoded_id}?section=tracking&action=milestone"),
+            "Milestone permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_send_customer_update,
+            "Customer update",
             format!("/loads/{encoded_id}?section=events&category=customer_update"),
+            "Customer update permission required",
         ),
-        (
-            "Audit trail".to_string(),
+        tracking_permission_action(
+            permissions.can_manage_exception,
+            "Exception",
+            format!("/loads/{encoded_id}?section=tracking&action=exception"),
+            "Exception permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_retry_integration,
+            "Retry integration",
+            format!("/loads/{encoded_id}?section=tracking&action=retry"),
+            "Retry permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_view_sensitive_audit,
+            "Audit trail",
             format!("/loads/{encoded_id}?section=events&category=audit"),
+            "Audit permission required",
         ),
-    ]
+    ];
+
+    if permissions.can_admin_tracking {
+        actions.push(tracking_enabled_action(
+            "Admin",
+            &format!("/loads/{encoded_id}?section=tracking&action=admin"),
+        ));
+    }
+
+    actions
 }
 
 fn tracking_adjacent_selection_id(
@@ -10575,6 +11405,96 @@ mod tests {
     }
 
     #[test]
+    fn tracking_optional_map_panel_uses_only_permitted_real_location_data() {
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-map-100",
+            "load_number": "SAB-MAP-100",
+            "status": "in_transit",
+            "origin": "Dallas, TX",
+            "destination": "Tulsa, OK",
+            "updated_at": "2026-05-27T12:00:00Z",
+            "current_location": "Muskogee, OK",
+            "current_location_latitude": "35.7479",
+            "current_location_longitude": "-95.3697",
+            "current_location_source": "gps",
+            "current_location_at": "2026-05-27T11:45:00Z",
+            "current_location_freshness": "fresh",
+            "location_service_state": "available",
+            "tracking_stops": [
+                {
+                    "stop_sequence": 1,
+                    "stop_type": "pickup",
+                    "location": "Dallas, TX",
+                    "arrival_status": "arrived",
+                    "departure_status": "departed"
+                },
+                {
+                    "stop_sequence": 2,
+                    "stop_type": "delivery",
+                    "location": "Tulsa, OK",
+                    "arrival_status": "pending",
+                    "departure_status": "pending",
+                    "exception_state": "late_delivery_risk"
+                }
+            ]
+        }))
+        .expect("tracking load with map data");
+
+        assert!(
+            tracking_map_panel_model(Some(&load), TrackingCommandPermissions::default(), true)
+                .is_none()
+        );
+
+        let restricted =
+            tracking_map_panel_model(Some(&load), TrackingCommandPermissions::default(), false)
+                .expect("restricted map model");
+        assert_eq!(restricted.status, "Precise location restricted");
+        assert!(restricted.current_point.is_none());
+        assert!(restricted
+            .context_rows
+            .iter()
+            .any(|row| row.0 == "Current" && row.1 == "Muskogee, OK"));
+
+        let permissions = TrackingCommandPermissions {
+            can_view_precise_location: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let model = tracking_map_panel_model(Some(&load), permissions, false).expect("map model");
+        assert_eq!(model.status, "Map ready");
+        assert_eq!(
+            model.current_point,
+            Some(TrackingMapPoint {
+                label: "Current".to_string(),
+                latitude: "35.7479".to_string(),
+                longitude: "-95.3697".to_string(),
+                detail: "Muskogee, OK | gps | 2026-05-27 11:45".to_string(),
+            })
+        );
+        assert!(model
+            .context_rows
+            .iter()
+            .any(|row| row.0 == "Next Stop" && row.1.contains("Stop 2")));
+        assert!(model
+            .route_context
+            .contains(&"Dallas, TX -> Muskogee, OK -> Tulsa, OK".to_string()));
+
+        let mut unavailable = load.clone();
+        unavailable.location_service_state = Some("provider_unavailable".to_string());
+        let service_down = tracking_map_panel_model(Some(&unavailable), permissions, false)
+            .expect("service down model");
+        assert_eq!(service_down.status, "Map unavailable");
+        assert_eq!(service_down.current_point, model.current_point);
+
+        let mut invalid = load;
+        invalid.current_location_latitude = Some("north".to_string());
+        invalid.current_location_longitude = Some("-95.3697".to_string());
+        let invalid_model = tracking_map_panel_model(Some(&invalid), permissions, false)
+            .expect("invalid coordinate model");
+        assert_eq!(invalid_model.status, "No map data returned");
+        assert!(invalid_model.current_point.is_none());
+    }
+
+    #[test]
     fn tracking_appointment_detail_rows_show_timezone_status_risk_and_missed_reason() {
         let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
             "id": "load-100",
@@ -13435,29 +14355,132 @@ mod tests {
     #[test]
     fn tracking_inspector_action_routes_stay_in_existing_surfaces() {
         let load = tracking_test_load_with_id("load 77");
-        let links = tracking_inspector_action_links(&load);
+        let permissions = TrackingCommandPermissions {
+            can_create: true,
+            can_update_tracking: true,
+            can_update_eta: true,
+            can_update_location: true,
+            can_create_check_call: true,
+            can_update_milestone: true,
+            can_manage_exception: true,
+            can_send_customer_update: true,
+            can_retry_integration: true,
+            can_view_sensitive_audit: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let links = tracking_inspector_action_links(&load, permissions);
 
         assert_eq!(
             links,
             vec![
-                (
-                    "Create task".to_string(),
-                    "/tasks?type=tracking_check&related_type=load&related=load%2077".to_string(),
+                tracking_enabled_action(
+                    "Create task",
+                    "/tasks?type=tracking_check&related_type=load&related=load%2077"
                 ),
-                (
-                    "Open timeline".to_string(),
-                    "/loads/load%2077?section=events&category=tracking".to_string(),
+                tracking_enabled_action(
+                    "Open timeline",
+                    "/loads/load%2077?section=events&category=tracking"
                 ),
-                (
-                    "Customer update history".to_string(),
-                    "/loads/load%2077?section=events&category=customer_update".to_string(),
+                tracking_enabled_action(
+                    "Check call",
+                    "/loads/load%2077?section=tracking&action=check_call"
                 ),
-                (
-                    "Audit trail".to_string(),
-                    "/loads/load%2077?section=events&category=audit".to_string(),
+                tracking_enabled_action(
+                    "Update ETA",
+                    "/loads/load%2077?section=tracking&action=eta"
+                ),
+                tracking_enabled_action(
+                    "Update location",
+                    "/loads/load%2077?section=tracking&action=location"
+                ),
+                tracking_enabled_action(
+                    "Milestone",
+                    "/loads/load%2077?section=tracking&action=milestone"
+                ),
+                tracking_enabled_action(
+                    "Customer update",
+                    "/loads/load%2077?section=events&category=customer_update"
+                ),
+                tracking_enabled_action(
+                    "Exception",
+                    "/loads/load%2077?section=tracking&action=exception"
+                ),
+                tracking_enabled_action(
+                    "Retry integration",
+                    "/loads/load%2077?section=tracking&action=retry"
+                ),
+                tracking_enabled_action(
+                    "Audit trail",
+                    "/loads/load%2077?section=events&category=audit"
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn tracking_permission_ui_gates_required_controls() {
+        let load = tracking_test_load_with_id("load 88");
+        let restricted =
+            tracking_inspector_action_links(&load, TrackingCommandPermissions::default());
+
+        assert!(restricted
+            .iter()
+            .any(|link| link.label == "Open timeline" && link.enabled));
+        assert!(restricted.iter().any(|link| {
+            link.label == "Create task"
+                && !link.enabled
+                && link.route.is_none()
+                && link.reason == Some("Task create permission required")
+        }));
+        assert!(restricted.iter().any(|link| {
+            link.label == "Update ETA"
+                && !link.enabled
+                && link.reason == Some("ETA update permission required")
+        }));
+        assert!(restricted.iter().any(|link| {
+            link.label == "Retry integration"
+                && !link.enabled
+                && link.reason == Some("Retry permission required")
+        }));
+
+        let granular = TrackingCommandPermissions {
+            can_view_tracking: true,
+            can_view_contact: true,
+            can_update_eta: true,
+            can_update_location: true,
+            can_create_check_call: true,
+            can_update_milestone: true,
+            can_manage_exception: true,
+            can_send_customer_update: true,
+            can_retry_integration: true,
+            can_view_map: true,
+            can_admin_tracking: false,
+            ..TrackingCommandPermissions::default()
+        };
+        let allowed = tracking_inspector_action_links(&load, granular);
+        assert!(allowed
+            .iter()
+            .any(|link| link.label == "Check call" && link.enabled));
+        assert!(allowed
+            .iter()
+            .any(|link| link.label == "Update location" && link.enabled));
+        assert!(allowed
+            .iter()
+            .any(|link| link.label == "Milestone" && link.enabled));
+        assert!(allowed
+            .iter()
+            .any(|link| link.label == "Customer update" && link.enabled));
+        assert!(allowed
+            .iter()
+            .any(|link| link.label == "Exception" && link.enabled));
+        assert!(!allowed.iter().any(|link| link.label == "Admin"));
+
+        let admin = tracking_command_permissions(&["loads.tracking.admin".to_string()]);
+        assert!(admin.can_view_tracking);
+        assert!(admin.can_admin_tracking);
+        assert!(admin.can_view_map);
+        assert!(admin.can_retry_integration);
+        assert!(admin.can_send_customer_update);
     }
 
     #[test]
@@ -13706,6 +14729,190 @@ mod tests {
             tracking_page_summary(&filters, Some(state)),
             "26-26 of more available | 25 rows"
         );
+    }
+
+    #[test]
+    fn tracking_empty_and_no_results_states_do_not_create_placeholder_rows() {
+        let empty = tracking_empty_state_model("active", &TrackingCommandFilters::default());
+        assert_eq!(
+            empty,
+            TrackingEmptyStateModel {
+                title: "No tracking records",
+                detail: "No tracking records returned.",
+                clear_route: None,
+            }
+        );
+
+        let filtered = TrackingCommandFilters {
+            query: "SBR".to_string(),
+            status: "covered".to_string(),
+            ..TrackingCommandFilters::default()
+        };
+        let no_results = tracking_empty_state_model("active", &filtered);
+        assert_eq!(
+            no_results,
+            TrackingEmptyStateModel {
+                title: "No matches",
+                detail: "Clear filters to broaden results.",
+                clear_route: Some("/tracking".to_string()),
+            }
+        );
+
+        let saved_view_no_results =
+            tracking_empty_state_model("late_delivery", &TrackingCommandFilters::default());
+        assert_eq!(saved_view_no_results.title, "No matches");
+        assert_eq!(
+            saved_view_no_results.clear_route.as_deref(),
+            Some("/tracking")
+        );
+
+        let paged_no_results = tracking_empty_state_model(
+            "active",
+            &TrackingCommandFilters {
+                cursor: "50".to_string(),
+                ..TrackingCommandFilters::default()
+            },
+        );
+        assert_eq!(paged_no_results.title, "No matches");
+    }
+
+    #[test]
+    fn tracking_loading_states_distinguish_scopes_without_resizing_table() {
+        let initial = tracking_loading_state_model(TrackingLoadingScope::Initial);
+        assert_eq!(initial.label, "Loading");
+        assert_eq!(initial.detail, "Getting tracking records.");
+        assert_eq!(initial.aria_label, "Tracking records loading");
+        assert_eq!(initial.preserves_columns, TRACKING_COLUMNS);
+        assert!(initial.blocks_table);
+
+        let refresh = tracking_loading_state_model(TrackingLoadingScope::Refresh);
+        assert_eq!(refresh.label, "Refreshing");
+        assert_eq!(refresh.detail, "Keeping current rows.");
+        assert!(!refresh.blocks_table);
+
+        let pagination = tracking_loading_state_model(TrackingLoadingScope::Pagination);
+        assert_eq!(pagination.label, "Loading page");
+        assert_eq!(pagination.preserves_columns, TRACKING_COLUMNS);
+        assert!(pagination.blocks_table);
+
+        let inspector = tracking_loading_state_model(TrackingLoadingScope::Inspector);
+        assert_eq!(inspector.label, "Loading details");
+        assert_eq!(inspector.aria_label, "Tracking inspector loading");
+
+        let gps = tracking_loading_state_model(TrackingLoadingScope::GpsRefresh);
+        assert_eq!(gps.label, "Syncing GPS");
+
+        let map = tracking_loading_state_model(TrackingLoadingScope::Map);
+        assert_eq!(map.label, "Loading map");
+
+        let mutation = tracking_loading_state_model(TrackingLoadingScope::Mutation);
+        assert_eq!(mutation.label, "Saving");
+        assert_eq!(mutation.aria_label, "Tracking change saving");
+
+        assert_eq!(
+            tracking_loading_scope_for_filters(&TrackingCommandFilters::default()),
+            TrackingLoadingScope::Initial
+        );
+        assert_eq!(
+            tracking_loading_scope_for_filters(&TrackingCommandFilters {
+                cursor: "50".to_string(),
+                ..TrackingCommandFilters::default()
+            }),
+            TrackingLoadingScope::Pagination
+        );
+
+        assert_eq!(
+            tracking_panel_status(None, &TrackingCommandFilters::default(), true),
+            "Loading"
+        );
+        assert_eq!(
+            tracking_panel_status(
+                Some(Ok(TrackingTableState {
+                    loads: Vec::new(),
+                    next_cursor: None,
+                })),
+                &TrackingCommandFilters::default(),
+                true,
+            ),
+            "Refreshing"
+        );
+        assert_eq!(
+            tracking_panel_status(
+                Some(Ok(TrackingTableState {
+                    loads: Vec::new(),
+                    next_cursor: Some(50),
+                })),
+                &TrackingCommandFilters::default(),
+                false,
+            ),
+            "More available"
+        );
+        assert_eq!(
+            tracking_panel_status(
+                Some(Err("Tracking unavailable".to_string())),
+                &TrackingCommandFilters::default(),
+                false,
+            ),
+            "Unavailable"
+        );
+    }
+
+    #[test]
+    fn tracking_error_states_are_operator_safe_scoped_and_stable() {
+        let permission = tracking_error_state_model("Permission required", false);
+        assert_eq!(permission.title, "Access required");
+        assert_eq!(
+            permission.detail,
+            "You do not have permission to view tracking."
+        );
+        assert_eq!(permission.aria_label, "Tracking permission error");
+        assert_eq!(permission.preserves_columns, TRACKING_COLUMNS);
+        assert!(!permission.can_retry);
+        assert!(permission.operator_safe);
+        assert!(permission.blocks_table);
+
+        let offline = tracking_error_state_model("network offline", true);
+        assert_eq!(offline.title, "Connection lost");
+        assert_eq!(offline.retry_label, Some("Retry"));
+        assert!(offline.preserve_existing_rows);
+        assert!(!offline.blocks_table);
+
+        let backend = tracking_error_state_model("Database unavailable", false);
+        assert_eq!(backend.title, "Tracking unavailable");
+        assert_eq!(backend.retry_label, Some("Retry"));
+        assert!(backend.blocks_table);
+
+        let partial = tracking_error_state_model("partial failure", true);
+        assert_eq!(partial.title, "Some tracking data unavailable");
+        assert_eq!(partial.retry_label, Some("Retry failed"));
+        assert!(partial.preserve_existing_rows);
+
+        let rate_limited = tracking_error_state_model("rate limited", false);
+        assert_eq!(rate_limited.title, "Too many requests");
+        assert_eq!(rate_limited.retry_label, Some("Retry later"));
+
+        let visibility = tracking_error_state_model("visibility provider unavailable", true);
+        assert_eq!(visibility.title, "Visibility provider unavailable");
+        assert_eq!(visibility.retry_label, Some("Retry provider"));
+
+        let map = tracking_error_state_model("map unavailable", true);
+        assert_eq!(map.title, "Map unavailable");
+        assert_eq!(map.retry_label, Some("Retry map"));
+
+        let related_load = tracking_error_state_model("related load unavailable", true);
+        assert_eq!(related_load.title, "Load no longer available");
+        assert_eq!(related_load.retry_label, Some("Clear selection"));
+
+        let stale = tracking_error_state_model("stale data", true);
+        assert_eq!(stale.title, "Data changed");
+        assert_eq!(stale.retry_label, Some("Refresh"));
+        assert!(stale.preserve_existing_rows);
+
+        let unknown = tracking_error_state_model("sqlx stack trace secret", false);
+        assert_eq!(unknown.title, "Tracking unavailable");
+        assert_eq!(unknown.detail, "Try again or contact support.");
+        assert!(!unknown.detail.contains("sqlx"));
+        assert!(unknown.operator_safe);
     }
 
     #[test]

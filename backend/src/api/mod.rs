@@ -212,6 +212,18 @@ mod route_integration_tests {
                 None,
             ),
             (Method::GET, "/api/assets".to_string(), None),
+            (
+                Method::POST,
+                "/api/assets".to_string(),
+                Some(
+                    r#"{"unit_number":"TRK-100","asset_type":"tractor","status":"available","ownership_type":"company_owned","equipment_class":"sleeper","terminal":"DFW"}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/assets/{id}"),
+                Some(r#"{"status":"maintenance","terminal":"DFW","notes":"PM due"}"#),
+            ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
                 Method::POST,

@@ -1,7 +1,7 @@
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_query_map};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 const ASSET_LIST_ROUTE: &str = "/api/assets?limit=25";
@@ -82,6 +82,22 @@ const PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
 struct AssetListResponse {
     #[serde(default)]
     assets: Vec<AssetRow>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct AssetCreateResponse {
+    asset: AssetRow,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct AssetCreateDraft {
+    unit_number: String,
+    asset_type: String,
+    status: String,
+    ownership_type: String,
+    equipment_class: String,
+    terminal: String,
+    owner: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -193,9 +209,14 @@ pub fn AssetsPage() -> impl IntoView {
     let assets = create_rw_signal(Vec::<AssetRow>::new());
     let state = create_rw_signal(AssetShellState::Loading);
     let permissions = create_rw_signal(Vec::<String>::new());
+    let create_draft = create_rw_signal(AssetCreateDraft::default());
+    let create_feedback = create_rw_signal(Option::<String>::None);
     let query = use_query_map();
     let navigate = use_navigate();
     let filters = create_memo(move |_| asset_filters_from_query(&query.get().to_query_string()));
+    let create_mode = create_memo(move |_| {
+        query.with(|query| query.get("mode").map(String::as_str) == Some("create"))
+    });
 
     create_effect(move |_| {
         let route = asset_filtered_list_route(&filters.get());
@@ -253,7 +274,16 @@ pub fn AssetsPage() -> impl IntoView {
                 </div>
                 <div class="header-actions">
                     <button class="secondary-action" type="button">"Refresh"</button>
-                    <button class="primary-action" type="button" disabled=true>"New Asset"</button>
+                    <button
+                        class="primary-action"
+                        type="button"
+                        on:click={
+                            let navigate = navigate.clone();
+                            move |_| navigate(asset_create_mode_url(), Default::default())
+                        }
+                    >
+                        "New Asset"
+                    </button>
                 </div>
             </div>
 
@@ -502,6 +532,169 @@ pub fn AssetsPage() -> impl IntoView {
                 <aside class="inspector-panel">
                     <p class="eyebrow">"Inspector"</p>
                     {move || {
+                        if create_mode.get() {
+                            return view! {
+                                <div class="asset-profile-inspector">
+                                    <h2>"New asset"</h2>
+                                    <form
+                                        class="asset-create-form"
+                                        data-route=asset_create_route()
+                                        on:submit={
+                                            let create_draft = create_draft;
+                                            let create_feedback = create_feedback;
+                                            let assets = assets;
+                                            let state = state;
+                                            let navigate = navigate.clone();
+                                            move |event| {
+                                                event.prevent_default();
+                                                let draft = create_draft.get_untracked();
+                                                if let Some(error) = asset_create_validation_error(&draft) {
+                                                    create_feedback.set(Some(error));
+                                                    return;
+                                                }
+
+                                                create_feedback.set(Some("Creating asset...".to_string()));
+                                                spawn_local({
+                                                    let create_feedback = create_feedback;
+                                                    let navigate = navigate.clone();
+                                                    async move {
+                                                        let request = match Request::post(asset_create_route()).json(&draft) {
+                                                            Ok(request) => request,
+                                                            Err(_) => {
+                                                                create_feedback.try_set(Some("Asset create request could not be prepared.".to_string()));
+                                                                return;
+                                                            }
+                                                        };
+
+                                                        match request.send().await {
+                                                            Ok(response) if response.ok() => {
+                                                                match response.json::<AssetCreateResponse>().await {
+                                                                    Ok(payload) => {
+                                                                        let asset_id = payload.asset.id.clone();
+                                                                        assets.try_update(|rows| rows.push(payload.asset));
+                                                                        state.try_set(AssetShellState::Ready);
+                                                                        create_draft.try_set(AssetCreateDraft::default());
+                                                                        create_feedback.try_set(None);
+                                                                        navigate(&asset_create_success_url(&asset_id), Default::default());
+                                                                    }
+                                                                    Err(_) => {
+                                                                        create_feedback.try_set(Some("Asset create response was unavailable.".to_string()));
+                                                                    }
+                                                                }
+                                                            }
+                                                            Ok(response) if response.status() == 409 => {
+                                                                create_feedback.try_set(Some("Unit number already exists.".to_string()));
+                                                            }
+                                                            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                                                                create_feedback.try_set(Some("Permission denied.".to_string()));
+                                                            }
+                                                            Ok(_) | Err(_) => {
+                                                                create_feedback.try_set(Some("Asset could not be created.".to_string()));
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    >
+                                        <label>
+                                            <span>"Unit"</span>
+                                            <input
+                                                required=true
+                                                prop:value=move || create_draft.get().unit_number
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.unit_number = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Type"</span>
+                                            <select
+                                                required=true
+                                                prop:value=move || create_draft.get().asset_type
+                                                on:change=move |event| {
+                                                    create_draft.update(|draft| draft.asset_type = event_target_value(&event));
+                                                }
+                                            >
+                                                <option value="">"Select type"</option>
+                                                {ASSET_TYPE_FILTERS.iter().filter(|(value, _)| !value.is_empty()).map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                                            </select>
+                                        </label>
+                                        <label>
+                                            <span>"Status"</span>
+                                            <select
+                                                required=true
+                                                prop:value=move || create_draft.get().status
+                                                on:change=move |event| {
+                                                    create_draft.update(|draft| draft.status = event_target_value(&event));
+                                                }
+                                            >
+                                                <option value="">"Select status"</option>
+                                                {STATUS_FILTERS.iter().filter(|(value, _)| !value.is_empty()).map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                                            </select>
+                                        </label>
+                                        <label>
+                                            <span>"Ownership"</span>
+                                            <select
+                                                required=true
+                                                prop:value=move || create_draft.get().ownership_type
+                                                on:change=move |event| {
+                                                    create_draft.update(|draft| draft.ownership_type = event_target_value(&event));
+                                                }
+                                            >
+                                                <option value="">"Select ownership"</option>
+                                                <option value="company_owned">"Company owned"</option>
+                                                <option value="leased">"Leased"</option>
+                                                <option value="owner_operator">"Owner operator"</option>
+                                                <option value="third_party">"Third party"</option>
+                                            </select>
+                                        </label>
+                                        <label>
+                                            <span>"Class"</span>
+                                            <input
+                                                required=true
+                                                prop:value=move || create_draft.get().equipment_class
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.equipment_class = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Terminal"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().terminal
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.terminal = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Owner"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().owner
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.owner = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <div class="carrier-page-actions">
+                                            <button type="submit">"Create"</button>
+                                            <button
+                                                type="button"
+                                                on:click={
+                                                    let navigate = navigate.clone();
+                                                    move |_| navigate("/assets", Default::default())
+                                                }
+                                            >
+                                                "Cancel"
+                                            </button>
+                                        </div>
+                                        {move || create_feedback.get().map(|message| view! { <p class="form-feedback">{message}</p> })}
+                                    </form>
+                                </div>
+                            }.into_view();
+                        }
+
                         let rows = asset_visible_rows(&assets.get(), &filters.get());
                         let selected_id = filters.get().selected_id;
                         match selected_asset_row(&rows, &selected_id) {
@@ -715,6 +908,46 @@ fn asset_has_permission(permissions: &[String], permission: &str) -> bool {
 
 fn asset_list_route() -> &'static str {
     ASSET_LIST_ROUTE
+}
+
+fn asset_create_route() -> &'static str {
+    "/api/assets"
+}
+
+fn asset_create_mode_url() -> &'static str {
+    "/assets?mode=create"
+}
+
+fn asset_create_success_url(asset_id: &str) -> String {
+    let asset_id = asset_id.trim();
+    if asset_id.is_empty() {
+        "/assets".to_string()
+    } else {
+        format!("/assets?selected_id={}", urlencoding::encode(asset_id))
+    }
+}
+
+fn asset_create_validation_error(draft: &AssetCreateDraft) -> Option<String> {
+    if draft.unit_number.trim().is_empty() {
+        return Some("Unit number is required.".to_string());
+    }
+    if draft.asset_type.trim().is_empty() {
+        return Some("Asset type is required.".to_string());
+    }
+    if draft.status.trim().is_empty() {
+        return Some("Status is required.".to_string());
+    }
+    if draft.ownership_type.trim().is_empty() {
+        return Some("Ownership type is required.".to_string());
+    }
+    if draft.equipment_class.trim().is_empty() {
+        return Some("Equipment class is required.".to_string());
+    }
+    if draft.terminal.trim().is_empty() && draft.owner.trim().is_empty() {
+        return Some("Terminal or owner is required.".to_string());
+    }
+
+    None
 }
 
 fn asset_filtered_list_route(filters: &AssetFilters) -> String {
@@ -1326,6 +1559,40 @@ mod tests {
                 ),
                 ("Audit".to_string(), "/assets/asset-100/audit".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn asset_create_workflow_uses_post_route_and_required_payload_contract() {
+        let mut draft = AssetCreateDraft::default();
+
+        assert_eq!(asset_create_route(), "/api/assets");
+        assert_eq!(
+            asset_create_validation_error(&draft),
+            Some("Unit number is required.".to_string())
+        );
+
+        draft.unit_number = "TRK-200".to_string();
+        draft.asset_type = "tractor".to_string();
+        draft.status = "available".to_string();
+        draft.ownership_type = "company_owned".to_string();
+        draft.equipment_class = "Class 8".to_string();
+
+        assert_eq!(
+            asset_create_validation_error(&draft),
+            Some("Terminal or owner is required.".to_string())
+        );
+
+        draft.terminal = "DFW".to_string();
+        assert_eq!(asset_create_validation_error(&draft), None);
+        assert_eq!(asset_create_mode_url(), "/assets?mode=create");
+    }
+
+    #[test]
+    fn asset_create_success_url_selects_created_asset_and_clears_create_mode() {
+        assert_eq!(
+            asset_create_success_url(" asset-200 "),
+            "/assets?selected_id=asset-200"
         );
     }
 
