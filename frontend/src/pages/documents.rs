@@ -67,6 +67,13 @@ const DOCUMENT_CLASSIFICATIONS: &[(&str, &str)] = &[
     ("email_attachment", "Email attachment"),
     ("custom", "Custom"),
 ];
+const DOCUMENT_LINK_RECORD_TYPES: &[(&str, &str)] = &[
+    ("load", "Load"),
+    ("task", "Task"),
+    ("invoice", "Invoice"),
+    ("claim", "Claim"),
+    ("tracking_event", "Tracking event"),
+];
 const INSPECTOR: &[&str] = &["Document", "Type", "Entity", "Status", "Audit"];
 
 #[allow(dead_code)]
@@ -81,6 +88,93 @@ struct DocumentDetail {
     virus_scan_status: String,
     created_at: String,
     updated_at: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentReviewDecisionResponse {
+    document: DocumentDetail,
+    action: String,
+    status: String,
+    reason: Option<String>,
+    reviewed_by: String,
+    reviewed_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentPreviewResponse {
+    document_id: String,
+    file_name: String,
+    content_type: String,
+    preview_kind: String,
+    available: bool,
+    unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentVersionRecord {
+    id: String,
+    document_id: String,
+    version_number: i32,
+    file_name: String,
+    document_type: String,
+    status: String,
+    content_type: String,
+    file_size_bytes: i64,
+    source: String,
+    reason: Option<String>,
+    created_by_email: String,
+    created_at: String,
+    is_current: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentVersionListResponse {
+    document_id: String,
+    versions: Vec<DocumentVersionRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentVersionCreateResponse {
+    document: DocumentDetail,
+    version: DocumentVersionRecord,
+    action: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentDuplicateCandidate {
+    id: String,
+    file_name: String,
+    document_type: String,
+    status: String,
+    entity_type: String,
+    entity_id: Option<String>,
+    created_at: String,
+    match_reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentDuplicateValidationResponse {
+    duplicate_state: String,
+    candidates: Vec<DocumentDuplicateCandidate>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTextExtractionRecord {
+    document_id: String,
+    extraction_status: String,
+    redacted_text: Option<String>,
+    failure_reason: Option<String>,
+    extraction_source: String,
+    extracted_by_email: String,
+    extracted_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTextExtractionResponse {
+    extraction: DocumentTextExtractionRecord,
+    redacted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -119,13 +213,105 @@ struct DocumentLibraryRow {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DocumentReviewQueueFilters {
+    q: String,
     owner: String,
     status: String,
     source: String,
     document_type: String,
     customer: String,
     carrier: String,
+    date: String,
     age: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DocumentReviewDecisionDraft {
+    action: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentLinkDraft {
+    linked_record_type: String,
+    linked_record_id: String,
+    reason: String,
+}
+
+impl Default for DocumentLinkDraft {
+    fn default() -> Self {
+        Self {
+            linked_record_type: "load".to_string(),
+            linked_record_id: String::new(),
+            reason: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentLinkPayload {
+    linked_record_type: String,
+    linked_record_id: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentVersionDraft {
+    document_type: String,
+    file_name: String,
+    content_type: String,
+    file_size_bytes: String,
+    reason: String,
+    source: String,
+}
+
+impl Default for DocumentVersionDraft {
+    fn default() -> Self {
+        Self {
+            document_type: String::new(),
+            file_name: String::new(),
+            content_type: "application/pdf".to_string(),
+            file_size_bytes: String::new(),
+            reason: String::new(),
+            source: "upload".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentVersionPayload {
+    document_type: Option<String>,
+    file_name: String,
+    content_type: String,
+    file_size_bytes: Option<i64>,
+    reason: String,
+    source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTextExtractionDraft {
+    extracted_text: String,
+    extraction_status: String,
+    failure_reason: String,
+    extraction_source: String,
+}
+
+impl Default for DocumentTextExtractionDraft {
+    fn default() -> Self {
+        Self {
+            extracted_text: String::new(),
+            extraction_status: "completed".to_string(),
+            failure_reason: String::new(),
+            extraction_source: "ocr".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentTextExtractionPayload {
+    extraction_status: String,
+    extracted_text: Option<String>,
+    failure_reason: Option<String>,
+    extraction_source: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -136,6 +322,7 @@ struct DocumentUploadDraft {
     file_name: String,
     content_type: String,
     file_size_bytes: String,
+    file_hash: String,
     source: String,
 }
 
@@ -203,7 +390,7 @@ pub fn DocumentsPage() -> impl IntoView {
                     let route = if review_mode {
                         document_review_queue_route(&sort, &filters)
                     } else {
-                        document_library_route(&sort)
+                        document_library_route(&sort, &filters)
                     };
                     match Request::get(&route).send().await {
                         Ok(response) if response.ok() => {
@@ -256,8 +443,55 @@ pub fn DocumentsPage() -> impl IntoView {
                     "file_name": draft.file_name.trim(),
                     "content_type": draft.content_type.trim(),
                     "file_size_bytes": draft.file_size_bytes.trim().parse::<i64>().unwrap_or_default(),
+                    "file_hash": optional_document_file_hash(&draft.file_hash),
                     "source": draft.source.trim(),
                 });
+
+                match Request::post(document_duplicate_validate_route()).json(&body) {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(duplicates) =
+                                response.json::<DocumentDuplicateValidationResponse>().await
+                            {
+                                if !duplicates.candidates.is_empty() {
+                                    upload_progress.set(DocumentUploadProgress {
+                                        percent: 15,
+                                        state: DocumentUploadProgressState::Failed,
+                                        error: Some(document_duplicate_warning(&duplicates)),
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(response) => {
+                            upload_progress.set(DocumentUploadProgress {
+                                percent: 15,
+                                state: DocumentUploadProgressState::Failed,
+                                error: Some(detail_error_message(
+                                    response.status(),
+                                    "Duplicate check",
+                                )),
+                            });
+                            return;
+                        }
+                        Err(_) => {
+                            upload_progress.set(DocumentUploadProgress {
+                                percent: 15,
+                                state: DocumentUploadProgressState::Failed,
+                                error: Some("Duplicate check unavailable".to_string()),
+                            });
+                            return;
+                        }
+                    },
+                    Err(_) => {
+                        upload_progress.set(DocumentUploadProgress {
+                            percent: 0,
+                            state: DocumentUploadProgressState::Failed,
+                            error: Some("Duplicate check unavailable".to_string()),
+                        });
+                        return;
+                    }
+                }
 
                 let request = Request::post("/api/documents").json(&body);
                 match request {
@@ -315,7 +549,11 @@ pub fn DocumentsPage() -> impl IntoView {
                                 aria-label="Sort documents"
                                 on:change=move |event| {
                                     let value = event_target_value(&event);
-                                    let route = format!("/documents?sort={}", normalize_document_library_sort(&value));
+                                    let route = document_browser_route(
+                                        &normalize_document_library_sort(&value),
+                                        review_mode.get_untracked(),
+                                        &review_filters.get_untracked(),
+                                    );
                                     sort_navigate(&route, Default::default());
                                 }
                             >
@@ -325,17 +563,29 @@ pub fn DocumentsPage() -> impl IntoView {
                             </select>
                         </div>
                     </div>
-                    {move || if review_mode.get() {
+                    {move || {
                         let current = review_filters.get();
+                        let search_navigate = navigate.clone();
                         let owner_navigate = navigate.clone();
                         let status_navigate = navigate.clone();
                         let source_navigate = navigate.clone();
                         let type_navigate = navigate.clone();
                         let customer_navigate = navigate.clone();
                         let carrier_navigate = navigate.clone();
+                        let date_navigate = navigate.clone();
                         let age_navigate = navigate.clone();
                         view! {
-                            <section class="document-review-filters" aria-label="Document review filters">
+                            <section class="document-review-filters" aria-label="Document search filters">
+                                <input
+                                    aria-label="Document search"
+                                    placeholder="Search"
+                                    value=current.q.clone()
+                                    on:change=move |event| {
+                                        let mut filters = review_filters.get_untracked();
+                                        filters.q = event_target_value(&event);
+                                        search_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                    }
+                                />
                                 <input
                                     aria-label="Owner filter"
                                     placeholder="Owner"
@@ -343,15 +593,15 @@ pub fn DocumentsPage() -> impl IntoView {
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.owner = event_target_value(&event);
-                                        owner_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        owner_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 />
                                 <select
-                                    aria-label="Review status filter"
+                                    aria-label="Status filter"
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.status = event_target_value(&event);
-                                        status_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        status_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 >
                                     {document_review_status_options(&current.status).into_iter().map(|(value, label, selected)| view! {
@@ -363,7 +613,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.source = event_target_value(&event);
-                                        source_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        source_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 >
                                     {document_review_source_options(&current.source).into_iter().map(|(value, label, selected)| view! {
@@ -378,7 +628,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.document_type = event_target_value(&event);
-                                        type_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        type_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 />
                                 <input
@@ -388,7 +638,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.customer = event_target_value(&event);
-                                        customer_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        customer_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 />
                                 <input
@@ -398,7 +648,17 @@ pub fn DocumentsPage() -> impl IntoView {
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.carrier = event_target_value(&event);
-                                        carrier_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        carrier_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                    }
+                                />
+                                <input
+                                    aria-label="Upload date filter"
+                                    placeholder="YYYY-MM-DD"
+                                    value=current.date.clone()
+                                    on:change=move |event| {
+                                        let mut filters = review_filters.get_untracked();
+                                        filters.date = event_target_value(&event);
+                                        date_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 />
                                 <select
@@ -406,7 +666,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.age = event_target_value(&event);
-                                        age_navigate(&document_review_browser_route(&sort.get_untracked(), &filters), Default::default());
+                                        age_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 >
                                     {document_review_age_options(&current.age).into_iter().map(|(value, label, selected)| view! {
@@ -415,8 +675,6 @@ pub fn DocumentsPage() -> impl IntoView {
                                 </select>
                             </section>
                         }.into_view()
-                    } else {
-                        view! {}.into_view()
                     }}
                     <section class="document-upload-panel" aria-label="Document upload">
                         <select
@@ -474,6 +732,12 @@ pub fn DocumentsPage() -> impl IntoView {
                             prop:value=move || upload_draft.get().file_size_bytes
                             on:input=move |event| update_document_upload_draft(upload_draft, "file_size_bytes", event_target_value(&event))
                         />
+                        <input
+                            aria-label="File hash"
+                            placeholder="File hash"
+                            prop:value=move || upload_draft.get().file_hash
+                            on:input=move |event| update_document_upload_draft(upload_draft, "file_hash", event_target_value(&event))
+                        />
                         <select
                             aria-label="Source"
                             prop:value=move || upload_draft.get().source
@@ -494,15 +758,15 @@ pub fn DocumentsPage() -> impl IntoView {
                         <table class="documents-library-table">
                             <thead>
                                 <tr>
-                                    <th>{move || document_sort_link("Type", "type", &sort.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Type", "type", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
                                     <th>"Load"</th>
                                     <th>"Customer"</th>
                                     <th>"Carrier"</th>
-                                    <th>{move || document_sort_link("Status", "status", &sort.get()).into_view()}</th>
-                                    <th>{move || document_sort_link("Owner", "owner", &sort.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Status", "status", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Owner", "owner", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
                                     <th>"Uploaded by"</th>
-                                    <th>{move || document_sort_link("Upload time", "uploaded", &sort.get()).into_view()}</th>
-                                    <th>{move || document_sort_link("Source", "source", &sort.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Upload time", "uploaded", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Source", "source", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
                                     <th>"Scan"</th>
                                     <th>"External"</th>
                                     <th>"Review"</th>
@@ -579,8 +843,23 @@ pub fn DocumentDetailPage() -> impl IntoView {
             .unwrap_or_else(|| "Unknown".to_string())
     });
     let detail = create_rw_signal(None::<DocumentDetail>);
+    let preview = create_rw_signal(None::<DocumentPreviewResponse>);
+    let versions = create_rw_signal(Vec::<DocumentVersionRecord>::new());
+    let text_extraction = create_rw_signal(None::<DocumentTextExtractionRecord>);
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
+    let download_feedback = create_rw_signal(None::<String>);
+    let review_draft = create_rw_signal(DocumentReviewDecisionDraft {
+        action: "approve".to_string(),
+        reason: String::new(),
+    });
+    let review_feedback = create_rw_signal(None::<String>);
+    let link_draft = create_rw_signal(DocumentLinkDraft::default());
+    let link_feedback = create_rw_signal(None::<String>);
+    let version_draft = create_rw_signal(DocumentVersionDraft::default());
+    let version_feedback = create_rw_signal(None::<String>);
+    let text_draft = create_rw_signal(DocumentTextExtractionDraft::default());
+    let text_feedback = create_rw_signal(None::<String>);
     let auth_navigate = navigate.clone();
 
     create_effect(move |_| {
@@ -588,14 +867,50 @@ pub fn DocumentDetailPage() -> impl IntoView {
         loading.set(true);
         error.set(None);
         detail.set(None);
+        preview.set(None);
+        versions.set(Vec::new());
+        text_extraction.set(None);
+        download_feedback.set(None);
+        link_feedback.set(None);
+        version_feedback.set(None);
+        text_feedback.set(None);
         let auth_navigate = auth_navigate.clone();
 
         spawn_local(async move {
             match Request::get(&format!("/api/documents/{id}")).send().await {
-                Ok(response) if response.ok() => match response.json::<DocumentDetail>().await {
-                    Ok(record) => detail.set(Some(record)),
-                    Err(_) => error.set(Some("Document unavailable".to_string())),
-                },
+                Ok(response) if response.ok() => {
+                    match response.json::<DocumentDetail>().await {
+                        Ok(record) => detail.set(Some(record)),
+                        Err(_) => error.set(Some("Document unavailable".to_string())),
+                    }
+                    match Request::get(&document_preview_route(&id)).send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(record) = response.json::<DocumentPreviewResponse>().await {
+                                preview.set(Some(record));
+                            }
+                        }
+                        _ => {}
+                    }
+                    match Request::get(&document_versions_route(&id)).send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(record) = response.json::<DocumentVersionListResponse>().await
+                            {
+                                versions.set(record.versions);
+                            }
+                        }
+                        _ => {}
+                    }
+                    match Request::get(&document_text_route(&id)).send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(record) =
+                                response.json::<DocumentTextExtractionResponse>().await
+                            {
+                                text_extraction.set(Some(record.extraction));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Ok(response) => {
                     let status = response.status();
                     if status == 401 || status == 403 {
@@ -610,6 +925,205 @@ pub fn DocumentDetailPage() -> impl IntoView {
             loading.set(false);
         });
     });
+    let submit_download = {
+        let detail = detail.clone();
+        let download_feedback = download_feedback.clone();
+        move |_| {
+            let Some(record) = detail.get_untracked() else {
+                download_feedback.set(Some("Download unavailable".to_string()));
+                return;
+            };
+            let reason = document_download_block_reason(Some(&record));
+            if reason != "ready" {
+                download_feedback.set(Some(
+                    document_download_button_label(Some(reason)).to_string(),
+                ));
+                return;
+            }
+
+            download_feedback.set(Some("Preparing download".to_string()));
+            spawn_local(async move {
+                let route = document_download_route(&record.id);
+                match Request::post(&route).send().await {
+                    Ok(response) if response.ok() => {
+                        download_feedback.set(Some("Download ready".to_string()));
+                    }
+                    Ok(response) => download_feedback.set(Some(detail_error_message(
+                        response.status(),
+                        "Document download",
+                    ))),
+                    Err(_) => {
+                        download_feedback.set(Some("Document download unavailable".to_string()))
+                    }
+                }
+            });
+        }
+    };
+    let submit_review_decision = {
+        let review_draft = review_draft.clone();
+        let review_feedback = review_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = review_draft.get_untracked();
+            let errors = document_review_decision_errors(&draft);
+            if !errors.is_empty() {
+                review_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            review_feedback.set(Some("Saving".to_string()));
+            let detail = detail.clone();
+            spawn_local(async move {
+                let route = document_review_decision_route(&id);
+                let request = Request::post(&route).json(&document_review_decision_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentReviewDecisionResponse>().await {
+                                Ok(review) => {
+                                    detail.set(Some(review.document));
+                                    review_feedback.set(Some("Review saved".to_string()));
+                                }
+                                Err(_) => {
+                                    review_feedback.set(Some("Review unavailable".to_string()))
+                                }
+                            }
+                        }
+                        Ok(response) => review_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document review",
+                        ))),
+                        Err(_) => {
+                            review_feedback.set(Some("Document review unavailable".to_string()))
+                        }
+                    },
+                    Err(_) => review_feedback.set(Some("Document review unavailable".to_string())),
+                }
+            });
+        }
+    };
+    let submit_document_link = {
+        let link_draft = link_draft.clone();
+        let link_feedback = link_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = link_draft.get_untracked();
+            let errors = document_link_draft_errors(&draft);
+            if !errors.is_empty() {
+                link_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            link_feedback.set(Some("Linking".to_string()));
+            spawn_local(async move {
+                let route = document_link_route(&id);
+                let request = Request::post(&route).json(&document_link_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            link_feedback.set(Some("Document linked".to_string()));
+                        }
+                        Ok(response) => link_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document link",
+                        ))),
+                        Err(_) => link_feedback.set(Some("Document link unavailable".to_string())),
+                    },
+                    Err(_) => link_feedback.set(Some("Document link unavailable".to_string())),
+                }
+            });
+        }
+    };
+    let submit_document_version = {
+        let version_draft = version_draft.clone();
+        let version_feedback = version_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = version_draft.get_untracked();
+            let errors = document_version_draft_errors(&draft);
+            if !errors.is_empty() {
+                version_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            version_feedback.set(Some("Saving version".to_string()));
+            let detail = detail.clone();
+            let versions = versions.clone();
+            spawn_local(async move {
+                let route = document_versions_route(&id);
+                let request = Request::post(&route).json(&document_version_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentVersionCreateResponse>().await {
+                                Ok(created) => {
+                                    detail.set(Some(created.document));
+                                    versions.update(|items| {
+                                        items.iter_mut().for_each(|item| item.is_current = false);
+                                        items.insert(0, created.version);
+                                    });
+                                    version_feedback.set(Some("Version saved".to_string()));
+                                }
+                                Err(_) => version_feedback
+                                    .set(Some("Document version unavailable".to_string())),
+                            }
+                        }
+                        Ok(response) => version_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document version",
+                        ))),
+                        Err(_) => {
+                            version_feedback.set(Some("Document version unavailable".to_string()))
+                        }
+                    },
+                    Err(_) => {
+                        version_feedback.set(Some("Document version unavailable".to_string()))
+                    }
+                }
+            });
+        }
+    };
+    let submit_document_text_extraction = {
+        let text_draft = text_draft.clone();
+        let text_feedback = text_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = text_draft.get_untracked();
+            let errors = document_text_extraction_draft_errors(&draft);
+            if !errors.is_empty() {
+                text_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            text_feedback.set(Some("Saving text".to_string()));
+            let text_extraction = text_extraction.clone();
+            spawn_local(async move {
+                let route = document_text_extract_route(&id);
+                let request = Request::post(&route).json(&document_text_extraction_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentTextExtractionResponse>().await {
+                                Ok(extraction) => {
+                                    text_extraction.set(Some(extraction.extraction));
+                                    text_feedback.set(Some("Text saved".to_string()));
+                                }
+                                Err(_) => {
+                                    text_feedback.set(Some("Document text unavailable".to_string()))
+                                }
+                            }
+                        }
+                        Ok(response) => text_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document text",
+                        ))),
+                        Err(_) => text_feedback.set(Some("Document text unavailable".to_string())),
+                    },
+                    Err(_) => text_feedback.set(Some("Document text unavailable".to_string())),
+                }
+            });
+        }
+    };
 
     view! {
         <section class="feature-page">
@@ -621,9 +1135,10 @@ pub fn DocumentDetailPage() -> impl IntoView {
                 <button
                     class="primary-action"
                     type="button"
-                    disabled=move || detail.get().map(|record| !document_scan_allows_external_action(&record.virus_scan_status)).unwrap_or(true)
+                    disabled=move || document_download_block_reason(detail.get().as_ref()) != "ready"
+                    on:click=submit_download
                 >
-                    "Open"
+                    {move || document_download_button_label(Some(document_download_block_reason(detail.get().as_ref())))}
                 </button>
             </header>
             <nav class="detail-subnav" aria-label="Document sections">
@@ -641,17 +1156,160 @@ pub fn DocumentDetailPage() -> impl IntoView {
                 {move || detail_panel(
                     loading.get(),
                     error.get(),
-                    detail.get().map(|record| vec![
-                        ("Type".to_string(), record.document_type),
-                        ("Status".to_string(), record.status),
-                        ("Scan".to_string(), document_scan_label(&record.virus_scan_status).to_string()),
-                        ("External".to_string(), document_external_action_state(&record.virus_scan_status).to_string()),
-                        ("Entity".to_string(), record.entity_type),
-                        ("Entity ID".to_string(), optional_value(record.entity_id)),
-                        ("Updated".to_string(), compact_date(&record.updated_at)),
-                        ("ID".to_string(), record.id),
-                    ]),
+                    detail.get().map(|record| {
+                        let download_label = document_download_button_label(Some(document_download_block_reason(Some(&record)))).to_string();
+                        vec![
+                            ("Type".to_string(), record.document_type),
+                            ("Status".to_string(), record.status),
+                            ("Scan".to_string(), document_scan_label(&record.virus_scan_status).to_string()),
+                            ("External".to_string(), document_external_action_state(&record.virus_scan_status).to_string()),
+                            ("Download".to_string(), download_label),
+                            ("Entity".to_string(), record.entity_type),
+                            ("Entity ID".to_string(), optional_value(record.entity_id)),
+                            ("Updated".to_string(), compact_date(&record.updated_at)),
+                            ("ID".to_string(), record.id),
+                        ]
+                    }),
                 )}
+                <section class="document-download-panel" aria-label="Document download">
+                    <span>{move || download_feedback.get().unwrap_or_default()}</span>
+                </section>
+                {move || document_preview_panel(preview.get())}
+                <section class="document-text-panel" aria-label="Document extracted text">
+                    <textarea
+                        aria-label="Extracted text"
+                        placeholder="Extracted text"
+                        prop:value=move || text_draft.get().extracted_text
+                        on:input=move |event| {
+                            text_draft.update(|draft| draft.extracted_text = event_target_value(&event));
+                        }
+                    ></textarea>
+                    <select
+                        aria-label="Text extraction status"
+                        prop:value=move || text_draft.get().extraction_status
+                        on:change=move |event| {
+                            text_draft.update(|draft| draft.extraction_status = event_target_value(&event));
+                        }
+                    >
+                        <option value="completed">"Completed"</option>
+                        <option value="pending">"Pending"</option>
+                        <option value="failed">"Failed"</option>
+                    </select>
+                    <input
+                        aria-label="Text extraction failure reason"
+                        placeholder="Failure reason"
+                        prop:value=move || text_draft.get().failure_reason
+                        on:input=move |event| {
+                            text_draft.update(|draft| draft.failure_reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_text_extraction>"Save text"</button>
+                    <span>{move || text_feedback.get().unwrap_or_default()}</span>
+                    <div class="document-text-output">
+                        {move || document_text_extraction_summary(text_extraction.get()).into_view()}
+                    </div>
+                </section>
+                <section class="document-link-panel" aria-label="Document link">
+                    <select
+                        aria-label="Link record type"
+                        prop:value=move || link_draft.get().linked_record_type
+                        on:change=move |event| {
+                            link_draft.update(|draft| draft.linked_record_type = event_target_value(&event));
+                        }
+                    >
+                        {DOCUMENT_LINK_RECORD_TYPES
+                            .iter()
+                            .map(|(value, label)| {
+                                view! { <option value=*value>{*label}</option> }
+                            })
+                            .collect_view()}
+                    </select>
+                    <input
+                        aria-label="Link record id"
+                        placeholder="Record ID"
+                        prop:value=move || link_draft.get().linked_record_id
+                        on:input=move |event| {
+                            link_draft.update(|draft| draft.linked_record_id = event_target_value(&event));
+                        }
+                    />
+                    <input
+                        aria-label="Link reason"
+                        placeholder="Reason"
+                        prop:value=move || link_draft.get().reason
+                        on:input=move |event| {
+                            link_draft.update(|draft| draft.reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_link>"Link"</button>
+                    <span>{move || link_feedback.get().unwrap_or_default()}</span>
+                </section>
+                <section class="document-version-panel" aria-label="Document versions">
+                    <input
+                        aria-label="Version file name"
+                        placeholder="Corrected file name"
+                        prop:value=move || version_draft.get().file_name
+                        on:input=move |event| {
+                            version_draft.update(|draft| draft.file_name = event_target_value(&event));
+                        }
+                    />
+                    <select
+                        aria-label="Version content type"
+                        prop:value=move || version_draft.get().content_type
+                        on:change=move |event| {
+                            version_draft.update(|draft| draft.content_type = event_target_value(&event));
+                        }
+                    >
+                        {APPROVED_DOCUMENT_CONTENT_TYPES
+                            .iter()
+                            .map(|(value, label)| view! { <option value=*value>{*label}</option> })
+                            .collect_view()}
+                    </select>
+                    <input
+                        aria-label="Version file size"
+                        placeholder="Bytes"
+                        prop:value=move || version_draft.get().file_size_bytes
+                        on:input=move |event| {
+                            version_draft.update(|draft| draft.file_size_bytes = event_target_value(&event));
+                        }
+                    />
+                    <input
+                        aria-label="Version reason"
+                        placeholder="Reason"
+                        prop:value=move || version_draft.get().reason
+                        on:input=move |event| {
+                            version_draft.update(|draft| draft.reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_version>"Save version"</button>
+                    <span>{move || version_feedback.get().unwrap_or_default()}</span>
+                    <div class="document-version-history">
+                        {move || document_version_history_rows(&document_id.get(), &versions.get()).into_view()}
+                    </div>
+                </section>
+                <section class="document-review-panel" aria-label="Document review decision">
+                    <select
+                        aria-label="Review action"
+                        prop:value=move || review_draft.get().action
+                        on:change=move |event| {
+                            review_draft.update(|draft| draft.action = event_target_value(&event));
+                        }
+                    >
+                        <option value="approve">"Approve"</option>
+                        <option value="reject">"Reject"</option>
+                        <option value="request_correction">"Request correction"</option>
+                        <option value="mark_duplicate">"Mark duplicate"</option>
+                    </select>
+                    <input
+                        aria-label="Review reason"
+                        placeholder="Reason"
+                        prop:value=move || review_draft.get().reason
+                        on:input=move |event| {
+                            review_draft.update(|draft| draft.reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_review_decision>"Save review"</button>
+                    <span>{move || review_feedback.get().unwrap_or_default()}</span>
+                </section>
             </section>
         </section>
     }
@@ -680,22 +1338,110 @@ fn compact_date(value: &str) -> String {
         .replace('Z', "")
 }
 
-fn document_library_route(sort: &str) -> String {
+fn document_library_route(sort: &str, filters: &DocumentReviewQueueFilters) -> String {
+    document_documents_api_route(sort, false, filters)
+}
+
+fn document_preview_route(document_id: &str) -> String {
     format!(
-        "/api/documents?sort={}",
-        normalize_document_library_sort(sort)
+        "/api/documents/{}/preview",
+        encode_document_path_segment(document_id)
     )
 }
 
+fn document_download_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/download",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_duplicate_validate_route() -> &'static str {
+    "/api/documents/duplicates/validate"
+}
+
+fn document_duplicate_mark_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/duplicates/mark",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_text_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/text",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_text_extract_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/text/extract",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_link_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/links",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_unlink_route(document_id: &str, link_id: &str) -> String {
+    format!(
+        "/api/documents/{}/links/{}",
+        encode_document_path_segment(document_id),
+        encode_document_path_segment(link_id)
+    )
+}
+
+fn document_versions_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/versions",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_version_route(document_id: &str, version_id: &str) -> String {
+    format!(
+        "/api/documents/{}/versions/{}",
+        encode_document_path_segment(document_id),
+        encode_document_path_segment(version_id)
+    )
+}
+
+fn document_browser_route(
+    sort: &str,
+    review_mode: bool,
+    filters: &DocumentReviewQueueFilters,
+) -> String {
+    document_documents_api_route(sort, review_mode, filters).replace("/api/documents", "/documents")
+}
+
 fn document_review_browser_route(sort: &str, filters: &DocumentReviewQueueFilters) -> String {
-    document_review_queue_route(sort, filters).replace("/api/documents", "/documents")
+    document_browser_route(sort, true, filters)
 }
 
 fn document_review_queue_route(sort: &str, filters: &DocumentReviewQueueFilters) -> String {
-    let mut params = vec![
-        format!("sort={}", normalize_document_library_sort(sort)),
-        "view=review".to_string(),
-    ];
+    document_documents_api_route(sort, true, filters)
+}
+
+fn document_documents_api_route(
+    sort: &str,
+    review_mode: bool,
+    filters: &DocumentReviewQueueFilters,
+) -> String {
+    let mut params = vec![format!("sort={}", normalize_document_library_sort(sort))];
+    if review_mode {
+        params.push("view=review".to_string());
+    }
+
+    append_review_filter(
+        &mut params,
+        "q",
+        normalize_document_search_query(&filters.q).as_deref(),
+    );
 
     append_review_filter(
         &mut params,
@@ -729,11 +1475,184 @@ fn document_review_queue_route(sort: &str, filters: &DocumentReviewQueueFilters)
     );
     append_review_filter(
         &mut params,
+        "date",
+        normalize_document_search_date(&filters.date).as_deref(),
+    );
+    append_review_filter(
+        &mut params,
         "age",
         normalize_document_review_age(&filters.age).as_deref(),
     );
 
     format!("/api/documents?{}", params.join("&"))
+}
+
+fn document_review_decision_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/review",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_review_decision_payload(draft: &DocumentReviewDecisionDraft) -> serde_json::Value {
+    let reason = draft
+        .reason
+        .trim()
+        .is_empty()
+        .then_some(serde_json::Value::Null)
+        .unwrap_or_else(|| serde_json::Value::String(draft.reason.trim().to_string()));
+
+    serde_json::json!({
+        "action": normalize_document_review_decision_action(&draft.action).unwrap_or(""),
+        "reason": reason
+    })
+}
+
+fn document_review_decision_errors(draft: &DocumentReviewDecisionDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let action = normalize_document_review_decision_action(&draft.action);
+    if action.is_none() {
+        errors.push("Invalid review action");
+    }
+    if matches!(action, Some("reject" | "request_correction")) && draft.reason.trim().is_empty() {
+        errors.push("Reason required");
+    }
+    errors
+}
+
+fn document_link_payload(draft: &DocumentLinkDraft) -> DocumentLinkPayload {
+    DocumentLinkPayload {
+        linked_record_type: normalize_document_link_record_type(&draft.linked_record_type)
+            .unwrap_or("load")
+            .to_string(),
+        linked_record_id: non_empty_trimmed(&draft.linked_record_id),
+        reason: non_empty_trimmed(&draft.reason),
+    }
+}
+
+fn document_link_draft_errors(draft: &DocumentLinkDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if normalize_document_link_record_type(&draft.linked_record_type).is_none() {
+        errors.push("Invalid link type");
+    }
+    if draft.linked_record_id.trim().is_empty() {
+        errors.push("Record ID required");
+    }
+    errors
+}
+
+fn document_version_payload(draft: &DocumentVersionDraft) -> DocumentVersionPayload {
+    DocumentVersionPayload {
+        document_type: normalize_document_classification(&draft.document_type).map(str::to_string),
+        file_name: draft.file_name.trim().to_string(),
+        content_type: draft.content_type.trim().to_ascii_lowercase(),
+        file_size_bytes: draft.file_size_bytes.trim().parse::<i64>().ok(),
+        reason: draft.reason.trim().to_string(),
+        source: normalize_document_source(&draft.source).to_string(),
+    }
+}
+
+fn document_version_draft_errors(draft: &DocumentVersionDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if !draft.document_type.trim().is_empty()
+        && normalize_document_classification(&draft.document_type).is_none()
+    {
+        errors.push("Invalid document type");
+    }
+    if draft.file_name.trim().is_empty() {
+        errors.push("File required");
+    }
+    if !APPROVED_DOCUMENT_CONTENT_TYPES
+        .iter()
+        .any(|(value, _)| *value == draft.content_type.trim().to_ascii_lowercase())
+    {
+        errors.push("Unsupported file type");
+    }
+    match draft.file_size_bytes.trim().parse::<i64>() {
+        Ok(size) if size > 0 && size <= MAX_DOCUMENT_UPLOAD_BYTES => {}
+        Ok(size) if size > MAX_DOCUMENT_UPLOAD_BYTES => errors.push("File too large"),
+        _ => errors.push("File size required"),
+    }
+    if draft.reason.trim().is_empty() {
+        errors.push("Reason required");
+    }
+    errors
+}
+
+fn document_version_history_rows(document_id: &str, versions: &[DocumentVersionRecord]) -> View {
+    if versions.is_empty() {
+        return view! { <p>"No versions"</p> }.into_view();
+    }
+
+    versions
+        .iter()
+        .map(|version| {
+            let route = document_version_route(document_id, &version.id);
+            let label = format!(
+                "v{} {}",
+                version.version_number,
+                if version.is_current {
+                    "Current"
+                } else {
+                    "Prior"
+                }
+            );
+            let meta = format!(
+                "{} - {} - {}",
+                compact_date(&version.created_at),
+                document_source_label(&version.source),
+                version.created_by_email
+            );
+            let reason = optional_value(version.reason.clone());
+            view! {
+                <a class="document-version-row" href=route>
+                    <strong>{label}</strong>
+                    <span>{version.file_name.clone()}</span>
+                    <span>{meta}</span>
+                    <span>{reason}</span>
+                </a>
+            }
+        })
+        .collect_view()
+}
+
+fn normalize_document_link_record_type(value: &str) -> Option<&'static str> {
+    match normalize_document_token(value).as_str() {
+        "load" => Some("load"),
+        "task" => Some("task"),
+        "invoice" => Some("invoice"),
+        "claim" => Some("claim"),
+        "tracking" | "load_event" | "tracking_event" => Some("tracking_event"),
+        _ => None,
+    }
+}
+
+fn non_empty_trimmed(value: &str) -> Option<String> {
+    value
+        .trim()
+        .is_empty()
+        .then_some(None)
+        .unwrap_or_else(|| Some(value.trim().to_string()))
+}
+
+fn normalize_document_review_decision_action(value: &str) -> Option<&'static str> {
+    match normalize_document_token(value).as_str() {
+        "approve" | "approved" => Some("approve"),
+        "reject" | "rejected" => Some("reject"),
+        "request_correction" | "correction" | "correction_requested" => Some("request_correction"),
+        "mark_duplicate" | "duplicate" => Some("mark_duplicate"),
+        _ => None,
+    }
+}
+
+fn encode_document_path_segment(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => (byte as char).to_string(),
+            _ => String::new(),
+        })
+        .collect()
 }
 
 fn append_review_filter(params: &mut Vec<String>, key: &str, value: Option<&str>) {
@@ -746,12 +1665,14 @@ fn document_review_queue_filters_from_query(
     query: &leptos_router::ParamsMap,
 ) -> DocumentReviewQueueFilters {
     DocumentReviewQueueFilters {
+        q: query.get("q").cloned().unwrap_or_default(),
         owner: query.get("owner").cloned().unwrap_or_default(),
         status: query.get("status").cloned().unwrap_or_default(),
         source: query.get("source").cloned().unwrap_or_default(),
         document_type: query.get("type").cloned().unwrap_or_default(),
         customer: query.get("customer").cloned().unwrap_or_default(),
         carrier: query.get("carrier").cloned().unwrap_or_default(),
+        date: query.get("date").cloned().unwrap_or_default(),
         age: query.get("age").cloned().unwrap_or_default(),
     }
 }
@@ -779,9 +1700,30 @@ fn normalize_document_review_text_filter(value: &str) -> Option<String> {
     }
 }
 
+fn normalize_document_search_query(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.len() < 2
+        || value.len() > 120
+        || !value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, ' ' | '.' | '&' | '-' | '_' | '#' | '/' | ':')
+        })
+    {
+        None
+    } else {
+        Some(value.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
 fn normalize_document_review_status(value: &str) -> Option<String> {
     let token = normalize_document_token(value);
-    if DOCUMENT_REVIEW_STATUSES.contains(&token.as_str()) {
+    if DOCUMENT_REVIEW_STATUSES.contains(&token.as_str())
+        || (!token.is_empty()
+            && token.len() <= 40
+            && token
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+    {
         Some(token)
     } else {
         None
@@ -796,10 +1738,54 @@ fn normalize_document_review_source(value: &str) -> Option<String> {
     }
 }
 
+fn normalize_document_source(value: &str) -> &'static str {
+    match normalize_document_token(value).as_str() {
+        "email" => "email",
+        "edi" => "edi",
+        "stloads" => "stloads",
+        "carrier_portal" => "carrier_portal",
+        "customer_portal" => "customer_portal",
+        "api" => "api",
+        "generated_template" => "generated_template",
+        _ => "upload",
+    }
+}
+
+fn document_source_label(value: &str) -> &'static str {
+    match normalize_document_token(value).as_str() {
+        "email" => "Email",
+        "edi" => "EDI",
+        "stloads" => "STLoads",
+        "carrier_portal" => "Carrier portal",
+        "customer_portal" => "Customer portal",
+        "api" => "API",
+        "generated_template" => "Generated template",
+        "existing_document" => "Existing document",
+        _ => "Upload",
+    }
+}
+
 fn normalize_document_review_age(value: &str) -> Option<String> {
     let token = normalize_document_token(value);
     if DOCUMENT_REVIEW_AGES.contains(&token.as_str()) {
         Some(token)
+    } else {
+        None
+    }
+}
+
+fn normalize_document_search_date(value: &str) -> Option<String> {
+    let value = value.trim();
+    let mut parts = value.split('-');
+    let year = parts.next()?.parse::<u16>().ok()?;
+    let month = parts.next()?.parse::<u8>().ok()?;
+    let day = parts.next()?.parse::<u8>().ok()?;
+    if parts.next().is_none()
+        && (2020..=2100).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+    {
+        Some(format!("{year:04}-{month:02}-{day:02}"))
     } else {
         None
     }
@@ -875,6 +1861,83 @@ fn document_external_action_state(virus_scan_status: &str) -> &'static str {
     }
 }
 
+fn document_download_block_reason(record: Option<&DocumentDetail>) -> &'static str {
+    let Some(record) = record else {
+        return "unavailable";
+    };
+    let status = normalize_document_token(&record.status);
+    if matches!(status.as_str(), "legal_hold" | "legalhold" | "hold") {
+        return "legal_hold";
+    }
+    if matches!(
+        status.as_str(),
+        "retention_expired" | "retention_blocked" | "expired" | "purged" | "deleted"
+    ) {
+        return "retention_blocked";
+    }
+    if !document_scan_allows_external_action(&record.virus_scan_status) {
+        return "scan_not_clean";
+    }
+    "ready"
+}
+
+fn document_download_button_label(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("ready") => "Download",
+        Some("scan_not_clean") => "Download blocked: scan pending",
+        Some("retention_blocked") => "Download blocked: retention",
+        Some("legal_hold") => "Download blocked: legal hold",
+        _ => "Download unavailable",
+    }
+}
+
+fn document_preview_status(preview: Option<&DocumentPreviewResponse>) -> &'static str {
+    let Some(preview) = preview else {
+        return "Preview unavailable";
+    };
+    if !preview.available {
+        return match preview.unavailable_reason.as_deref() {
+            Some("scan_not_clean") => "Preview unavailable until scan clean",
+            Some("unsupported_preview_type") => "Preview unavailable for this file type",
+            _ => "Preview unavailable",
+        };
+    }
+    match preview.preview_kind.as_str() {
+        "pdf" => "PDF preview",
+        "image" => "Image preview",
+        _ => "Preview unavailable for this file type",
+    }
+}
+
+fn document_preview_panel(preview: Option<DocumentPreviewResponse>) -> impl IntoView {
+    match preview {
+        Some(preview) if preview.available && preview.preview_kind == "pdf" => view! {
+            <section class="document-preview-panel" aria-label="Document preview">
+                <div class="document-preview-frame document-preview-frame-pdf">{document_preview_status(Some(&preview))}</div>
+            </section>
+        }
+        .into_view(),
+        Some(preview) if preview.available && preview.preview_kind == "image" => view! {
+            <section class="document-preview-panel" aria-label="Document preview">
+                <div class="document-preview-frame document-preview-frame-image">{document_preview_status(Some(&preview))}</div>
+            </section>
+        }
+        .into_view(),
+        Some(preview) => view! {
+            <section class="document-preview-panel" aria-label="Document preview">
+                <div class="preview-message">{document_preview_status(Some(&preview))}</div>
+            </section>
+        }
+        .into_view(),
+        None => view! {
+            <section class="document-preview-panel" aria-label="Document preview">
+                <div class="preview-message">"Preview unavailable"</div>
+            </section>
+        }
+        .into_view(),
+    }
+}
+
 fn normalize_document_classification(value: &str) -> Option<&'static str> {
     match normalize_document_token(value).as_str() {
         "bol" | "bill_of_lading" => Some("bol"),
@@ -937,7 +2000,13 @@ fn normalize_document_token(value: &str) -> String {
         .join("_")
 }
 
-fn document_sort_link(label: &'static str, key: &'static str, current_sort: &str) -> impl IntoView {
+fn document_sort_link(
+    label: &'static str,
+    key: &'static str,
+    current_sort: &str,
+    review_mode: bool,
+    filters: &DocumentReviewQueueFilters,
+) -> impl IntoView {
     let current_prefix = current_sort
         .strip_suffix("_asc")
         .or_else(|| current_sort.strip_suffix("_desc"))
@@ -948,7 +2017,7 @@ fn document_sort_link(label: &'static str, key: &'static str, current_sort: &str
         "asc"
     };
     let next_sort = format!("{key}_{direction}");
-    view! { <a class="table-sort-link" href=format!("/documents?sort={next_sort}")>{label}</a> }
+    view! { <a class="table-sort-link" href=document_browser_route(&next_sort, review_mode, filters)>{label}</a> }
 }
 
 fn document_library_sort_options(selected: String) -> Vec<(&'static str, &'static str, bool)> {
@@ -1031,6 +2100,10 @@ fn document_upload_draft_errors(draft: &DocumentUploadDraft) -> Vec<&'static str
     if draft.file_name.trim().is_empty() {
         errors.push("File required");
     }
+    if !draft.file_hash.trim().is_empty() && optional_document_file_hash(&draft.file_hash).is_none()
+    {
+        errors.push("Invalid file hash");
+    }
     let content_type = draft.content_type.trim().to_ascii_lowercase();
     if content_type.is_empty() {
         errors.push("File type required");
@@ -1079,9 +2152,117 @@ fn update_document_upload_draft(
         "file_name" => draft.file_name = value,
         "content_type" => draft.content_type = value,
         "file_size_bytes" => draft.file_size_bytes = value,
+        "file_hash" => draft.file_hash = value,
         "source" => draft.source = value,
         _ => {}
     });
+}
+
+fn optional_document_file_hash(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let hash = value.to_ascii_lowercase();
+    ((32..=128).contains(&hash.len())
+        && hash
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() || matches!(ch, ':' | '-' | '_')))
+    .then_some(hash)
+}
+
+fn document_duplicate_warning(response: &DocumentDuplicateValidationResponse) -> String {
+    let Some(first) = response.candidates.first() else {
+        return "No duplicate detected".to_string();
+    };
+    format!(
+        "Possible duplicate: {} ({})",
+        first.file_name,
+        first.match_reasons.join(", ")
+    )
+}
+
+fn document_text_extraction_payload(
+    draft: &DocumentTextExtractionDraft,
+) -> DocumentTextExtractionPayload {
+    DocumentTextExtractionPayload {
+        extraction_status: normalize_document_text_extraction_status(&draft.extraction_status)
+            .unwrap_or("completed")
+            .to_string(),
+        extracted_text: non_empty_trimmed(&draft.extracted_text),
+        failure_reason: non_empty_trimmed(&draft.failure_reason),
+        extraction_source: normalize_document_text_extraction_source(&draft.extraction_source)
+            .to_string(),
+    }
+}
+
+fn document_text_extraction_draft_errors(draft: &DocumentTextExtractionDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let status = normalize_document_text_extraction_status(&draft.extraction_status);
+    if status.is_none() {
+        errors.push("Invalid text status");
+    }
+    if matches!(status, Some("completed")) && draft.extracted_text.trim().is_empty() {
+        errors.push("Extracted text required");
+    }
+    if matches!(status, Some("failed")) && draft.failure_reason.trim().is_empty() {
+        errors.push("Failure reason required");
+    }
+    errors
+}
+
+fn normalize_document_text_extraction_status(value: &str) -> Option<&'static str> {
+    match normalize_document_token(value).as_str() {
+        "pending" => Some("pending"),
+        "completed" | "complete" | "extracted" => Some("completed"),
+        "failed" | "error" => Some("failed"),
+        _ => None,
+    }
+}
+
+fn normalize_document_text_extraction_source(value: &str) -> &'static str {
+    match normalize_document_token(value).as_str() {
+        "manual" => "manual",
+        "api" => "api",
+        "import" => "import",
+        _ => "ocr",
+    }
+}
+
+fn document_text_extraction_summary(extraction: Option<DocumentTextExtractionRecord>) -> View {
+    match extraction {
+        Some(extraction) if extraction.extraction_status == "completed" => {
+            let text = extraction.redacted_text.unwrap_or_default();
+            view! {
+                <div>
+                    <strong>"Completed"</strong>
+                    <p>{text}</p>
+                </div>
+            }
+            .into_view()
+        }
+        Some(extraction) if extraction.extraction_status == "failed" => view! {
+            <div>
+                <strong>"Failed"</strong>
+                <p>{optional_value(extraction.failure_reason)}</p>
+            </div>
+        }
+        .into_view(),
+        Some(_) => view! {
+            <div>
+                <strong>"Pending"</strong>
+                <p>"Text extraction pending"</p>
+            </div>
+        }
+        .into_view(),
+        None => view! {
+            <div>
+                <strong>"Not extracted"</strong>
+                <p>"No extracted text"</p>
+            </div>
+        }
+        .into_view(),
+    }
 }
 
 fn detail_panel(
@@ -1115,16 +2296,17 @@ mod tests {
 
     #[test]
     fn document_library_route_supports_required_sort_tokens() {
+        let filters = DocumentReviewQueueFilters::default();
         assert_eq!(
-            document_library_route("type_asc"),
+            document_library_route("type_asc", &filters),
             "/api/documents?sort=type_asc"
         );
         assert_eq!(
-            document_library_route("uploaded_desc"),
+            document_library_route("uploaded_desc", &filters),
             "/api/documents?sort=uploaded_desc"
         );
         assert_eq!(
-            document_library_route("unsupported"),
+            document_library_route("unsupported", &filters),
             "/api/documents?sort=uploaded_desc"
         );
     }
@@ -1132,27 +2314,35 @@ mod tests {
     #[test]
     fn document_review_queue_route_preserves_safe_filters() {
         let filters = DocumentReviewQueueFilters {
+            q: "SBR-1001 POD".to_string(),
             owner: "unassigned".to_string(),
             status: "needs_review".to_string(),
             source: "email".to_string(),
             document_type: "pod".to_string(),
             customer: "Acme Foods".to_string(),
             carrier: "Blue Line".to_string(),
+            date: "2026-05-23".to_string(),
             age: "over_7_days".to_string(),
         };
 
         assert_eq!(
             document_review_queue_route("owner_asc", &filters),
-            "/api/documents?sort=owner_asc&view=review&owner=unassigned&status=needs_review&source=email&type=pod&customer=Acme%20Foods&carrier=Blue%20Line&age=over_7_days"
+            "/api/documents?sort=owner_asc&view=review&q=SBR-1001%20POD&owner=unassigned&status=needs_review&source=email&type=pod&customer=Acme%20Foods&carrier=Blue%20Line&date=2026-05-23&age=over_7_days"
+        );
+        assert_eq!(
+            document_library_route("source_desc", &filters),
+            "/api/documents?sort=source_desc&q=SBR-1001%20POD&owner=unassigned&status=needs_review&source=email&type=pod&customer=Acme%20Foods&carrier=Blue%20Line&date=2026-05-23&age=over_7_days"
         );
 
         let unsafe_filters = DocumentReviewQueueFilters {
+            q: "x'; drop table documents; --".to_string(),
             owner: "ops@example.com';--".to_string(),
-            status: "ready".to_string(),
+            status: "ready;delete".to_string(),
             source: "wire".to_string(),
             document_type: "wire instructions".to_string(),
             customer: " ".to_string(),
             carrier: " ".to_string(),
+            date: "05/23/2026".to_string(),
             age: "forever".to_string(),
         };
 
@@ -1160,6 +2350,215 @@ mod tests {
             document_review_queue_route("unknown", &unsafe_filters),
             "/api/documents?sort=uploaded_desc&view=review"
         );
+    }
+
+    #[test]
+    fn document_review_decision_request_requires_reason_for_blocking_actions() {
+        let approve = DocumentReviewDecisionDraft {
+            action: "approve".to_string(),
+            reason: String::new(),
+        };
+        assert!(document_review_decision_errors(&approve).is_empty());
+        assert_eq!(
+            document_review_decision_route("doc-123"),
+            "/api/documents/doc-123/review"
+        );
+        assert_eq!(
+            document_review_decision_payload(&approve),
+            serde_json::json!({
+                "action": "approve",
+                "reason": null
+            })
+        );
+
+        let reject = DocumentReviewDecisionDraft {
+            action: "reject".to_string(),
+            reason: String::new(),
+        };
+        assert_eq!(
+            document_review_decision_errors(&reject),
+            vec!["Reason required"]
+        );
+
+        let correction = DocumentReviewDecisionDraft {
+            action: "request_correction".to_string(),
+            reason: "Missing signature".to_string(),
+        };
+        assert!(document_review_decision_errors(&correction).is_empty());
+        assert_eq!(
+            document_review_decision_payload(&correction),
+            serde_json::json!({
+                "action": "request_correction",
+                "reason": "Missing signature"
+            })
+        );
+
+        let duplicate = DocumentReviewDecisionDraft {
+            action: "mark_duplicate".to_string(),
+            reason: String::new(),
+        };
+        assert!(document_review_decision_errors(&duplicate).is_empty());
+    }
+
+    #[test]
+    fn document_link_routes_and_payload_support_allowed_workflow_targets() {
+        assert_eq!(
+            document_link_route("doc-123"),
+            "/api/documents/doc-123/links"
+        );
+        assert_eq!(
+            document_unlink_route("doc-123", "link-456"),
+            "/api/documents/doc-123/links/link-456"
+        );
+
+        let draft = DocumentLinkDraft {
+            linked_record_type: "tracking".to_string(),
+            linked_record_id: " event-123 ".to_string(),
+            reason: " POD belongs to tracking stop ".to_string(),
+        };
+        assert!(document_link_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_link_payload(&draft),
+            DocumentLinkPayload {
+                linked_record_type: "tracking_event".to_string(),
+                linked_record_id: Some("event-123".to_string()),
+                reason: Some("POD belongs to tracking stop".to_string()),
+            }
+        );
+
+        let invalid = DocumentLinkDraft {
+            linked_record_type: "carrier".to_string(),
+            linked_record_id: String::new(),
+            reason: String::new(),
+        };
+        assert_eq!(
+            document_link_draft_errors(&invalid),
+            vec!["Invalid link type", "Record ID required"]
+        );
+    }
+
+    #[test]
+    fn document_version_routes_and_payload_require_file_reason_and_safe_metadata() {
+        assert_eq!(
+            document_versions_route("doc-123"),
+            "/api/documents/doc-123/versions"
+        );
+        assert_eq!(
+            document_version_route("doc-123", "version-2"),
+            "/api/documents/doc-123/versions/version-2"
+        );
+
+        let draft = DocumentVersionDraft {
+            document_type: "proof of delivery".to_string(),
+            file_name: " corrected-pod.pdf ".to_string(),
+            content_type: "application/pdf".to_string(),
+            file_size_bytes: "2048".to_string(),
+            reason: " Corrected signed copy ".to_string(),
+            source: "email".to_string(),
+        };
+        assert!(document_version_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_version_payload(&draft),
+            DocumentVersionPayload {
+                document_type: Some("pod".to_string()),
+                file_name: "corrected-pod.pdf".to_string(),
+                content_type: "application/pdf".to_string(),
+                file_size_bytes: Some(2048),
+                reason: "Corrected signed copy".to_string(),
+                source: "email".to_string(),
+            }
+        );
+
+        let invalid = DocumentVersionDraft {
+            document_type: "wire instructions".to_string(),
+            file_name: String::new(),
+            content_type: "application/x-msdownload".to_string(),
+            file_size_bytes: String::new(),
+            reason: String::new(),
+            source: "wire".to_string(),
+        };
+        assert_eq!(
+            document_version_draft_errors(&invalid),
+            vec![
+                "Invalid document type",
+                "File required",
+                "Unsupported file type",
+                "File size required",
+                "Reason required"
+            ]
+        );
+        assert_eq!(
+            document_source_label("existing_document"),
+            "Existing document"
+        );
+    }
+
+    #[test]
+    fn document_preview_route_and_status_support_pdf_image_and_unavailable_states() {
+        assert_eq!(
+            document_preview_route("doc-123"),
+            "/api/documents/doc-123/preview"
+        );
+
+        let pdf = DocumentPreviewResponse {
+            document_id: "doc-123".to_string(),
+            file_name: "pod.pdf".to_string(),
+            content_type: "application/pdf".to_string(),
+            preview_kind: "pdf".to_string(),
+            available: true,
+            unavailable_reason: None,
+        };
+        assert_eq!(document_preview_status(Some(&pdf)), "PDF preview");
+
+        let image = DocumentPreviewResponse {
+            preview_kind: "image".to_string(),
+            content_type: "image/png".to_string(),
+            ..pdf.clone()
+        };
+        assert_eq!(document_preview_status(Some(&image)), "Image preview");
+
+        let scan_pending = DocumentPreviewResponse {
+            available: false,
+            unavailable_reason: Some("scan_not_clean".to_string()),
+            ..pdf.clone()
+        };
+        assert_eq!(
+            document_preview_status(Some(&scan_pending)),
+            "Preview unavailable until scan clean"
+        );
+
+        let unsupported = DocumentPreviewResponse {
+            available: false,
+            preview_kind: "unsupported".to_string(),
+            unavailable_reason: Some("unsupported_preview_type".to_string()),
+            ..pdf
+        };
+        assert_eq!(
+            document_preview_status(Some(&unsupported)),
+            "Preview unavailable for this file type"
+        );
+    }
+
+    #[test]
+    fn document_download_route_and_status_block_unsafe_downloads() {
+        assert_eq!(
+            document_download_route("doc-123"),
+            "/api/documents/doc-123/download"
+        );
+        assert_eq!(document_download_button_label(Some("ready")), "Download");
+        assert_eq!(
+            document_download_button_label(Some("scan_not_clean")),
+            "Download blocked: scan pending"
+        );
+        assert_eq!(
+            document_download_button_label(Some("retention_blocked")),
+            "Download blocked: retention"
+        );
+        assert_eq!(
+            document_download_button_label(Some("legal_hold")),
+            "Download blocked: legal hold"
+        );
+        assert_eq!(document_download_button_label(None), "Download unavailable");
     }
 
     #[test]
@@ -1224,6 +2623,7 @@ mod tests {
             file_name: "pod.pdf".to_string(),
             content_type: "application/pdf".to_string(),
             file_size_bytes: "1024".to_string(),
+            file_hash: String::new(),
             source: "upload".to_string(),
         };
         assert!(document_upload_draft_errors(&draft).is_empty());
@@ -1255,6 +2655,7 @@ mod tests {
             file_name: "pod.pdf".to_string(),
             content_type: "application/pdf".to_string(),
             file_size_bytes: "1024".to_string(),
+            file_hash: String::new(),
             source: "upload".to_string(),
         };
         assert!(document_upload_draft_errors(&draft).is_empty());
@@ -1273,6 +2674,100 @@ mod tests {
         assert_eq!(
             document_upload_draft_errors(&draft),
             vec!["File size required"]
+        );
+
+        draft.file_size_bytes = "1024".to_string();
+        draft.file_hash = "not a hash!".to_string();
+        assert_eq!(
+            document_upload_draft_errors(&draft),
+            vec!["Invalid file hash"]
+        );
+    }
+
+    #[test]
+    fn document_duplicate_routes_hash_and_warning_are_stable_before_upload() {
+        assert_eq!(
+            document_duplicate_validate_route(),
+            "/api/documents/duplicates/validate"
+        );
+        assert_eq!(
+            document_duplicate_mark_route("doc-123"),
+            "/api/documents/doc-123/duplicates/mark"
+        );
+        assert_eq!(
+            optional_document_file_hash(" ABCDEF1234567890ABCDEF1234567890 "),
+            Some("abcdef1234567890abcdef1234567890".to_string())
+        );
+        assert_eq!(optional_document_file_hash("not a hash!"), None);
+
+        let response = DocumentDuplicateValidationResponse {
+            duplicate_state: "possible_duplicate".to_string(),
+            candidates: vec![DocumentDuplicateCandidate {
+                id: "doc-1".to_string(),
+                file_name: "pod.pdf".to_string(),
+                document_type: "pod".to_string(),
+                status: "uploaded".to_string(),
+                entity_type: "load".to_string(),
+                entity_id: Some("load-1".to_string()),
+                created_at: "2026-05-23T01:00:00Z".to_string(),
+                match_reasons: vec![
+                    "file_hash".to_string(),
+                    "load_document_type_file_name".to_string(),
+                ],
+            }],
+        };
+        assert_eq!(
+            document_duplicate_warning(&response),
+            "Possible duplicate: pod.pdf (file_hash, load_document_type_file_name)"
+        );
+    }
+
+    #[test]
+    fn document_text_extraction_routes_and_payload_require_status_specific_fields() {
+        assert_eq!(
+            document_text_route("doc-123"),
+            "/api/documents/doc-123/text"
+        );
+        assert_eq!(
+            document_text_extract_route("doc-123"),
+            "/api/documents/doc-123/text/extract"
+        );
+
+        let draft = DocumentTextExtractionDraft {
+            extracted_text: " POD signed by Jane ".to_string(),
+            extraction_status: "extracted".to_string(),
+            failure_reason: String::new(),
+            extraction_source: "api".to_string(),
+        };
+        assert!(document_text_extraction_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_text_extraction_payload(&draft),
+            DocumentTextExtractionPayload {
+                extraction_status: "completed".to_string(),
+                extracted_text: Some("POD signed by Jane".to_string()),
+                failure_reason: None,
+                extraction_source: "api".to_string(),
+            }
+        );
+
+        let missing_text = DocumentTextExtractionDraft {
+            extracted_text: String::new(),
+            extraction_status: "completed".to_string(),
+            failure_reason: String::new(),
+            extraction_source: "ocr".to_string(),
+        };
+        assert_eq!(
+            document_text_extraction_draft_errors(&missing_text),
+            vec!["Extracted text required"]
+        );
+
+        let failed = DocumentTextExtractionDraft {
+            extraction_status: "failed".to_string(),
+            ..missing_text
+        };
+        assert_eq!(
+            document_text_extraction_draft_errors(&failed),
+            vec!["Failure reason required"]
         );
     }
 
@@ -1298,6 +2793,7 @@ mod tests {
             file_name: "bol.pdf".to_string(),
             content_type: "application/pdf".to_string(),
             file_size_bytes: "1024".to_string(),
+            file_hash: String::new(),
             source: "upload".to_string(),
         };
         assert!(document_upload_draft_errors(&draft).is_empty());

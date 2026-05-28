@@ -8,7 +8,7 @@ use crate::{
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
         messages::message_routes, recent_searches::recent_search_routes, search::search_routes,
         search_alerts::search_alert_routes, search_quality::search_quality_routes,
-        search_views::search_view_routes, tasks::task_routes,
+        search_views::search_view_routes, shippers::shipper_routes, tasks::task_routes,
     },
     state::AppState,
 };
@@ -32,6 +32,7 @@ pub mod search_alerts;
 pub mod search_quality;
 pub mod search_types;
 pub mod search_views;
+pub mod shippers;
 pub mod tasks;
 
 pub fn api_routes() -> Router<AppState> {
@@ -40,6 +41,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/auth", auth_routes())
         .nest("/customers", customer_routes())
         .nest("/carriers", carrier_routes())
+        .nest("/shippers", shipper_routes())
         .nest("/locations", location_routes())
         .nest("/contacts", contact_routes())
         .nest("/documents", document_routes())
@@ -284,6 +286,66 @@ mod route_integration_tests {
             ),
             (
                 Method::GET,
+                "/api/document-templates/permissions".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/document-templates/assignments".to_string(),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/document-templates/assignments".to_string(),
+                Some(
+                    r#"{"template_id":"tmpl-invoice","criteria":{"customer_id":"cust-1","carrier_id":null,"load_type":"contract","mode":"truckload","equipment":"reefer","branch":"chicago","document_type":"invoice"},"reason":"Customer invoice default"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/document-templates/assignments/resolve".to_string(),
+                Some(
+                    r#"{"criteria":{"customer_id":"cust-1","carrier_id":null,"load_type":"contract","mode":"truckload","equipment":"reefer","branch":"chicago","document_type":"invoice"},"assignments":[{"assignment_id":"assign-1","template_id":"tmpl-invoice","criteria":{"customer_id":"cust-1","carrier_id":null,"load_type":"contract","mode":"truckload","equipment":"reefer","branch":"chicago","document_type":"invoice"},"active":true}]}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/document-templates/required-documents".to_string(),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/document-templates/required-documents".to_string(),
+                Some(
+                    r#"{"workflow_id":"wf-billing","workflow_name":"Billing packet","template_id":"tmpl-invoice","load_status":"delivered","customer_rule":"customer:acme","document_type":"invoice","required":true,"active":true,"reason":"Billing requires invoice after delivery"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/document-templates/{id}/required-documents"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/archive-check"),
+                Some(
+                    r#"{"mappings":[{"mapping_id":"map-1","workflow_id":"wf-billing","workflow_name":"Billing packet","template_id":"00000000-0000-0000-0000-000000000001","load_status":"delivered","customer_rule":"customer:acme","document_type":"invoice","required":true,"active":true}]}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/document-templates/{id}/usage"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/usage"),
+                Some(
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","generated_document_id":"00000000-0000-0000-0000-000000000202","template_version":"v3","document_type":"invoice"}"#,
+                ),
+            ),
+            (
+                Method::GET,
                 format!("/api/document-templates/{id}/editor"),
                 None,
             ),
@@ -327,8 +389,34 @@ mod route_integration_tests {
             ),
             (
                 Method::POST,
+                format!("/api/document-templates/{id}/clone"),
+                Some(
+                    r#"{"new_template_name":"Invoice copy","source_draft":{"template_type":"invoice","template_body":"Invoice {{load.number}}","header":"Header","footer":"Footer","logo_url":"/assets/company-logo.png","signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"},"branding":{"logo_url":"/assets/company-logo.png","legal_name":"Saber Logistics LLC","address":"100 Main St, Chicago, IL 60601","phone":"312-555-0101","email":"ops@sabertms.com","mc_number":"MC-123456","dot_number":"DOT-654321","remittance_name":"Saber Logistics Remittance","remittance_email":"remit@sabertms.com","remittance_address":"PO Box 100, Chicago, IL 60601","identity_status":"current"},"reason":"Start customer variation"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/document-templates/{id}/branding"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/api/document-templates/{id}/branding"),
+                Some(
+                    r#"{"logo_url":"/assets/company-logo.png","legal_name":"Saber Logistics LLC","address":"100 Main St, Chicago, IL 60601","phone":"312-555-0101","email":"ops@sabertms.com","mc_number":"MC-123456","dot_number":"DOT-654321","remittance_name":"Saber Logistics Remittance","remittance_email":"remit@sabertms.com","remittance_address":"PO Box 100, Chicago, IL 60601","identity_status":"current"}"#,
+                ),
+            ),
+            (
+                Method::POST,
                 format!("/api/document-templates/{id}/state"),
-                Some(r#"{"current_status":"draft","target_status":"active","reason":"Ready"}"#),
+                Some(
+                    r#"{"current_status":"draft","target_status":"active","template_type":"custom","approval_status":null,"branding":{"logo_url":"/assets/company-logo.png","legal_name":"Saber Logistics LLC","address":"100 Main St, Chicago, IL 60601","phone":"312-555-0101","email":"ops@sabertms.com","mc_number":"MC-123456","dot_number":"DOT-654321","remittance_name":"Saber Logistics Remittance","remittance_email":"remit@sabertms.com","remittance_address":"PO Box 100, Chicago, IL 60601","identity_status":"current"},"reason":"Ready"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/document-templates/{id}/approval"),
+                Some(r#"{"template_type":"invoice","note":"Approved for billing use"}"#),
             ),
             (
                 Method::PUT,

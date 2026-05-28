@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user},
-    api::permissions::{require_permission, SEARCH_DOCUMENTS},
+    api::permissions::{has_permission, SEARCH_DOCUMENTS},
     state::AppState,
 };
 
@@ -21,6 +21,19 @@ pub fn document_template_routes() -> Router<AppState> {
         .route("/", get(list_document_templates))
         .route("/categories", get(list_document_template_categories))
         .route("/merge-fields", get(list_document_template_merge_fields))
+        .route("/permissions", get(list_document_template_permissions))
+        .route(
+            "/assignments",
+            get(list_document_template_assignments).put(save_document_template_assignment),
+        )
+        .route(
+            "/assignments/resolve",
+            post(resolve_document_template_assignment),
+        )
+        .route(
+            "/required-documents",
+            get(list_required_document_mappings).put(save_required_document_mapping),
+        )
         .route(
             "/:template_id/merge-fields/validate",
             post(validate_document_template_merge_fields_route),
@@ -42,6 +55,24 @@ pub fn document_template_routes() -> Router<AppState> {
             "/:template_id/versions/compare",
             post(compare_document_template_versions_route),
         )
+        .route("/:template_id/clone", post(clone_document_template))
+        .route(
+            "/:template_id/required-documents",
+            get(list_required_document_workflows_for_template),
+        )
+        .route(
+            "/:template_id/archive-check",
+            post(check_document_template_archive_dependencies),
+        )
+        .route(
+            "/:template_id/usage",
+            get(list_document_template_usage).post(record_document_template_usage),
+        )
+        .route(
+            "/:template_id/branding",
+            get(get_document_template_branding).put(save_document_template_branding),
+        )
+        .route("/:template_id/approval", post(approve_document_template))
         .route("/:template_id/state", post(update_document_template_state))
         .route(
             "/:template_id/editor",
@@ -279,6 +310,10 @@ pub struct DocumentTemplateVersionComparison {
 pub struct DocumentTemplateStateChangeRequest {
     pub current_status: String,
     pub target_status: String,
+    pub template_type: Option<String>,
+    pub approval_status: Option<String>,
+    pub branding: Option<DocumentTemplateBrandingRecord>,
+    pub required_document_mappings: Option<Vec<DocumentTemplateRequiredDocumentMapping>>,
     pub reason: Option<String>,
 }
 
@@ -300,6 +335,266 @@ pub struct DocumentTemplateStateChangeResponse {
     pub status: String,
     pub generation_allowed: bool,
     pub audit_event: DocumentTemplateStateAuditEvent,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateApprovalRequest {
+    pub template_type: String,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateApprovalRecord {
+    pub template_id: String,
+    pub template_type: String,
+    pub status: &'static str,
+    pub approver: &'static str,
+    pub approved_at: &'static str,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateApprovalResponse {
+    pub template_id: String,
+    pub approval: DocumentTemplateApprovalRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct DocumentTemplateBrandingRecord {
+    pub logo_url: String,
+    pub legal_name: String,
+    pub address: String,
+    pub phone: String,
+    pub email: String,
+    pub mc_number: String,
+    pub dot_number: String,
+    pub remittance_name: String,
+    pub remittance_email: String,
+    pub remittance_address: String,
+    pub identity_status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateBrandingIssue {
+    pub code: &'static str,
+    pub field: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateBrandingResponse {
+    pub template_id: String,
+    pub branding: DocumentTemplateBrandingRecord,
+    pub required_fields: Vec<&'static str>,
+    pub valid: bool,
+    pub issues: Vec<DocumentTemplateBrandingIssue>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateAssignmentCriteria {
+    pub customer_id: Option<String>,
+    pub carrier_id: Option<String>,
+    pub load_type: Option<String>,
+    pub mode: Option<String>,
+    pub equipment: Option<String>,
+    pub branch: Option<String>,
+    pub document_type: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DocumentTemplateAssignmentRecord {
+    pub assignment_id: String,
+    pub template_id: String,
+    pub criteria: DocumentTemplateAssignmentCriteria,
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateAssignmentListResponse {
+    pub assignments: Vec<DocumentTemplateAssignmentRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateAssignmentSaveRequest {
+    pub template_id: String,
+    pub criteria: DocumentTemplateAssignmentCriteria,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateAssignmentAuditEvent {
+    pub operation: &'static str,
+    pub assignment_id: String,
+    pub template_id: String,
+    pub actor: &'static str,
+    pub reason: Option<String>,
+    pub correlation_id: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateAssignmentSaveResponse {
+    pub assignment: DocumentTemplateAssignmentRecord,
+    pub audit_event: DocumentTemplateAssignmentAuditEvent,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateAssignmentResolveRequest {
+    pub criteria: DocumentTemplateAssignmentCriteria,
+    pub assignments: Vec<DocumentTemplateAssignmentRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateAssignmentResolvedResponse {
+    pub assignment_id: String,
+    pub template_id: String,
+    pub matched_specificity: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateCloneRequest {
+    pub new_template_name: String,
+    pub source_draft: DocumentTemplateEditorDraft,
+    pub branding: Option<DocumentTemplateBrandingRecord>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateCloneAuditEvent {
+    pub operation: &'static str,
+    pub source_template_id: String,
+    pub new_template_id: String,
+    pub actor: &'static str,
+    pub reason: Option<String>,
+    pub correlation_id: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateCloneResponse {
+    pub source_template_id: String,
+    pub template: DocumentTemplateLibraryRecord,
+    pub version: DocumentTemplateVersionRecord,
+    pub branding: Option<DocumentTemplateBrandingRecord>,
+    pub audit_event: DocumentTemplateCloneAuditEvent,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DocumentTemplateRequiredDocumentMapping {
+    pub mapping_id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub template_id: String,
+    pub load_status: String,
+    pub customer_rule: Option<String>,
+    pub document_type: String,
+    pub required: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateRequiredDocumentMappingListResponse {
+    pub mappings: Vec<DocumentTemplateRequiredDocumentMapping>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateRequiredDocumentWorkflowListResponse {
+    pub template_id: String,
+    pub workflows: Vec<DocumentTemplateRequiredDocumentMapping>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateRequiredDocumentMappingSaveRequest {
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub template_id: String,
+    pub load_status: String,
+    pub customer_rule: Option<String>,
+    pub document_type: String,
+    pub required: bool,
+    pub active: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateRequiredDocumentMappingAuditEvent {
+    pub operation: &'static str,
+    pub mapping_id: String,
+    pub workflow_id: String,
+    pub template_id: String,
+    pub actor: &'static str,
+    pub reason: Option<String>,
+    pub correlation_id: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateRequiredDocumentMappingSaveResponse {
+    pub mapping: DocumentTemplateRequiredDocumentMapping,
+    pub audit_event: DocumentTemplateRequiredDocumentMappingAuditEvent,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateArchiveDependencyCheckRequest {
+    pub mappings: Vec<DocumentTemplateRequiredDocumentMapping>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateArchiveDependencyCheckResponse {
+    pub template_id: String,
+    pub blocked: bool,
+    pub blocking_workflows: Vec<DocumentTemplateRequiredDocumentMapping>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateUsageRecord {
+    pub usage_id: String,
+    pub template_id: String,
+    pub template_version: String,
+    pub generated_document_id: String,
+    pub load_id: String,
+    pub document_type: String,
+    pub actor: String,
+    pub generated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateUsageRecordRequest {
+    pub load_id: String,
+    pub generated_document_id: String,
+    pub template_version: String,
+    pub document_type: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateUsageAuditEvent {
+    pub operation: &'static str,
+    pub template_id: String,
+    pub template_version: String,
+    pub generated_document_id: String,
+    pub load_id: String,
+    pub actor: &'static str,
+    pub correlation_id: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateUsageRecordResponse {
+    pub usage: DocumentTemplateUsageRecord,
+    pub audit_event: DocumentTemplateUsageAuditEvent,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateUsageHistoryResponse {
+    pub template_id: String,
+    pub usage: Vec<DocumentTemplateUsageRecord>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DocumentTemplatePermissionRecord {
+    pub action: &'static str,
+    pub permission: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplatePermissionListResponse {
+    pub permissions: Vec<DocumentTemplatePermissionRecord>,
 }
 
 #[derive(Debug, Serialize)]
@@ -338,6 +633,83 @@ fn document_template_editor_sections() -> Vec<&'static str> {
     ]
 }
 
+const DOCUMENT_TEMPLATE_PERMISSIONS: [DocumentTemplatePermissionRecord; 7] = [
+    DocumentTemplatePermissionRecord {
+        action: "view",
+        permission: "document_templates.view",
+    },
+    DocumentTemplatePermissionRecord {
+        action: "create",
+        permission: "document_templates.create",
+    },
+    DocumentTemplatePermissionRecord {
+        action: "edit",
+        permission: "document_templates.edit",
+    },
+    DocumentTemplatePermissionRecord {
+        action: "approve",
+        permission: "document_templates.approve",
+    },
+    DocumentTemplatePermissionRecord {
+        action: "publish",
+        permission: "document_templates.publish",
+    },
+    DocumentTemplatePermissionRecord {
+        action: "archive",
+        permission: "document_templates.archive",
+    },
+    DocumentTemplatePermissionRecord {
+        action: "generate",
+        permission: "document_templates.generate",
+    },
+];
+
+fn document_template_permission_catalog() -> Vec<DocumentTemplatePermissionRecord> {
+    DOCUMENT_TEMPLATE_PERMISSIONS.to_vec()
+}
+
+fn document_template_permission_for_action(action: &str) -> Result<&'static str, &'static str> {
+    DOCUMENT_TEMPLATE_PERMISSIONS
+        .iter()
+        .find(|permission| permission.action == action.trim())
+        .map(|permission| permission.permission)
+        .ok_or("invalid_document_template_permission_action")
+}
+
+fn validate_document_template_action_permission(
+    permissions: &[String],
+    action: &str,
+) -> Result<&'static str, &'static str> {
+    let required = document_template_permission_for_action(action)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.trim().eq_ignore_ascii_case(required))
+        || permissions
+            .iter()
+            .any(|permission| permission.trim().eq_ignore_ascii_case(SEARCH_DOCUMENTS))
+    {
+        Ok(required)
+    } else {
+        Err("document_template_permission_forbidden")
+    }
+}
+
+fn require_document_template_action_permission(
+    user: &crate::api::auth::AuthUser,
+    action: &str,
+) -> Result<&'static str, Response> {
+    let required = document_template_permission_for_action(action)
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    if has_permission(user, required) || has_permission(user, SEARCH_DOCUMENTS) {
+        Ok(required)
+    } else {
+        Err(api_error(
+            StatusCode::FORBIDDEN,
+            "document_template_permission_forbidden",
+        ))
+    }
+}
+
 fn document_template_create_version(
     template_id: &str,
     previous_version: Option<&str>,
@@ -369,6 +741,235 @@ fn document_template_version_history_after_save(
 ) -> Vec<DocumentTemplateVersionRecord> {
     history.push(saved);
     history
+}
+
+fn document_template_clone_template(
+    source_template_id: &str,
+    request: DocumentTemplateCloneRequest,
+) -> Result<DocumentTemplateCloneResponse, &'static str> {
+    let source_template_id = source_template_id.trim();
+    if source_template_id.is_empty() {
+        return Err("document_template_clone_source_required");
+    }
+    let new_template_name = request.new_template_name.trim();
+    if new_template_name.is_empty() {
+        return Err("document_template_clone_name_required");
+    }
+    validate_document_template_editor_draft(&request.source_draft)?;
+
+    let new_template_id = format!("{source_template_id}-clone");
+    let version = document_template_create_version(&new_template_id, None, request.source_draft);
+
+    Ok(DocumentTemplateCloneResponse {
+        source_template_id: source_template_id.to_string(),
+        template: DocumentTemplateLibraryRecord {
+            id: new_template_id.clone(),
+            template_name: new_template_name.to_string(),
+            category: version
+                .draft
+                .template_type
+                .as_deref()
+                .unwrap_or("custom")
+                .to_string(),
+            document_type: version
+                .draft
+                .template_type
+                .as_deref()
+                .unwrap_or("custom")
+                .to_string(),
+            status: "draft".to_string(),
+            version: version.version.clone(),
+            owner: Some("current_user".to_string()),
+            updated_at: "pending_persisted_timestamp".to_string(),
+            usage_count: 0,
+        },
+        version,
+        branding: request.branding,
+        audit_event: DocumentTemplateCloneAuditEvent {
+            operation: "document_template_cloned_to_draft",
+            source_template_id: source_template_id.to_string(),
+            new_template_id,
+            actor: "current_user",
+            reason: request
+                .reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            correlation_id: "pending_correlation_id",
+        },
+    })
+}
+
+fn document_template_required_document_mapping(
+    mapping_id: &str,
+    request: DocumentTemplateRequiredDocumentMappingSaveRequest,
+) -> Result<DocumentTemplateRequiredDocumentMapping, &'static str> {
+    if request.workflow_id.trim().is_empty() {
+        return Err("document_template_required_document_workflow_required");
+    }
+    if request.workflow_name.trim().is_empty() {
+        return Err("document_template_required_document_workflow_required");
+    }
+    if request.template_id.trim().is_empty() {
+        return Err("document_template_required_document_template_required");
+    }
+    if request.load_status.trim().is_empty() {
+        return Err("document_template_required_document_load_status_required");
+    }
+    if request.document_type.trim().is_empty() {
+        return Err("document_template_required_document_type_required");
+    }
+
+    Ok(DocumentTemplateRequiredDocumentMapping {
+        mapping_id: mapping_id.trim().to_string(),
+        workflow_id: request.workflow_id.trim().to_string(),
+        workflow_name: request.workflow_name.trim().to_string(),
+        template_id: request.template_id.trim().to_string(),
+        load_status: request.load_status.trim().to_ascii_lowercase(),
+        customer_rule: request
+            .customer_rule
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase),
+        document_type: request.document_type.trim().to_ascii_lowercase(),
+        required: request.required,
+        active: request.active,
+    })
+}
+
+fn document_template_save_required_document_mapping(
+    mapping_id: &str,
+    request: DocumentTemplateRequiredDocumentMappingSaveRequest,
+) -> Result<DocumentTemplateRequiredDocumentMappingSaveResponse, &'static str> {
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let mapping = document_template_required_document_mapping(mapping_id, request)?;
+
+    Ok(DocumentTemplateRequiredDocumentMappingSaveResponse {
+        audit_event: DocumentTemplateRequiredDocumentMappingAuditEvent {
+            operation: "document_template_required_document_mapping_updated",
+            mapping_id: mapping.mapping_id.clone(),
+            workflow_id: mapping.workflow_id.clone(),
+            template_id: mapping.template_id.clone(),
+            actor: "current_user",
+            reason,
+            correlation_id: "pending_correlation_id",
+        },
+        mapping,
+    })
+}
+
+fn document_template_required_document_workflows_for_template(
+    template_id: &str,
+    mappings: &[DocumentTemplateRequiredDocumentMapping],
+) -> Vec<DocumentTemplateRequiredDocumentMapping> {
+    let template_id = template_id.trim();
+    mappings
+        .iter()
+        .filter(|mapping| mapping.template_id == template_id)
+        .cloned()
+        .collect()
+}
+
+fn document_template_archive_dependency_check(
+    template_id: &str,
+    mappings: &[DocumentTemplateRequiredDocumentMapping],
+) -> DocumentTemplateArchiveDependencyCheckResponse {
+    let blocking_workflows = mappings
+        .iter()
+        .filter(|mapping| {
+            mapping.template_id == template_id.trim() && mapping.active && mapping.required
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    DocumentTemplateArchiveDependencyCheckResponse {
+        template_id: template_id.trim().to_string(),
+        blocked: !blocking_workflows.is_empty(),
+        blocking_workflows,
+    }
+}
+
+fn validate_document_template_archive_dependencies(
+    template_id: &str,
+    mappings: &[DocumentTemplateRequiredDocumentMapping],
+) -> Result<(), &'static str> {
+    if document_template_archive_dependency_check(template_id, mappings).blocked {
+        Err("document_template_archive_blocked_by_required_document_workflow")
+    } else {
+        Ok(())
+    }
+}
+
+fn document_template_record_usage(
+    template_id: &str,
+    request: DocumentTemplateUsageRecordRequest,
+) -> Result<DocumentTemplateUsageRecordResponse, &'static str> {
+    let template_id = template_id.trim();
+    if template_id.is_empty() {
+        return Err("document_template_usage_template_required");
+    }
+    let load_id = request.load_id.trim();
+    if load_id.is_empty() {
+        return Err("document_template_usage_load_required");
+    }
+    let generated_document_id = request.generated_document_id.trim();
+    if generated_document_id.is_empty() {
+        return Err("document_template_usage_generated_document_required");
+    }
+    let template_version = request.template_version.trim();
+    if template_version.is_empty() {
+        return Err("document_template_usage_version_required");
+    }
+    let document_type = request.document_type.trim();
+    if document_type.is_empty() {
+        return Err("document_template_usage_document_type_required");
+    }
+
+    let usage = DocumentTemplateUsageRecord {
+        usage_id: format!("{template_id}-{generated_document_id}"),
+        template_id: template_id.to_string(),
+        template_version: template_version.to_string(),
+        generated_document_id: generated_document_id.to_string(),
+        load_id: load_id.to_string(),
+        document_type: document_type.to_ascii_lowercase(),
+        actor: "current_user".to_string(),
+        generated_at: "pending_persisted_timestamp".to_string(),
+    };
+
+    Ok(DocumentTemplateUsageRecordResponse {
+        audit_event: DocumentTemplateUsageAuditEvent {
+            operation: "document_template_usage_recorded",
+            template_id: usage.template_id.clone(),
+            template_version: usage.template_version.clone(),
+            generated_document_id: usage.generated_document_id.clone(),
+            load_id: usage.load_id.clone(),
+            actor: "current_user",
+            correlation_id: "pending_correlation_id",
+        },
+        usage,
+    })
+}
+
+fn document_template_usage_history_for_template(
+    template_id: &str,
+    usage: &[DocumentTemplateUsageRecord],
+) -> DocumentTemplateUsageHistoryResponse {
+    let template_id = template_id.trim();
+    DocumentTemplateUsageHistoryResponse {
+        template_id: template_id.to_string(),
+        usage: usage
+            .iter()
+            .filter(|record| record.template_id == template_id)
+            .cloned()
+            .collect(),
+    }
 }
 
 fn document_template_compare_versions(
@@ -445,6 +1046,356 @@ fn document_template_state_transition(
             correlation_id: "pending_correlation_id",
         },
     })
+}
+
+fn document_template_publish_transition(
+    template_id: &str,
+    current_status: &str,
+    target_status: &str,
+    template_type: Option<&str>,
+    approval_status: Option<&str>,
+    branding: Option<&DocumentTemplateBrandingRecord>,
+    required_document_mappings: Option<&[DocumentTemplateRequiredDocumentMapping]>,
+    reason: Option<&str>,
+) -> Result<DocumentTemplateStateChangeResponse, &'static str> {
+    let target = normalize_document_template_status(target_status)?;
+    if target == "active" {
+        validate_document_template_publish_approval(
+            template_type.unwrap_or("custom"),
+            approval_status,
+        )?;
+        validate_document_template_publish_branding(branding)?;
+    } else if matches!(target, "archived" | "retired") {
+        if let Some(mappings) = required_document_mappings {
+            validate_document_template_archive_dependencies(template_id, mappings)?;
+        }
+    }
+    document_template_state_transition(template_id, current_status, target_status, reason)
+}
+
+fn document_template_approval_required(template_type: &str) -> bool {
+    matches!(
+        template_type.trim(),
+        "bol"
+            | "rate_confirmation"
+            | "invoice"
+            | "pod_request"
+            | "carrier_packet"
+            | "customer_quote"
+            | "load_tender"
+            | "accessorial_notice"
+            | "detention_notice"
+            | "claims_notice"
+    )
+}
+
+fn validate_document_template_publish_approval(
+    template_type: &str,
+    approval_status: Option<&str>,
+) -> Result<(), &'static str> {
+    if !document_template_approval_required(template_type) {
+        return Ok(());
+    }
+
+    match approval_status.map(str::trim) {
+        Some("approved") => Ok(()),
+        _ => Err("document_template_approval_required"),
+    }
+}
+
+fn document_template_approval_record(
+    template_id: &str,
+    template_type: &str,
+    note: &str,
+) -> Result<DocumentTemplateApprovalRecord, &'static str> {
+    let template_type = validate_document_template_category(template_type)?;
+    if !document_template_approval_required(template_type) {
+        return Err("document_template_approval_not_required");
+    }
+
+    Ok(DocumentTemplateApprovalRecord {
+        template_id: template_id.to_string(),
+        template_type: template_type.to_string(),
+        status: "approved",
+        approver: "current_user",
+        approved_at: "pending_persisted_timestamp",
+        note: note
+            .trim()
+            .is_empty()
+            .then(|| None)
+            .unwrap_or_else(|| Some(note.trim().to_string())),
+    })
+}
+
+fn document_template_branding_required_fields() -> Vec<&'static str> {
+    vec![
+        "logo_url",
+        "legal_name",
+        "address",
+        "phone",
+        "email",
+        "mc_number",
+        "dot_number",
+        "remittance_name",
+        "remittance_email",
+        "remittance_address",
+    ]
+}
+
+fn document_template_apply_company_branding(
+    template_id: &str,
+    branding: DocumentTemplateBrandingRecord,
+) -> DocumentTemplateBrandingResponse {
+    let issues = validate_document_template_branding(&branding);
+    DocumentTemplateBrandingResponse {
+        template_id: template_id.to_string(),
+        branding,
+        required_fields: document_template_branding_required_fields(),
+        valid: issues.is_empty(),
+        issues,
+    }
+}
+
+fn validate_document_template_branding(
+    branding: &DocumentTemplateBrandingRecord,
+) -> Vec<DocumentTemplateBrandingIssue> {
+    let required_values = [
+        ("logo_url", branding.logo_url.as_str()),
+        ("legal_name", branding.legal_name.as_str()),
+        ("address", branding.address.as_str()),
+        ("phone", branding.phone.as_str()),
+        ("email", branding.email.as_str()),
+        ("mc_number", branding.mc_number.as_str()),
+        ("dot_number", branding.dot_number.as_str()),
+        ("remittance_name", branding.remittance_name.as_str()),
+        ("remittance_email", branding.remittance_email.as_str()),
+        ("remittance_address", branding.remittance_address.as_str()),
+    ];
+    let mut issues = required_values
+        .iter()
+        .filter(|(_, value)| value.trim().is_empty())
+        .map(|(field, _)| DocumentTemplateBrandingIssue {
+            code: "document_template_branding_required",
+            field,
+            message: format!("{field} is required before publish."),
+        })
+        .collect::<Vec<_>>();
+
+    for (field, value) in [
+        ("email", branding.email.as_str()),
+        ("remittance_email", branding.remittance_email.as_str()),
+    ] {
+        if !value.trim().is_empty() && !value.trim().contains('@') {
+            issues.push(DocumentTemplateBrandingIssue {
+                code: "invalid_document_template_branding_email",
+                field,
+                message: format!("{field} must be a valid email address."),
+            });
+        }
+    }
+
+    match branding.identity_status.trim() {
+        "current" => {}
+        "stale" => issues.push(DocumentTemplateBrandingIssue {
+            code: "document_template_branding_stale",
+            field: "identity_status",
+            message: "Company identity must be refreshed before publish.".to_string(),
+        }),
+        _ => issues.push(DocumentTemplateBrandingIssue {
+            code: "document_template_branding_required",
+            field: "identity_status",
+            message: "Company identity status is required before publish.".to_string(),
+        }),
+    }
+
+    issues
+}
+
+fn validate_document_template_publish_branding(
+    branding: Option<&DocumentTemplateBrandingRecord>,
+) -> Result<(), &'static str> {
+    let Some(branding) = branding else {
+        return Err("document_template_branding_required");
+    };
+
+    let issues = validate_document_template_branding(branding);
+    if issues
+        .iter()
+        .any(|issue| issue.code == "document_template_branding_stale")
+    {
+        Err("document_template_branding_stale")
+    } else if issues.is_empty() {
+        Ok(())
+    } else {
+        Err("document_template_branding_required")
+    }
+}
+
+#[cfg(test)]
+fn document_template_assignment_specificity_fields() -> Vec<&'static str> {
+    vec![
+        "customer_id",
+        "carrier_id",
+        "load_type",
+        "mode",
+        "equipment",
+        "branch",
+        "document_type",
+    ]
+}
+
+fn document_template_default_assignment_record(
+    assignment_id: &str,
+    template_id: &str,
+    criteria: DocumentTemplateAssignmentCriteria,
+) -> DocumentTemplateAssignmentRecord {
+    DocumentTemplateAssignmentRecord {
+        assignment_id: assignment_id.trim().to_string(),
+        template_id: template_id.trim().to_string(),
+        criteria: document_template_normalize_assignment_criteria(criteria),
+        active: true,
+    }
+}
+
+fn document_template_normalize_assignment_criteria(
+    criteria: DocumentTemplateAssignmentCriteria,
+) -> DocumentTemplateAssignmentCriteria {
+    DocumentTemplateAssignmentCriteria {
+        customer_id: document_template_normalized_optional(criteria.customer_id),
+        carrier_id: document_template_normalized_optional(criteria.carrier_id),
+        load_type: document_template_normalized_optional(criteria.load_type),
+        mode: document_template_normalized_optional(criteria.mode),
+        equipment: document_template_normalized_optional(criteria.equipment),
+        branch: document_template_normalized_optional(criteria.branch),
+        document_type: document_template_normalized_optional(criteria.document_type),
+    }
+}
+
+fn document_template_normalized_optional(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+fn document_template_assignment_field_matches(
+    assignment_value: &Option<String>,
+    requested_value: &Option<String>,
+) -> bool {
+    match assignment_value {
+        Some(value) => requested_value
+            .as_ref()
+            .map(|requested| requested.trim().eq_ignore_ascii_case(value))
+            .unwrap_or(false),
+        None => true,
+    }
+}
+
+fn document_template_assignment_specificity(
+    assignment: &DocumentTemplateAssignmentCriteria,
+    requested: &DocumentTemplateAssignmentCriteria,
+) -> Option<usize> {
+    let requested = document_template_normalize_assignment_criteria(requested.clone());
+    let assignment = document_template_normalize_assignment_criteria(assignment.clone());
+    let fields = [
+        (&assignment.customer_id, &requested.customer_id),
+        (&assignment.carrier_id, &requested.carrier_id),
+        (&assignment.load_type, &requested.load_type),
+        (&assignment.mode, &requested.mode),
+        (&assignment.equipment, &requested.equipment),
+        (&assignment.branch, &requested.branch),
+        (&assignment.document_type, &requested.document_type),
+    ];
+
+    if fields.iter().all(|(assignment_value, requested_value)| {
+        document_template_assignment_field_matches(assignment_value, requested_value)
+    }) {
+        Some(
+            fields
+                .iter()
+                .filter(|(assignment_value, _)| assignment_value.is_some())
+                .count(),
+        )
+    } else {
+        None
+    }
+}
+
+fn document_template_resolve_default_assignment(
+    assignments: &[DocumentTemplateAssignmentRecord],
+    criteria: &DocumentTemplateAssignmentCriteria,
+) -> Option<DocumentTemplateAssignmentResolvedResponse> {
+    assignments
+        .iter()
+        .filter(|assignment| assignment.active)
+        .filter_map(|assignment| {
+            document_template_assignment_specificity(&assignment.criteria, criteria).map(
+                |matched_specificity| {
+                    (
+                        matched_specificity,
+                        DocumentTemplateAssignmentResolvedResponse {
+                            assignment_id: assignment.assignment_id.clone(),
+                            template_id: assignment.template_id.clone(),
+                            matched_specificity,
+                        },
+                    )
+                },
+            )
+        })
+        .max_by(|(left_specificity, left), (right_specificity, right)| {
+            left_specificity
+                .cmp(right_specificity)
+                .then_with(|| right.assignment_id.cmp(&left.assignment_id))
+        })
+        .map(|(_, resolved)| resolved)
+}
+
+fn document_template_save_default_assignment(
+    assignment_id: &str,
+    request: DocumentTemplateAssignmentSaveRequest,
+) -> Result<DocumentTemplateAssignmentSaveResponse, &'static str> {
+    if request.template_id.trim().is_empty() {
+        return Err("document_template_assignment_template_required");
+    }
+    let criteria = document_template_normalize_assignment_criteria(request.criteria);
+    if criteria.document_type.is_none() {
+        return Err("document_template_assignment_document_type_required");
+    }
+
+    let assignment =
+        document_template_default_assignment_record(assignment_id, &request.template_id, criteria);
+    Ok(DocumentTemplateAssignmentSaveResponse {
+        audit_event: DocumentTemplateAssignmentAuditEvent {
+            operation: "document_template_assignment_updated",
+            assignment_id: assignment.assignment_id.clone(),
+            template_id: assignment.template_id.clone(),
+            actor: "current_user",
+            reason: request
+                .reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            correlation_id: "pending_correlation_id",
+        },
+        assignment,
+    })
+}
+
+#[cfg(test)]
+fn complete_document_template_branding_record() -> DocumentTemplateBrandingRecord {
+    DocumentTemplateBrandingRecord {
+        logo_url: "/assets/company-logo.png".to_string(),
+        legal_name: "Saber Logistics LLC".to_string(),
+        address: "100 Main St, Chicago, IL 60601".to_string(),
+        phone: "312-555-0101".to_string(),
+        email: "ops@sabertms.com".to_string(),
+        mc_number: "MC-123456".to_string(),
+        dot_number: "DOT-654321".to_string(),
+        remittance_name: "Saber Logistics Remittance".to_string(),
+        remittance_email: "remit@sabertms.com".to_string(),
+        remittance_address: "PO Box 100, Chicago, IL 60601".to_string(),
+        identity_status: "current".to_string(),
+    }
 }
 
 fn normalize_document_template_status(status: &str) -> Result<&'static str, &'static str> {
@@ -1186,7 +2137,7 @@ async fn list_document_template_categories(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -1205,7 +2156,7 @@ async fn list_document_template_merge_fields(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -1213,6 +2164,211 @@ async fn list_document_template_merge_fields(
         fields: DOCUMENT_TEMPLATE_MERGE_FIELDS.to_vec(),
     })
     .into_response()
+}
+
+async fn list_document_template_permissions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    Json(DocumentTemplatePermissionListResponse {
+        permissions: document_template_permission_catalog(),
+    })
+    .into_response()
+}
+
+async fn list_document_template_assignments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    Json(DocumentTemplateAssignmentListResponse {
+        assignments: Vec::new(),
+    })
+    .into_response()
+}
+
+async fn save_document_template_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentTemplateAssignmentSaveRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
+        return response;
+    }
+
+    match document_template_save_default_assignment("pending_assignment_id", request) {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn resolve_document_template_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentTemplateAssignmentResolveRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    match document_template_resolve_default_assignment(&request.assignments, &request.criteria) {
+        Some(resolved) => Json(resolved).into_response(),
+        None => api_error(
+            StatusCode::NOT_FOUND,
+            "document_template_assignment_not_found",
+        ),
+    }
+}
+
+async fn list_required_document_mappings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    Json(DocumentTemplateRequiredDocumentMappingListResponse {
+        mappings: Vec::new(),
+    })
+    .into_response()
+}
+
+async fn save_required_document_mapping(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentTemplateRequiredDocumentMappingSaveRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
+        return response;
+    }
+
+    match document_template_save_required_document_mapping("pending_mapping_id", request) {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn list_required_document_workflows_for_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    Json(DocumentTemplateRequiredDocumentWorkflowListResponse {
+        template_id,
+        workflows: Vec::new(),
+    })
+    .into_response()
+}
+
+async fn check_document_template_archive_dependencies(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(request): Json<DocumentTemplateArchiveDependencyCheckRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "archive") {
+        return response;
+    }
+
+    Json(document_template_archive_dependency_check(
+        &template_id,
+        &request.mappings,
+    ))
+    .into_response()
+}
+
+async fn list_document_template_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    Json(document_template_usage_history_for_template(
+        &template_id,
+        &[],
+    ))
+    .into_response()
+}
+
+async fn record_document_template_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(request): Json<DocumentTemplateUsageRecordRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "generate") {
+        return response;
+    }
+
+    match document_template_record_usage(&template_id, request) {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
 }
 
 async fn validate_document_template_merge_fields_route(
@@ -1226,7 +2382,7 @@ async fn validate_document_template_merge_fields_route(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
         return response;
     }
 
@@ -1253,7 +2409,7 @@ async fn preview_document_template(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -1339,7 +2495,7 @@ async fn generate_document_template_pdf(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "generate") {
         return response;
     }
 
@@ -1479,7 +2635,7 @@ async fn export_document_template_docx(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "generate") {
         return response;
     }
 
@@ -1567,7 +2723,7 @@ async fn list_document_template_versions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -1589,7 +2745,7 @@ async fn compare_document_template_versions_route(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -1621,6 +2777,70 @@ async fn compare_document_template_versions_route(
     Json(document_template_compare_versions(&from, &to)).into_response()
 }
 
+async fn clone_document_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(request): Json<DocumentTemplateCloneRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "create") {
+        return response;
+    }
+
+    match document_template_clone_template(&template_id, request) {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn get_document_template_branding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+
+    Json(document_template_apply_company_branding(
+        &template_id,
+        DocumentTemplateBrandingRecord::default(),
+    ))
+    .into_response()
+}
+
+async fn save_document_template_branding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(branding): Json<DocumentTemplateBrandingRecord>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
+        return response;
+    }
+
+    Json(document_template_apply_company_branding(
+        &template_id,
+        branding,
+    ))
+    .into_response()
+}
+
 async fn update_document_template_state(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1632,17 +2852,55 @@ async fn update_document_template_state(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    let action = match request.target_status.trim() {
+        "active" => "publish",
+        "archived" | "retired" => "archive",
+        _ => "edit",
+    };
+    if let Err(response) = require_document_template_action_permission(&user, action) {
         return response;
     }
 
-    match document_template_state_transition(
+    match document_template_publish_transition(
         &template_id,
         &request.current_status,
         &request.target_status,
+        request.template_type.as_deref(),
+        request.approval_status.as_deref(),
+        request.branding.as_ref(),
+        request.required_document_mappings.as_deref(),
         request.reason.as_deref(),
     ) {
         Ok(transition) => Json(transition).into_response(),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn approve_document_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(request): Json<DocumentTemplateApprovalRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "approve") {
+        return response;
+    }
+
+    match document_template_approval_record(
+        &template_id,
+        &request.template_type,
+        request.note.as_deref().unwrap_or_default(),
+    ) {
+        Ok(approval) => Json(DocumentTemplateApprovalResponse {
+            template_id,
+            approval,
+        })
+        .into_response(),
         Err(error) => api_error(StatusCode::BAD_REQUEST, error),
     }
 }
@@ -1657,7 +2915,7 @@ async fn get_document_template_editor(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -1680,7 +2938,7 @@ async fn save_document_template_editor(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
         return response;
     }
 
@@ -1706,7 +2964,7 @@ async fn list_document_templates(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
         return response;
     }
 
@@ -2256,6 +3514,505 @@ mod tests {
         assert_eq!(
             validate_document_template_generation_status("active", false),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn document_template_approval_required_for_external_billing_legal_and_compliance_templates() {
+        assert!(document_template_approval_required("customer_quote"));
+        assert!(document_template_approval_required("rate_confirmation"));
+        assert!(document_template_approval_required("invoice"));
+        assert!(document_template_approval_required("claims_notice"));
+        assert!(document_template_approval_required("carrier_packet"));
+        assert!(!document_template_approval_required("custom"));
+    }
+
+    #[test]
+    fn document_template_approval_records_approver_time_and_note() {
+        let approval =
+            document_template_approval_record("tmpl-1", "invoice", "Approved for billing use")
+                .expect("approval should be accepted");
+
+        assert_eq!(approval.template_id, "tmpl-1");
+        assert_eq!(approval.template_type, "invoice");
+        assert_eq!(approval.status, "approved");
+        assert_eq!(approval.approver, "current_user");
+        assert_eq!(approval.approved_at, "pending_persisted_timestamp");
+        assert_eq!(approval.note.as_deref(), Some("Approved for billing use"));
+    }
+
+    #[test]
+    fn document_template_publish_blocks_when_required_approval_is_missing() {
+        assert_eq!(
+            validate_document_template_publish_approval("invoice", None),
+            Err("document_template_approval_required")
+        );
+        assert_eq!(
+            validate_document_template_publish_approval("invoice", Some("pending")),
+            Err("document_template_approval_required")
+        );
+        assert_eq!(
+            validate_document_template_publish_approval("invoice", Some("approved")),
+            Ok(())
+        );
+        assert_eq!(
+            validate_document_template_publish_approval("custom", None),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn document_template_branding_requires_complete_current_company_identity() {
+        assert_eq!(
+            document_template_branding_required_fields(),
+            vec![
+                "logo_url",
+                "legal_name",
+                "address",
+                "phone",
+                "email",
+                "mc_number",
+                "dot_number",
+                "remittance_name",
+                "remittance_email",
+                "remittance_address"
+            ]
+        );
+
+        let branding = complete_document_template_branding_record();
+        let response = document_template_apply_company_branding("tmpl-1", branding.clone());
+
+        assert!(response.valid);
+        assert!(response.issues.is_empty());
+        assert_eq!(response.template_id, "tmpl-1");
+        assert_eq!(response.branding.legal_name, "Saber Logistics LLC");
+        assert_eq!(response.branding.mc_number, "MC-123456");
+        assert_eq!(response.branding.dot_number, "DOT-654321");
+        assert_eq!(
+            validate_document_template_branding(&branding),
+            Vec::<DocumentTemplateBrandingIssue>::new()
+        );
+    }
+
+    #[test]
+    fn document_template_publish_blocks_missing_incomplete_or_stale_branding() {
+        let mut incomplete = complete_document_template_branding_record();
+        incomplete.logo_url.clear();
+        incomplete.remittance_email.clear();
+
+        assert_eq!(
+            validate_document_template_publish_branding(None),
+            Err("document_template_branding_required")
+        );
+        assert_eq!(
+            validate_document_template_publish_branding(Some(&incomplete)),
+            Err("document_template_branding_required")
+        );
+
+        let mut stale = complete_document_template_branding_record();
+        stale.identity_status = "stale".to_string();
+        assert_eq!(
+            validate_document_template_publish_branding(Some(&stale)),
+            Err("document_template_branding_stale")
+        );
+
+        let current = complete_document_template_branding_record();
+        assert_eq!(
+            validate_document_template_publish_branding(Some(&current)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn document_template_default_assignment_resolves_most_specific_match() {
+        assert_eq!(
+            document_template_assignment_specificity_fields(),
+            vec![
+                "customer_id",
+                "carrier_id",
+                "load_type",
+                "mode",
+                "equipment",
+                "branch",
+                "document_type"
+            ]
+        );
+
+        let assignments = vec![
+            document_template_default_assignment_record(
+                "assign-global-invoice",
+                "tmpl-global",
+                DocumentTemplateAssignmentCriteria {
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+            document_template_default_assignment_record(
+                "assign-customer-invoice",
+                "tmpl-customer",
+                DocumentTemplateAssignmentCriteria {
+                    customer_id: Some("cust-1".to_string()),
+                    mode: Some("truckload".to_string()),
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+            document_template_default_assignment_record(
+                "assign-customer-reefer-invoice",
+                "tmpl-reefer",
+                DocumentTemplateAssignmentCriteria {
+                    customer_id: Some("cust-1".to_string()),
+                    mode: Some("truckload".to_string()),
+                    equipment: Some("reefer".to_string()),
+                    branch: Some("chicago".to_string()),
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+        ];
+        let criteria = DocumentTemplateAssignmentCriteria {
+            customer_id: Some("cust-1".to_string()),
+            mode: Some("truckload".to_string()),
+            equipment: Some("reefer".to_string()),
+            branch: Some("chicago".to_string()),
+            document_type: Some("invoice".to_string()),
+            ..DocumentTemplateAssignmentCriteria::default()
+        };
+
+        let resolved = document_template_resolve_default_assignment(&assignments, &criteria)
+            .expect("specific default should resolve");
+
+        assert_eq!(resolved.template_id, "tmpl-reefer");
+        assert_eq!(resolved.assignment_id, "assign-customer-reefer-invoice");
+        assert_eq!(resolved.matched_specificity, 5);
+    }
+
+    #[test]
+    fn document_template_default_assignment_validates_and_audits_changes() {
+        let request = DocumentTemplateAssignmentSaveRequest {
+            template_id: "tmpl-1".to_string(),
+            criteria: DocumentTemplateAssignmentCriteria {
+                customer_id: Some(" cust-1 ".to_string()),
+                carrier_id: Some(" carrier-1 ".to_string()),
+                load_type: Some(" contract ".to_string()),
+                mode: Some(" truckload ".to_string()),
+                equipment: Some(" reefer ".to_string()),
+                branch: Some(" chicago ".to_string()),
+                document_type: Some(" invoice ".to_string()),
+            },
+            reason: Some(" Use customer-specific invoice ".to_string()),
+        };
+
+        let response = document_template_save_default_assignment("assign-1", request)
+            .expect("assignment should save");
+
+        assert_eq!(response.assignment.template_id, "tmpl-1");
+        assert_eq!(
+            response.assignment.criteria.document_type.as_deref(),
+            Some("invoice")
+        );
+        assert_eq!(
+            response.audit_event.operation,
+            "document_template_assignment_updated"
+        );
+        assert_eq!(response.audit_event.assignment_id, "assign-1");
+        assert_eq!(
+            response.audit_event.reason.as_deref(),
+            Some("Use customer-specific invoice")
+        );
+
+        let invalid = DocumentTemplateAssignmentSaveRequest {
+            template_id: "tmpl-1".to_string(),
+            criteria: DocumentTemplateAssignmentCriteria::default(),
+            reason: None,
+        };
+        assert_eq!(
+            document_template_save_default_assignment("assign-2", invalid).unwrap_err(),
+            "document_template_assignment_document_type_required"
+        );
+    }
+
+    #[test]
+    fn document_template_clone_creates_new_draft_and_preserves_source_content() {
+        let source_draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body:
+                "Invoice {{load.number}} for {{customer.name}} total {{pricing.total_rate}}"
+                    .to_string(),
+            header: "Saber Logistics".to_string(),
+            footer: "Thank you".to_string(),
+            logo_url: Some("/assets/company-logo.png".to_string()),
+            signature_blocks: vec![DocumentTemplateSignatureBlock {
+                role: "customer".to_string(),
+                label: "Customer Signature".to_string(),
+                required: true,
+            }],
+            page_settings: DocumentTemplatePageSettings {
+                page_size: "letter".to_string(),
+                orientation: "portrait".to_string(),
+                margin_top: 48,
+                margin_right: 36,
+                margin_bottom: 48,
+                margin_left: 36,
+            },
+            terms: "Payment due in 30 days to {{company.legal_name}}".to_string(),
+        };
+        let branding = complete_document_template_branding_record();
+        let request = DocumentTemplateCloneRequest {
+            new_template_name: "Invoice copy".to_string(),
+            source_draft: source_draft.clone(),
+            branding: Some(branding.clone()),
+            reason: Some("Start customer variation".to_string()),
+        };
+
+        let response =
+            document_template_clone_template("tmpl-invoice", request).expect("clone should work");
+
+        assert_eq!(response.source_template_id, "tmpl-invoice");
+        assert_eq!(response.template.id, "tmpl-invoice-clone");
+        assert_eq!(response.template.template_name, "Invoice copy");
+        assert_eq!(response.template.status, "draft");
+        assert_eq!(response.version.version, "v1");
+        assert_eq!(response.version.previous_version, None);
+        assert_eq!(
+            response.version.draft.template_body,
+            source_draft.template_body
+        );
+        assert_eq!(response.version.draft.logo_url, source_draft.logo_url);
+        assert_eq!(
+            response.version.draft.signature_blocks[0].label,
+            "Customer Signature"
+        );
+        assert_eq!(response.version.draft.page_settings.margin_top, 48);
+        assert_eq!(response.version.draft.terms, source_draft.terms);
+        assert_eq!(
+            response
+                .branding
+                .as_ref()
+                .map(|branding| branding.legal_name.as_str()),
+            Some("Saber Logistics LLC")
+        );
+        assert_eq!(
+            response.audit_event.operation,
+            "document_template_cloned_to_draft"
+        );
+    }
+
+    #[test]
+    fn document_template_clone_rejects_missing_source_or_name() {
+        let request = DocumentTemplateCloneRequest {
+            new_template_name: "Invoice copy".to_string(),
+            source_draft: DocumentTemplateEditorDraft {
+                template_body: "Body".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+            branding: None,
+            reason: None,
+        };
+
+        assert_eq!(
+            document_template_clone_template("", request).unwrap_err(),
+            "document_template_clone_source_required"
+        );
+
+        let request = DocumentTemplateCloneRequest {
+            new_template_name: " ".to_string(),
+            source_draft: DocumentTemplateEditorDraft {
+                template_body: "Body".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+            branding: None,
+            reason: None,
+        };
+        assert_eq!(
+            document_template_clone_template("tmpl-1", request).unwrap_err(),
+            "document_template_clone_name_required"
+        );
+    }
+
+    #[test]
+    fn document_template_required_document_mapping_tracks_workflows_using_template() {
+        let request = DocumentTemplateRequiredDocumentMappingSaveRequest {
+            workflow_id: "wf-billing".to_string(),
+            workflow_name: "Billing packet".to_string(),
+            template_id: "tmpl-invoice".to_string(),
+            load_status: " delivered ".to_string(),
+            customer_rule: Some(" customer:acme ".to_string()),
+            document_type: " invoice ".to_string(),
+            required: true,
+            active: true,
+            reason: Some("Billing requires invoice after delivery".to_string()),
+        };
+
+        let response = document_template_save_required_document_mapping("map-1", request)
+            .expect("mapping should validate");
+
+        assert_eq!(response.mapping.mapping_id, "map-1");
+        assert_eq!(response.mapping.workflow_id, "wf-billing");
+        assert_eq!(response.mapping.template_id, "tmpl-invoice");
+        assert_eq!(response.mapping.load_status, "delivered");
+        assert_eq!(
+            response.mapping.customer_rule.as_deref(),
+            Some("customer:acme")
+        );
+        assert_eq!(response.mapping.document_type, "invoice");
+        assert!(response.mapping.required);
+        assert_eq!(
+            response.audit_event.operation,
+            "document_template_required_document_mapping_updated"
+        );
+
+        let workflows = document_template_required_document_workflows_for_template(
+            "tmpl-invoice",
+            &[response.mapping.clone()],
+        );
+        assert_eq!(workflows.len(), 1);
+        assert_eq!(workflows[0].workflow_name, "Billing packet");
+    }
+
+    #[test]
+    fn document_template_archive_blocks_active_required_document_dependencies() {
+        let mappings = vec![
+            DocumentTemplateRequiredDocumentMapping {
+                mapping_id: "map-1".to_string(),
+                workflow_id: "wf-billing".to_string(),
+                workflow_name: "Billing packet".to_string(),
+                template_id: "tmpl-invoice".to_string(),
+                load_status: "delivered".to_string(),
+                customer_rule: Some("customer:acme".to_string()),
+                document_type: "invoice".to_string(),
+                required: true,
+                active: true,
+            },
+            DocumentTemplateRequiredDocumentMapping {
+                mapping_id: "map-2".to_string(),
+                workflow_id: "wf-archived".to_string(),
+                workflow_name: "Inactive workflow".to_string(),
+                template_id: "tmpl-invoice".to_string(),
+                load_status: "closed".to_string(),
+                customer_rule: None,
+                document_type: "pod".to_string(),
+                required: true,
+                active: false,
+            },
+        ];
+
+        let check = document_template_archive_dependency_check("tmpl-invoice", &mappings);
+        assert!(check.blocked);
+        assert_eq!(check.blocking_workflows.len(), 1);
+        assert_eq!(check.blocking_workflows[0].workflow_id, "wf-billing");
+        assert_eq!(
+            validate_document_template_archive_dependencies("tmpl-invoice", &mappings),
+            Err("document_template_archive_blocked_by_required_document_workflow")
+        );
+        assert_eq!(
+            validate_document_template_archive_dependencies("tmpl-other", &mappings),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn document_template_usage_tracking_records_generated_document_metadata() {
+        let request = DocumentTemplateUsageRecordRequest {
+            load_id: "00000000-0000-0000-0000-000000000101".to_string(),
+            generated_document_id: "00000000-0000-0000-0000-000000000202".to_string(),
+            template_version: " v3 ".to_string(),
+            document_type: " invoice ".to_string(),
+        };
+
+        let response =
+            document_template_record_usage("tmpl-invoice", request).expect("usage should record");
+
+        assert_eq!(response.usage.template_id, "tmpl-invoice");
+        assert_eq!(response.usage.template_version, "v3");
+        assert_eq!(
+            response.usage.load_id,
+            "00000000-0000-0000-0000-000000000101"
+        );
+        assert_eq!(
+            response.usage.generated_document_id,
+            "00000000-0000-0000-0000-000000000202"
+        );
+        assert_eq!(response.usage.actor, "current_user");
+        assert_eq!(response.usage.generated_at, "pending_persisted_timestamp");
+        assert_eq!(
+            response.audit_event.operation,
+            "document_template_usage_recorded"
+        );
+    }
+
+    #[test]
+    fn document_template_usage_history_filters_by_template_for_inspector() {
+        let usage = vec![
+            DocumentTemplateUsageRecord {
+                usage_id: "usage-1".to_string(),
+                template_id: "tmpl-invoice".to_string(),
+                template_version: "v1".to_string(),
+                generated_document_id: "doc-1".to_string(),
+                load_id: "load-1".to_string(),
+                document_type: "invoice".to_string(),
+                actor: "ops@sabertms.com".to_string(),
+                generated_at: "2026-05-28T12:00:00Z".to_string(),
+            },
+            DocumentTemplateUsageRecord {
+                usage_id: "usage-2".to_string(),
+                template_id: "tmpl-other".to_string(),
+                template_version: "v1".to_string(),
+                generated_document_id: "doc-2".to_string(),
+                load_id: "load-2".to_string(),
+                document_type: "bol".to_string(),
+                actor: "ops@sabertms.com".to_string(),
+                generated_at: "2026-05-28T12:01:00Z".to_string(),
+            },
+        ];
+
+        let history = document_template_usage_history_for_template("tmpl-invoice", &usage);
+
+        assert_eq!(history.template_id, "tmpl-invoice");
+        assert_eq!(history.usage.len(), 1);
+        assert_eq!(history.usage[0].usage_id, "usage-1");
+    }
+
+    #[test]
+    fn document_template_permissions_separate_expected_actions() {
+        assert_eq!(
+            document_template_permission_catalog()
+                .iter()
+                .map(|permission| permission.action)
+                .collect::<Vec<_>>(),
+            vec!["view", "create", "edit", "approve", "publish", "archive", "generate"]
+        );
+        assert_eq!(
+            document_template_permission_for_action("approve"),
+            Ok("document_templates.approve")
+        );
+        assert_eq!(
+            document_template_permission_for_action("generate"),
+            Ok("document_templates.generate")
+        );
+        assert_eq!(
+            document_template_permission_for_action("delete"),
+            Err("invalid_document_template_permission_action")
+        );
+    }
+
+    #[test]
+    fn document_template_permission_gate_accepts_specific_or_legacy_document_permission() {
+        let specific = vec!["document_templates.publish".to_string()];
+        let legacy = vec!["search.documents".to_string()];
+        let missing = vec!["search.loads".to_string()];
+
+        assert_eq!(
+            validate_document_template_action_permission(&specific, "publish"),
+            Ok("document_templates.publish")
+        );
+        assert_eq!(
+            validate_document_template_action_permission(&legacy, "publish"),
+            Ok("document_templates.publish")
+        );
+        assert_eq!(
+            validate_document_template_action_permission(&missing, "publish"),
+            Err("document_template_permission_forbidden")
         );
     }
 }

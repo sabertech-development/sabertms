@@ -1,3 +1,4 @@
+use chrono::{Datelike, TimeZone};
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use leptos::*;
@@ -158,6 +159,31 @@ struct TrackingLateDeliveryRiskResult {
     saved_view_id: Option<&'static str>,
     task_condition: Option<String>,
     task_action: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingEtaConfidenceInput {
+    now: String,
+    eta: Option<String>,
+    current_location_at: Option<String>,
+    current_location_freshness: Option<String>,
+    gps_status: Option<String>,
+    current_location_source: Option<String>,
+    last_check_call_at: Option<String>,
+    route_progress_state: Option<String>,
+    route_progress_percent: Option<i32>,
+    pickup_at: Option<String>,
+    delivery_at: Option<String>,
+    carrier_response_state: Option<String>,
+    manual_override_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingEtaConfidenceResult {
+    score: u8,
+    label: &'static str,
+    row_state: &'static str,
+    reasons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -401,6 +427,14 @@ struct TrackingLoadRecord {
     #[serde(default)]
     eta_confidence: Option<String>,
     #[serde(default)]
+    eta_manual_override_state: Option<String>,
+    #[serde(default)]
+    route_progress_state: Option<String>,
+    #[serde(default)]
+    route_progress_percent: Option<i32>,
+    #[serde(default)]
+    carrier_response_state: Option<String>,
+    #[serde(default)]
     eta_history: Vec<TrackingEtaHistoryEvent>,
     #[serde(default)]
     gps_pings: Vec<TrackingGpsPing>,
@@ -408,6 +442,24 @@ struct TrackingLoadRecord {
     check_calls: Vec<TrackingCheckCall>,
     #[serde(default)]
     customer_updates: Vec<TrackingCustomerUpdate>,
+    #[serde(default)]
+    customer_update_sla_timezone: Option<String>,
+    #[serde(default)]
+    customer_update_sla_business_days: Vec<String>,
+    #[serde(default)]
+    customer_update_sla_business_start: Option<String>,
+    #[serde(default)]
+    customer_update_sla_business_end: Option<String>,
+    #[serde(default)]
+    customer_update_sla_holiday_dates: Vec<String>,
+    #[serde(default)]
+    customer_update_sla_interval_minutes: Option<i64>,
+    #[serde(default)]
+    customer_update_sla_due_soon_minutes: Option<i64>,
+    #[serde(default)]
+    customer_escalations: Vec<TrackingCustomerEscalation>,
+    #[serde(default)]
+    stloads_visibility_issues: Vec<TrackingStloadsVisibilityIssue>,
     #[serde(default)]
     related_documents: Vec<TrackingRelatedDocument>,
     #[serde(default)]
@@ -426,6 +478,8 @@ struct TrackingLoadRecord {
     mode: Option<String>,
     #[serde(default)]
     equipment_requirements: Option<String>,
+    #[serde(default)]
+    tracking_stops: Vec<TrackingStop>,
     #[serde(default)]
     route_timeline: Vec<TrackingTimelineEvent>,
     #[serde(default)]
@@ -466,6 +520,44 @@ struct TrackingTimelineEvent {
     stop_sequence: Option<u32>,
     #[serde(default)]
     location: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct TrackingStop {
+    stop_sequence: u32,
+    #[serde(default)]
+    stop_type: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    appointment_start: Option<String>,
+    #[serde(default)]
+    appointment_end: Option<String>,
+    #[serde(default)]
+    eta: Option<String>,
+    #[serde(default)]
+    arrival_status: Option<String>,
+    #[serde(default)]
+    departure_status: Option<String>,
+    #[serde(default)]
+    current_location: Option<String>,
+    #[serde(default)]
+    exception_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStopRow {
+    stop_sequence: u32,
+    label: String,
+    detail: String,
+    risk_state: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingNextStopRisk {
+    stop_sequence: u32,
+    filter_value: &'static str,
+    reason: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -572,6 +664,65 @@ struct TrackingCustomerUpdateRow {
     label: String,
     detail: String,
     tracking_event_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct TrackingCustomerEscalation {
+    escalation_id: String,
+    owner: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    state: String,
+    created_at: String,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    resolved_at: Option<String>,
+    #[serde(default)]
+    route_target: Option<String>,
+    #[serde(default)]
+    audit_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerEscalationRow {
+    label: String,
+    detail: String,
+    route_target: Option<String>,
+    audit_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct TrackingStloadsVisibilityIssue {
+    issue_id: String,
+    issue_type: String,
+    #[serde(default)]
+    loadboard_record_id: Option<String>,
+    #[serde(default)]
+    portal_route: Option<String>,
+    status: String,
+    failure_reason: String,
+    #[serde(default)]
+    retry_eligible: bool,
+    #[serde(default)]
+    retry_count: u32,
+    #[serde(default)]
+    next_retry_at: Option<String>,
+    last_seen_at: String,
+    #[serde(default)]
+    action_route: Option<String>,
+    #[serde(default)]
+    audit_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStloadsVisibilityIssueRow {
+    label: String,
+    detail: String,
+    portal_route: Option<String>,
+    action_route: Option<String>,
+    audit_route: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -763,6 +914,22 @@ struct TrackingDeliveryMilestoneSubmissionPlan {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingRouteMilestoneEvent {
+    milestone: String,
+    timestamp: String,
+    source: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingRouteMilestoneValidationResult {
+    state: &'static str,
+    next_expected: &'static str,
+    blocker: Option<String>,
+    correction_route: Option<String>,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TrackingCarrierUpdateRequestDraft {
     channel: String,
     recipient: String,
@@ -812,6 +979,62 @@ struct TrackingCustomerUpdateSubmissionPlan {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerUpdateSlaPolicy {
+    timezone: String,
+    business_days: Vec<String>,
+    business_start: String,
+    business_end: String,
+    holiday_dates: Vec<String>,
+    interval_business_minutes: i64,
+    due_soon_minutes: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerUpdateSlaOverride {
+    business_days: Vec<String>,
+    business_start: String,
+    business_end: String,
+    interval_business_minutes: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerUpdateSlaInput {
+    now: String,
+    last_customer_update_at: Option<String>,
+    policy: TrackingCustomerUpdateSlaPolicy,
+    customer_override: Option<TrackingCustomerUpdateSlaOverride>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerUpdateSlaResult {
+    state: &'static str,
+    deadline: String,
+    minutes_until_due: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerEscalationDraft {
+    owner: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    eta_context: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerEscalationSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    saved_view_effect: &'static str,
+    inspector_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TrackingTaskCreationDraft {
     condition_key: String,
     title: String,
@@ -832,6 +1055,39 @@ struct TrackingTaskCreationSubmissionPlan {
     body: String,
     link_effect: &'static str,
     duplicate_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCheckCallReminderRule {
+    match_value: String,
+    interval_minutes: i64,
+    queue: Option<String>,
+    assign_to_owner: bool,
+    priority: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCheckCallReminderPolicy {
+    now: String,
+    default_interval_minutes: i64,
+    due_soon_minutes: i64,
+    customer_rules: Vec<TrackingCheckCallReminderRule>,
+    carrier_rules: Vec<TrackingCheckCallReminderRule>,
+    status_rules: Vec<TrackingCheckCallReminderRule>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCheckCallReminder {
+    condition_key: &'static str,
+    title: String,
+    task_type: &'static str,
+    queue: String,
+    owner: Option<String>,
+    priority: String,
+    due_at: String,
+    reason: String,
+    route: &'static str,
     audit_effect: &'static str,
 }
 
@@ -922,6 +1178,26 @@ struct TrackingGpsRefreshSubmissionPlan {
     body: String,
     retry_state_effect: &'static str,
     provider_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStloadsVisibilityRetryDraft {
+    issue_id: String,
+    action: String,
+    requested_at: String,
+    reason: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStloadsVisibilityRetryPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    record_link_effect: &'static str,
+    retry_effect: &'static str,
     audit_effect: &'static str,
 }
 
@@ -1797,6 +2073,7 @@ fn tracking_row(
 ) -> impl IntoView {
     let detail_href = format!("/loads/{}", urlencoding::encode(&load.id));
     let row_class = tracking_row_class(&load);
+    let eta_confidence = tracking_eta_confidence_display(&load);
     let on_select = Rc::new(on_select);
     let on_clear = Rc::new(on_clear);
     let on_move = Rc::new(on_move);
@@ -1855,7 +2132,7 @@ fn tracking_row(
             <td data-label="Location">{operator_text(load.current_location.as_deref())}</td>
             <td data-label="Last Update">{format_short_timestamp(&load.updated_at)}</td>
             <td data-label="ETA">{format_optional_timestamp(load.eta.as_deref())}</td>
-            <td data-label="Confidence">{operator_text(load.eta_confidence.as_deref())}</td>
+            <td data-label="Confidence">{eta_confidence}</td>
             <td data-label="Next Call">{format_optional_timestamp(load.next_check_call_due.as_deref())}</td>
             <td data-label="GPS">{operator_text(load.gps_status.as_deref())}</td>
             <td data-label="Exception">{tracking_exception_label(load.exception_state.as_deref())}</td>
@@ -1888,6 +2165,8 @@ fn tracking_inspector(
     let gps_ping_rows = tracking_gps_ping_rows(&load, permissions);
     let check_call_rows = tracking_check_call_rows(&load, permissions);
     let customer_update_rows = tracking_customer_update_rows(&load, permissions);
+    let customer_escalation_rows = tracking_customer_escalation_rows(&load);
+    let stloads_visibility_rows = tracking_stloads_visibility_issue_rows(&load);
     let eta_history_rows = tracking_eta_history_rows(&load, permissions);
     let timeline_rows = tracking_inspector_timeline_rows(&load);
     let action_links = tracking_inspector_action_links(&load);
@@ -1945,9 +2224,11 @@ fn tracking_inspector(
                 <dt>"ETA"</dt>
                 <dd>{format_optional_timestamp(load.eta.as_deref())}</dd>
                 <dt>"Confidence"</dt>
-                <dd>{operator_text(load.eta_confidence.as_deref())}</dd>
+                <dd>{tracking_eta_confidence_detail(&load)}</dd>
                 <dt>"GPS"</dt>
                 <dd>{operator_text(load.gps_status.as_deref())}</dd>
+                <dt>"Customer Update SLA"</dt>
+                <dd>{tracking_customer_update_sla_detail(&load)}</dd>
                 <dt>"Next Call"</dt>
                 <dd>{format_optional_timestamp(load.next_check_call_due.as_deref())}</dd>
                 <dt>"Tracking"</dt>
@@ -2070,6 +2351,57 @@ fn tracking_inspector(
                                 {row.detail}
                                 {row.tracking_event_route.map(|route| view! {
                                     <a class="tracking-inline-link" href=route>" Tracking event"</a>
+                                })}
+                            </strong>
+                        </div>
+                    }).collect_view().into_view()
+                }}
+            </div>
+        </section>
+
+        <section class="tracking-inspector-section">
+            <h3>"Customer Escalations"</h3>
+            <div class="tracking-inspector-list">
+                {if customer_escalation_rows.is_empty() {
+                    view! { <p class="tracking-inspector-empty">"No customer escalations returned."</p> }.into_view()
+                } else {
+                    customer_escalation_rows.into_iter().map(|row| view! {
+                        <div class="tracking-inspector-list-row">
+                            <span>{row.label}</span>
+                            <strong>
+                                {row.detail}
+                                {row.route_target.map(|route| view! {
+                                    <a class="tracking-inline-link" href=route>" Open"</a>
+                                })}
+                                {row.audit_route.map(|route| view! {
+                                    <a class="tracking-inline-link" href=route>" Audit"</a>
+                                })}
+                            </strong>
+                        </div>
+                    }).collect_view().into_view()
+                }}
+            </div>
+        </section>
+
+        <section class="tracking-inspector-section">
+            <h3>"STLoads Visibility"</h3>
+            <div class="tracking-inspector-list">
+                {if stloads_visibility_rows.is_empty() {
+                    view! { <p class="tracking-inspector-empty">"No STLoads visibility issues returned."</p> }.into_view()
+                } else {
+                    stloads_visibility_rows.into_iter().map(|row| view! {
+                        <div class="tracking-inspector-list-row">
+                            <span>{row.label}</span>
+                            <strong>
+                                {row.detail}
+                                {row.portal_route.map(|route| view! {
+                                    <a class="tracking-inline-link" href=route>" STLoads"</a>
+                                })}
+                                {row.action_route.map(|route| view! {
+                                    <a class="tracking-inline-link" href=route>" Retry"</a>
+                                })}
+                                {row.audit_route.map(|route| view! {
+                                    <a class="tracking-inline-link" href=route>" Audit"</a>
                                 })}
                             </strong>
                         </div>
@@ -2214,12 +2546,12 @@ fn tracking_view_data_route(
         "q",
         &tracking_backend_search_value(&filters.query),
     );
-    upsert_query_pair(&mut pairs, "status", &filters.status);
-    upsert_query_pair(&mut pairs, "date_range", &filters.date_range);
-    upsert_query_pair(&mut pairs, "customer", &filters.customer);
-    upsert_query_pair(&mut pairs, "carrier", &filters.carrier);
-    upsert_query_pair(&mut pairs, "owner", &filters.owner);
-    upsert_query_pair(&mut pairs, "stloads_state", &filters.stloads_state);
+    upsert_tracking_filter_override(&mut pairs, "status", &filters.status);
+    upsert_tracking_filter_override(&mut pairs, "date_range", &filters.date_range);
+    upsert_tracking_filter_override(&mut pairs, "customer", &filters.customer);
+    upsert_tracking_filter_override(&mut pairs, "carrier", &filters.carrier);
+    upsert_tracking_filter_override(&mut pairs, "owner", &filters.owner);
+    upsert_tracking_filter_override(&mut pairs, "stloads_state", &filters.stloads_state);
     if let Some(tracking_state) = tracking_state_filter(filters) {
         upsert_query_pair(&mut pairs, "tracking_state", &tracking_state);
     }
@@ -2244,6 +2576,12 @@ fn tracking_export_route(
         "/api/loadboard/loads/export?",
         1,
     )
+}
+
+fn upsert_tracking_filter_override(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
+    if !value.trim().is_empty() {
+        upsert_query_pair(pairs, key, value);
+    }
 }
 
 fn tracking_backend_search_value(value: &str) -> String {
@@ -2891,6 +3229,154 @@ fn tracking_timeline_event_row(event: TrackingTimelineEvent) -> Option<(String, 
     Some((label, detail))
 }
 
+fn tracking_multi_stop_rows(load: &TrackingLoadRecord) -> Vec<TrackingStopRow> {
+    let mut stops = load.tracking_stops.clone();
+    stops.sort_by_key(|stop| stop.stop_sequence);
+
+    stops
+        .into_iter()
+        .map(|stop| {
+            let stop_type = tracking_stop_type_label(stop.stop_type.as_deref());
+            let mut details = Vec::new();
+
+            let location = operator_text(stop.location.as_deref());
+            if location != "-" {
+                details.push(location);
+            }
+
+            let appointment_start = format_optional_timestamp(stop.appointment_start.as_deref());
+            let appointment_end = format_optional_timestamp(stop.appointment_end.as_deref());
+            if appointment_start != "-" || appointment_end != "-" {
+                details.push(format!("Appt {appointment_start} - {appointment_end}"));
+            }
+
+            let eta = format_optional_timestamp(stop.eta.as_deref());
+            if eta != "-" {
+                details.push(format!("ETA {eta}"));
+            }
+
+            let arrival = tracking_stop_status_label(stop.arrival_status.as_deref());
+            if arrival != "-" {
+                details.push(arrival);
+            }
+
+            let departure = tracking_stop_status_label(stop.departure_status.as_deref());
+            if departure != "-" {
+                details.push(departure);
+            }
+
+            let current_location = operator_text(stop.current_location.as_deref());
+            if current_location != "-" {
+                details.push(format!("Current {current_location}"));
+            }
+
+            let risk_reason = tracking_stop_risk_reason(stop.exception_state.as_deref());
+            if risk_reason != "-" {
+                details.push(risk_reason.clone());
+            }
+
+            TrackingStopRow {
+                stop_sequence: stop.stop_sequence,
+                label: format!("Stop {} - {stop_type}", stop.stop_sequence),
+                detail: details.join(" | "),
+                risk_state: tracking_stop_risk_state(stop.exception_state.as_deref()),
+            }
+        })
+        .collect()
+}
+
+fn tracking_stop_timeline_rows(
+    load: &TrackingLoadRecord,
+    stop_sequence: u32,
+) -> Vec<(String, String)> {
+    let mut timeline: Vec<TrackingTimelineEvent> = load
+        .route_timeline
+        .iter()
+        .filter(|event| event.stop_sequence == Some(stop_sequence))
+        .cloned()
+        .collect();
+    timeline.sort_by(|left, right| {
+        left.timestamp
+            .cmp(&right.timestamp)
+            .then_with(|| left.label.cmp(&right.label))
+    });
+
+    timeline
+        .into_iter()
+        .filter_map(tracking_timeline_event_row)
+        .collect()
+}
+
+fn tracking_next_stop_risk_filter(load: &TrackingLoadRecord) -> Option<TrackingNextStopRisk> {
+    let mut stops = load.tracking_stops.clone();
+    stops.sort_by_key(|stop| stop.stop_sequence);
+
+    stops.into_iter().find_map(|stop| {
+        let reason = tracking_stop_risk_reason(stop.exception_state.as_deref());
+        (tracking_stop_risk_state(stop.exception_state.as_deref()) == "risk").then_some(
+            TrackingNextStopRisk {
+                stop_sequence: stop.stop_sequence,
+                filter_value: "next_stop_risk",
+                reason,
+            },
+        )
+    })
+}
+
+fn tracking_stop_type_label(value: Option<&str>) -> String {
+    match value
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pickup" => "Pickup".to_string(),
+        "delivery" => "Delivery".to_string(),
+        other if !other.is_empty() => tracking_operator_label(other),
+        _ => "Stop".to_string(),
+    }
+}
+
+fn tracking_stop_status_label(value: Option<&str>) -> String {
+    value
+        .map(tracking_operator_label)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn tracking_stop_risk_state(value: Option<&str>) -> &'static str {
+    let value = value.unwrap_or_default().trim().to_ascii_lowercase();
+    if value.is_empty() || matches!(value.as_str(), "clear" | "current" | "resolved") {
+        "clear"
+    } else {
+        "risk"
+    }
+}
+
+fn tracking_stop_risk_reason(value: Option<&str>) -> String {
+    let value = value.unwrap_or_default().trim();
+    if tracking_stop_risk_state(Some(value)) == "clear" {
+        "-".to_string()
+    } else {
+        tracking_operator_label(value)
+    }
+}
+
+fn tracking_operator_label(value: &str) -> String {
+    let normalized = value
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+
+    let mut chars = normalized.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 fn normalized_timeline_detail(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -3388,6 +3874,405 @@ fn tracking_customer_update_event_route(
             urlencoding::encode(&event_id)
         )
     })
+}
+
+fn tracking_customer_update_sla_detail(load: &TrackingLoadRecord) -> String {
+    let policy = tracking_customer_update_sla_policy(load);
+    let last_customer_update_at = tracking_latest_customer_update_timestamp(load);
+    match tracking_customer_update_sla(&TrackingCustomerUpdateSlaInput {
+        now: load.updated_at.clone(),
+        last_customer_update_at,
+        policy,
+        customer_override: None,
+    }) {
+        Ok(result) => format!(
+            "{} | Due {} | {}",
+            tracking_location_signal(Some(result.state)),
+            format_optional_timestamp(Some(&result.deadline)),
+            result.reason
+        ),
+        Err(_) => "-".to_string(),
+    }
+}
+
+fn tracking_customer_update_sla_policy(
+    load: &TrackingLoadRecord,
+) -> TrackingCustomerUpdateSlaPolicy {
+    TrackingCustomerUpdateSlaPolicy {
+        timezone: normalized_timeline_detail(load.customer_update_sla_timezone.as_deref())
+            .or_else(|| normalized_timeline_detail(load.appointment_timezone.as_deref()))
+            .unwrap_or_else(|| "Company timezone".to_string()),
+        business_days: if load.customer_update_sla_business_days.is_empty() {
+            vec![
+                "monday".to_string(),
+                "tuesday".to_string(),
+                "wednesday".to_string(),
+                "thursday".to_string(),
+                "friday".to_string(),
+            ]
+        } else {
+            load.customer_update_sla_business_days.clone()
+        },
+        business_start: normalized_timeline_detail(
+            load.customer_update_sla_business_start.as_deref(),
+        )
+        .unwrap_or_else(|| "08:00".to_string()),
+        business_end: normalized_timeline_detail(load.customer_update_sla_business_end.as_deref())
+            .unwrap_or_else(|| "17:00".to_string()),
+        holiday_dates: load.customer_update_sla_holiday_dates.clone(),
+        interval_business_minutes: load.customer_update_sla_interval_minutes.unwrap_or(240),
+        due_soon_minutes: load.customer_update_sla_due_soon_minutes.unwrap_or(60),
+    }
+}
+
+fn tracking_latest_customer_update_timestamp(load: &TrackingLoadRecord) -> Option<String> {
+    load.customer_updates
+        .iter()
+        .filter_map(|update| normalized_timeline_detail(Some(&update.timestamp)))
+        .max()
+}
+
+fn tracking_customer_update_sla(
+    input: &TrackingCustomerUpdateSlaInput,
+) -> Result<TrackingCustomerUpdateSlaResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_now")?;
+    let mut policy = input.policy.clone();
+    if let Some(override_policy) = &input.customer_override {
+        policy.business_days = override_policy.business_days.clone();
+        policy.business_start = override_policy.business_start.clone();
+        policy.business_end = override_policy.business_end.clone();
+        policy.interval_business_minutes = override_policy.interval_business_minutes;
+    }
+
+    tracking_validate_customer_update_sla_policy(&policy)?;
+
+    let anchor = match input
+        .last_customer_update_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => tracking_parse_policy_timestamp(value, "invalid_customer_update_at")?,
+        None => now,
+    };
+    let deadline =
+        tracking_add_business_minutes(anchor, policy.interval_business_minutes, &policy)?;
+    let minutes_until_due = (deadline - now).num_minutes();
+    let state = if minutes_until_due < 0 {
+        "overdue"
+    } else if minutes_until_due <= policy.due_soon_minutes {
+        "due_soon"
+    } else {
+        "current"
+    };
+    let reason = match state {
+        "overdue" => "Business deadline is overdue",
+        "due_soon" => "Business deadline is approaching",
+        _ => "Business deadline is current",
+    }
+    .to_string();
+
+    Ok(TrackingCustomerUpdateSlaResult {
+        state,
+        deadline: tracking_policy_timestamp_string(deadline),
+        minutes_until_due,
+        reason,
+    })
+}
+
+fn tracking_validate_customer_update_sla_policy(
+    policy: &TrackingCustomerUpdateSlaPolicy,
+) -> Result<(), String> {
+    if policy.interval_business_minutes <= 0 || policy.due_soon_minutes < 0 {
+        return Err("invalid_customer_update_sla_minutes".to_string());
+    }
+    let start = tracking_parse_business_minutes(&policy.business_start)?;
+    let end = tracking_parse_business_minutes(&policy.business_end)?;
+    if start >= end {
+        return Err("invalid_customer_update_business_hours".to_string());
+    }
+    if tracking_customer_update_business_days(policy).is_empty() {
+        return Err("invalid_customer_update_business_days".to_string());
+    }
+    Ok(())
+}
+
+fn tracking_add_business_minutes(
+    anchor: chrono::DateTime<chrono::FixedOffset>,
+    mut minutes: i64,
+    policy: &TrackingCustomerUpdateSlaPolicy,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    let start = tracking_parse_business_minutes(&policy.business_start)?;
+    let end = tracking_parse_business_minutes(&policy.business_end)?;
+    let mut cursor = tracking_customer_update_business_cursor(anchor, start, end, policy)?;
+
+    while minutes > 0 {
+        if !tracking_is_customer_update_business_day(cursor, policy) {
+            cursor = tracking_next_customer_update_business_start(cursor, start, policy)?;
+            continue;
+        }
+
+        let end_at = tracking_timestamp_with_business_minutes(cursor, end)?;
+        if cursor >= end_at {
+            cursor = tracking_next_customer_update_business_start(cursor, start, policy)?;
+            continue;
+        }
+
+        let available = (end_at - cursor).num_minutes();
+        if minutes <= available {
+            return Ok(cursor + chrono::Duration::minutes(minutes));
+        }
+        minutes -= available;
+        cursor = tracking_next_customer_update_business_start(cursor, start, policy)?;
+    }
+
+    Ok(cursor)
+}
+
+fn tracking_customer_update_business_cursor(
+    anchor: chrono::DateTime<chrono::FixedOffset>,
+    start: i64,
+    end: i64,
+    policy: &TrackingCustomerUpdateSlaPolicy,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    if !tracking_is_customer_update_business_day(anchor, policy) {
+        return tracking_next_customer_update_business_start(anchor, start, policy);
+    }
+
+    let day_start = tracking_timestamp_with_business_minutes(anchor, start)?;
+    let day_end = tracking_timestamp_with_business_minutes(anchor, end)?;
+    if anchor < day_start {
+        Ok(day_start)
+    } else if anchor >= day_end {
+        tracking_next_customer_update_business_start(anchor, start, policy)
+    } else {
+        Ok(anchor)
+    }
+}
+
+fn tracking_next_customer_update_business_start(
+    cursor: chrono::DateTime<chrono::FixedOffset>,
+    start: i64,
+    policy: &TrackingCustomerUpdateSlaPolicy,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    let mut next = cursor + chrono::Duration::days(1);
+    for _ in 0..14 {
+        let candidate = tracking_timestamp_with_business_minutes(next, start)?;
+        if tracking_is_customer_update_business_day(candidate, policy) {
+            return Ok(candidate);
+        }
+        next = candidate + chrono::Duration::days(1);
+    }
+    Err("customer_update_business_day_unavailable".to_string())
+}
+
+fn tracking_is_customer_update_business_day(
+    value: chrono::DateTime<chrono::FixedOffset>,
+    policy: &TrackingCustomerUpdateSlaPolicy,
+) -> bool {
+    let days = tracking_customer_update_business_days(policy);
+    let weekday = value.weekday().num_days_from_monday();
+    let date = value.format("%Y-%m-%d").to_string();
+    days.contains(&weekday) && !policy.holiday_dates.iter().any(|holiday| holiday == &date)
+}
+
+fn tracking_customer_update_business_days(policy: &TrackingCustomerUpdateSlaPolicy) -> Vec<u32> {
+    policy
+        .business_days
+        .iter()
+        .filter_map(|day| match tracking_policy_token(day).as_str() {
+            "monday" | "mon" => Some(0),
+            "tuesday" | "tue" | "tues" => Some(1),
+            "wednesday" | "wed" => Some(2),
+            "thursday" | "thu" | "thur" | "thurs" => Some(3),
+            "friday" | "fri" => Some(4),
+            "saturday" | "sat" => Some(5),
+            "sunday" | "sun" => Some(6),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tracking_parse_business_minutes(value: &str) -> Result<i64, String> {
+    let Some((hour, minute)) = value.trim().split_once(':') else {
+        return Err("invalid_customer_update_business_hours".to_string());
+    };
+    let hour: i64 = hour
+        .parse()
+        .map_err(|_| "invalid_customer_update_business_hours".to_string())?;
+    let minute: i64 = minute
+        .parse()
+        .map_err(|_| "invalid_customer_update_business_hours".to_string())?;
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) {
+        return Err("invalid_customer_update_business_hours".to_string());
+    }
+    Ok(hour * 60 + minute)
+}
+
+fn tracking_timestamp_with_business_minutes(
+    value: chrono::DateTime<chrono::FixedOffset>,
+    minutes: i64,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    let hour = (minutes / 60) as u32;
+    let minute = (minutes % 60) as u32;
+    value
+        .offset()
+        .with_ymd_and_hms(value.year(), value.month(), value.day(), hour, minute, 0)
+        .single()
+        .ok_or_else(|| "invalid_customer_update_business_hours".to_string())
+}
+
+fn tracking_policy_timestamp_string(value: chrono::DateTime<chrono::FixedOffset>) -> String {
+    value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn tracking_customer_escalation_rows(
+    load: &TrackingLoadRecord,
+) -> Vec<TrackingCustomerEscalationRow> {
+    let mut escalations = load.customer_escalations.clone();
+    escalations.sort_by(|left, right| {
+        tracking_customer_escalation_open_rank(&left.state)
+            .cmp(&tracking_customer_escalation_open_rank(&right.state))
+            .then_with(|| right.updated_at.cmp(&left.updated_at))
+            .then_with(|| right.created_at.cmp(&left.created_at))
+    });
+
+    escalations
+        .into_iter()
+        .filter_map(tracking_customer_escalation_row)
+        .collect()
+}
+
+fn tracking_customer_escalation_open_rank(state: &str) -> u8 {
+    if matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "resolved" | "closed"
+    ) {
+        1
+    } else {
+        0
+    }
+}
+
+fn tracking_customer_escalation_row(
+    escalation: TrackingCustomerEscalation,
+) -> Option<TrackingCustomerEscalationRow> {
+    let owner = normalized_timeline_detail(Some(&escalation.owner))?;
+    let reason = normalized_timeline_detail(Some(&escalation.reason))?;
+    let next_action = normalized_timeline_detail(Some(&escalation.next_action))?;
+    let severity = tracking_customer_escalation_severity_label(&escalation.severity)?;
+    let state = operator_text(Some(&escalation.state));
+    let timestamp = escalation
+        .updated_at
+        .as_deref()
+        .unwrap_or(escalation.created_at.as_str());
+    let mut detail_parts = vec![
+        format!("Owner {owner}"),
+        format!("Reason {reason}"),
+        format!("Next {next_action}"),
+        format!("State {state}"),
+        format!("Updated {}", format_optional_timestamp(Some(timestamp))),
+    ];
+    if let Some(resolved_at) = escalation.resolved_at.as_deref() {
+        detail_parts.push(format!(
+            "Resolved {}",
+            format_optional_timestamp(Some(resolved_at))
+        ));
+    }
+
+    Some(TrackingCustomerEscalationRow {
+        label: format!("{severity} escalation"),
+        detail: detail_parts.join(" | "),
+        route_target: normalized_timeline_detail(escalation.route_target.as_deref()),
+        audit_route: normalized_timeline_detail(escalation.audit_route.as_deref()),
+    })
+}
+
+fn tracking_customer_escalation_severity_label(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("Low"),
+        "medium" => Some("Medium"),
+        "high" => Some("High"),
+        "critical" => Some("Critical"),
+        _ => None,
+    }
+}
+
+fn tracking_stloads_visibility_issue_rows(
+    load: &TrackingLoadRecord,
+) -> Vec<TrackingStloadsVisibilityIssueRow> {
+    let mut issues = load.stloads_visibility_issues.clone();
+    issues.sort_by(|left, right| {
+        tracking_stloads_visibility_retry_rank(right.retry_eligible)
+            .cmp(&tracking_stloads_visibility_retry_rank(left.retry_eligible))
+            .then_with(|| right.last_seen_at.cmp(&left.last_seen_at))
+            .then_with(|| left.issue_id.cmp(&right.issue_id))
+    });
+
+    issues
+        .into_iter()
+        .filter_map(tracking_stloads_visibility_issue_row)
+        .collect()
+}
+
+fn tracking_stloads_visibility_retry_rank(retry_eligible: bool) -> u8 {
+    if retry_eligible {
+        1
+    } else {
+        0
+    }
+}
+
+fn tracking_stloads_visibility_issue_row(
+    issue: TrackingStloadsVisibilityIssue,
+) -> Option<TrackingStloadsVisibilityIssueRow> {
+    let label = tracking_stloads_visibility_issue_label(&issue.issue_type)?.to_string();
+    let reason = normalized_timeline_detail(Some(&issue.failure_reason))?;
+    let record = normalized_timeline_detail(issue.loadboard_record_id.as_deref())
+        .unwrap_or_else(|| "No STLoads record".to_string());
+    let retry_state = if issue.retry_eligible {
+        "Retry ready"
+    } else {
+        "Fix required"
+    };
+    let mut detail_parts = vec![
+        format!("Record {record}"),
+        format!("Reason {reason}"),
+        retry_state.to_string(),
+        format!("Retries {}", issue.retry_count),
+        format!(
+            "Seen {}",
+            format_optional_timestamp(Some(&issue.last_seen_at))
+        ),
+    ];
+    if let Some(status) = normalized_timeline_detail(Some(&issue.status)) {
+        detail_parts.push(format!("State {status}"));
+    }
+    if let Some(next_retry_at) = issue.next_retry_at.as_deref() {
+        detail_parts.push(format!(
+            "Next {}",
+            format_optional_timestamp(Some(next_retry_at))
+        ));
+    }
+
+    Some(TrackingStloadsVisibilityIssueRow {
+        label,
+        detail: detail_parts.join(" | "),
+        portal_route: normalized_timeline_detail(issue.portal_route.as_deref()),
+        action_route: normalized_timeline_detail(issue.action_route.as_deref()),
+        audit_route: normalized_timeline_detail(issue.audit_route.as_deref()),
+    })
+}
+
+fn tracking_stloads_visibility_issue_label(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "failed_publish" | "publish_failed" => Some("Failed publish"),
+        "sync_mismatch" | "state_mismatch" => Some("Sync mismatch"),
+        "stale_visibility" | "stale" => Some("Stale visibility"),
+        "rejected_update" | "update_rejected" => Some("Rejected update"),
+        "portal_update_failure" | "portal_failed" => Some("Portal update failure"),
+        _ => None,
+    }
 }
 
 fn tracking_contact_rows(
@@ -3974,6 +4859,141 @@ fn tracking_validate_delivery_milestone_order(
     }
 }
 
+fn tracking_validate_route_milestone_sequence(
+    load_id: &str,
+    events: &[TrackingRouteMilestoneEvent],
+) -> Result<TrackingRouteMilestoneValidationResult, String> {
+    let mut prior_rank = 0_u8;
+    let mut prior_timestamp: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+    let mut seen = Vec::new();
+
+    for event in events {
+        let milestone = tracking_route_milestone_key(&event.milestone)?;
+        let rank = tracking_route_milestone_rank(milestone);
+        let timestamp =
+            tracking_parse_policy_timestamp(&event.timestamp, "invalid_route_milestone_timestamp")?;
+        let source = tracking_required_draft_value(&event.source, "source")?;
+
+        if seen.iter().any(|seen| *seen == milestone) {
+            return Ok(tracking_route_milestone_invalid(
+                load_id,
+                "duplicate_route_milestone",
+                tracking_route_milestone_next_expected(prior_rank),
+            ));
+        }
+        if let Some(prior_timestamp) = prior_timestamp {
+            if timestamp < prior_timestamp {
+                return Ok(tracking_route_milestone_invalid(
+                    load_id,
+                    "milestone_timestamp_before_prior_event",
+                    tracking_route_milestone_next_expected(prior_rank),
+                ));
+            }
+        }
+
+        if rank <= prior_rank {
+            return Ok(tracking_route_milestone_invalid(
+                load_id,
+                "route_milestone_out_of_order",
+                tracking_route_milestone_next_expected(prior_rank),
+            ));
+        }
+
+        if let Some(required) = tracking_route_milestone_missing_requirement(rank, &seen) {
+            return Ok(tracking_route_milestone_invalid(
+                load_id,
+                required,
+                tracking_route_milestone_next_expected(prior_rank),
+            ));
+        }
+
+        if tracking_policy_token(&source).is_empty() {
+            return Err("source_required".to_string());
+        }
+        seen.push(milestone);
+        prior_rank = rank;
+        prior_timestamp = Some(timestamp);
+    }
+
+    Ok(TrackingRouteMilestoneValidationResult {
+        state: "valid",
+        next_expected: tracking_route_milestone_next_expected(prior_rank),
+        blocker: None,
+        correction_route: None,
+        audit_effect: "route milestone validation and correction require audit evidence",
+    })
+}
+
+fn tracking_route_milestone_invalid(
+    load_id: &str,
+    blocker: &str,
+    next_expected: &'static str,
+) -> TrackingRouteMilestoneValidationResult {
+    TrackingRouteMilestoneValidationResult {
+        state: "invalid",
+        next_expected,
+        blocker: Some(blocker.to_string()),
+        correction_route: Some(format!(
+            "/loads/{}?section=events&correction=route_milestone",
+            urlencoding::encode(load_id)
+        )),
+        audit_effect: "route milestone validation and correction require audit evidence",
+    }
+}
+
+fn tracking_route_milestone_key(value: &str) -> Result<&'static str, String> {
+    match tracking_policy_token(value).as_str() {
+        "pickup_arrival" | "pickup_arrived" | "pickup_at_shipper" => Ok("pickup_arrival"),
+        "pickup_departure" | "pickup_departed" | "departed_shipper" => Ok("pickup_departure"),
+        "in_transit" | "transit" | "enroute" | "en_route" => Ok("in_transit"),
+        "delivery_arrival" | "delivery_arrived" | "arrived_receiver" => Ok("delivery_arrival"),
+        "delivery_departure" | "delivery_departed" | "departed_receiver" | "delivered" => {
+            Ok("delivery_departure")
+        }
+        "closeout" | "closed" | "tracking_closeout" => Ok("closeout"),
+        _ => Err("invalid_route_milestone".to_string()),
+    }
+}
+
+fn tracking_route_milestone_rank(value: &str) -> u8 {
+    match value {
+        "pickup_arrival" => 1,
+        "pickup_departure" => 2,
+        "in_transit" => 3,
+        "delivery_arrival" => 4,
+        "delivery_departure" => 5,
+        "closeout" => 6,
+        _ => 0,
+    }
+}
+
+fn tracking_route_milestone_missing_requirement(
+    rank: u8,
+    seen: &[&'static str],
+) -> Option<&'static str> {
+    match rank {
+        2 if !seen.contains(&"pickup_arrival") => Some("pickup_arrival_required"),
+        3 if !seen.contains(&"pickup_departure") => Some("pickup_departure_required"),
+        4 if !seen.contains(&"pickup_arrival") => Some("pickup_arrival_required"),
+        4 if !seen.contains(&"pickup_departure") => Some("pickup_departure_required"),
+        5 if !seen.contains(&"delivery_arrival") => Some("delivery_arrival_required"),
+        6 if !seen.contains(&"delivery_departure") => Some("delivery_departure_required"),
+        _ => None,
+    }
+}
+
+fn tracking_route_milestone_next_expected(rank: u8) -> &'static str {
+    match rank {
+        0 => "pickup arrival",
+        1 => "pickup departure",
+        2 => "in transit",
+        3 => "delivery arrival",
+        4 => "delivery departure",
+        5 => "closeout",
+        _ => "route complete",
+    }
+}
+
 fn tracking_carrier_update_request_submission_plan(
     load: &TrackingLoadRecord,
     draft: &TrackingCarrierUpdateRequestDraft,
@@ -4170,6 +5190,62 @@ fn tracking_validate_customer_update_redaction(redaction_state: &str) -> Result<
     }
 }
 
+fn tracking_customer_escalation_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingCustomerEscalationDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingCustomerEscalationSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let owner = tracking_required_draft_value(&draft.owner, "owner")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let severity = tracking_required_draft_value(&draft.severity, "severity")?;
+    tracking_validate_customer_escalation_severity(&severity)?;
+    let next_action = tracking_required_draft_value(&draft.next_action, "next_action")?;
+    let eta_context =
+        tracking_optional_draft_timestamp(&draft.eta_context, "customer_escalation_eta")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let mut fields = vec![
+        format!("\"owner\":\"{}\"", tracking_json_string(&owner)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+        format!("\"severity\":\"{}\"", tracking_json_string(&severity)),
+        format!("\"next_action\":\"{}\"", tracking_json_string(&next_action)),
+        "\"saved_view\":\"customer_escalations\"".to_string(),
+    ];
+    if let Some(eta_context) = eta_context {
+        fields.push(format!(
+            "\"eta_context\":\"{}\"",
+            tracking_json_string(&eta_context)
+        ));
+    }
+
+    Ok(TrackingCustomerEscalationSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/customer-escalations",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        saved_view_effect: "customer escalation appears in the Customer Escalations saved view",
+        inspector_effect:
+            "customer escalation owner reason severity next action and audit route appear in inspector",
+        audit_effect: "customer escalation create update and resolution require audit events",
+    })
+}
+
+fn tracking_validate_customer_escalation_severity(severity: &str) -> Result<(), String> {
+    if tracking_customer_escalation_severity_label(severity).is_some() {
+        Ok(())
+    } else {
+        Err("invalid_customer_escalation_severity".to_string())
+    }
+}
+
 fn tracking_task_creation_submission_plan(
     load: &TrackingLoadRecord,
     draft: &TrackingTaskCreationDraft,
@@ -4226,6 +5302,7 @@ fn tracking_task_creation_submission_plan(
 fn tracking_validate_task_condition_key(condition_key: &str) -> Result<(), String> {
     match condition_key.to_ascii_lowercase().as_str() {
         "stale_tracking"
+        | "check_call_due"
         | "no_gps"
         | "late_risk"
         | "missed_appointment"
@@ -4236,6 +5313,134 @@ fn tracking_validate_task_condition_key(condition_key: &str) -> Result<(), Strin
         | "tracking_gap" => Ok(()),
         _ => Err("invalid_tracking_task_condition".to_string()),
     }
+}
+
+fn tracking_check_call_reminders(
+    load: &TrackingLoadRecord,
+    policy: &TrackingCheckCallReminderPolicy,
+) -> Result<Vec<TrackingCheckCallReminder>, String> {
+    if tracking_terminal_status(&load.status)
+        || tracking_has_active_task_for_condition(load, "check_call_due")
+    {
+        return Ok(Vec::new());
+    }
+
+    let now = tracking_parse_policy_timestamp(&policy.now, "invalid_tracking_now")?;
+    if policy.default_interval_minutes <= 0 || policy.due_soon_minutes < 0 {
+        return Err("invalid_check_call_reminder_policy".to_string());
+    }
+
+    let mut applied_interval = policy.default_interval_minutes;
+    let mut queue = "tracking".to_string();
+    let mut priority = "normal".to_string();
+    let mut assign_to_owner = false;
+    let mut reasons = vec!["default tracking rule".to_string()];
+
+    for (source, value, rules) in [
+        (
+            "status rule",
+            Some(load.status.as_str()),
+            policy.status_rules.as_slice(),
+        ),
+        (
+            "carrier rule",
+            load.carrier.as_deref(),
+            policy.carrier_rules.as_slice(),
+        ),
+        (
+            "customer rule",
+            load.customer.as_deref(),
+            policy.customer_rules.as_slice(),
+        ),
+    ] {
+        if let Some(rule) = tracking_check_call_matching_rule(value, rules) {
+            if rule.interval_minutes <= 0 {
+                return Err("invalid_check_call_reminder_policy".to_string());
+            }
+            if rule.interval_minutes <= applied_interval {
+                applied_interval = rule.interval_minutes;
+                if let Some(rule_queue) = normalized_timeline_detail(rule.queue.as_deref()) {
+                    queue = rule_queue;
+                }
+                if let Some(rule_priority) = normalized_timeline_detail(Some(&rule.priority)) {
+                    priority = rule_priority;
+                }
+                assign_to_owner = rule.assign_to_owner;
+            }
+            reasons.push(format!("{source}: {}", rule.match_value));
+        }
+    }
+
+    if tracking_check_call_has_open_exception(load.exception_state.as_deref()) {
+        reasons.push("open exception".to_string());
+    }
+    if tracking_check_call_appointment_watch(load, now)? {
+        reasons.push("appointment window".to_string());
+    }
+
+    let anchor = match tracking_latest_check_call_timestamp(load) {
+        Some(value) => tracking_parse_policy_timestamp(&value, "invalid_tracking_timestamp")?,
+        None => {
+            reasons.push("no check call on record".to_string());
+            now
+        }
+    };
+    let due_at = anchor + chrono::Duration::minutes(applied_interval);
+    let minutes_until_due = (due_at - now).num_minutes();
+    if minutes_until_due > policy.due_soon_minutes {
+        return Ok(Vec::new());
+    }
+
+    Ok(vec![TrackingCheckCallReminder {
+        condition_key: "check_call_due",
+        title: format!("Call carrier for {}", load.load_number),
+        task_type: "tracking_check",
+        queue,
+        owner: if assign_to_owner {
+            normalized_timeline_detail(load.owner.as_deref())
+        } else {
+            None
+        },
+        priority,
+        due_at: tracking_policy_timestamp_string(due_at),
+        reason: reasons.join(" | "),
+        route: "POST /api/dashboard/actions/create-task",
+        audit_effect: "check-call reminder generation requires audit evidence",
+    }])
+}
+
+fn tracking_check_call_matching_rule<'a>(
+    value: Option<&str>,
+    rules: &'a [TrackingCheckCallReminderRule],
+) -> Option<&'a TrackingCheckCallReminderRule> {
+    let value = tracking_policy_token(value?);
+    rules
+        .iter()
+        .filter(|rule| tracking_policy_token(&rule.match_value) == value)
+        .min_by_key(|rule| rule.interval_minutes)
+}
+
+fn tracking_check_call_has_open_exception(value: Option<&str>) -> bool {
+    value
+        .map(tracking_policy_token)
+        .map(|token| !token.is_empty() && !matches!(token.as_str(), "clear" | "none" | "resolved"))
+        .unwrap_or(false)
+}
+
+fn tracking_check_call_appointment_watch(
+    load: &TrackingLoadRecord,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<bool, String> {
+    for value in [load.pickup_at.as_deref(), load.delivery_at.as_deref()] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            let timestamp = tracking_parse_policy_timestamp(value, "invalid_tracking_timestamp")?;
+            let minutes = (timestamp - now).num_minutes();
+            if (-30..=120).contains(&minutes) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn tracking_has_active_task_for_condition(load: &TrackingLoadRecord, condition_key: &str) -> bool {
@@ -4627,6 +5832,79 @@ fn tracking_validate_gps_refresh_sync_state(action: &str, sync_state: &str) -> R
         "refresh" if matches!(sync_state.as_str(), "eligible" | "stale" | "ready") => Ok(()),
         "retry" if matches!(sync_state.as_str(), "failed" | "retryable") => Ok(()),
         _ => Err("visibility_provider_sync_not_eligible".to_string()),
+    }
+}
+
+fn tracking_stloads_visibility_retry_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingStloadsVisibilityRetryDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingStloadsVisibilityRetryPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let issue_id = tracking_required_draft_value(&draft.issue_id, "issue_id")?;
+    let action = tracking_required_draft_value(&draft.action, "action")?.to_ascii_lowercase();
+    tracking_validate_stloads_visibility_action(&action)?;
+    let requested_at = tracking_required_draft_timestamp(&draft.requested_at, "requested_at")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+    let issue = load
+        .stloads_visibility_issues
+        .iter()
+        .find(|issue| issue.issue_id.eq_ignore_ascii_case(&issue_id))
+        .ok_or_else(|| "stloads_visibility_issue_not_found".to_string())?;
+
+    if !issue.retry_eligible {
+        return Err("stloads_visibility_retry_not_eligible".to_string());
+    }
+    let issue_type = tracking_stloads_visibility_issue_label(&issue.issue_type)
+        .ok_or_else(|| "invalid_stloads_visibility_issue_type".to_string())?;
+    let loadboard_record_id = normalized_timeline_detail(issue.loadboard_record_id.as_deref())
+        .ok_or_else(|| "stloads_record_required".to_string())?;
+
+    let fields = vec![
+        format!("\"issue_id\":\"{}\"", tracking_json_string(&issue_id)),
+        format!("\"action\":\"{}\"", tracking_json_string(&action)),
+        format!(
+            "\"requested_at\":\"{}\"",
+            tracking_json_string(&requested_at)
+        ),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+        format!(
+            "\"issue_type\":\"{}\"",
+            tracking_json_string(&issue.issue_type)
+        ),
+        format!("\"issue_label\":\"{}\"", tracking_json_string(issue_type)),
+        format!(
+            "\"loadboard_record_id\":\"{}\"",
+            tracking_json_string(&loadboard_record_id)
+        ),
+    ];
+
+    Ok(TrackingStloadsVisibilityRetryPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/stloads-visibility/{}/{}",
+            urlencoding::encode(&load.id),
+            urlencoding::encode(&issue_id),
+            urlencoding::encode(&action)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        record_link_effect: "STLoads visibility issue links to the loadboard record of record",
+        retry_effect: "retry is queued only for retryable STLoads visibility issues",
+        audit_effect:
+            "STLoads visibility retry suppress and resolution actions require audit events",
+    })
+}
+
+fn tracking_validate_stloads_visibility_action(action: &str) -> Result<(), String> {
+    match action {
+        "retry" | "suppress" | "resolve" => Ok(()),
+        _ => Err("invalid_stloads_visibility_action".to_string()),
     }
 }
 
@@ -5569,6 +6847,256 @@ fn tracking_late_delivery_result(
             "none"
         },
     }
+}
+
+fn tracking_eta_confidence_for_load(
+    load: &TrackingLoadRecord,
+) -> Result<TrackingEtaConfidenceResult, String> {
+    tracking_eta_confidence_score(&TrackingEtaConfidenceInput {
+        now: load.updated_at.clone(),
+        eta: load.eta.clone(),
+        current_location_at: load.current_location_at.clone(),
+        current_location_freshness: load.current_location_freshness.clone(),
+        gps_status: load.gps_status.clone(),
+        current_location_source: load.current_location_source.clone(),
+        last_check_call_at: tracking_latest_check_call_timestamp(load),
+        route_progress_state: load.route_progress_state.clone(),
+        route_progress_percent: load.route_progress_percent,
+        pickup_at: load.pickup_at.clone(),
+        delivery_at: load.delivery_at.clone(),
+        carrier_response_state: load.carrier_response_state.clone(),
+        manual_override_state: load.eta_manual_override_state.clone(),
+    })
+}
+
+fn tracking_eta_confidence_display(load: &TrackingLoadRecord) -> String {
+    tracking_eta_confidence_for_load(load)
+        .map(|result| format!("{} {}", result.label, result.score))
+        .unwrap_or_else(|_| operator_text(load.eta_confidence.as_deref()))
+}
+
+fn tracking_eta_confidence_detail(load: &TrackingLoadRecord) -> String {
+    tracking_eta_confidence_for_load(load)
+        .map(|result| {
+            if result.reasons.is_empty() {
+                format!("{} {}", result.label, result.score)
+            } else {
+                format!(
+                    "{} {} | {}",
+                    result.label,
+                    result.score,
+                    result.reasons.join(" | ")
+                )
+            }
+        })
+        .unwrap_or_else(|_| operator_text(load.eta_confidence.as_deref()))
+}
+
+fn tracking_eta_confidence_score(
+    input: &TrackingEtaConfidenceInput,
+) -> Result<TrackingEtaConfidenceResult, String> {
+    let now = tracking_parse_policy_timestamp(&input.now, "invalid_tracking_timestamp")?;
+    let mut score: i32 = 50;
+    let mut cap: i32 = 100;
+    let mut reasons = Vec::<String>::new();
+
+    let Some(eta) = input
+        .eta
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(tracking_eta_confidence_result(
+            15,
+            vec!["ETA missing".to_string()],
+        ));
+    };
+    let eta = tracking_parse_policy_timestamp(eta, "invalid_eta")?;
+
+    match tracking_optional_timestamp_age_minutes(input.current_location_at.as_deref(), now)? {
+        Some(age) if age <= 60 => {
+            score += 15;
+            reasons.push("Fresh location".to_string());
+        }
+        Some(age) if age <= 180 => {
+            score += 5;
+            reasons.push("Location aging".to_string());
+        }
+        Some(_) => {
+            score -= 20;
+            cap = cap.min(65);
+            reasons.push("Location stale".to_string());
+        }
+        None => {
+            score -= 20;
+            cap = cap.min(55);
+            reasons.push("Location missing".to_string());
+        }
+    }
+
+    if tracking_token_matches(
+        input.current_location_freshness.as_deref(),
+        &["stale", "missing", "offline"],
+    ) {
+        score -= 15;
+        cap = cap.min(60);
+        reasons.push("Location signal weak".to_string());
+    }
+
+    if tracking_token_matches(
+        input.gps_status.as_deref(),
+        &["current", "active", "healthy"],
+    ) {
+        score += 10;
+        reasons.push("GPS healthy".to_string());
+    } else if tracking_token_matches(
+        input.gps_status.as_deref(),
+        &["stale", "missing", "failed", "offline", "no_gps"],
+    ) {
+        score -= 15;
+        cap = cap.min(60);
+        reasons.push("GPS unavailable".to_string());
+    } else {
+        cap = cap.min(80);
+        reasons.push("GPS state unknown".to_string());
+    }
+
+    if tracking_token_matches(
+        input.current_location_source.as_deref(),
+        &["gps", "eld", "provider", "visibility_provider"],
+    ) {
+        score += 8;
+    } else {
+        cap = cap.min(75);
+        reasons.push("Location source weak".to_string());
+    }
+
+    match tracking_optional_timestamp_age_minutes(input.last_check_call_at.as_deref(), now)? {
+        Some(age) if age <= 120 => {
+            score += 10;
+            reasons.push("Recent check call".to_string());
+        }
+        Some(_) => {
+            score -= 10;
+            cap = cap.min(70);
+            reasons.push("Check call stale".to_string());
+        }
+        None => {
+            score -= 12;
+            cap = cap.min(65);
+            reasons.push("Check call missing".to_string());
+        }
+    }
+
+    if tracking_token_matches(
+        input.route_progress_state.as_deref(),
+        &["on_track", "ahead", "current"],
+    ) {
+        score += 10;
+        reasons.push("Route on track".to_string());
+    } else if tracking_token_matches(
+        input.route_progress_state.as_deref(),
+        &["behind", "deviation", "off_route", "delayed"],
+    ) {
+        score -= 18;
+        cap = cap.min(65);
+        reasons.push("Route progress behind".to_string());
+    } else {
+        cap = cap.min(80);
+        reasons.push("Route progress unknown".to_string());
+    }
+
+    if let Some(percent) = input.route_progress_percent {
+        if !(0..=100).contains(&percent) {
+            return Err("invalid_route_progress_percent".to_string());
+        }
+        if percent >= 75 {
+            score += 4;
+        }
+    }
+
+    if let Some(delivery_at) = input
+        .delivery_at
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        let delivery_at = tracking_parse_policy_timestamp(delivery_at, "invalid_delivery_at")?;
+        if eta <= delivery_at {
+            score += 8;
+            reasons.push("ETA inside appointment".to_string());
+        } else {
+            score -= 20;
+            cap = cap.min(60);
+            reasons.push("ETA misses appointment".to_string());
+        }
+    } else if let Some(pickup_at) = input
+        .pickup_at
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        let pickup_at = tracking_parse_policy_timestamp(pickup_at, "invalid_pickup_at")?;
+        if eta < pickup_at {
+            score -= 12;
+            cap = cap.min(70);
+            reasons.push("ETA before pickup window".to_string());
+        }
+    } else {
+        cap = cap.min(75);
+        reasons.push("Appointment window missing".to_string());
+    }
+
+    if tracking_token_matches(
+        input.carrier_response_state.as_deref(),
+        &["responsive", "confirmed", "answered"],
+    ) {
+        score += 8;
+    } else if tracking_token_matches(
+        input.carrier_response_state.as_deref(),
+        &["unresponsive", "no_response", "carrier_non_responsive"],
+    ) {
+        score -= 15;
+        cap = cap.min(60);
+        reasons.push("Carrier not responding".to_string());
+    } else {
+        cap = cap.min(85);
+    }
+
+    if tracking_token_matches(
+        input.manual_override_state.as_deref(),
+        &["manual", "override", "operator_override"],
+    ) {
+        score -= 10;
+        cap = cap.min(70);
+        reasons.push("Manual override".to_string());
+    }
+
+    Ok(tracking_eta_confidence_result(
+        score.min(cap).clamp(0, 100) as u8,
+        reasons,
+    ))
+}
+
+fn tracking_eta_confidence_result(score: u8, reasons: Vec<String>) -> TrackingEtaConfidenceResult {
+    let (label, row_state) = if score >= 80 {
+        ("High", "high")
+    } else if score >= 55 {
+        ("Medium", "medium")
+    } else {
+        ("Low", "low")
+    };
+    TrackingEtaConfidenceResult {
+        score,
+        label,
+        row_state,
+        reasons,
+    }
+}
+
+fn tracking_latest_check_call_timestamp(load: &TrackingLoadRecord) -> Option<String> {
+    load.check_calls
+        .iter()
+        .filter_map(|call| normalized_timeline_detail(Some(&call.timestamp)))
+        .max()
 }
 
 fn tracking_delivery_completed(input: &TrackingLateDeliveryRiskInput) -> bool {
@@ -7018,6 +8546,73 @@ mod tests {
     }
 
     #[test]
+    fn tracking_eta_confidence_scoring_uses_operational_signals_and_stays_conservative() {
+        let high = TrackingEtaConfidenceInput {
+            now: "2026-05-27T12:00:00Z".to_string(),
+            eta: Some("2026-05-27T18:00:00Z".to_string()),
+            current_location_at: Some("2026-05-27T11:30:00Z".to_string()),
+            current_location_freshness: Some("fresh".to_string()),
+            gps_status: Some("current".to_string()),
+            current_location_source: Some("gps".to_string()),
+            last_check_call_at: Some("2026-05-27T11:15:00Z".to_string()),
+            route_progress_state: Some("on_track".to_string()),
+            route_progress_percent: Some(82),
+            pickup_at: Some("2026-05-27T09:00:00Z".to_string()),
+            delivery_at: Some("2026-05-27T20:00:00Z".to_string()),
+            carrier_response_state: Some("responsive".to_string()),
+            manual_override_state: None,
+        };
+        let high_result = tracking_eta_confidence_score(&high).expect("high confidence ETA");
+        assert_eq!(high_result.label, "High");
+        assert!(high_result.score >= 80);
+        assert!(high_result.reasons.contains(&"Fresh location".to_string()));
+        assert!(high_result
+            .reasons
+            .contains(&"Recent check call".to_string()));
+
+        let weak = TrackingEtaConfidenceInput {
+            current_location_at: None,
+            current_location_freshness: Some("missing".to_string()),
+            gps_status: Some("missing".to_string()),
+            current_location_source: None,
+            last_check_call_at: None,
+            route_progress_state: None,
+            route_progress_percent: None,
+            carrier_response_state: Some("carrier_non_responsive".to_string()),
+            manual_override_state: Some("operator_override".to_string()),
+            eta: Some("2026-05-27T21:30:00Z".to_string()),
+            ..high.clone()
+        };
+        let weak_result = tracking_eta_confidence_score(&weak).expect("weak confidence ETA");
+        assert_eq!(weak_result.label, "Low");
+        assert!(weak_result.score <= 45);
+        assert!(weak_result
+            .reasons
+            .contains(&"Location missing".to_string()));
+        assert!(weak_result.reasons.contains(&"GPS unavailable".to_string()));
+        assert!(weak_result.reasons.contains(&"Manual override".to_string()));
+
+        let missing_eta = TrackingEtaConfidenceInput {
+            eta: None,
+            ..high.clone()
+        };
+        let missing_result =
+            tracking_eta_confidence_score(&missing_eta).expect("missing ETA confidence");
+        assert_eq!(missing_result.label, "Low");
+        assert_eq!(missing_result.score, 15);
+        assert!(missing_result.reasons.contains(&"ETA missing".to_string()));
+
+        let invalid_progress = TrackingEtaConfidenceInput {
+            route_progress_percent: Some(140),
+            ..high
+        };
+        assert_eq!(
+            tracking_eta_confidence_score(&invalid_progress).unwrap_err(),
+            "invalid_route_progress_percent"
+        );
+    }
+
+    #[test]
     fn tracking_detention_risk_uses_arrival_windows_dwell_rules_and_stop_status() {
         let base = TrackingDetentionRiskInput {
             now: "2026-05-27T20:00:00Z".to_string(),
@@ -7713,6 +9308,82 @@ mod tests {
     }
 
     #[test]
+    fn tracking_multi_stop_rows_show_stop_state_timeline_and_next_stop_risk() {
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-99-ms",
+            "load_number": "SAB-99-MS",
+            "status": "in_transit",
+            "updated_at": "2026-05-27T12:00:00Z",
+            "tracking_stops": [
+                {
+                    "stop_sequence": 2,
+                    "stop_type": "delivery",
+                    "location": "Tulsa, OK",
+                    "appointment_start": "2026-05-27T18:00:00Z",
+                    "appointment_end": "2026-05-27T19:00:00Z",
+                    "eta": "2026-05-27T19:30:00Z",
+                    "arrival_status": "pending",
+                    "departure_status": "pending",
+                    "current_location": "Muskogee, OK",
+                    "exception_state": "late_delivery_risk"
+                },
+                {
+                    "stop_sequence": 1,
+                    "stop_type": "pickup",
+                    "location": "Dallas, TX",
+                    "appointment_start": "2026-05-27T08:00:00Z",
+                    "appointment_end": "2026-05-27T10:00:00Z",
+                    "eta": "2026-05-27T08:30:00Z",
+                    "arrival_status": "arrived",
+                    "departure_status": "departed",
+                    "current_location": "Dallas, TX",
+                    "exception_state": "clear"
+                }
+            ],
+            "route_timeline": [
+                {
+                    "label": "Delivery ETA updated",
+                    "timestamp": "2026-05-27T16:00:00Z",
+                    "stop_sequence": 2,
+                    "location": "Muskogee, OK",
+                    "source": "provider"
+                }
+            ]
+        }))
+        .expect("multi-stop tracking load");
+
+        let rows = tracking_multi_stop_rows(&load);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Stop 1 - Pickup");
+        assert!(rows[0].detail.contains("Dallas, TX"));
+        assert!(rows[0].detail.contains("Arrived"));
+        assert!(rows[0].detail.contains("Departed"));
+        assert_eq!(rows[0].risk_state, "clear");
+        assert_eq!(rows[1].label, "Stop 2 - Delivery");
+        assert!(rows[1].detail.contains("Tulsa, OK"));
+        assert!(rows[1]
+            .detail
+            .contains("Appt 2026-05-27 18:00 - 2026-05-27 19:00"));
+        assert!(rows[1].detail.contains("ETA 2026-05-27 19:30"));
+        assert!(rows[1].detail.contains("Late delivery risk"));
+        assert_eq!(rows[1].risk_state, "risk");
+
+        let timeline = tracking_stop_timeline_rows(&load, 2);
+        assert_eq!(
+            timeline,
+            vec![(
+                "Stop 2 - Delivery ETA updated".to_string(),
+                "2026-05-27 16:00 | Muskogee, OK | provider".to_string()
+            )]
+        );
+
+        let next = tracking_next_stop_risk_filter(&load).expect("next stop risk");
+        assert_eq!(next.stop_sequence, 2);
+        assert_eq!(next.filter_value, "next_stop_risk");
+        assert_eq!(next.reason, "Late delivery risk");
+    }
+
+    #[test]
     fn tracking_appointment_detail_rows_show_timezone_status_risk_and_missed_reason() {
         let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
             "id": "load-100",
@@ -8082,6 +9753,83 @@ mod tests {
     }
 
     #[test]
+    fn tracking_customer_update_sla_uses_business_calendar_boundaries() {
+        let policy = TrackingCustomerUpdateSlaPolicy {
+            timezone: "America/Chicago".to_string(),
+            business_days: vec![
+                "monday".to_string(),
+                "tuesday".to_string(),
+                "wednesday".to_string(),
+                "thursday".to_string(),
+                "friday".to_string(),
+            ],
+            business_start: "08:00".to_string(),
+            business_end: "17:00".to_string(),
+            holiday_dates: vec!["2026-05-25".to_string()],
+            interval_business_minutes: 480,
+            due_soon_minutes: 30,
+        };
+
+        let friday_after_hours = tracking_customer_update_sla(&TrackingCustomerUpdateSlaInput {
+            now: "2026-05-26T15:05:00-05:00".to_string(),
+            last_customer_update_at: Some("2026-05-22T16:30:00-05:00".to_string()),
+            policy: policy.clone(),
+            customer_override: None,
+        })
+        .expect("weekend and holiday SLA");
+        assert_eq!(friday_after_hours.state, "due_soon");
+        assert_eq!(friday_after_hours.deadline, "2026-05-26T15:30:00-05:00");
+        assert!(friday_after_hours
+            .reason
+            .contains("Business deadline is approaching"));
+
+        let overdue = tracking_customer_update_sla(&TrackingCustomerUpdateSlaInput {
+            now: "2026-05-26T15:45:00-05:00".to_string(),
+            last_customer_update_at: Some("2026-05-22T16:30:00-05:00".to_string()),
+            policy: policy.clone(),
+            customer_override: None,
+        })
+        .expect("overdue SLA");
+        assert_eq!(overdue.state, "overdue");
+        assert_eq!(overdue.minutes_until_due, -15);
+
+        let after_hours_start = tracking_customer_update_sla(&TrackingCustomerUpdateSlaInput {
+            now: "2026-05-27T07:30:00-05:00".to_string(),
+            last_customer_update_at: None,
+            policy: policy.clone(),
+            customer_override: Some(TrackingCustomerUpdateSlaOverride {
+                business_days: vec![
+                    "monday".to_string(),
+                    "tuesday".to_string(),
+                    "wednesday".to_string(),
+                    "thursday".to_string(),
+                    "friday".to_string(),
+                ],
+                business_start: "09:00".to_string(),
+                business_end: "16:00".to_string(),
+                interval_business_minutes: 60,
+            }),
+        })
+        .expect("customer override SLA");
+        assert_eq!(after_hours_start.state, "current");
+        assert_eq!(after_hours_start.deadline, "2026-05-27T10:00:00-05:00");
+
+        assert_eq!(
+            tracking_customer_update_sla(&TrackingCustomerUpdateSlaInput {
+                now: "2026-05-27T07:30:00-05:00".to_string(),
+                last_customer_update_at: None,
+                policy: TrackingCustomerUpdateSlaPolicy {
+                    business_end: "08:00".to_string(),
+                    ..policy
+                },
+                customer_override: None,
+            })
+            .unwrap_err(),
+            "invalid_customer_update_business_hours"
+        );
+    }
+
+    #[test]
     fn tracking_contact_rows_gate_carrier_driver_details_and_actions() {
         let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
             "id": "load-106",
@@ -8381,6 +10129,284 @@ mod tests {
 
         let empty = tracking_test_load_with_id("load-empty");
         assert!(tracking_audit_rows(&empty, TrackingCommandPermissions::default()).is_empty());
+    }
+
+    #[test]
+    fn tracking_customer_escalation_workflow_requires_owner_reason_severity_next_action_and_audit()
+    {
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-109-customer",
+            "load_number": "SAB-109-C",
+            "status": "in_transit",
+            "customer": "Saber Foods",
+            "eta": "2026-05-27T18:30:00Z",
+            "exception_state": "customer_escalation",
+            "tracking": "customer",
+            "updated_at": "2026-05-27T12:00:00Z",
+            "customer_escalations": [
+                {
+                    "escalation_id": "esc-1",
+                    "owner": "lead@saber.test",
+                    "reason": "Customer requested revised delivery ETA",
+                    "severity": "high",
+                    "next_action": "Send customer update after carrier confirms",
+                    "state": "open",
+                    "created_at": "2026-05-27T12:10:00Z",
+                    "updated_at": "2026-05-27T12:15:00Z",
+                    "route_target": "/tracking/escalations/esc-1",
+                    "audit_route": "/api/loadboard/loads/load-109-customer/tracking/customer-escalations/esc-1/audit"
+                },
+                {
+                    "escalation_id": "esc-0",
+                    "owner": "ops@saber.test",
+                    "reason": "Prior ETA concern",
+                    "severity": "medium",
+                    "next_action": "Monitor",
+                    "state": "resolved",
+                    "created_at": "2026-05-27T10:00:00Z",
+                    "resolved_at": "2026-05-27T11:00:00Z"
+                }
+            ]
+        }))
+        .expect("tracking load with customer escalations");
+
+        assert_eq!(
+            tracking_view_base_id("customer_escalations", &[]),
+            "customer_escalations"
+        );
+        assert_eq!(
+            tracking_view_route("customer_escalations", &[]),
+            "/api/loadboard/loads?tracking_state=customer&archive_scope=all&sort=updated_desc&limit=50"
+        );
+
+        let rows = tracking_customer_escalation_rows(&load);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "High escalation");
+        assert!(rows[0].detail.contains("lead@saber.test"));
+        assert!(rows[0]
+            .detail
+            .contains("Customer requested revised delivery ETA"));
+        assert!(rows[0]
+            .detail
+            .contains("Send customer update after carrier confirms"));
+        assert_eq!(
+            rows[0].route_target.as_deref(),
+            Some("/tracking/escalations/esc-1")
+        );
+        assert_eq!(
+            rows[0].audit_route.as_deref(),
+            Some(
+                "/api/loadboard/loads/load-109-customer/tracking/customer-escalations/esc-1/audit"
+            )
+        );
+
+        let draft = TrackingCustomerEscalationDraft {
+            owner: "lead@saber.test".to_string(),
+            reason: "Customer requested revised delivery ETA".to_string(),
+            severity: "high".to_string(),
+            next_action: "Send customer update after carrier confirms".to_string(),
+            eta_context: "2026-05-27T18:30:00Z".to_string(),
+            idempotency_key: "customer-escalation-load-109-customer".to_string(),
+        };
+        assert_eq!(
+            tracking_customer_escalation_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_customer_escalation_submission_plan(&load, &draft, permissions)
+            .expect("customer escalation plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-109-customer/tracking/customer-escalations"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "customer-escalation-load-109-customer".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"owner\":\"lead@saber.test\""));
+        assert!(plan.body.contains("\"severity\":\"high\""));
+        assert!(plan
+            .body
+            .contains("\"next_action\":\"Send customer update after carrier confirms\""));
+        assert_eq!(
+            plan.saved_view_effect,
+            "customer escalation appears in the Customer Escalations saved view"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "customer escalation create update and resolution require audit events"
+        );
+
+        let missing_next_action = TrackingCustomerEscalationDraft {
+            next_action: String::new(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_customer_escalation_submission_plan(&load, &missing_next_action, permissions)
+                .unwrap_err(),
+            "next_action_required"
+        );
+
+        let bad_severity = TrackingCustomerEscalationDraft {
+            severity: "urgent".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_customer_escalation_submission_plan(&load, &bad_severity, permissions)
+                .unwrap_err(),
+            "invalid_customer_escalation_severity"
+        );
+    }
+
+    #[test]
+    fn tracking_stloads_visibility_issue_workflow_links_records_safe_retry_and_audit() {
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-stloads-122",
+            "load_number": "SAB-122",
+            "status": "covered",
+            "stloads_state": "failed",
+            "exception_state": "stloads_sync_failure",
+            "updated_at": "2026-05-27T12:00:00Z",
+            "stloads_visibility_issues": [
+                {
+                    "issue_id": "vis-1",
+                    "issue_type": "sync_mismatch",
+                    "loadboard_record_id": "STL-900",
+                    "portal_route": "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/loads/STL-900",
+                    "status": "open",
+                    "failure_reason": "Saber shows posted but STLoads rejected latest update",
+                    "retry_eligible": true,
+                    "retry_count": 2,
+                    "next_retry_at": "2026-05-27T12:30:00Z",
+                    "last_seen_at": "2026-05-27T12:05:00Z",
+                    "action_route": "/api/loadboard/loads/load-stloads-122/tracking/stloads-visibility/vis-1/retry",
+                    "audit_route": "/api/loadboard/loads/load-stloads-122/tracking/stloads-visibility/vis-1/audit"
+                },
+                {
+                    "issue_id": "vis-2",
+                    "issue_type": "portal_update_failure",
+                    "loadboard_record_id": "STL-901",
+                    "status": "blocked",
+                    "failure_reason": "Credentials expired",
+                    "retry_eligible": false,
+                    "retry_count": 1,
+                    "last_seen_at": "2026-05-27T11:45:00Z"
+                }
+            ]
+        }))
+        .expect("tracking load with STLoads visibility issues");
+
+        assert_eq!(
+            tracking_view_route("stloads_visibility", &[]),
+            "/api/loadboard/loads?stloads_state=failed&archive_scope=all&sort=updated_desc&limit=50"
+        );
+
+        let rows = tracking_stloads_visibility_issue_rows(&load);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Sync mismatch");
+        assert!(rows[0].detail.contains("STL-900"));
+        assert!(rows[0].detail.contains("Retry ready"));
+        assert!(rows[0]
+            .detail
+            .contains("Saber shows posted but STLoads rejected latest update"));
+        assert_eq!(
+            rows[0].portal_route.as_deref(),
+            Some("https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/loads/STL-900")
+        );
+        assert_eq!(
+            rows[0].action_route.as_deref(),
+            Some("/api/loadboard/loads/load-stloads-122/tracking/stloads-visibility/vis-1/retry")
+        );
+        assert_eq!(
+            rows[0].audit_route.as_deref(),
+            Some("/api/loadboard/loads/load-stloads-122/tracking/stloads-visibility/vis-1/audit")
+        );
+        assert_eq!(rows[1].label, "Portal update failure");
+        assert!(rows[1].detail.contains("Fix required"));
+
+        for issue_type in [
+            "failed_publish",
+            "sync_mismatch",
+            "stale_visibility",
+            "rejected_update",
+            "portal_update_failure",
+        ] {
+            assert!(tracking_stloads_visibility_issue_label(issue_type).is_some());
+        }
+
+        let draft = TrackingStloadsVisibilityRetryDraft {
+            issue_id: "vis-1".to_string(),
+            action: "retry".to_string(),
+            requested_at: "2026-05-27T12:15:00Z".to_string(),
+            reason: "Operator confirmed retry is safe".to_string(),
+            idempotency_key: "stloads-visibility-retry-load-stloads-122-vis-1".to_string(),
+        };
+        assert_eq!(
+            tracking_stloads_visibility_retry_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_stloads_visibility_retry_plan(&load, &draft, permissions)
+            .expect("STLoads visibility retry plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-stloads-122/tracking/stloads-visibility/vis-1/retry"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "stloads-visibility-retry-load-stloads-122-vis-1".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"issue_id\":\"vis-1\""));
+        assert!(plan.body.contains("\"loadboard_record_id\":\"STL-900\""));
+        assert_eq!(
+            plan.audit_effect,
+            "STLoads visibility retry suppress and resolution actions require audit events"
+        );
+
+        let blocked = TrackingStloadsVisibilityRetryDraft {
+            issue_id: "vis-2".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_stloads_visibility_retry_plan(&load, &blocked, permissions).unwrap_err(),
+            "stloads_visibility_retry_not_eligible"
+        );
+
+        let invalid_action = TrackingStloadsVisibilityRetryDraft {
+            action: "publish".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_stloads_visibility_retry_plan(&load, &invalid_action, permissions)
+                .unwrap_err(),
+            "invalid_stloads_visibility_action"
+        );
     }
 
     #[test]
@@ -8840,6 +10866,106 @@ mod tests {
     }
 
     #[test]
+    fn tracking_route_milestone_validation_rejects_invalid_sequences_and_routes_corrections() {
+        let valid = vec![
+            TrackingRouteMilestoneEvent {
+                milestone: "pickup_arrival".to_string(),
+                timestamp: "2026-05-27T14:00:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "pickup_departure".to_string(),
+                timestamp: "2026-05-27T15:00:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "in_transit".to_string(),
+                timestamp: "2026-05-27T15:30:00Z".to_string(),
+                source: "provider".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "delivery_arrival".to_string(),
+                timestamp: "2026-05-27T20:00:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "delivery_departure".to_string(),
+                timestamp: "2026-05-27T21:00:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "closeout".to_string(),
+                timestamp: "2026-05-27T21:30:00Z".to_string(),
+                source: "operator".to_string(),
+            },
+        ];
+
+        let validated =
+            tracking_validate_route_milestone_sequence("load 115", &valid).expect("valid route");
+        assert_eq!(validated.state, "valid");
+        assert_eq!(validated.next_expected, "route complete");
+        assert_eq!(validated.correction_route, None);
+        assert_eq!(
+            validated.audit_effect,
+            "route milestone validation and correction require audit evidence"
+        );
+
+        let invalid_order = vec![
+            TrackingRouteMilestoneEvent {
+                milestone: "delivery_arrival".to_string(),
+                timestamp: "2026-05-27T18:00:00Z".to_string(),
+                source: "provider".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "pickup_departure".to_string(),
+                timestamp: "2026-05-27T19:00:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+        ];
+        let invalid = tracking_validate_route_milestone_sequence("load 115", &invalid_order)
+            .expect("invalid route sequence result");
+        assert_eq!(invalid.state, "invalid");
+        assert_eq!(invalid.blocker, Some("pickup_arrival_required".to_string()));
+        assert_eq!(
+            invalid.correction_route,
+            Some("/loads/load%20115?section=events&correction=route_milestone".to_string())
+        );
+
+        let impossible_time = vec![
+            TrackingRouteMilestoneEvent {
+                milestone: "pickup_arrival".to_string(),
+                timestamp: "2026-05-27T14:00:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+            TrackingRouteMilestoneEvent {
+                milestone: "pickup_departure".to_string(),
+                timestamp: "2026-05-27T13:30:00Z".to_string(),
+                source: "driver".to_string(),
+            },
+        ];
+        let impossible = tracking_validate_route_milestone_sequence("load 115", &impossible_time)
+            .expect("impossible timestamp result");
+        assert_eq!(impossible.state, "invalid");
+        assert_eq!(
+            impossible.blocker,
+            Some("milestone_timestamp_before_prior_event".to_string())
+        );
+
+        assert_eq!(
+            tracking_validate_route_milestone_sequence(
+                "load 115",
+                &[TrackingRouteMilestoneEvent {
+                    milestone: "custom_stop".to_string(),
+                    timestamp: "2026-05-27T14:00:00Z".to_string(),
+                    source: "driver".to_string(),
+                }]
+            )
+            .unwrap_err(),
+            "invalid_route_milestone"
+        );
+    }
+
+    #[test]
     fn tracking_carrier_update_request_submission_tracks_rate_limit_and_history_contract() {
         let mut load = tracking_test_load_with_id("load-115");
         load.carrier_dispatch_contact = Some("Blue Dispatch".to_string());
@@ -9142,6 +11268,93 @@ mod tests {
                 .unwrap_err(),
             "reason_required"
         );
+    }
+
+    #[test]
+    fn tracking_check_call_reminders_use_rules_routes_duplicates_and_audit() {
+        let mut load = tracking_test_load_with_id("load-reminder-1");
+        load.status = "in_transit".to_string();
+        load.customer = Some("High Touch Shipper".to_string());
+        load.carrier = Some("Manual Carrier".to_string());
+        load.pickup_at = Some("2026-05-27T16:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-27T23:00:00Z".to_string());
+        load.exception_state = Some("late_delivery_risk".to_string());
+        load.owner = Some("ops@saber.test".to_string());
+        load.check_calls.push(TrackingCheckCall {
+            timestamp: "2026-05-27T15:30:00Z".to_string(),
+            caller: Some("ops@saber.test".to_string()),
+            contact_method: Some("phone".to_string()),
+            contact_result: Some("answered".to_string()),
+            location: None,
+            eta: None,
+            notes: None,
+            source: Some("manual".to_string()),
+            audit_id: Some("audit-check-1".to_string()),
+        });
+
+        let policy = TrackingCheckCallReminderPolicy {
+            now: "2026-05-27T20:00:00Z".to_string(),
+            default_interval_minutes: 240,
+            due_soon_minutes: 30,
+            customer_rules: vec![TrackingCheckCallReminderRule {
+                match_value: "High Touch Shipper".to_string(),
+                interval_minutes: 120,
+                queue: Some("customer_watch".to_string()),
+                assign_to_owner: true,
+                priority: "high".to_string(),
+            }],
+            carrier_rules: vec![TrackingCheckCallReminderRule {
+                match_value: "Manual Carrier".to_string(),
+                interval_minutes: 180,
+                queue: Some("carrier_watch".to_string()),
+                assign_to_owner: false,
+                priority: "medium".to_string(),
+            }],
+            status_rules: vec![TrackingCheckCallReminderRule {
+                match_value: "in_transit".to_string(),
+                interval_minutes: 240,
+                queue: Some("tracking".to_string()),
+                assign_to_owner: false,
+                priority: "normal".to_string(),
+            }],
+        };
+
+        let reminders = tracking_check_call_reminders(&load, &policy).expect("check call reminder");
+        assert_eq!(reminders.len(), 1);
+        let reminder = &reminders[0];
+        assert_eq!(reminder.condition_key, "check_call_due");
+        assert_eq!(reminder.queue, "customer_watch");
+        assert_eq!(reminder.owner.as_deref(), Some("ops@saber.test"));
+        assert_eq!(reminder.priority, "high");
+        assert_eq!(reminder.route, "POST /api/dashboard/actions/create-task");
+        assert_eq!(reminder.due_at, "2026-05-27T17:30:00Z");
+        assert!(reminder.reason.contains("customer rule"));
+        assert!(reminder.reason.contains("open exception"));
+        assert_eq!(
+            reminder.audit_effect,
+            "check-call reminder generation requires audit evidence"
+        );
+
+        load.related_tasks.push(TrackingRelatedTask {
+            task_id: "task-check-call".to_string(),
+            title: "Call carrier for tracking update".to_string(),
+            task_type: Some("tracking_check".to_string()),
+            status: Some("open".to_string()),
+            queue: Some("tracking".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            due_at: Some("2026-05-27T17:30:00Z".to_string()),
+            source: Some("tracking".to_string()),
+            condition_key: Some("check_call_due".to_string()),
+        });
+        assert!(tracking_check_call_reminders(&load, &policy)
+            .expect("duplicate suppressed")
+            .is_empty());
+
+        let mut terminal = tracking_test_load_with_id("load-reminder-closed");
+        terminal.status = "delivered".to_string();
+        assert!(tracking_check_call_reminders(&terminal, &policy)
+            .expect("terminal load")
+            .is_empty());
     }
 
     #[test]
@@ -9777,10 +11990,23 @@ mod tests {
                 location_service_state: None,
                 eta: None,
                 eta_confidence: None,
+                eta_manual_override_state: None,
+                route_progress_state: None,
+                route_progress_percent: None,
+                carrier_response_state: None,
                 eta_history: Vec::new(),
                 gps_pings: Vec::new(),
                 check_calls: Vec::new(),
                 customer_updates: Vec::new(),
+                customer_update_sla_timezone: None,
+                customer_update_sla_business_days: Vec::new(),
+                customer_update_sla_business_start: None,
+                customer_update_sla_business_end: None,
+                customer_update_sla_holiday_dates: Vec::new(),
+                customer_update_sla_interval_minutes: None,
+                customer_update_sla_due_soon_minutes: None,
+                customer_escalations: Vec::new(),
+                stloads_visibility_issues: Vec::new(),
                 related_documents: Vec::new(),
                 related_tasks: Vec::new(),
                 tracking_audit_events: Vec::new(),
@@ -9790,6 +12016,7 @@ mod tests {
                 last_updated_by: None,
                 mode: None,
                 equipment_requirements: None,
+                tracking_stops: Vec::new(),
                 route_timeline: Vec::new(),
                 appointment_state: None,
                 appointment_timezone: None,
@@ -9972,10 +12199,23 @@ mod tests {
             location_service_state: None,
             eta: None,
             eta_confidence: None,
+            eta_manual_override_state: None,
+            route_progress_state: None,
+            route_progress_percent: None,
+            carrier_response_state: None,
             eta_history: Vec::new(),
             gps_pings: Vec::new(),
             check_calls: Vec::new(),
             customer_updates: Vec::new(),
+            customer_update_sla_timezone: None,
+            customer_update_sla_business_days: Vec::new(),
+            customer_update_sla_business_start: None,
+            customer_update_sla_business_end: None,
+            customer_update_sla_holiday_dates: Vec::new(),
+            customer_update_sla_interval_minutes: None,
+            customer_update_sla_due_soon_minutes: None,
+            customer_escalations: Vec::new(),
+            stloads_visibility_issues: Vec::new(),
             related_documents: Vec::new(),
             related_tasks: Vec::new(),
             tracking_audit_events: Vec::new(),
@@ -9985,6 +12225,7 @@ mod tests {
             last_updated_by: None,
             mode: None,
             equipment_requirements: None,
+            tracking_stops: Vec::new(),
             route_timeline: Vec::new(),
             appointment_state: None,
             appointment_timezone: None,

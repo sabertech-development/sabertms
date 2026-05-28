@@ -7,6 +7,35 @@ const LTL_ORDER_INTAKE_CREATE_ROUTE: &str = "/api/ltl/orders";
 const LTL_ORDER_RATING_ROUTE: &str = "/api/ltl/orders/rates";
 const LTL_ORDER_CARRIER_SELECTION_ROUTE_SUFFIX: &str = "carrier-selection";
 const LTL_ORDER_TENDER_ROUTE_SUFFIX: &str = "tenders";
+const LTL_ORDER_DOCUMENT_GENERATE_ROUTE_SUFFIX: &str = "documents/generate";
+const LTL_ORDER_PICKUP_SCHEDULE_ROUTE_SUFFIX: &str = "pickup-schedule";
+const LTL_ORDER_CONSOLIDATION_CANDIDATES_ROUTE_SUFFIX: &str = "consolidation-candidates";
+const LTL_ORDER_CONSOLIDATION_DECISIONS_ROUTE_SUFFIX: &str = "consolidation-decisions";
+const LTL_ORDER_ROUTING_GUIDE_ROUTE_SUFFIX: &str = "routing-guide";
+const LTL_ORDER_ETA_ROUTE_SUFFIX: &str = "eta";
+const LTL_ORDER_TRACKING_EVENTS_ROUTE_SUFFIX: &str = "tracking-events";
+const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
+const LTL_TRACKING_EVENT_STATUSES: &[&str] = &[
+    "pickup",
+    "in_transit",
+    "terminal_arrival",
+    "terminal_departure",
+    "out_for_delivery",
+    "delivered",
+    "exception",
+    "refused",
+];
+const LTL_EXCEPTION_TYPES: &[&str] = &[
+    "missed_pickup",
+    "osd",
+    "reweigh",
+    "reclass",
+    "damage",
+    "shortage",
+    "refusal",
+    "appointment_issue",
+    "carrier_delay",
+];
 const LTL_VALID_FREIGHT_CLASSES: &[&str] = &[
     "50", "55", "60", "65", "70", "77.5", "85", "92.5", "100", "110", "125", "150", "175", "200",
     "250", "300", "400", "500",
@@ -63,6 +92,20 @@ struct LtlOrderIntakeDraft {
     carrier_selection: Option<LtlCarrierSelectionDraft>,
     #[serde(default)]
     tender: Option<LtlTenderDraft>,
+    #[serde(default)]
+    document_generation: Option<LtlDocumentGenerationDraft>,
+    #[serde(default)]
+    pickup_schedule: Option<LtlPickupScheduleDraft>,
+    #[serde(default)]
+    consolidation_candidates: Vec<LtlConsolidationCandidate>,
+    #[serde(default)]
+    routing_guide_result: Option<LtlRoutingGuideResult>,
+    #[serde(default)]
+    eta: Option<LtlEtaResult>,
+    #[serde(default)]
+    tracking_events: Vec<LtlTrackingEvent>,
+    #[serde(default)]
+    exceptions: Vec<LtlException>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -180,6 +223,190 @@ struct LtlTenderDraft {
     rate_id: String,
     service_level: String,
     retry_of: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlGeneratedDocument {
+    document_id: String,
+    document_type: String,
+    label: String,
+    order_id: String,
+    pro_number: String,
+    references: Vec<String>,
+    generated_at: String,
+    actor: String,
+    generation_count: u32,
+    regenerated_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDocumentGenerationDraft {
+    order_id: String,
+    pro_number: String,
+    documents: Vec<LtlGeneratedDocument>,
+    actor: String,
+    generated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPickupScheduleHistoryEntry {
+    operation: String,
+    pickup_date: String,
+    pickup_window: String,
+    contact: String,
+    instructions: String,
+    confirmation_number: Option<String>,
+    actor: String,
+    timestamp: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPickupScheduleDraft {
+    order_id: String,
+    carrier: String,
+    pickup_date: String,
+    pickup_window: String,
+    contact: String,
+    instructions: String,
+    confirmation_number: Option<String>,
+    actor: String,
+    scheduled_at: String,
+    history: Vec<LtlPickupScheduleHistoryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlConsolidationOrderSnapshot {
+    order_id: String,
+    origin: String,
+    destination: String,
+    pickup_date: String,
+    customer: String,
+    carrier: String,
+    pool_point: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlConsolidationCandidate {
+    order_id: String,
+    candidate_order_id: String,
+    matched_on: Vec<String>,
+    state: String,
+    auto_combined: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlConsolidationDecision {
+    order_id: String,
+    candidate_order_id: String,
+    action: String,
+    reason: String,
+    actor: String,
+    decided_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlRoutingGuideRule {
+    rule_id: String,
+    customer: String,
+    origin: String,
+    destination: String,
+    carrier: String,
+    service_level: String,
+    priority: i32,
+    active: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlRoutingGuideShipment {
+    customer: String,
+    origin: String,
+    destination: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlRoutingGuideResult {
+    rule_id: String,
+    carrier: String,
+    service_level: String,
+    explanation: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlEtaInput {
+    pickup_date: String,
+    service_days: u32,
+    holidays: Vec<String>,
+    terminal_closed_weekdays: Vec<u32>,
+    carrier: String,
+    carrier_eta_date: Option<String>,
+    timezone: String,
+    source: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlEtaResult {
+    eta_date: String,
+    source: String,
+    confidence: String,
+    timezone: String,
+    skipped_dates: Vec<String>,
+    carrier: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTrackingEventInput {
+    status: String,
+    occurred_at: String,
+    location: String,
+    carrier: String,
+    carrier_event_id: Option<String>,
+    provider_event_id: Option<String>,
+    source: String,
+    note: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTrackingEvent {
+    status: String,
+    label: String,
+    occurred_at: String,
+    location: String,
+    carrier: String,
+    carrier_event_id: Option<String>,
+    provider_event_id: Option<String>,
+    source: String,
+    note: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlExceptionInput {
+    exception_type: String,
+    owner: String,
+    reason: String,
+    severity: String,
+    carrier: String,
+    source_event_id: Option<String>,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlException {
+    exception_id: String,
+    exception_type: String,
+    label: String,
+    owner: String,
+    reason: String,
+    severity: String,
+    carrier: String,
+    source_event_id: Option<String>,
+    state: String,
+    created_at: String,
+    escalated_to: Option<String>,
+    escalated_reason: Option<String>,
+    escalated_at: Option<String>,
+    resolution: Option<String>,
+    resolved_by: Option<String>,
+    resolved_at: Option<String>,
 }
 
 impl LtlFreightLineError {
@@ -435,6 +662,94 @@ fn ltl_order_tender_retry_route(order_id: &str, tender_id: &str) -> String {
         "{}/{}/retry",
         ltl_order_tender_route(order_id),
         tender_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_document_generation_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DOCUMENT_GENERATE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_document_regeneration_route(order_id: &str, document_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/documents/{}/regenerate",
+        order_id.trim_matches('/'),
+        document_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_pickup_schedule_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PICKUP_SCHEDULE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_consolidation_candidates_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CONSOLIDATION_CANDIDATES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_consolidation_decision_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CONSOLIDATION_DECISIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_routing_guide_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ROUTING_GUIDE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_eta_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ETA_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_tracking_events_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_TRACKING_EVENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_exceptions_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_exception_escalation_route(order_id: &str, exception_id: &str) -> String {
+    format!(
+        "{}/{}/escalations",
+        ltl_order_exceptions_route(order_id),
+        exception_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_exception_resolution_route(order_id: &str, exception_id: &str) -> String {
+    format!(
+        "{}/{}/resolution",
+        ltl_order_exceptions_route(order_id),
+        exception_id.trim_matches('/')
     )
 }
 
@@ -877,6 +1192,744 @@ fn ltl_tender_audit_event(tender: &LtlTenderDraft) -> String {
     )
 }
 
+fn ltl_pro_number_from_tender(tender: &LtlTenderDraft) -> String {
+    let source = tender
+        .confirmation
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(tender.rate_id.as_str());
+    let normalized = source
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '-')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    format!("PRO-{normalized}")
+}
+
+fn ltl_generated_document(
+    order_id: &str,
+    pro_number: &str,
+    document_type: &str,
+    label: &str,
+    references: &[String],
+    actor: &str,
+    generated_at: &str,
+) -> LtlGeneratedDocument {
+    LtlGeneratedDocument {
+        document_id: format!("{order_id}-{document_type}-1"),
+        document_type: document_type.to_string(),
+        label: label.to_string(),
+        order_id: order_id.to_string(),
+        pro_number: pro_number.to_string(),
+        references: references.to_vec(),
+        generated_at: generated_at.to_string(),
+        actor: actor.to_string(),
+        generation_count: 1,
+        regenerated_from: None,
+    }
+}
+
+fn ltl_generate_order_documents(
+    order_id: &str,
+    tender: &LtlTenderDraft,
+    references: &[String],
+    actor: &str,
+    generated_at: &str,
+) -> Result<LtlDocumentGenerationDraft, &'static str> {
+    if tender.status != "accepted" {
+        return Err("ltl_document_generation_requires_accepted_tender");
+    }
+
+    let normalized_order_id = order_id.trim();
+    if normalized_order_id.is_empty() {
+        return Err("ltl_document_generation_order_required");
+    }
+
+    let pro_number = ltl_pro_number_from_tender(tender);
+    let normalized_references = references
+        .iter()
+        .map(|reference| reference.trim())
+        .filter(|reference| !reference.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+
+    Ok(LtlDocumentGenerationDraft {
+        order_id: normalized_order_id.to_string(),
+        pro_number: pro_number.clone(),
+        documents: vec![
+            ltl_generated_document(
+                normalized_order_id,
+                &pro_number,
+                "bol",
+                "Bill of Lading",
+                &normalized_references,
+                actor,
+                generated_at,
+            ),
+            ltl_generated_document(
+                normalized_order_id,
+                &pro_number,
+                "shipping_labels",
+                "Shipping Labels",
+                &normalized_references,
+                actor,
+                generated_at,
+            ),
+            ltl_generated_document(
+                normalized_order_id,
+                &pro_number,
+                "pallet_labels",
+                "Pallet Labels",
+                &normalized_references,
+                actor,
+                generated_at,
+            ),
+        ],
+        actor: actor.trim().to_string(),
+        generated_at: generated_at.trim().to_string(),
+    })
+}
+
+fn ltl_regenerate_order_document(
+    document: &LtlGeneratedDocument,
+    actor: &str,
+    generated_at: &str,
+) -> LtlGeneratedDocument {
+    let mut regenerated = document.clone();
+    regenerated.regenerated_from = Some(document.document_id.clone());
+    regenerated.generation_count = document.generation_count + 1;
+    regenerated.document_id = format!(
+        "{}-{}-{}",
+        document.order_id, document.document_type, regenerated.generation_count
+    );
+    regenerated.actor = actor.trim().to_string();
+    regenerated.generated_at = generated_at.trim().to_string();
+    regenerated
+}
+
+fn ltl_document_generation_audit_event(generation: &LtlDocumentGenerationDraft) -> String {
+    format!(
+        "ltl_documents_generated:{}:{}:{}:{}",
+        generation.order_id,
+        generation.pro_number,
+        generation.documents.len(),
+        generation.actor
+    )
+}
+
+fn ltl_document_regeneration_audit_event(document: &LtlGeneratedDocument) -> String {
+    format!(
+        "ltl_document_regenerated:{}:{}:{}:{}",
+        document.order_id, document.document_type, document.generation_count, document.actor
+    )
+}
+
+fn ltl_valid_pickup_window(window: &str) -> bool {
+    let Some((start, end)) = window.trim().split_once('-') else {
+        return false;
+    };
+    let parse_minutes = |value: &str| -> Option<u16> {
+        let (hour, minute) = value.trim().split_once(':')?;
+        let hour = hour.parse::<u16>().ok()?;
+        let minute = minute.parse::<u16>().ok()?;
+        if hour < 24 && minute < 60 {
+            Some(hour * 60 + minute)
+        } else {
+            None
+        }
+    };
+
+    match (parse_minutes(start), parse_minutes(end)) {
+        (Some(start), Some(end)) => start < end,
+        _ => false,
+    }
+}
+
+fn ltl_pickup_requirement_missing(
+    carrier_requirements: &[&str],
+    requirement: &str,
+    value: &str,
+) -> bool {
+    carrier_requirements.contains(&requirement) && value.trim().is_empty()
+}
+
+fn ltl_pickup_history_entry(
+    operation: &str,
+    schedule: &LtlPickupScheduleDraft,
+    actor: &str,
+    timestamp: &str,
+) -> LtlPickupScheduleHistoryEntry {
+    LtlPickupScheduleHistoryEntry {
+        operation: operation.to_string(),
+        pickup_date: schedule.pickup_date.clone(),
+        pickup_window: schedule.pickup_window.clone(),
+        contact: schedule.contact.clone(),
+        instructions: schedule.instructions.clone(),
+        confirmation_number: schedule.confirmation_number.clone(),
+        actor: actor.trim().to_string(),
+        timestamp: timestamp.trim().to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ltl_schedule_pickup(
+    order_id: &str,
+    carrier: &LtlCarrierSelectionDraft,
+    pickup_date: &str,
+    pickup_window: &str,
+    contact: &str,
+    instructions: &str,
+    confirmation_number: Option<&str>,
+    actor: &str,
+    scheduled_at: &str,
+    carrier_requirements: &[&str],
+) -> Result<LtlPickupScheduleDraft, &'static str> {
+    if order_id.trim().is_empty() {
+        return Err("ltl_pickup_order_required");
+    }
+    if carrier.carrier.trim().is_empty() {
+        return Err("ltl_pickup_carrier_required");
+    }
+    if pickup_date.trim().is_empty() {
+        return Err("ltl_pickup_date_required");
+    }
+    if !ltl_valid_pickup_window(pickup_window) {
+        return Err("ltl_pickup_window_invalid");
+    }
+    if ltl_pickup_requirement_missing(carrier_requirements, "contact", contact) {
+        return Err("ltl_pickup_contact_required");
+    }
+    if ltl_pickup_requirement_missing(
+        carrier_requirements,
+        "confirmation",
+        confirmation_number.unwrap_or(""),
+    ) {
+        return Err("ltl_pickup_confirmation_required");
+    }
+
+    let confirmation_number = confirmation_number
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let mut schedule = LtlPickupScheduleDraft {
+        order_id: order_id.trim().to_string(),
+        carrier: carrier.carrier.trim().to_string(),
+        pickup_date: pickup_date.trim().to_string(),
+        pickup_window: pickup_window.trim().to_string(),
+        contact: contact.trim().to_string(),
+        instructions: instructions.trim().to_string(),
+        confirmation_number,
+        actor: actor.trim().to_string(),
+        scheduled_at: scheduled_at.trim().to_string(),
+        history: Vec::new(),
+    };
+    let history = ltl_pickup_history_entry("scheduled", &schedule, actor, scheduled_at);
+    schedule.history.push(history);
+    Ok(schedule)
+}
+
+fn ltl_reschedule_pickup(
+    schedule: &mut LtlPickupScheduleDraft,
+    pickup_date: &str,
+    pickup_window: &str,
+    instructions: &str,
+    actor: &str,
+    timestamp: &str,
+) -> Result<(), &'static str> {
+    if pickup_date.trim().is_empty() {
+        return Err("ltl_pickup_date_required");
+    }
+    if !ltl_valid_pickup_window(pickup_window) {
+        return Err("ltl_pickup_window_invalid");
+    }
+
+    schedule.pickup_date = pickup_date.trim().to_string();
+    schedule.pickup_window = pickup_window.trim().to_string();
+    schedule.instructions = instructions.trim().to_string();
+    schedule.actor = actor.trim().to_string();
+    schedule.scheduled_at = timestamp.trim().to_string();
+    let history = ltl_pickup_history_entry("rescheduled", schedule, actor, timestamp);
+    schedule.history.push(history);
+    Ok(())
+}
+
+fn ltl_pickup_schedule_audit_event(schedule: &LtlPickupScheduleDraft) -> String {
+    format!(
+        "ltl_pickup_scheduled:{}:{}:{}:{}:{}",
+        schedule.order_id,
+        schedule.carrier,
+        schedule.pickup_date,
+        schedule.pickup_window,
+        schedule.actor
+    )
+}
+
+fn ltl_consolidation_match_fields(
+    target: &LtlConsolidationOrderSnapshot,
+    candidate: &LtlConsolidationOrderSnapshot,
+) -> Vec<&'static str> {
+    let mut matched_on = Vec::new();
+    if target.origin.eq_ignore_ascii_case(candidate.origin.trim()) {
+        matched_on.push("origin");
+    }
+    if target
+        .destination
+        .eq_ignore_ascii_case(candidate.destination.trim())
+    {
+        matched_on.push("destination");
+    }
+    if target.pickup_date == candidate.pickup_date {
+        matched_on.push("pickup_date");
+    }
+    if target
+        .customer
+        .eq_ignore_ascii_case(candidate.customer.trim())
+    {
+        matched_on.push("customer");
+    }
+    if target
+        .carrier
+        .eq_ignore_ascii_case(candidate.carrier.trim())
+    {
+        matched_on.push("carrier");
+    }
+    if target
+        .pool_point
+        .eq_ignore_ascii_case(candidate.pool_point.trim())
+    {
+        matched_on.push("pool_point");
+    }
+    matched_on
+}
+
+fn ltl_consolidation_candidates(
+    target: &LtlConsolidationOrderSnapshot,
+    orders: &[LtlConsolidationOrderSnapshot],
+) -> Vec<LtlConsolidationCandidate> {
+    orders
+        .iter()
+        .filter(|order| order.order_id != target.order_id)
+        .filter_map(|order| {
+            let matched_on = ltl_consolidation_match_fields(target, order);
+            if matched_on.len() >= 4
+                && matched_on.contains(&"origin")
+                && matched_on.contains(&"destination")
+                && matched_on.contains(&"pickup_date")
+            {
+                Some(LtlConsolidationCandidate {
+                    order_id: target.order_id.clone(),
+                    candidate_order_id: order.order_id.clone(),
+                    matched_on: matched_on.into_iter().map(str::to_string).collect(),
+                    state: "candidate".to_string(),
+                    auto_combined: false,
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn ltl_record_consolidation_decision(
+    target: &LtlConsolidationOrderSnapshot,
+    candidate: &LtlConsolidationCandidate,
+    action: &str,
+    reason: &str,
+    actor: &str,
+    decided_at: &str,
+) -> Result<LtlConsolidationDecision, &'static str> {
+    if action.trim().is_empty() {
+        return Err("ltl_consolidation_decision_required");
+    }
+    if reason.trim().is_empty() {
+        return Err("ltl_consolidation_reason_required");
+    }
+    if candidate.order_id != target.order_id {
+        return Err("ltl_consolidation_candidate_mismatch");
+    }
+
+    Ok(LtlConsolidationDecision {
+        order_id: target.order_id.clone(),
+        candidate_order_id: candidate.candidate_order_id.clone(),
+        action: action.trim().to_string(),
+        reason: reason.trim().to_string(),
+        actor: actor.trim().to_string(),
+        decided_at: decided_at.trim().to_string(),
+    })
+}
+
+fn ltl_consolidation_decision_audit_event(decision: &LtlConsolidationDecision) -> String {
+    format!(
+        "ltl_consolidation_decision:{}:{}:{}:{}",
+        decision.order_id, decision.candidate_order_id, decision.action, decision.actor
+    )
+}
+
+fn ltl_apply_routing_guide(
+    shipment: &LtlRoutingGuideShipment,
+    rules: &[LtlRoutingGuideRule],
+) -> Option<LtlRoutingGuideResult> {
+    rules
+        .iter()
+        .filter(|rule| rule.active)
+        .filter(|rule| rule.customer.eq_ignore_ascii_case(shipment.customer.trim()))
+        .filter(|rule| rule.origin.eq_ignore_ascii_case(shipment.origin.trim()))
+        .filter(|rule| {
+            rule.destination
+                .eq_ignore_ascii_case(shipment.destination.trim())
+        })
+        .min_by_key(|rule| rule.priority)
+        .map(|rule| LtlRoutingGuideResult {
+            rule_id: rule.rule_id.clone(),
+            carrier: rule.carrier.clone(),
+            service_level: rule.service_level.clone(),
+            explanation: format!(
+                "Matched {} for {} {} to {}",
+                rule.rule_id, shipment.customer, shipment.origin, shipment.destination
+            ),
+        })
+}
+
+fn ltl_validate_routing_guide_selection(
+    guide: &LtlRoutingGuideResult,
+    selection: &LtlCarrierSelectionDraft,
+    override_reason: Option<&str>,
+) -> Result<&'static str, &'static str> {
+    let matches_guide = guide.carrier.eq_ignore_ascii_case(selection.carrier.trim())
+        && guide
+            .service_level
+            .eq_ignore_ascii_case(selection.service_level.trim());
+
+    if matches_guide {
+        return Ok("compliant");
+    }
+
+    if override_reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .is_none()
+    {
+        return Err("ltl_routing_guide_override_reason_required");
+    }
+
+    Ok("override")
+}
+
+fn ltl_routing_guide_audit_event(result: &LtlRoutingGuideResult, actor: &str) -> String {
+    format!(
+        "ltl_routing_guide_applied:{}:{}:{}",
+        result.rule_id,
+        result.carrier,
+        actor.trim()
+    )
+}
+
+fn ltl_parse_date_parts(value: &str) -> Option<(i32, u32, u32)> {
+    let mut parts = value.trim().split('-');
+    let year = parts.next()?.parse::<i32>().ok()?;
+    let month = parts.next()?.parse::<u32>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some()
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > ltl_days_in_month(year, month)
+    {
+        None
+    } else {
+        Some((year, month, day))
+    }
+}
+
+fn ltl_is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn ltl_days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if ltl_is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn ltl_date_to_days(year: i32, month: u32, day: u32) -> i64 {
+    let mut days = 0_i64;
+    for y in 1970..year {
+        days += if ltl_is_leap_year(y) { 366 } else { 365 };
+    }
+    for m in 1..month {
+        days += ltl_days_in_month(year, m) as i64;
+    }
+    days + day as i64 - 1
+}
+
+fn ltl_days_to_date(mut days: i64) -> String {
+    let mut year = 1970;
+    loop {
+        let year_days = if ltl_is_leap_year(year) { 366 } else { 365 };
+        if days < year_days {
+            break;
+        }
+        days -= year_days;
+        year += 1;
+    }
+    let mut month = 1;
+    loop {
+        let month_days = ltl_days_in_month(year, month) as i64;
+        if days < month_days {
+            break;
+        }
+        days -= month_days;
+        month += 1;
+    }
+    format!("{year:04}-{month:02}-{:02}", days + 1)
+}
+
+fn ltl_weekday_iso(date: &str) -> Option<u32> {
+    let (year, month, day) = ltl_parse_date_parts(date)?;
+    let days = ltl_date_to_days(year, month, day);
+    Some(((days + 3).rem_euclid(7) + 1) as u32)
+}
+
+fn ltl_add_days(date: &str, amount: i64) -> Option<String> {
+    let (year, month, day) = ltl_parse_date_parts(date)?;
+    Some(ltl_days_to_date(
+        ltl_date_to_days(year, month, day) + amount,
+    ))
+}
+
+fn ltl_eta_closed_date(input: &LtlEtaInput, date: &str) -> bool {
+    input.holidays.iter().any(|holiday| holiday == date)
+        || ltl_weekday_iso(date)
+            .map(|weekday| input.terminal_closed_weekdays.contains(&weekday))
+            .unwrap_or(false)
+}
+
+fn ltl_calculate_eta(input: &LtlEtaInput) -> Result<LtlEtaResult, &'static str> {
+    if ltl_parse_date_parts(&input.pickup_date).is_none() {
+        return Err("ltl_eta_invalid_pickup_date");
+    }
+    if input.service_days == 0 {
+        return Err("ltl_eta_service_days_required");
+    }
+
+    let mut current = input.pickup_date.clone();
+    let mut skipped_dates = Vec::new();
+    let mut counted_days = 0_u32;
+
+    while counted_days < input.service_days {
+        current = ltl_add_days(&current, 1).ok_or("ltl_eta_invalid_pickup_date")?;
+        if ltl_eta_closed_date(input, &current) {
+            skipped_dates.push(current.clone());
+        } else {
+            counted_days += 1;
+        }
+    }
+
+    let confidence = if input.carrier_eta_date.is_some() || input.source == "carrier_api" {
+        "high"
+    } else if input.source == "terminal_schedule" {
+        "medium"
+    } else {
+        "low"
+    };
+
+    Ok(LtlEtaResult {
+        eta_date: current,
+        source: input.source.trim().to_string(),
+        confidence: confidence.to_string(),
+        timezone: input.timezone.trim().to_string(),
+        skipped_dates,
+        carrier: input.carrier.trim().to_string(),
+    })
+}
+
+fn ltl_eta_audit_event(eta: &LtlEtaResult, actor: &str) -> String {
+    format!(
+        "ltl_eta_calculated:{}:{}:{}:{}:{}",
+        eta.carrier,
+        eta.eta_date,
+        eta.source,
+        eta.confidence,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_tracking_event_statuses() -> Vec<&'static str> {
+    LTL_TRACKING_EVENT_STATUSES.to_vec()
+}
+
+fn ltl_tracking_event_label(status: &str) -> Option<&'static str> {
+    match status {
+        "pickup" => Some("Picked up"),
+        "in_transit" => Some("In transit"),
+        "terminal_arrival" => Some("Terminal arrival"),
+        "terminal_departure" => Some("Terminal departure"),
+        "out_for_delivery" => Some("Out for delivery"),
+        "delivered" => Some("Delivered"),
+        "exception" => Some("Exception"),
+        "refused" => Some("Refused"),
+        _ => None,
+    }
+}
+
+fn ltl_tracking_event_history(
+    events: &[LtlTrackingEventInput],
+) -> Result<Vec<LtlTrackingEvent>, &'static str> {
+    let mut history = Vec::with_capacity(events.len());
+    for event in events {
+        let status = event.status.trim();
+        let label = ltl_tracking_event_label(status).ok_or("ltl_tracking_event_status_invalid")?;
+        if event.occurred_at.trim().is_empty() {
+            return Err("ltl_tracking_event_occurred_at_required");
+        }
+        history.push(LtlTrackingEvent {
+            status: status.to_string(),
+            label: label.to_string(),
+            occurred_at: event.occurred_at.trim().to_string(),
+            location: event.location.trim().to_string(),
+            carrier: event.carrier.trim().to_string(),
+            carrier_event_id: event.carrier_event_id.clone(),
+            provider_event_id: event.provider_event_id.clone(),
+            source: event.source.trim().to_string(),
+            note: event.note.trim().to_string(),
+        });
+    }
+    history.sort_by(|left, right| {
+        left.occurred_at
+            .cmp(&right.occurred_at)
+            .then_with(|| left.status.cmp(&right.status))
+    });
+    Ok(history)
+}
+
+fn ltl_tracking_event_audit_event(event: &LtlTrackingEvent, actor: &str) -> String {
+    format!(
+        "ltl_tracking_event_recorded:{}:{}:{}:{}",
+        event.status,
+        event.carrier_event_id.as_deref().unwrap_or(""),
+        event.provider_event_id.as_deref().unwrap_or(""),
+        actor.trim()
+    )
+}
+
+fn ltl_valid_exception_types() -> Vec<&'static str> {
+    LTL_EXCEPTION_TYPES.to_vec()
+}
+
+fn ltl_exception_label(exception_type: &str) -> Option<&'static str> {
+    match exception_type {
+        "missed_pickup" => Some("Missed pickup"),
+        "osd" => Some("OS&D"),
+        "reweigh" => Some("Reweigh"),
+        "reclass" => Some("Reclass"),
+        "damage" => Some("Damage"),
+        "shortage" => Some("Shortage"),
+        "refusal" => Some("Refusal"),
+        "appointment_issue" => Some("Appointment issue"),
+        "carrier_delay" => Some("Carrier delay"),
+        _ => None,
+    }
+}
+
+fn ltl_create_exception(
+    order_id: &str,
+    input: &LtlExceptionInput,
+) -> Result<LtlException, &'static str> {
+    let exception_type = input.exception_type.trim();
+    let label = ltl_exception_label(exception_type).ok_or("ltl_exception_type_invalid")?;
+    if input.owner.trim().is_empty() {
+        return Err("ltl_exception_owner_required");
+    }
+    if input.reason.trim().is_empty() {
+        return Err("ltl_exception_reason_required");
+    }
+    if input.created_at.trim().is_empty() {
+        return Err("ltl_exception_created_at_required");
+    }
+
+    Ok(LtlException {
+        exception_id: format!("{}-{}", order_id.trim_matches('/'), exception_type),
+        exception_type: exception_type.to_string(),
+        label: label.to_string(),
+        owner: input.owner.trim().to_string(),
+        reason: input.reason.trim().to_string(),
+        severity: input.severity.trim().to_string(),
+        carrier: input.carrier.trim().to_string(),
+        source_event_id: input.source_event_id.clone(),
+        state: "open".to_string(),
+        created_at: input.created_at.trim().to_string(),
+        escalated_to: None,
+        escalated_reason: None,
+        escalated_at: None,
+        resolution: None,
+        resolved_by: None,
+        resolved_at: None,
+    })
+}
+
+fn ltl_escalate_exception(
+    exception: &LtlException,
+    escalated_to: &str,
+    reason: &str,
+    escalated_at: &str,
+) -> Result<LtlException, &'static str> {
+    if escalated_to.trim().is_empty() {
+        return Err("ltl_exception_escalation_owner_required");
+    }
+    if reason.trim().is_empty() {
+        return Err("ltl_exception_escalation_reason_required");
+    }
+    if escalated_at.trim().is_empty() {
+        return Err("ltl_exception_escalated_at_required");
+    }
+
+    let mut next = exception.clone();
+    next.state = "escalated".to_string();
+    next.escalated_to = Some(escalated_to.trim().to_string());
+    next.escalated_reason = Some(reason.trim().to_string());
+    next.escalated_at = Some(escalated_at.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_resolve_exception(
+    exception: &LtlException,
+    resolution: &str,
+    resolved_by: &str,
+    resolved_at: &str,
+) -> Result<LtlException, &'static str> {
+    if resolution.trim().is_empty() {
+        return Err("ltl_exception_resolution_required");
+    }
+    if resolved_by.trim().is_empty() {
+        return Err("ltl_exception_resolved_by_required");
+    }
+    if resolved_at.trim().is_empty() {
+        return Err("ltl_exception_resolved_at_required");
+    }
+
+    let mut next = exception.clone();
+    next.state = "resolved".to_string();
+    next.resolution = Some(resolution.trim().to_string());
+    next.resolved_by = Some(resolved_by.trim().to_string());
+    next.resolved_at = Some(resolved_at.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_exception_audit_event(exception: &LtlException, operation: &str, actor: &str) -> String {
+    format!(
+        "ltl_exception_{}:{}:{}:{}:{}",
+        operation.trim(),
+        exception.exception_id,
+        exception.exception_type,
+        exception.owner,
+        actor.trim()
+    )
+}
+
 fn ltl_format_cents(cents: i64) -> String {
     format!("${:.2}", cents as f64 / 100.0)
 }
@@ -906,6 +1959,13 @@ fn ltl_order_intake_draft_is_empty(draft: &LtlOrderIntakeDraft) -> bool {
         && draft.rating_request.is_none()
         && draft.carrier_selection.is_none()
         && draft.tender.is_none()
+        && draft.document_generation.is_none()
+        && draft.pickup_schedule.is_none()
+        && draft.consolidation_candidates.is_empty()
+        && draft.routing_guide_result.is_none()
+        && draft.eta.is_none()
+        && draft.tracking_events.is_empty()
+        && draft.exceptions.is_empty()
 }
 
 fn ltl_order_intake_required_errors(draft: &LtlOrderIntakeDraft) -> Vec<&'static str> {
@@ -1268,6 +2328,226 @@ fn ltl_order_intake_prepare_tender_signal(draft: RwSignal<LtlOrderIntakeDraft>) 
             "pending provider response",
         ) {
             draft.tender = Some(tender);
+        }
+    });
+}
+
+fn ltl_order_intake_generate_documents_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let Some(tender) = draft.tender.as_ref() else {
+            return;
+        };
+        let references = draft
+            .references
+            .split(',')
+            .map(str::trim)
+            .filter(|reference| !reference.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if let Ok(generation) = ltl_generate_order_documents(
+            "draft-ltl-order",
+            tender,
+            &references,
+            "workspace",
+            "2026-05-28T00:00:00Z",
+        ) {
+            draft.document_generation = Some(generation);
+        }
+    });
+}
+
+fn ltl_order_intake_schedule_pickup_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let Some(carrier) = draft.carrier_selection.as_ref() else {
+            return;
+        };
+        let pickup_date = draft.pickup_date.clone();
+        let pickup_window = if draft.pickup_window.trim().is_empty() {
+            "09:00-17:00".to_string()
+        } else {
+            draft.pickup_window.clone()
+        };
+        if let Ok(schedule) = ltl_schedule_pickup(
+            "draft-ltl-order",
+            carrier,
+            &pickup_date,
+            &pickup_window,
+            "workspace",
+            &draft.special_instructions,
+            Some("pending"),
+            "workspace",
+            "2026-05-28T00:00:00Z",
+            &["contact"],
+        ) {
+            draft.pickup_schedule = Some(schedule);
+        }
+    });
+}
+
+fn ltl_order_intake_find_consolidation_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let target = LtlConsolidationOrderSnapshot {
+            order_id: "draft-ltl-order".to_string(),
+            origin: draft.shipper.clone(),
+            destination: draft.consignee.clone(),
+            pickup_date: draft.pickup_date.clone(),
+            customer: draft.customer.clone(),
+            carrier: draft
+                .carrier_selection
+                .as_ref()
+                .map(|selection| selection.carrier.clone())
+                .unwrap_or_default(),
+            pool_point: "workspace".to_string(),
+        };
+        let candidate = LtlConsolidationOrderSnapshot {
+            order_id: "candidate-review".to_string(),
+            ..target.clone()
+        };
+        draft.consolidation_candidates =
+            ltl_consolidation_candidates(&target, &[target.clone(), candidate]);
+    });
+}
+
+fn ltl_order_intake_apply_routing_guide_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let shipment = LtlRoutingGuideShipment {
+            customer: draft.customer.clone(),
+            origin: draft.shipper.clone(),
+            destination: draft.consignee.clone(),
+        };
+        let carrier = draft
+            .carrier_selection
+            .as_ref()
+            .map(|selection| selection.carrier.clone())
+            .unwrap_or_else(|| "Carrier A".to_string());
+        let service_level = draft
+            .carrier_selection
+            .as_ref()
+            .map(|selection| selection.service_level.clone())
+            .unwrap_or_else(|| "Priority".to_string());
+        let rules = vec![LtlRoutingGuideRule {
+            rule_id: "workspace-routing-guide".to_string(),
+            customer: draft.customer.clone(),
+            origin: draft.shipper.clone(),
+            destination: draft.consignee.clone(),
+            carrier,
+            service_level,
+            priority: 1,
+            active: true,
+        }];
+        draft.routing_guide_result = ltl_apply_routing_guide(&shipment, &rules);
+    });
+}
+
+fn ltl_order_intake_calculate_eta_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let carrier = draft
+            .routing_guide_result
+            .as_ref()
+            .map(|result| result.carrier.clone())
+            .or_else(|| {
+                draft
+                    .carrier_selection
+                    .as_ref()
+                    .map(|selection| selection.carrier.clone())
+            })
+            .unwrap_or_else(|| "Carrier A".to_string());
+        let input = LtlEtaInput {
+            pickup_date: draft.pickup_date.clone(),
+            service_days: 2,
+            holidays: Vec::new(),
+            terminal_closed_weekdays: vec![6, 7],
+            carrier,
+            carrier_eta_date: None,
+            timezone: "America/New_York".to_string(),
+            source: "terminal_schedule".to_string(),
+        };
+        if let Ok(eta) = ltl_calculate_eta(&input) {
+            draft.eta = Some(eta);
+        }
+    });
+}
+
+fn ltl_order_intake_add_tracking_events_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let carrier = draft
+            .routing_guide_result
+            .as_ref()
+            .map(|result| result.carrier.clone())
+            .or_else(|| {
+                draft
+                    .carrier_selection
+                    .as_ref()
+                    .map(|selection| selection.carrier.clone())
+            })
+            .unwrap_or_else(|| "Carrier A".to_string());
+        let events = vec![
+            LtlTrackingEventInput {
+                status: "pickup".to_string(),
+                occurred_at: format!("{}T09:00:00Z", draft.pickup_date.trim()),
+                location: draft.shipper.clone(),
+                carrier: carrier.clone(),
+                carrier_event_id: Some("carrier-pickup-draft".to_string()),
+                provider_event_id: Some("provider-pickup-draft".to_string()),
+                source: "carrier_api".to_string(),
+                note: "Picked up".to_string(),
+            },
+            LtlTrackingEventInput {
+                status: "in_transit".to_string(),
+                occurred_at: format!("{}T12:00:00Z", draft.pickup_date.trim()),
+                location: "Linehaul".to_string(),
+                carrier: carrier.clone(),
+                carrier_event_id: Some("carrier-linehaul-draft".to_string()),
+                provider_event_id: Some("provider-linehaul-draft".to_string()),
+                source: "edi_214".to_string(),
+                note: "In transit".to_string(),
+            },
+            LtlTrackingEventInput {
+                status: "delivered".to_string(),
+                occurred_at: format!("{}T16:00:00Z", draft.delivery_date.trim()),
+                location: draft.consignee.clone(),
+                carrier,
+                carrier_event_id: Some("carrier-delivered-draft".to_string()),
+                provider_event_id: Some("provider-delivered-draft".to_string()),
+                source: "carrier_api".to_string(),
+                note: "Delivered".to_string(),
+            },
+        ];
+        if let Ok(history) = ltl_tracking_event_history(&events) {
+            draft.tracking_events = history;
+        }
+    });
+}
+
+fn ltl_order_intake_add_exception_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let carrier = draft
+            .routing_guide_result
+            .as_ref()
+            .map(|result| result.carrier.clone())
+            .or_else(|| {
+                draft
+                    .carrier_selection
+                    .as_ref()
+                    .map(|selection| selection.carrier.clone())
+            })
+            .unwrap_or_else(|| "Carrier A".to_string());
+        let source_event_id = draft
+            .tracking_events
+            .iter()
+            .find(|event| event.status == "exception" || event.status == "terminal_arrival")
+            .and_then(|event| event.provider_event_id.clone());
+        let input = LtlExceptionInput {
+            exception_type: "carrier_delay".to_string(),
+            owner: "operations@saber.example".to_string(),
+            reason: "Carrier delay requires review".to_string(),
+            severity: "medium".to_string(),
+            carrier,
+            source_event_id,
+            created_at: "2026-07-07T18:45:00Z".to_string(),
+        };
+        if let Ok(exception) = ltl_create_exception("draft-ltl-order", &input) {
+            draft.exceptions = vec![exception];
         }
     });
 }
@@ -1744,8 +3024,135 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                                                 <span>{format!("Actor: {}", tender.actor)}</span>
                                                 <span>{format!("Confirmation: {}", tender.confirmation.unwrap_or_else(|| "-".to_string()))}</span>
                                                 <span>{format!("Response: {}", tender.provider_response)}</span>
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_generate_documents_signal(draft)
+                                                >
+                                                    "Documents"
+                                                </button>
                                             </div>
                                         })
+                                    }}
+                                    {move || {
+                                        draft.get().document_generation.map(|generation| view! {
+                                            <div class="ltl-document-generation-summary" aria-label="Generated LTL documents">
+                                                <span>{format!("PRO: {}", generation.pro_number)}</span>
+                                                {generation.documents.into_iter().map(|document| view! {
+                                                    <span>{format!("{}: {}", document.label, document.document_id)}</span>
+                                                }).collect_view()}
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_schedule_pickup_signal(draft)
+                                                >
+                                                    "Schedule Pickup"
+                                                </button>
+                                            </div>
+                                        })
+                                    }}
+                                    {move || {
+                                        draft.get().pickup_schedule.map(|schedule| view! {
+                                            <div class="ltl-pickup-schedule-summary" aria-label="Pickup schedule">
+                                                <span>{format!("Pickup: {}", schedule.pickup_date)}</span>
+                                                <span>{format!("Window: {}", schedule.pickup_window)}</span>
+                                                <span>{format!("Carrier: {}", schedule.carrier)}</span>
+                                                <span>{format!("Contact: {}", schedule.contact)}</span>
+                                                <span>{format!("Confirmation: {}", schedule.confirmation_number.unwrap_or_else(|| "-".to_string()))}</span>
+                                                <span>{format!("History: {}", schedule.history.len())}</span>
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_find_consolidation_signal(draft)
+                                                >
+                                                    "Consolidation"
+                                                </button>
+                                            </div>
+                                        })
+                                    }}
+                                    {move || {
+                                        let candidates = draft.get().consolidation_candidates;
+                                        if candidates.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-consolidation-summary" aria-label="Consolidation candidates">
+                                                    {candidates.into_iter().map(|candidate| view! {
+                                                        <span>{format!("Candidate: {} ({})", candidate.candidate_order_id, candidate.matched_on.join(", "))}</span>
+                                                    }).collect_view()}
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| ltl_order_intake_apply_routing_guide_signal(draft)
+                                                    >
+                                                        "Routing Guide"
+                                                    </button>
+                                                </div>
+                                            })
+                                        }
+                                    }}
+                                    {move || {
+                                        draft.get().routing_guide_result.map(|result| view! {
+                                            <div class="ltl-routing-guide-summary" aria-label="Routing guide result">
+                                                <span>{format!("Guide: {}", result.rule_id)}</span>
+                                                <span>{format!("Carrier: {}", result.carrier)}</span>
+                                                <span>{format!("Service: {}", result.service_level)}</span>
+                                                <span>{result.explanation}</span>
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_calculate_eta_signal(draft)
+                                                >
+                                                    "ETA"
+                                                </button>
+                                            </div>
+                                        })
+                                    }}
+                                    {move || {
+                                        draft.get().eta.map(|eta| view! {
+                                            <div class="ltl-eta-summary" aria-label="Transit ETA">
+                                                <span>{format!("ETA: {}", eta.eta_date)}</span>
+                                                <span>{format!("Source: {}", eta.source)}</span>
+                                                <span>{format!("Confidence: {}", eta.confidence)}</span>
+                                                <span>{format!("Timezone: {}", eta.timezone)}</span>
+                                                <span>{format!("Skipped: {}", eta.skipped_dates.len())}</span>
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_add_tracking_events_signal(draft)
+                                                >
+                                                    "Tracking"
+                                                </button>
+                                            </div>
+                                        })
+                                    }}
+                                    {move || {
+                                        let events = draft.get().tracking_events;
+                                        if events.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-tracking-events-summary" aria-label="Tracking event history">
+                                                    {events.into_iter().map(|event| view! {
+                                                        <span>{format!("{}: {} ({})", event.label, event.occurred_at, event.carrier_event_id.unwrap_or_else(|| "-".to_string()))}</span>
+                                                    }).collect_view()}
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| ltl_order_intake_add_exception_signal(draft)
+                                                    >
+                                                        "Exception"
+                                                    </button>
+                                                </div>
+                                            })
+                                        }
+                                    }}
+                                    {move || {
+                                        let exceptions = draft.get().exceptions;
+                                        if exceptions.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-exceptions-summary" aria-label="Exception management">
+                                                    {exceptions.into_iter().map(|exception| view! {
+                                                        <span>{format!("{}: {} ({})", exception.label, exception.state, exception.owner)}</span>
+                                                    }).collect_view()}
+                                                </div>
+                                            })
+                                        }
                                     }}
                                 </div>
                             }.into_view(),
@@ -2534,6 +3941,612 @@ mod tests {
             )
             .unwrap_err(),
             "ltl_tender_retry_requires_failed_status"
+        );
+    }
+
+    #[test]
+    fn ltl_pro_bol_generation_links_documents_references_and_audits_regeneration() {
+        assert_eq!(
+            ltl_order_document_generation_route(":order_id"),
+            "/api/ltl/orders/:order_id/documents/generate"
+        );
+        assert_eq!(
+            ltl_order_document_regeneration_route(":order_id", ":document_id"),
+            "/api/ltl/orders/:order_id/documents/:document_id/regenerate"
+        );
+
+        let tender = LtlTenderDraft {
+            tender_id: Some("tender-rate-a".to_string()),
+            carrier: "Carrier A".to_string(),
+            status: "accepted".to_string(),
+            confirmation: Some("CONF-123".to_string()),
+            sent_at: "2026-06-01T14:00:00Z".to_string(),
+            actor: "operator@saber.example".to_string(),
+            provider_response: "accepted by provider".to_string(),
+            quote_id: "quote-a".to_string(),
+            rate_id: "rate-a".to_string(),
+            service_level: "Priority".to_string(),
+            retry_of: None,
+        };
+
+        let generation = ltl_generate_order_documents(
+            "ltl-100",
+            &tender,
+            &["PO-44".to_string(), "REF-9".to_string()],
+            "operator@saber.example",
+            "2026-06-01T15:00:00Z",
+        )
+        .expect("accepted tender should generate documents");
+
+        assert_eq!(generation.pro_number, "PRO-CONF-123");
+        assert_eq!(
+            generation
+                .documents
+                .iter()
+                .map(|document| (document.document_type.as_str(), document.order_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("bol", "ltl-100"),
+                ("shipping_labels", "ltl-100"),
+                ("pallet_labels", "ltl-100"),
+            ]
+        );
+        assert!(generation
+            .documents
+            .iter()
+            .all(|document| document.references == vec!["PO-44", "REF-9"]));
+        assert_eq!(
+            ltl_document_generation_audit_event(&generation),
+            "ltl_documents_generated:ltl-100:PRO-CONF-123:3:operator@saber.example"
+        );
+
+        let regenerated = ltl_regenerate_order_document(
+            &generation.documents[0],
+            "operator@saber.example",
+            "2026-06-01T16:00:00Z",
+        );
+        assert_eq!(regenerated.document_type, "bol");
+        assert_eq!(regenerated.generation_count, 2);
+        assert_eq!(
+            regenerated.regenerated_from.as_deref(),
+            Some(generation.documents[0].document_id.as_str())
+        );
+        assert_eq!(
+            ltl_document_regeneration_audit_event(&regenerated),
+            "ltl_document_regenerated:ltl-100:bol:2:operator@saber.example"
+        );
+
+        let failed_tender = LtlTenderDraft {
+            status: "failed".to_string(),
+            ..tender
+        };
+        assert_eq!(
+            ltl_generate_order_documents(
+                "ltl-100",
+                &failed_tender,
+                &[],
+                "operator@saber.example",
+                "2026-06-01T15:00:00Z",
+            )
+            .unwrap_err(),
+            "ltl_document_generation_requires_accepted_tender"
+        );
+    }
+
+    #[test]
+    fn ltl_pickup_scheduling_validates_window_carrier_requirements_history_and_audit() {
+        assert_eq!(
+            ltl_order_pickup_schedule_route(":order_id"),
+            "/api/ltl/orders/:order_id/pickup-schedule"
+        );
+
+        let carrier = LtlCarrierSelectionDraft {
+            carrier: "Carrier A".to_string(),
+            reason: "lowest_cost".to_string(),
+            quote_id: "quote-a".to_string(),
+            rate_id: "rate-a".to_string(),
+            service_level: "Priority".to_string(),
+            expires_at: "2026-06-04T12:00:00Z".to_string(),
+            override_required: false,
+            override_reason: None,
+        };
+
+        assert_eq!(
+            ltl_schedule_pickup(
+                "ltl-100",
+                &carrier,
+                "",
+                "13:00-17:00",
+                "Pat Dispatcher",
+                "Dock 4",
+                Some("PU-123"),
+                "operator@saber.example",
+                "2026-06-01T12:00:00Z",
+                &[],
+            )
+            .unwrap_err(),
+            "ltl_pickup_date_required"
+        );
+        assert_eq!(
+            ltl_schedule_pickup(
+                "ltl-100",
+                &carrier,
+                "2026-06-02",
+                "17:00-13:00",
+                "Pat Dispatcher",
+                "Dock 4",
+                Some("PU-123"),
+                "operator@saber.example",
+                "2026-06-01T12:00:00Z",
+                &[],
+            )
+            .unwrap_err(),
+            "ltl_pickup_window_invalid"
+        );
+        assert_eq!(
+            ltl_schedule_pickup(
+                "ltl-100",
+                &carrier,
+                "2026-06-02",
+                "13:00-17:00",
+                "",
+                "Dock 4",
+                Some("PU-123"),
+                "operator@saber.example",
+                "2026-06-01T12:00:00Z",
+                &["contact"],
+            )
+            .unwrap_err(),
+            "ltl_pickup_contact_required"
+        );
+
+        let mut schedule = ltl_schedule_pickup(
+            "ltl-100",
+            &carrier,
+            "2026-06-02",
+            "13:00-17:00",
+            "Pat Dispatcher",
+            "Dock 4",
+            Some("PU-123"),
+            "operator@saber.example",
+            "2026-06-01T12:00:00Z",
+            &["contact", "confirmation"],
+        )
+        .expect("valid pickup should schedule");
+
+        assert_eq!(schedule.carrier, "Carrier A");
+        assert_eq!(schedule.pickup_window, "13:00-17:00");
+        assert_eq!(schedule.contact, "Pat Dispatcher");
+        assert_eq!(schedule.instructions, "Dock 4");
+        assert_eq!(schedule.confirmation_number.as_deref(), Some("PU-123"));
+        assert_eq!(schedule.history.len(), 1);
+        assert_eq!(
+            ltl_pickup_schedule_audit_event(&schedule),
+            "ltl_pickup_scheduled:ltl-100:Carrier A:2026-06-02:13:00-17:00:operator@saber.example"
+        );
+
+        ltl_reschedule_pickup(
+            &mut schedule,
+            "2026-06-03",
+            "09:00-12:00",
+            "Dock 7",
+            "operator2@saber.example",
+            "2026-06-02T10:00:00Z",
+        )
+        .expect("valid reschedule should update history");
+
+        assert_eq!(schedule.pickup_date, "2026-06-03");
+        assert_eq!(schedule.pickup_window, "09:00-12:00");
+        assert_eq!(schedule.instructions, "Dock 7");
+        assert_eq!(schedule.history.len(), 2);
+        assert_eq!(schedule.history[1].operation, "rescheduled");
+    }
+
+    #[test]
+    fn ltl_consolidation_planning_finds_candidates_without_auto_combining_and_audits_decisions() {
+        assert_eq!(
+            ltl_order_consolidation_candidates_route(":order_id"),
+            "/api/ltl/orders/:order_id/consolidation-candidates"
+        );
+        assert_eq!(
+            ltl_order_consolidation_decision_route(":order_id"),
+            "/api/ltl/orders/:order_id/consolidation-decisions"
+        );
+
+        let target = LtlConsolidationOrderSnapshot {
+            order_id: "ltl-100".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_date: "2026-06-02".to_string(),
+            customer: "Saber Customer".to_string(),
+            carrier: "Carrier A".to_string(),
+            pool_point: "DFW Pool".to_string(),
+        };
+        let orders = vec![
+            target.clone(),
+            LtlConsolidationOrderSnapshot {
+                order_id: "ltl-101".to_string(),
+                ..target.clone()
+            },
+            LtlConsolidationOrderSnapshot {
+                order_id: "ltl-102".to_string(),
+                destination: "Houston, TX".to_string(),
+                ..target.clone()
+            },
+        ];
+
+        let candidates = ltl_consolidation_candidates(&target, &orders);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].candidate_order_id, "ltl-101");
+        assert_eq!(
+            candidates[0].matched_on,
+            vec![
+                "origin",
+                "destination",
+                "pickup_date",
+                "customer",
+                "carrier",
+                "pool_point"
+            ]
+        );
+        assert_eq!(candidates[0].state, "candidate");
+        assert!(!candidates[0].auto_combined);
+
+        let decision = ltl_record_consolidation_decision(
+            &target,
+            &candidates[0],
+            "review",
+            "Same pickup lane",
+            "operator@saber.example",
+            "2026-06-01T13:00:00Z",
+        )
+        .expect("candidate decision should record");
+
+        assert_eq!(decision.action, "review");
+        assert_eq!(decision.reason, "Same pickup lane");
+        assert_eq!(
+            ltl_consolidation_decision_audit_event(&decision),
+            "ltl_consolidation_decision:ltl-100:ltl-101:review:operator@saber.example"
+        );
+        assert_eq!(
+            ltl_record_consolidation_decision(
+                &target,
+                &candidates[0],
+                "",
+                "Missing action",
+                "operator@saber.example",
+                "2026-06-01T13:00:00Z",
+            )
+            .unwrap_err(),
+            "ltl_consolidation_decision_required"
+        );
+    }
+
+    #[test]
+    fn ltl_routing_guide_applies_customer_carrier_rules_explains_result_and_requires_override_reason(
+    ) {
+        assert_eq!(
+            ltl_order_routing_guide_route(":order_id"),
+            "/api/ltl/orders/:order_id/routing-guide"
+        );
+
+        let rules = vec![
+            LtlRoutingGuideRule {
+                rule_id: "customer-primary".to_string(),
+                customer: "Saber Customer".to_string(),
+                origin: "Dallas, TX".to_string(),
+                destination: "Austin, TX".to_string(),
+                carrier: "Carrier A".to_string(),
+                service_level: "Priority".to_string(),
+                priority: 1,
+                active: true,
+            },
+            LtlRoutingGuideRule {
+                rule_id: "inactive".to_string(),
+                customer: "Saber Customer".to_string(),
+                origin: "Dallas, TX".to_string(),
+                destination: "Austin, TX".to_string(),
+                carrier: "Carrier B".to_string(),
+                service_level: "Economy".to_string(),
+                priority: 0,
+                active: false,
+            },
+        ];
+        let shipment = LtlRoutingGuideShipment {
+            customer: "Saber Customer".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+        };
+
+        let result =
+            ltl_apply_routing_guide(&shipment, &rules).expect("routing guide should match");
+        assert_eq!(result.rule_id, "customer-primary");
+        assert_eq!(result.carrier, "Carrier A");
+        assert_eq!(result.service_level, "Priority");
+        assert_eq!(
+            result.explanation,
+            "Matched customer-primary for Saber Customer Dallas, TX to Austin, TX"
+        );
+
+        let selected = LtlCarrierSelectionDraft {
+            carrier: "Carrier B".to_string(),
+            reason: "lowest_cost".to_string(),
+            quote_id: "quote-b".to_string(),
+            rate_id: "rate-b".to_string(),
+            service_level: "Economy".to_string(),
+            expires_at: "2026-06-04T12:00:00Z".to_string(),
+            override_required: true,
+            override_reason: None,
+        };
+        assert_eq!(
+            ltl_validate_routing_guide_selection(&result, &selected, None).unwrap_err(),
+            "ltl_routing_guide_override_reason_required"
+        );
+        assert_eq!(
+            ltl_validate_routing_guide_selection(
+                &result,
+                &selected,
+                Some("Customer requested cost save")
+            )
+            .expect("override with reason should validate"),
+            "override"
+        );
+
+        let compliant = LtlCarrierSelectionDraft {
+            carrier: "Carrier A".to_string(),
+            service_level: "Priority".to_string(),
+            override_required: false,
+            ..selected
+        };
+        assert_eq!(
+            ltl_validate_routing_guide_selection(&result, &compliant, None)
+                .expect("guide carrier should validate"),
+            "compliant"
+        );
+        assert_eq!(
+            ltl_routing_guide_audit_event(&result, "operator@saber.example"),
+            "ltl_routing_guide_applied:customer-primary:Carrier A:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_transit_eta_skips_weekends_holidays_terminal_closures_and_stores_source_confidence() {
+        assert_eq!(
+            ltl_order_eta_route(":order_id"),
+            "/api/ltl/orders/:order_id/eta"
+        );
+
+        let input = LtlEtaInput {
+            pickup_date: "2026-07-02".to_string(),
+            service_days: 2,
+            holidays: vec!["2026-07-03".to_string()],
+            terminal_closed_weekdays: vec![6, 7],
+            carrier: "Carrier A".to_string(),
+            carrier_eta_date: Some("2026-07-08".to_string()),
+            timezone: "America/Chicago".to_string(),
+            source: "carrier_api".to_string(),
+        };
+
+        let eta = ltl_calculate_eta(&input).expect("eta should calculate");
+        assert_eq!(eta.eta_date, "2026-07-07");
+        assert_eq!(eta.source, "carrier_api");
+        assert_eq!(eta.confidence, "high");
+        assert_eq!(eta.timezone, "America/Chicago");
+        assert_eq!(
+            eta.skipped_dates,
+            vec!["2026-07-03", "2026-07-04", "2026-07-05"]
+        );
+
+        let weekend_pickup = LtlEtaInput {
+            pickup_date: "2026-07-04".to_string(),
+            service_days: 1,
+            holidays: vec![],
+            terminal_closed_weekdays: vec![6, 7],
+            carrier: "Carrier B".to_string(),
+            carrier_eta_date: None,
+            timezone: "America/New_York".to_string(),
+            source: "terminal_schedule".to_string(),
+        };
+        let weekend_eta = ltl_calculate_eta(&weekend_pickup).expect("weekend pickup adjusts");
+        assert_eq!(weekend_eta.eta_date, "2026-07-06");
+        assert_eq!(weekend_eta.confidence, "medium");
+
+        let invalid = LtlEtaInput {
+            pickup_date: "2026/07/04".to_string(),
+            ..weekend_pickup
+        };
+        assert_eq!(
+            ltl_calculate_eta(&invalid).unwrap_err(),
+            "ltl_eta_invalid_pickup_date"
+        );
+        assert_eq!(
+            ltl_eta_audit_event(&eta, "operator@saber.example"),
+            "ltl_eta_calculated:Carrier A:2026-07-07:carrier_api:high:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_tracking_events_preserve_provider_ids_and_render_history_in_order() {
+        assert_eq!(
+            ltl_order_tracking_events_route(":order_id"),
+            "/api/ltl/orders/:order_id/tracking-events"
+        );
+        assert_eq!(
+            ltl_valid_tracking_event_statuses(),
+            vec![
+                "pickup",
+                "in_transit",
+                "terminal_arrival",
+                "terminal_departure",
+                "out_for_delivery",
+                "delivered",
+                "exception",
+                "refused"
+            ]
+        );
+
+        let events = vec![
+            LtlTrackingEventInput {
+                status: "delivered".to_string(),
+                occurred_at: "2026-07-07T18:20:00Z".to_string(),
+                location: "Chicago, IL".to_string(),
+                carrier: "Carrier A".to_string(),
+                carrier_event_id: Some("carrier-delivered-77".to_string()),
+                provider_event_id: Some("provider-delivered-77".to_string()),
+                source: "carrier_api".to_string(),
+                note: "Signed by dock".to_string(),
+            },
+            LtlTrackingEventInput {
+                status: "pickup".to_string(),
+                occurred_at: "2026-07-02T14:00:00Z".to_string(),
+                location: "Dallas, TX".to_string(),
+                carrier: "Carrier A".to_string(),
+                carrier_event_id: Some("carrier-pickup-11".to_string()),
+                provider_event_id: Some("provider-pickup-11".to_string()),
+                source: "edi_214".to_string(),
+                note: "Picked up".to_string(),
+            },
+            LtlTrackingEventInput {
+                status: "terminal_arrival".to_string(),
+                occurred_at: "2026-07-03T07:30:00Z".to_string(),
+                location: "Memphis, TN".to_string(),
+                carrier: "Carrier A".to_string(),
+                carrier_event_id: Some("carrier-terminal-22".to_string()),
+                provider_event_id: Some("provider-terminal-22".to_string()),
+                source: "carrier_api".to_string(),
+                note: "Arrived at terminal".to_string(),
+            },
+        ];
+
+        let history = ltl_tracking_event_history(&events).expect("tracking history should sort");
+        assert_eq!(
+            history
+                .iter()
+                .map(|event| event.status.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pickup", "terminal_arrival", "delivered"]
+        );
+        assert_eq!(history[0].label, "Picked up");
+        assert_eq!(
+            history[0].carrier_event_id.as_deref(),
+            Some("carrier-pickup-11")
+        );
+        assert_eq!(
+            history[0].provider_event_id.as_deref(),
+            Some("provider-pickup-11")
+        );
+
+        let invalid = LtlTrackingEventInput {
+            status: "arrived".to_string(),
+            ..events[0].clone()
+        };
+        assert_eq!(
+            ltl_tracking_event_history(&[invalid]).unwrap_err(),
+            "ltl_tracking_event_status_invalid"
+        );
+        assert_eq!(
+            ltl_tracking_event_audit_event(&history[0], "operator@saber.example"),
+            "ltl_tracking_event_recorded:pickup:carrier-pickup-11:provider-pickup-11:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_exception_management_requires_owner_reason_and_audits_lifecycle() {
+        assert_eq!(
+            ltl_order_exceptions_route(":order_id"),
+            "/api/ltl/orders/:order_id/exceptions"
+        );
+        assert_eq!(
+            ltl_order_exception_escalation_route(":order_id", ":exception_id"),
+            "/api/ltl/orders/:order_id/exceptions/:exception_id/escalations"
+        );
+        assert_eq!(
+            ltl_order_exception_resolution_route(":order_id", ":exception_id"),
+            "/api/ltl/orders/:order_id/exceptions/:exception_id/resolution"
+        );
+        assert_eq!(
+            ltl_valid_exception_types(),
+            vec![
+                "missed_pickup",
+                "osd",
+                "reweigh",
+                "reclass",
+                "damage",
+                "shortage",
+                "refusal",
+                "appointment_issue",
+                "carrier_delay"
+            ]
+        );
+
+        let draft = LtlExceptionInput {
+            exception_type: "damage".to_string(),
+            owner: "claims@saber.example".to_string(),
+            reason: "Pallet crushed at terminal".to_string(),
+            severity: "high".to_string(),
+            carrier: "Carrier A".to_string(),
+            source_event_id: Some("provider-terminal-22".to_string()),
+            created_at: "2026-07-07T18:45:00Z".to_string(),
+        };
+
+        let exception = ltl_create_exception("ltl-101", &draft).expect("exception should validate");
+        assert_eq!(exception.exception_id, "ltl-101-damage");
+        assert_eq!(exception.label, "Damage");
+        assert_eq!(exception.state, "open");
+        assert_eq!(exception.owner, "claims@saber.example");
+
+        let escalation = ltl_escalate_exception(
+            &exception,
+            "supervisor@saber.example",
+            "Carrier response overdue",
+            "2026-07-07T19:10:00Z",
+        )
+        .expect("escalation should validate");
+        assert_eq!(escalation.state, "escalated");
+        assert_eq!(
+            escalation.escalated_to.as_deref(),
+            Some("supervisor@saber.example")
+        );
+
+        let resolved = ltl_resolve_exception(
+            &escalation,
+            "Replacement approved",
+            "operator@saber.example",
+            "2026-07-07T20:00:00Z",
+        )
+        .expect("resolution should validate");
+        assert_eq!(resolved.state, "resolved");
+        assert_eq!(resolved.resolution.as_deref(), Some("Replacement approved"));
+
+        let missing_owner = LtlExceptionInput {
+            owner: "".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            ltl_create_exception("ltl-101", &missing_owner).unwrap_err(),
+            "ltl_exception_owner_required"
+        );
+
+        let missing_reason = LtlExceptionInput {
+            reason: " ".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            ltl_create_exception("ltl-101", &missing_reason).unwrap_err(),
+            "ltl_exception_reason_required"
+        );
+
+        assert_eq!(
+            ltl_exception_audit_event(&exception, "created", "operator@saber.example"),
+            "ltl_exception_created:ltl-101-damage:damage:claims@saber.example:operator@saber.example"
+        );
+        assert_eq!(
+            ltl_exception_audit_event(&escalation, "escalated", "operator@saber.example"),
+            "ltl_exception_escalated:ltl-101-damage:damage:claims@saber.example:operator@saber.example"
+        );
+        assert_eq!(
+            ltl_exception_audit_event(&resolved, "resolved", "operator@saber.example"),
+            "ltl_exception_resolved:ltl-101-damage:damage:claims@saber.example:operator@saber.example"
         );
     }
 }
