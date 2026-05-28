@@ -14,6 +14,8 @@ const TRACKING_COLUMNS: usize = 20;
 const TRACKING_DEFAULT_VIEW: &str = "active";
 const TRACKING_CUSTOM_VIEW_LIMIT: usize = 12;
 const TRACKING_SEARCH_DEBOUNCE_MS: u32 = 350;
+const TRACKING_CSRF_HEADER: (&str, &str) = ("x-sabertms-csrf", "tracking.v1");
+const TRACKING_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 
 const TRACKING_BUILT_IN_VIEWS: &[TrackingSavedView] = &[
     TrackingSavedView {
@@ -412,6 +414,251 @@ struct TrackingAuditRow {
     detail: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingManualCheckCallDraft {
+    contact_result: String,
+    location: String,
+    eta: String,
+    notes: String,
+    timestamp: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingManualCheckCallSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    freshness_effect: &'static str,
+    task_state_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingEtaUpdateDraft {
+    eta: String,
+    source: String,
+    confidence: String,
+    reason: String,
+    timezone: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingEtaUpdateSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    appointment_window_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLocationUpdateDraft {
+    location: String,
+    city: String,
+    state: String,
+    latitude: String,
+    longitude: String,
+    timestamp: String,
+    source: String,
+    reason: String,
+    movement_state: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingLocationUpdateSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    source_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingPickupMilestoneDraft {
+    milestone: String,
+    timestamp: String,
+    location: String,
+    reason: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingPickupMilestoneSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    timeline_effect: &'static str,
+    exception_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingDeliveryMilestoneDraft {
+    milestone: String,
+    timestamp: String,
+    location: String,
+    reason: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingDeliveryMilestoneSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    timeline_effect: &'static str,
+    closeout_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCarrierUpdateRequestDraft {
+    channel: String,
+    recipient: String,
+    requested_at: String,
+    requested_by: String,
+    reason: String,
+    response_state: String,
+    rate_limit_state: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCarrierUpdateRequestSubmissionPlan {
+    route: String,
+    history_route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    rate_limit_effect: &'static str,
+    response_state_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerUpdateDraft {
+    recipient: String,
+    channel: String,
+    message_mode: String,
+    template_id: String,
+    message: String,
+    delivery_state: String,
+    customer_visible_eta: String,
+    requested_at: String,
+    redaction_state: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerUpdateSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    delivery_effect: &'static str,
+    redaction_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingTaskCreationDraft {
+    condition_key: String,
+    title: String,
+    task_type: String,
+    queue: String,
+    priority: String,
+    due_at: String,
+    source: String,
+    reason: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingTaskCreationSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    link_effect: &'static str,
+    duplicate_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingExceptionEscalationDraft {
+    exception_key: String,
+    target_queue: String,
+    target_user: String,
+    escalated_at: String,
+    reason: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingExceptionEscalationSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    owner_effect: &'static str,
+    duplicate_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingExceptionResolutionDraft {
+    exception_key: String,
+    resolved_at: String,
+    resolved_by: String,
+    reason: String,
+    blocking_state: String,
+    related_task_action: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingExceptionResolutionSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    severity_effect: &'static str,
+    related_task_effect: &'static str,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingAttachmentDraft {
+    tracking_event_id: String,
+    attachment_kind: String,
+    file_name: String,
+    content_type: String,
+    file_size_bytes: String,
+    scan_state: String,
+    tenant_scope: String,
+    operation: String,
+    uploaded_by: String,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingAttachmentSubmissionPlan {
+    route: String,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    metadata_effect: &'static str,
+    security_effect: &'static str,
+    audit_effect: &'static str,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct TrackingTableState {
     loads: Vec<TrackingLoadRecord>,
@@ -452,6 +699,7 @@ struct TrackingCommandPermissions {
     can_view_customer_notes: bool,
     can_view_documents: bool,
     can_view_sensitive_audit: bool,
+    can_update_tracking: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2198,6 +2446,9 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
             || has_tracking_permission(permissions, "search.admin"),
         can_view_sensitive_audit: has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
+        can_update_tracking: has_tracking_permission(permissions, "loads.tracking")
+            || has_tracking_permission(permissions, "loads.admin")
+            || has_tracking_permission(permissions, "search.admin"),
     }
 }
 
@@ -3180,6 +3431,951 @@ fn tracking_audit_row(
             parts.join(" | ")
         },
     })
+}
+
+fn tracking_manual_check_call_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingManualCheckCallDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingManualCheckCallSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let contact_result = tracking_required_draft_value(&draft.contact_result, "contact_result")?;
+    let location = tracking_required_draft_value(&draft.location, "location")?;
+    let timestamp = tracking_required_draft_timestamp(&draft.timestamp, "timestamp")?;
+    let eta = tracking_optional_draft_timestamp(&draft.eta, "eta")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let mut fields = vec![
+        format!(
+            "\"contact_result\":\"{}\"",
+            tracking_json_string(&contact_result)
+        ),
+        format!("\"location\":\"{}\"", tracking_json_string(&location)),
+        format!("\"timestamp\":\"{}\"", tracking_json_string(&timestamp)),
+    ];
+
+    if let Some(eta) = eta {
+        fields.push(format!("\"eta\":\"{}\"", tracking_json_string(&eta)));
+    }
+    if let Some(notes) = normalized_timeline_detail(Some(&draft.notes)) {
+        fields.push(format!("\"notes\":\"{}\"", tracking_json_string(&notes)));
+    }
+
+    Ok(TrackingManualCheckCallSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/check-calls",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        freshness_effect: "tracking freshness updates from check call timestamp",
+        task_state_effect: "active tracking-gap tasks may resolve when the check call succeeds",
+    })
+}
+
+fn tracking_eta_update_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingEtaUpdateDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingEtaUpdateSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let eta = tracking_required_draft_timestamp(&draft.eta, "eta")?;
+    let source = tracking_required_draft_value(&draft.source, "source")?;
+    let confidence = tracking_required_draft_value(&draft.confidence, "confidence")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let timezone = tracking_required_draft_value(&draft.timezone, "timezone")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+    tracking_validate_eta_against_appointments(load, &eta, &timezone)?;
+
+    let fields = [
+        format!("\"eta\":\"{}\"", tracking_json_string(&eta)),
+        format!("\"source\":\"{}\"", tracking_json_string(&source)),
+        format!("\"confidence\":\"{}\"", tracking_json_string(&confidence)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+        format!("\"timezone\":\"{}\"", tracking_json_string(&timezone)),
+    ];
+
+    Ok(TrackingEtaUpdateSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/eta",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        appointment_window_effect: "ETA validated against pickup and delivery appointment windows",
+        audit_effect: "ETA change requires audit event",
+    })
+}
+
+fn tracking_location_update_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingLocationUpdateDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingLocationUpdateSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let location = tracking_required_draft_value(&draft.location, "location")?;
+    let city = tracking_required_draft_value(&draft.city, "city")?;
+    let state = tracking_required_draft_value(&draft.state, "state")?;
+    let latitude = tracking_validated_coordinate(&draft.latitude, "latitude", -90.0, 90.0)?;
+    let longitude = tracking_validated_coordinate(&draft.longitude, "longitude", -180.0, 180.0)?;
+    let timestamp = tracking_required_draft_timestamp(&draft.timestamp, "timestamp")?;
+    let source = tracking_required_draft_value(&draft.source, "source")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let movement_state = tracking_required_draft_value(&draft.movement_state, "movement_state")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+    tracking_validate_manual_location_source(&source)?;
+    tracking_validate_manual_movement_state(&movement_state)?;
+
+    let fields = [
+        format!("\"location\":\"{}\"", tracking_json_string(&location)),
+        format!("\"city\":\"{}\"", tracking_json_string(&city)),
+        format!("\"state\":\"{}\"", tracking_json_string(&state)),
+        format!("\"latitude\":\"{}\"", tracking_json_string(&latitude)),
+        format!("\"longitude\":\"{}\"", tracking_json_string(&longitude)),
+        format!("\"timestamp\":\"{}\"", tracking_json_string(&timestamp)),
+        format!("\"source\":\"{}\"", tracking_json_string(&source)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+        format!(
+            "\"movement_state\":\"{}\"",
+            tracking_json_string(&movement_state)
+        ),
+    ];
+
+    Ok(TrackingLocationUpdateSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/location",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        source_effect: "manual source is marked on the tracking update",
+        audit_effect: "location change requires audit event",
+    })
+}
+
+fn tracking_pickup_milestone_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingPickupMilestoneDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingPickupMilestoneSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let milestone = tracking_required_draft_value(&draft.milestone, "milestone")?;
+    let timestamp = tracking_required_draft_timestamp(&draft.timestamp, "timestamp")?;
+    let location = tracking_required_draft_value(&draft.location, "location")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+    let route_suffix = tracking_validate_pickup_milestone_order(load, &milestone, &timestamp)?;
+
+    let fields = [
+        format!("\"milestone\":\"{}\"", tracking_json_string(&milestone)),
+        format!("\"timestamp\":\"{}\"", tracking_json_string(&timestamp)),
+        format!("\"location\":\"{}\"", tracking_json_string(&location)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+    ];
+
+    Ok(TrackingPickupMilestoneSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/{route_suffix}",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        timeline_effect: "pickup milestone updates route timeline",
+        exception_effect: "pickup milestone may clear pickup exception state",
+        audit_effect: "pickup milestone requires audit event",
+    })
+}
+
+fn tracking_validate_pickup_milestone_order(
+    load: &TrackingLoadRecord,
+    milestone: &str,
+    timestamp: &str,
+) -> Result<&'static str, String> {
+    match milestone.to_ascii_lowercase().as_str() {
+        "arrived" | "arrival" => {
+            if tracking_milestone_is_recorded(load.pickup_departure_status.as_deref()) {
+                Err("pickup_departure_already_recorded".to_string())
+            } else {
+                Ok("pickup-arrival")
+            }
+        }
+        "departed" | "departure" => {
+            if !tracking_milestone_is_recorded(load.pickup_arrival_status.as_deref()) {
+                return Err("pickup_arrival_required_before_departure".to_string());
+            }
+            if let Some(arrival_at) = normalized_timeline_detail(load.pickup_at.as_deref()) {
+                if format_optional_timestamp(Some(&arrival_at)) != "-"
+                    && timestamp < arrival_at.as_str()
+                {
+                    return Err("pickup_departure_before_arrival".to_string());
+                }
+            }
+            Ok("pickup-departure")
+        }
+        _ => Err("invalid_pickup_milestone".to_string()),
+    }
+}
+
+fn tracking_delivery_milestone_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingDeliveryMilestoneDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingDeliveryMilestoneSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let milestone = tracking_required_draft_value(&draft.milestone, "milestone")?;
+    let timestamp = tracking_required_draft_timestamp(&draft.timestamp, "timestamp")?;
+    let location = tracking_required_draft_value(&draft.location, "location")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+    let route_suffix = tracking_validate_delivery_milestone_order(load, &milestone, &timestamp)?;
+
+    let fields = [
+        format!("\"milestone\":\"{}\"", tracking_json_string(&milestone)),
+        format!("\"timestamp\":\"{}\"", tracking_json_string(&timestamp)),
+        format!("\"location\":\"{}\"", tracking_json_string(&location)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+    ];
+
+    Ok(TrackingDeliveryMilestoneSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/{route_suffix}",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        timeline_effect: "delivery milestone updates route timeline",
+        closeout_effect: "delivery milestone updates closeout readiness",
+        audit_effect: "delivery milestone requires audit event",
+    })
+}
+
+fn tracking_validate_delivery_milestone_order(
+    load: &TrackingLoadRecord,
+    milestone: &str,
+    timestamp: &str,
+) -> Result<&'static str, String> {
+    if !tracking_milestone_is_recorded(load.pickup_departure_status.as_deref()) {
+        return Err("pickup_departure_required_before_delivery".to_string());
+    }
+
+    match milestone.to_ascii_lowercase().as_str() {
+        "arrived" | "arrival" => {
+            if tracking_milestone_is_recorded(load.delivery_departure_status.as_deref()) {
+                Err("delivery_departure_already_recorded".to_string())
+            } else {
+                Ok("delivery-arrival")
+            }
+        }
+        "departed" | "departure" => {
+            if !tracking_milestone_is_recorded(load.delivery_arrival_status.as_deref()) {
+                return Err("delivery_arrival_required_before_departure".to_string());
+            }
+            if let Some(arrival_at) = normalized_timeline_detail(load.delivery_at.as_deref()) {
+                if format_optional_timestamp(Some(&arrival_at)) != "-"
+                    && timestamp < arrival_at.as_str()
+                {
+                    return Err("delivery_departure_before_arrival".to_string());
+                }
+            }
+            Ok("delivery-departure")
+        }
+        _ => Err("invalid_delivery_milestone".to_string()),
+    }
+}
+
+fn tracking_carrier_update_request_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingCarrierUpdateRequestDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingCarrierUpdateRequestSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let channel = tracking_required_draft_value(&draft.channel, "channel")?;
+    tracking_validate_carrier_update_channel(&channel)?;
+    let recipient = tracking_required_draft_value(&draft.recipient, "recipient")?;
+    let requested_at = tracking_required_draft_timestamp(&draft.requested_at, "requested_at")?;
+    let requested_by = tracking_required_draft_value(&draft.requested_by, "requested_by")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let response_state = tracking_required_draft_value(&draft.response_state, "response_state")?;
+    tracking_validate_carrier_update_response_state(&response_state)?;
+    tracking_validate_carrier_update_rate_limit(&draft.rate_limit_state)?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let fields = [
+        format!("\"channel\":\"{}\"", tracking_json_string(&channel)),
+        format!("\"recipient\":\"{}\"", tracking_json_string(&recipient)),
+        format!(
+            "\"requested_at\":\"{}\"",
+            tracking_json_string(&requested_at)
+        ),
+        format!(
+            "\"requested_by\":\"{}\"",
+            tracking_json_string(&requested_by)
+        ),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+        format!(
+            "\"response_state\":\"{}\"",
+            tracking_json_string(&response_state)
+        ),
+    ];
+
+    Ok(TrackingCarrierUpdateRequestSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/carrier-update-requests",
+            urlencoding::encode(&load.id)
+        ),
+        history_route: format!(
+            "/loads/{}?section=events&category=carrier_update_request",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        rate_limit_effect: "carrier update request consumes request rate-limit window",
+        response_state_effect:
+            "carrier response state starts pending and links to tracking history",
+        audit_effect: "carrier update request requires audit event",
+    })
+}
+
+fn tracking_validate_carrier_update_channel(channel: &str) -> Result<(), String> {
+    match channel.to_ascii_lowercase().as_str() {
+        "email" | "phone" | "sms" | "portal" | "edi" => Ok(()),
+        _ => Err("invalid_carrier_update_channel".to_string()),
+    }
+}
+
+fn tracking_validate_carrier_update_response_state(response_state: &str) -> Result<(), String> {
+    match response_state.to_ascii_lowercase().as_str() {
+        "pending" | "requested" => Ok(()),
+        _ => Err("invalid_carrier_update_response_state".to_string()),
+    }
+}
+
+fn tracking_validate_carrier_update_rate_limit(rate_limit_state: &str) -> Result<(), String> {
+    let state = tracking_required_draft_value(rate_limit_state, "rate_limit_state")?;
+    if state.eq_ignore_ascii_case("blocked") || state.eq_ignore_ascii_case("limited") {
+        Err("carrier_update_request_rate_limited".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn tracking_customer_update_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingCustomerUpdateDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingCustomerUpdateSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+
+    let recipient = tracking_required_draft_value(&draft.recipient, "recipient")?;
+    let channel = tracking_required_draft_value(&draft.channel, "channel")?;
+    tracking_validate_customer_update_channel(&channel)?;
+    let message_mode = tracking_required_draft_value(&draft.message_mode, "message_mode")?;
+    tracking_validate_customer_update_message_mode(&message_mode)?;
+    let template_id = tracking_customer_update_template_id(&message_mode, &draft.template_id)?;
+    let message = tracking_required_draft_value(&draft.message, "message")?;
+    let delivery_state = tracking_required_draft_value(&draft.delivery_state, "delivery_state")?;
+    tracking_validate_customer_update_delivery_state(&delivery_state)?;
+    let customer_visible_eta =
+        tracking_optional_draft_timestamp(&draft.customer_visible_eta, "customer_visible_eta")?;
+    let requested_at = tracking_required_draft_timestamp(&draft.requested_at, "requested_at")?;
+    tracking_validate_customer_update_redaction(&draft.redaction_state)?;
+    let redaction_state = tracking_required_draft_value(&draft.redaction_state, "redaction_state")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let mut fields = vec![
+        format!("\"recipient\":\"{}\"", tracking_json_string(&recipient)),
+        format!("\"channel\":\"{}\"", tracking_json_string(&channel)),
+        format!(
+            "\"message_mode\":\"{}\"",
+            tracking_json_string(&message_mode)
+        ),
+        format!("\"message\":\"{}\"", tracking_json_string(&message)),
+        format!(
+            "\"delivery_state\":\"{}\"",
+            tracking_json_string(&delivery_state)
+        ),
+        format!(
+            "\"requested_at\":\"{}\"",
+            tracking_json_string(&requested_at)
+        ),
+        format!(
+            "\"redaction_state\":\"{}\"",
+            tracking_json_string(&redaction_state)
+        ),
+    ];
+    if let Some(template_id) = template_id {
+        fields.push(format!(
+            "\"template_id\":\"{}\"",
+            tracking_json_string(&template_id)
+        ));
+    }
+    if let Some(customer_visible_eta) = customer_visible_eta {
+        fields.push(format!(
+            "\"customer_visible_eta\":\"{}\"",
+            tracking_json_string(&customer_visible_eta)
+        ));
+    }
+
+    Ok(TrackingCustomerUpdateSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/customer-updates",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        delivery_effect: "customer update records delivery state and recipient",
+        redaction_effect: "restricted tracking fields are redacted from customer content",
+        audit_effect: "customer update requires audit event",
+    })
+}
+
+fn tracking_validate_customer_update_channel(channel: &str) -> Result<(), String> {
+    match channel.to_ascii_lowercase().as_str() {
+        "email" | "portal" | "sms" | "edi" => Ok(()),
+        _ => Err("invalid_customer_update_channel".to_string()),
+    }
+}
+
+fn tracking_validate_customer_update_message_mode(message_mode: &str) -> Result<(), String> {
+    match message_mode.to_ascii_lowercase().as_str() {
+        "template" | "free_text" => Ok(()),
+        _ => Err("invalid_customer_update_message_mode".to_string()),
+    }
+}
+
+fn tracking_customer_update_template_id(
+    message_mode: &str,
+    template_id: &str,
+) -> Result<Option<String>, String> {
+    if message_mode.eq_ignore_ascii_case("template") {
+        tracking_required_draft_value(template_id, "template_id").map(Some)
+    } else {
+        Ok(normalized_timeline_detail(Some(template_id)))
+    }
+}
+
+fn tracking_validate_customer_update_delivery_state(delivery_state: &str) -> Result<(), String> {
+    match delivery_state.to_ascii_lowercase().as_str() {
+        "queued" | "sent" | "delivered" | "failed" => Ok(()),
+        _ => Err("invalid_customer_update_delivery_state".to_string()),
+    }
+}
+
+fn tracking_validate_customer_update_redaction(redaction_state: &str) -> Result<(), String> {
+    let state = tracking_required_draft_value(redaction_state, "redaction_state")?;
+    if state.eq_ignore_ascii_case("redacted") {
+        Ok(())
+    } else {
+        Err("customer_update_redaction_required".to_string())
+    }
+}
+
+fn tracking_task_creation_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingTaskCreationDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingTaskCreationSubmissionPlan, String> {
+    if !permissions.can_create {
+        return Err("tracking_task_create_not_permitted".to_string());
+    }
+
+    let condition_key = tracking_required_draft_value(&draft.condition_key, "condition_key")?;
+    tracking_validate_task_condition_key(&condition_key)?;
+    if tracking_has_active_task_for_condition(load, &condition_key) {
+        return Err("active_tracking_task_already_exists".to_string());
+    }
+    let title = tracking_required_draft_value(&draft.title, "title")?;
+    let task_type = tracking_required_draft_value(&draft.task_type, "task_type")?;
+    let queue = tracking_required_draft_value(&draft.queue, "queue")?;
+    let priority = tracking_required_draft_value(&draft.priority, "priority")?;
+    let due_at = tracking_optional_draft_timestamp(&draft.due_at, "due_at")?;
+    let source = tracking_required_draft_value(&draft.source, "source")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let mut fields = vec![
+        "\"related_type\":\"load\"".to_string(),
+        format!("\"related_id\":\"{}\"", tracking_json_string(&load.id)),
+        format!(
+            "\"condition_key\":\"{}\"",
+            tracking_json_string(&condition_key)
+        ),
+        format!("\"title\":\"{}\"", tracking_json_string(&title)),
+        format!("\"task_type\":\"{}\"", tracking_json_string(&task_type)),
+        format!("\"queue\":\"{}\"", tracking_json_string(&queue)),
+        format!("\"priority\":\"{}\"", tracking_json_string(&priority)),
+        format!("\"source\":\"{}\"", tracking_json_string(&source)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+    ];
+    if let Some(due_at) = due_at {
+        fields.push(format!("\"due_at\":\"{}\"", tracking_json_string(&due_at)));
+    }
+
+    Ok(TrackingTaskCreationSubmissionPlan {
+        route: "POST /api/dashboard/actions/create-task".to_string(),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        link_effect: "created task links to tracking load and condition",
+        duplicate_effect: "active duplicate task for same condition is blocked",
+        audit_effect: "tracking task creation requires audit event",
+    })
+}
+
+fn tracking_validate_task_condition_key(condition_key: &str) -> Result<(), String> {
+    match condition_key.to_ascii_lowercase().as_str() {
+        "stale_tracking"
+        | "no_gps"
+        | "late_risk"
+        | "missed_appointment"
+        | "customer_escalation"
+        | "route_deviation"
+        | "detention_risk"
+        | "integration_failure"
+        | "tracking_gap" => Ok(()),
+        _ => Err("invalid_tracking_task_condition".to_string()),
+    }
+}
+
+fn tracking_has_active_task_for_condition(load: &TrackingLoadRecord, condition_key: &str) -> bool {
+    load.related_tasks.iter().any(|task| {
+        tracking_related_task_is_open(task.status.as_deref())
+            && task
+                .condition_key
+                .as_deref()
+                .map(|value| value.eq_ignore_ascii_case(condition_key))
+                .unwrap_or(false)
+    })
+}
+
+fn tracking_exception_escalation_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingExceptionEscalationDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingExceptionEscalationSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+    if !tracking_has_unresolved_exception(load) {
+        return Err("unresolved_tracking_exception_required".to_string());
+    }
+
+    let exception_key = tracking_required_draft_value(&draft.exception_key, "exception_key")?;
+    tracking_validate_task_condition_key(&exception_key)?;
+    if tracking_has_active_escalation_for_exception(load, &exception_key) {
+        return Err("active_tracking_escalation_already_exists".to_string());
+    }
+    let target_queue = tracking_required_draft_value(&draft.target_queue, "target_queue")?;
+    let target_user = tracking_required_draft_value(&draft.target_user, "target_user")?;
+    let escalated_at = tracking_required_draft_timestamp(&draft.escalated_at, "escalated_at")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let fields = [
+        format!(
+            "\"exception_key\":\"{}\"",
+            tracking_json_string(&exception_key)
+        ),
+        format!(
+            "\"target_queue\":\"{}\"",
+            tracking_json_string(&target_queue)
+        ),
+        format!("\"target_user\":\"{}\"", tracking_json_string(&target_user)),
+        format!(
+            "\"escalated_at\":\"{}\"",
+            tracking_json_string(&escalated_at)
+        ),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+    ];
+
+    Ok(TrackingExceptionEscalationSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/exceptions/escalations",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        owner_effect: "escalation records owner queue user and timestamp",
+        duplicate_effect: "duplicate active escalation for same exception is blocked",
+        audit_effect: "tracking exception escalation requires audit event",
+    })
+}
+
+fn tracking_has_unresolved_exception(load: &TrackingLoadRecord) -> bool {
+    normalized_timeline_detail(load.exception_state.as_deref())
+        .map(|state| {
+            let state = state.to_ascii_lowercase();
+            !matches!(
+                state.as_str(),
+                "resolved" | "closed" | "cleared" | "none" | "missing"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn tracking_has_active_escalation_for_exception(
+    load: &TrackingLoadRecord,
+    exception_key: &str,
+) -> bool {
+    let escalation_key = format!("tracking_escalation:{exception_key}");
+    load.related_tasks.iter().any(|task| {
+        tracking_related_task_is_open(task.status.as_deref())
+            && (task
+                .condition_key
+                .as_deref()
+                .map(|value| value.eq_ignore_ascii_case(&escalation_key))
+                .unwrap_or(false)
+                || (task
+                    .task_type
+                    .as_deref()
+                    .map(|value| value.eq_ignore_ascii_case("tracking_escalation"))
+                    .unwrap_or(false)
+                    && task
+                        .condition_key
+                        .as_deref()
+                        .map(|value| value.eq_ignore_ascii_case(exception_key))
+                        .unwrap_or(false)))
+    })
+}
+
+fn tracking_exception_resolution_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingExceptionResolutionDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingExceptionResolutionSubmissionPlan, String> {
+    if !permissions.can_update_tracking {
+        return Err("tracking_update_not_permitted".to_string());
+    }
+    if !tracking_has_unresolved_exception(load) {
+        return Err("unresolved_tracking_exception_required".to_string());
+    }
+
+    let exception_key = tracking_required_draft_value(&draft.exception_key, "exception_key")?;
+    tracking_validate_task_condition_key(&exception_key)?;
+    let resolved_at = tracking_required_draft_timestamp(&draft.resolved_at, "resolved_at")?;
+    let resolved_by = tracking_required_draft_value(&draft.resolved_by, "resolved_by")?;
+    let reason = tracking_required_draft_value(&draft.reason, "reason")?;
+    let blocking_state = tracking_required_draft_value(&draft.blocking_state, "blocking_state")?;
+    tracking_validate_exception_resolution_blocking_state(&blocking_state)?;
+    let related_task_action =
+        tracking_required_draft_value(&draft.related_task_action, "related_task_action")?;
+    tracking_validate_exception_resolution_task_action(&related_task_action)?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let fields = [
+        format!(
+            "\"exception_key\":\"{}\"",
+            tracking_json_string(&exception_key)
+        ),
+        format!("\"resolved_at\":\"{}\"", tracking_json_string(&resolved_at)),
+        format!("\"resolved_by\":\"{}\"", tracking_json_string(&resolved_by)),
+        format!("\"reason\":\"{}\"", tracking_json_string(&reason)),
+        format!(
+            "\"blocking_state\":\"{}\"",
+            tracking_json_string(&blocking_state)
+        ),
+        format!(
+            "\"related_task_action\":\"{}\"",
+            tracking_json_string(&related_task_action)
+        ),
+    ];
+
+    Ok(TrackingExceptionResolutionSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/exceptions/resolutions",
+            urlencoding::encode(&load.id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        severity_effect: "exception resolution updates row severity and exception state",
+        related_task_effect: "matching related tasks are closed or updated",
+        audit_effect: "tracking exception resolution requires audit event",
+    })
+}
+
+fn tracking_validate_exception_resolution_blocking_state(
+    blocking_state: &str,
+) -> Result<(), String> {
+    match blocking_state.to_ascii_lowercase().as_str() {
+        "cleared" | "resolved" => Ok(()),
+        _ => Err("blocking_conditions_not_cleared".to_string()),
+    }
+}
+
+fn tracking_validate_exception_resolution_task_action(action: &str) -> Result<(), String> {
+    match action.to_ascii_lowercase().as_str() {
+        "close_matching_tasks" | "update_matching_tasks" | "none" => Ok(()),
+        _ => Err("invalid_related_task_action".to_string()),
+    }
+}
+
+fn tracking_attachment_submission_plan(
+    load: &TrackingLoadRecord,
+    draft: &TrackingAttachmentDraft,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingAttachmentSubmissionPlan, String> {
+    if !permissions.can_view_documents {
+        return Err("tracking_attachment_not_permitted".to_string());
+    }
+
+    let tracking_event_id =
+        tracking_required_draft_value(&draft.tracking_event_id, "tracking_event_id")?;
+    let attachment_kind = tracking_required_draft_value(&draft.attachment_kind, "attachment_kind")?;
+    tracking_validate_attachment_kind(&attachment_kind)?;
+    let file_name = tracking_required_draft_value(&draft.file_name, "file_name")?;
+    let content_type = tracking_required_draft_value(&draft.content_type, "content_type")?;
+    tracking_validate_attachment_content_type(&content_type)?;
+    let file_size_bytes = tracking_validated_attachment_size(&draft.file_size_bytes)?;
+    let scan_state = tracking_required_draft_value(&draft.scan_state, "scan_state")?;
+    tracking_validate_attachment_scan_state(&scan_state)?;
+    let tenant_scope = tracking_required_draft_value(&draft.tenant_scope, "tenant_scope")?;
+    tracking_validate_attachment_tenant_scope(&tenant_scope)?;
+    let operation = tracking_required_draft_value(&draft.operation, "operation")?;
+    let route_suffix = tracking_attachment_route_suffix(&operation)?;
+    let uploaded_by = tracking_required_draft_value(&draft.uploaded_by, "uploaded_by")?;
+    let idempotency_key =
+        tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+
+    let fields = [
+        format!(
+            "\"tracking_event_id\":\"{}\"",
+            tracking_json_string(&tracking_event_id)
+        ),
+        format!(
+            "\"attachment_kind\":\"{}\"",
+            tracking_json_string(&attachment_kind)
+        ),
+        format!("\"file_name\":\"{}\"", tracking_json_string(&file_name)),
+        format!(
+            "\"content_type\":\"{}\"",
+            tracking_json_string(&content_type)
+        ),
+        format!("\"file_size_bytes\":{file_size_bytes}"),
+        format!("\"scan_state\":\"{}\"", tracking_json_string(&scan_state)),
+        format!(
+            "\"tenant_scope\":\"{}\"",
+            tracking_json_string(&tenant_scope)
+        ),
+        format!("\"operation\":\"{}\"", tracking_json_string(&operation)),
+        format!("\"uploaded_by\":\"{}\"", tracking_json_string(&uploaded_by)),
+    ];
+
+    Ok(TrackingAttachmentSubmissionPlan {
+        route: format!(
+            "POST /api/loadboard/loads/{}/tracking/events/{}/attachments{route_suffix}",
+            urlencoding::encode(&load.id),
+            urlencoding::encode(&tracking_event_id)
+        ),
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!("{{{}}}", fields.join(",")),
+        metadata_effect: "attachment metadata is linked to the tracking event",
+        security_effect: "file type size scan state and tenant scope are enforced",
+        audit_effect: "tracking attachment upload download and removal require audit events",
+    })
+}
+
+fn tracking_validate_attachment_kind(kind: &str) -> Result<(), String> {
+    match kind.to_ascii_lowercase().as_str() {
+        "document" | "photo" | "image" => Ok(()),
+        _ => Err("invalid_tracking_attachment_kind".to_string()),
+    }
+}
+
+fn tracking_validate_attachment_content_type(content_type: &str) -> Result<(), String> {
+    match content_type.to_ascii_lowercase().as_str() {
+        "application/pdf" | "image/jpeg" | "image/png" | "image/webp" | "text/plain"
+        | "text/csv" => Ok(()),
+        _ => Err("invalid_tracking_attachment_file_type".to_string()),
+    }
+}
+
+fn tracking_validated_attachment_size(value: &str) -> Result<u64, String> {
+    let value = tracking_required_draft_value(value, "file_size_bytes")?;
+    let size = value
+        .parse::<u64>()
+        .map_err(|_| "invalid_tracking_attachment_file_size".to_string())?;
+    if size == 0 {
+        return Err("invalid_tracking_attachment_file_size".to_string());
+    }
+    if size > 52_428_800 {
+        return Err("tracking_attachment_file_too_large".to_string());
+    }
+    Ok(size)
+}
+
+fn tracking_validate_attachment_scan_state(scan_state: &str) -> Result<(), String> {
+    if scan_state.eq_ignore_ascii_case("clean") {
+        Ok(())
+    } else {
+        Err("tracking_attachment_scan_required".to_string())
+    }
+}
+
+fn tracking_validate_attachment_tenant_scope(tenant_scope: &str) -> Result<(), String> {
+    match tenant_scope.to_ascii_lowercase().as_str() {
+        "company" | "tenant" => Ok(()),
+        _ => Err("invalid_tracking_attachment_tenant_scope".to_string()),
+    }
+}
+
+fn tracking_attachment_route_suffix(operation: &str) -> Result<&'static str, String> {
+    match operation.to_ascii_lowercase().as_str() {
+        "upload" => Ok(""),
+        "download" => Ok("/download"),
+        "remove" | "delete" => Ok("/remove"),
+        _ => Err("invalid_tracking_attachment_operation".to_string()),
+    }
+}
+
+fn tracking_milestone_is_recorded(value: Option<&str>) -> bool {
+    normalized_timeline_detail(value)
+        .map(|value| {
+            let value = value.to_ascii_lowercase();
+            value != "missing" && value != "pending" && value != "not started" && value != "none"
+        })
+        .unwrap_or(false)
+}
+
+fn tracking_validated_coordinate(
+    value: &str,
+    field: &str,
+    min: f64,
+    max: f64,
+) -> Result<String, String> {
+    let value = tracking_required_draft_value(value, field)?;
+    let parsed = value
+        .parse::<f64>()
+        .map_err(|_| format!("invalid_{field}"))?;
+    if !(min..=max).contains(&parsed) {
+        return Err(format!("invalid_{field}"));
+    }
+    Ok(value)
+}
+
+fn tracking_validate_manual_location_source(source: &str) -> Result<(), String> {
+    if source.eq_ignore_ascii_case("manual") {
+        Ok(())
+    } else {
+        Err("manual_source_required".to_string())
+    }
+}
+
+fn tracking_validate_manual_movement_state(movement_state: &str) -> Result<(), String> {
+    if movement_state.to_ascii_lowercase().contains("impossible") {
+        Err("impossible_movement_requires_review".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn tracking_validate_eta_against_appointments(
+    load: &TrackingLoadRecord,
+    eta: &str,
+    timezone: &str,
+) -> Result<(), String> {
+    if normalized_timeline_detail(Some(timezone)).is_none() {
+        return Err("timezone_required".to_string());
+    }
+
+    if let Some(expected_timezone) =
+        normalized_timeline_detail(load.appointment_timezone.as_deref())
+    {
+        if expected_timezone != timezone {
+            return Err("timezone_mismatch".to_string());
+        }
+    }
+
+    if let Some(pickup_start) = normalized_timeline_detail(load.pickup_window_start.as_deref()) {
+        if format_optional_timestamp(Some(&pickup_start)) != "-" && eta < pickup_start.as_str() {
+            return Err("eta_before_pickup_window".to_string());
+        }
+    }
+
+    if let (Some(delivery_start), Some(delivery_end)) = (
+        normalized_timeline_detail(load.delivery_window_start.as_deref()),
+        normalized_timeline_detail(load.delivery_window_end.as_deref()),
+    ) {
+        if format_optional_timestamp(Some(&delivery_start)) != "-"
+            && format_optional_timestamp(Some(&delivery_end)) != "-"
+            && delivery_end < delivery_start
+        {
+            return Err("invalid_delivery_window".to_string());
+        }
+    }
+
+    Ok(())
+}
+
+fn tracking_required_draft_value(value: &str, field: &str) -> Result<String, String> {
+    normalized_timeline_detail(Some(value)).ok_or_else(|| format!("{field}_required"))
+}
+
+fn tracking_required_draft_timestamp(value: &str, field: &str) -> Result<String, String> {
+    let value = tracking_required_draft_value(value, field)?;
+    if format_optional_timestamp(Some(&value)) == "-" {
+        Err(format!("invalid_{field}"))
+    } else {
+        Ok(value)
+    }
+}
+
+fn tracking_optional_draft_timestamp(value: &str, field: &str) -> Result<Option<String>, String> {
+    let Some(value) = normalized_timeline_detail(Some(value)) else {
+        return Ok(None);
+    };
+    if format_optional_timestamp(Some(&value)) == "-" {
+        Err(format!("invalid_{field}"))
+    } else {
+        Ok(Some(value))
+    }
+}
+
+fn tracking_json_string(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 fn tracking_inspector_summary_rows(
@@ -4285,6 +5481,1074 @@ mod tests {
     }
 
     #[test]
+    fn tracking_manual_check_call_submission_requires_permission_validation_and_idempotency() {
+        let load = tracking_test_load_with_id("load-110");
+        let draft = TrackingManualCheckCallDraft {
+            contact_result: "driver answered".to_string(),
+            location: "Little Rock, AR".to_string(),
+            eta: "2026-05-27T18:30:00Z".to_string(),
+            notes: "Construction delay reported".to_string(),
+            timestamp: "2026-05-27T12:30:00Z".to_string(),
+            idempotency_key: "check-call-load-110-20260527T123000Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_manual_check_call_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_manual_check_call_submission_plan(&load, &draft, permissions)
+            .expect("manual check-call plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-110/tracking/check-calls"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "check-call-load-110-20260527T123000Z".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"contact_result\":\"driver answered\""));
+        assert!(plan.body.contains("\"location\":\"Little Rock, AR\""));
+        assert!(plan.body.contains("\"eta\":\"2026-05-27T18:30:00Z\""));
+        assert_eq!(
+            plan.freshness_effect,
+            "tracking freshness updates from check call timestamp"
+        );
+        assert_eq!(
+            plan.task_state_effect,
+            "active tracking-gap tasks may resolve when the check call succeeds"
+        );
+
+        let missing_result = TrackingManualCheckCallDraft {
+            contact_result: " ".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_manual_check_call_submission_plan(&load, &missing_result, permissions)
+                .unwrap_err(),
+            "contact_result_required"
+        );
+
+        let missing_key = TrackingManualCheckCallDraft {
+            idempotency_key: String::new(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_manual_check_call_submission_plan(&load, &missing_key, permissions)
+                .unwrap_err(),
+            "tracking_idempotency_key_required"
+        );
+    }
+
+    #[test]
+    fn tracking_eta_update_submission_requires_override_context_and_window_validation() {
+        let mut load = tracking_test_load_with_id("load-111");
+        load.appointment_timezone = Some("America/Chicago".to_string());
+        load.pickup_window_start = Some("2026-05-27T12:00:00Z".to_string());
+        load.delivery_window_start = Some("2026-05-27T17:00:00Z".to_string());
+        load.delivery_window_end = Some("2026-05-27T20:00:00Z".to_string());
+
+        let draft = TrackingEtaUpdateDraft {
+            eta: "2026-05-27T18:30:00Z".to_string(),
+            source: "manual".to_string(),
+            confidence: "Low".to_string(),
+            reason: "Construction delay".to_string(),
+            timezone: "America/Chicago".to_string(),
+            idempotency_key: "eta-load-111-20260527T183000Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_eta_update_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan =
+            tracking_eta_update_submission_plan(&load, &draft, permissions).expect("ETA plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-111/tracking/eta"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "eta-load-111-20260527T183000Z".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"eta\":\"2026-05-27T18:30:00Z\""));
+        assert!(plan.body.contains("\"source\":\"manual\""));
+        assert!(plan.body.contains("\"confidence\":\"Low\""));
+        assert!(plan.body.contains("\"reason\":\"Construction delay\""));
+        assert!(plan.body.contains("\"timezone\":\"America/Chicago\""));
+        assert_eq!(
+            plan.appointment_window_effect,
+            "ETA validated against pickup and delivery appointment windows"
+        );
+        assert_eq!(plan.audit_effect, "ETA change requires audit event");
+
+        let missing_reason = TrackingEtaUpdateDraft {
+            reason: String::new(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_eta_update_submission_plan(&load, &missing_reason, permissions).unwrap_err(),
+            "reason_required"
+        );
+
+        let missing_timezone = TrackingEtaUpdateDraft {
+            timezone: String::new(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_eta_update_submission_plan(&load, &missing_timezone, permissions).unwrap_err(),
+            "timezone_required"
+        );
+
+        let before_pickup = TrackingEtaUpdateDraft {
+            eta: "2026-05-27T10:00:00Z".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_eta_update_submission_plan(&load, &before_pickup, permissions).unwrap_err(),
+            "eta_before_pickup_window"
+        );
+    }
+
+    #[test]
+    fn tracking_location_update_submission_validates_manual_source_and_impossible_movement() {
+        let load = tracking_test_load_with_id("load-112");
+        let draft = TrackingLocationUpdateDraft {
+            location: "Little Rock, AR".to_string(),
+            city: "Little Rock".to_string(),
+            state: "AR".to_string(),
+            latitude: "34.7465".to_string(),
+            longitude: "-92.2896".to_string(),
+            timestamp: "2026-05-27T12:45:00Z".to_string(),
+            source: "manual".to_string(),
+            reason: "Driver check call".to_string(),
+            movement_state: "normal".to_string(),
+            idempotency_key: "location-load-112-20260527T124500Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_location_update_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_location_update_submission_plan(&load, &draft, permissions)
+            .expect("location update plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-112/tracking/location"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "location-load-112-20260527T124500Z".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"location\":\"Little Rock, AR\""));
+        assert!(plan.body.contains("\"city\":\"Little Rock\""));
+        assert!(plan.body.contains("\"state\":\"AR\""));
+        assert!(plan.body.contains("\"latitude\":\"34.7465\""));
+        assert!(plan.body.contains("\"longitude\":\"-92.2896\""));
+        assert!(plan.body.contains("\"source\":\"manual\""));
+        assert_eq!(
+            plan.source_effect,
+            "manual source is marked on the tracking update"
+        );
+        assert_eq!(plan.audit_effect, "location change requires audit event");
+
+        let missing_location = TrackingLocationUpdateDraft {
+            location: String::new(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_location_update_submission_plan(&load, &missing_location, permissions)
+                .unwrap_err(),
+            "location_required"
+        );
+
+        let bad_coordinates = TrackingLocationUpdateDraft {
+            latitude: "120.00".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_location_update_submission_plan(&load, &bad_coordinates, permissions)
+                .unwrap_err(),
+            "invalid_latitude"
+        );
+
+        let impossible = TrackingLocationUpdateDraft {
+            movement_state: "impossible movement".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_location_update_submission_plan(&load, &impossible, permissions).unwrap_err(),
+            "impossible_movement_requires_review"
+        );
+    }
+
+    #[test]
+    fn tracking_pickup_milestone_submission_validates_order_and_audit_contract() {
+        let load = tracking_test_load_with_id("load-113");
+        let arrived = TrackingPickupMilestoneDraft {
+            milestone: "arrived".to_string(),
+            timestamp: "2026-05-27T12:00:00Z".to_string(),
+            location: "Dallas, TX".to_string(),
+            reason: "Driver arrived at shipper".to_string(),
+            idempotency_key: "pickup-arrived-load-113-20260527T120000Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_pickup_milestone_submission_plan(
+                &load,
+                &arrived,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let arrival_plan = tracking_pickup_milestone_submission_plan(&load, &arrived, permissions)
+            .expect("pickup arrival plan");
+        assert_eq!(
+            arrival_plan.route,
+            "POST /api/loadboard/loads/load-113/tracking/pickup-arrival"
+        );
+        assert_eq!(arrival_plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            arrival_plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "pickup-arrived-load-113-20260527T120000Z".to_string()
+            )
+        );
+        assert!(arrival_plan.body.contains("\"milestone\":\"arrived\""));
+        assert!(arrival_plan
+            .body
+            .contains("\"timestamp\":\"2026-05-27T12:00:00Z\""));
+        assert!(arrival_plan.body.contains("\"location\":\"Dallas, TX\""));
+        assert_eq!(
+            arrival_plan.timeline_effect,
+            "pickup milestone updates route timeline"
+        );
+        assert_eq!(
+            arrival_plan.exception_effect,
+            "pickup milestone may clear pickup exception state"
+        );
+        assert_eq!(
+            arrival_plan.audit_effect,
+            "pickup milestone requires audit event"
+        );
+
+        let departed_without_arrival = TrackingPickupMilestoneDraft {
+            milestone: "departed".to_string(),
+            timestamp: "2026-05-27T13:00:00Z".to_string(),
+            location: "Dallas, TX".to_string(),
+            reason: "Loaded and departed".to_string(),
+            idempotency_key: "pickup-departed-load-113-20260527T130000Z".to_string(),
+        };
+        assert_eq!(
+            tracking_pickup_milestone_submission_plan(
+                &load,
+                &departed_without_arrival,
+                permissions
+            )
+            .unwrap_err(),
+            "pickup_arrival_required_before_departure"
+        );
+
+        let mut arrived_load = load.clone();
+        arrived_load.pickup_arrival_status = Some("arrived".to_string());
+        arrived_load.pickup_at = Some("2026-05-27T12:00:00Z".to_string());
+        let departure_plan = tracking_pickup_milestone_submission_plan(
+            &arrived_load,
+            &departed_without_arrival,
+            permissions,
+        )
+        .expect("pickup departure plan");
+        assert_eq!(
+            departure_plan.route,
+            "POST /api/loadboard/loads/load-113/tracking/pickup-departure"
+        );
+        assert!(departure_plan.body.contains("\"milestone\":\"departed\""));
+
+        let bad_order = TrackingPickupMilestoneDraft {
+            timestamp: "2026-05-27T11:30:00Z".to_string(),
+            ..departed_without_arrival
+        };
+        assert_eq!(
+            tracking_pickup_milestone_submission_plan(&arrived_load, &bad_order, permissions)
+                .unwrap_err(),
+            "pickup_departure_before_arrival"
+        );
+    }
+
+    #[test]
+    fn tracking_delivery_milestone_submission_validates_order_and_closeout_contract() {
+        let mut load = tracking_test_load_with_id("load-114");
+        load.pickup_departure_status = Some("departed".to_string());
+        let arrived = TrackingDeliveryMilestoneDraft {
+            milestone: "arrived".to_string(),
+            timestamp: "2026-05-27T18:00:00Z".to_string(),
+            location: "Tulsa, OK".to_string(),
+            reason: "Driver arrived at receiver".to_string(),
+            idempotency_key: "delivery-arrived-load-114-20260527T180000Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_delivery_milestone_submission_plan(
+                &load,
+                &arrived,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let arrival_plan =
+            tracking_delivery_milestone_submission_plan(&load, &arrived, permissions)
+                .expect("delivery arrival plan");
+        assert_eq!(
+            arrival_plan.route,
+            "POST /api/loadboard/loads/load-114/tracking/delivery-arrival"
+        );
+        assert_eq!(arrival_plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            arrival_plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "delivery-arrived-load-114-20260527T180000Z".to_string()
+            )
+        );
+        assert!(arrival_plan.body.contains("\"milestone\":\"arrived\""));
+        assert!(arrival_plan
+            .body
+            .contains("\"timestamp\":\"2026-05-27T18:00:00Z\""));
+        assert!(arrival_plan.body.contains("\"location\":\"Tulsa, OK\""));
+        assert_eq!(
+            arrival_plan.timeline_effect,
+            "delivery milestone updates route timeline"
+        );
+        assert_eq!(
+            arrival_plan.closeout_effect,
+            "delivery milestone updates closeout readiness"
+        );
+        assert_eq!(
+            arrival_plan.audit_effect,
+            "delivery milestone requires audit event"
+        );
+
+        let departed_without_arrival = TrackingDeliveryMilestoneDraft {
+            milestone: "departed".to_string(),
+            timestamp: "2026-05-27T19:00:00Z".to_string(),
+            location: "Tulsa, OK".to_string(),
+            reason: "Unloaded and departed".to_string(),
+            idempotency_key: "delivery-departed-load-114-20260527T190000Z".to_string(),
+        };
+        assert_eq!(
+            tracking_delivery_milestone_submission_plan(
+                &load,
+                &departed_without_arrival,
+                permissions
+            )
+            .unwrap_err(),
+            "delivery_arrival_required_before_departure"
+        );
+
+        let mut arrived_load = load.clone();
+        arrived_load.delivery_arrival_status = Some("arrived".to_string());
+        arrived_load.delivery_at = Some("2026-05-27T18:00:00Z".to_string());
+        let departure_plan = tracking_delivery_milestone_submission_plan(
+            &arrived_load,
+            &departed_without_arrival,
+            permissions,
+        )
+        .expect("delivery departure plan");
+        assert_eq!(
+            departure_plan.route,
+            "POST /api/loadboard/loads/load-114/tracking/delivery-departure"
+        );
+        assert!(departure_plan.body.contains("\"milestone\":\"departed\""));
+
+        let bad_order = TrackingDeliveryMilestoneDraft {
+            timestamp: "2026-05-27T17:30:00Z".to_string(),
+            ..departed_without_arrival
+        };
+        assert_eq!(
+            tracking_delivery_milestone_submission_plan(&arrived_load, &bad_order, permissions)
+                .unwrap_err(),
+            "delivery_departure_before_arrival"
+        );
+
+        let no_pickup_departure = tracking_test_load_with_id("load-114");
+        assert_eq!(
+            tracking_delivery_milestone_submission_plan(
+                &no_pickup_departure,
+                &arrived,
+                permissions
+            )
+            .unwrap_err(),
+            "pickup_departure_required_before_delivery"
+        );
+    }
+
+    #[test]
+    fn tracking_carrier_update_request_submission_tracks_rate_limit_and_history_contract() {
+        let mut load = tracking_test_load_with_id("load-115");
+        load.carrier_dispatch_contact = Some("Blue Dispatch".to_string());
+        load.carrier_dispatch_email = Some("dispatch@blue.example".to_string());
+
+        let draft = TrackingCarrierUpdateRequestDraft {
+            channel: "email".to_string(),
+            recipient: "dispatch@blue.example".to_string(),
+            requested_at: "2026-05-27T20:00:00Z".to_string(),
+            requested_by: "ops@saber.local".to_string(),
+            reason: "ETA confirmation needed".to_string(),
+            response_state: "pending".to_string(),
+            rate_limit_state: "ready".to_string(),
+            idempotency_key: "carrier-update-load-115-20260527T200000Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_carrier_update_request_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_carrier_update_request_submission_plan(&load, &draft, permissions)
+            .expect("carrier update request plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-115/tracking/carrier-update-requests"
+        );
+        assert_eq!(
+            plan.history_route,
+            "/loads/load-115?section=events&category=carrier_update_request"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "carrier-update-load-115-20260527T200000Z".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"channel\":\"email\""));
+        assert!(plan
+            .body
+            .contains("\"recipient\":\"dispatch@blue.example\""));
+        assert!(plan
+            .body
+            .contains("\"requested_at\":\"2026-05-27T20:00:00Z\""));
+        assert!(plan.body.contains("\"requested_by\":\"ops@saber.local\""));
+        assert!(plan.body.contains("\"response_state\":\"pending\""));
+        assert_eq!(
+            plan.rate_limit_effect,
+            "carrier update request consumes request rate-limit window"
+        );
+        assert_eq!(
+            plan.response_state_effect,
+            "carrier response state starts pending and links to tracking history"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "carrier update request requires audit event"
+        );
+
+        let blocked = TrackingCarrierUpdateRequestDraft {
+            rate_limit_state: "blocked".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_carrier_update_request_submission_plan(&load, &blocked, permissions)
+                .unwrap_err(),
+            "carrier_update_request_rate_limited"
+        );
+
+        let unsupported_channel = TrackingCarrierUpdateRequestDraft {
+            channel: "fax".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_carrier_update_request_submission_plan(
+                &load,
+                &unsupported_channel,
+                permissions
+            )
+            .unwrap_err(),
+            "invalid_carrier_update_channel"
+        );
+
+        let missing_recipient = TrackingCarrierUpdateRequestDraft {
+            recipient: String::new(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_carrier_update_request_submission_plan(&load, &missing_recipient, permissions)
+                .unwrap_err(),
+            "recipient_required"
+        );
+    }
+
+    #[test]
+    fn tracking_customer_update_submission_controls_templates_delivery_state_and_redaction() {
+        let load = tracking_test_load_with_id("load-116");
+        let draft = TrackingCustomerUpdateDraft {
+            recipient: "customer.ops@example.com".to_string(),
+            channel: "email".to_string(),
+            message_mode: "template".to_string(),
+            template_id: "late_eta_customer_notice".to_string(),
+            message: "Load is moving with a late ETA.".to_string(),
+            delivery_state: "queued".to_string(),
+            customer_visible_eta: "2026-05-27T22:00:00Z".to_string(),
+            requested_at: "2026-05-27T20:15:00Z".to_string(),
+            redaction_state: "redacted".to_string(),
+            idempotency_key: "customer-update-load-116-20260527T201500Z".to_string(),
+        };
+
+        assert_eq!(
+            tracking_customer_update_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_customer_update_submission_plan(&load, &draft, permissions)
+            .expect("customer update plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-116/tracking/customer-updates"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "customer-update-load-116-20260527T201500Z".to_string()
+            )
+        );
+        assert!(plan
+            .body
+            .contains("\"recipient\":\"customer.ops@example.com\""));
+        assert!(plan.body.contains("\"message_mode\":\"template\""));
+        assert!(plan
+            .body
+            .contains("\"template_id\":\"late_eta_customer_notice\""));
+        assert!(plan.body.contains("\"delivery_state\":\"queued\""));
+        assert!(plan.body.contains("\"redaction_state\":\"redacted\""));
+        assert_eq!(
+            plan.delivery_effect,
+            "customer update records delivery state and recipient"
+        );
+        assert_eq!(
+            plan.redaction_effect,
+            "restricted tracking fields are redacted from customer content"
+        );
+        assert_eq!(plan.audit_effect, "customer update requires audit event");
+
+        let free_text = TrackingCustomerUpdateDraft {
+            message_mode: "free_text".to_string(),
+            template_id: String::new(),
+            ..draft.clone()
+        };
+        assert!(tracking_customer_update_submission_plan(&load, &free_text, permissions).is_ok());
+
+        let unredacted = TrackingCustomerUpdateDraft {
+            redaction_state: "raw".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_customer_update_submission_plan(&load, &unredacted, permissions).unwrap_err(),
+            "customer_update_redaction_required"
+        );
+
+        let missing_template = TrackingCustomerUpdateDraft {
+            template_id: String::new(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_customer_update_submission_plan(&load, &missing_template, permissions)
+                .unwrap_err(),
+            "template_id_required"
+        );
+
+        let invalid_state = TrackingCustomerUpdateDraft {
+            delivery_state: "lost".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_customer_update_submission_plan(&load, &invalid_state, permissions)
+                .unwrap_err(),
+            "invalid_customer_update_delivery_state"
+        );
+    }
+
+    #[test]
+    fn tracking_task_creation_submission_links_condition_and_blocks_duplicates() {
+        let mut load = tracking_test_load_with_id("load-117");
+        load.related_tasks.push(TrackingRelatedTask {
+            task_id: "task-open-gap".to_string(),
+            title: "Call carrier for tracking gap".to_string(),
+            task_type: Some("tracking_check".to_string()),
+            status: Some("open".to_string()),
+            queue: Some("tracking".to_string()),
+            owner: None,
+            due_at: Some("2026-05-27T21:00:00Z".to_string()),
+            source: Some("tracking".to_string()),
+            condition_key: Some("tracking_gap".to_string()),
+        });
+
+        let draft = TrackingTaskCreationDraft {
+            condition_key: "late_risk".to_string(),
+            title: "Review late delivery risk".to_string(),
+            task_type: "tracking_exception".to_string(),
+            queue: "tracking".to_string(),
+            priority: "high".to_string(),
+            due_at: "2026-05-27T21:30:00Z".to_string(),
+            source: "tracking".to_string(),
+            reason: "ETA is beyond delivery window".to_string(),
+            idempotency_key: "tracking-task-load-117-late-risk".to_string(),
+        };
+
+        assert_eq!(
+            tracking_task_creation_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_task_create_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_create: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_task_creation_submission_plan(&load, &draft, permissions)
+            .expect("tracking task creation plan");
+        assert_eq!(plan.route, "POST /api/dashboard/actions/create-task");
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "tracking-task-load-117-late-risk".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"related_type\":\"load\""));
+        assert!(plan.body.contains("\"related_id\":\"load-117\""));
+        assert!(plan.body.contains("\"condition_key\":\"late_risk\""));
+        assert!(plan.body.contains("\"task_type\":\"tracking_exception\""));
+        assert_eq!(
+            plan.link_effect,
+            "created task links to tracking load and condition"
+        );
+        assert_eq!(
+            plan.duplicate_effect,
+            "active duplicate task for same condition is blocked"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "tracking task creation requires audit event"
+        );
+
+        let duplicate_gap = TrackingTaskCreationDraft {
+            condition_key: "tracking_gap".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_task_creation_submission_plan(&load, &duplicate_gap, permissions).unwrap_err(),
+            "active_tracking_task_already_exists"
+        );
+
+        let unsupported_condition = TrackingTaskCreationDraft {
+            condition_key: "driver_lunch".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_task_creation_submission_plan(&load, &unsupported_condition, permissions)
+                .unwrap_err(),
+            "invalid_tracking_task_condition"
+        );
+
+        let missing_reason = TrackingTaskCreationDraft {
+            reason: String::new(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_task_creation_submission_plan(&load, &missing_reason, permissions)
+                .unwrap_err(),
+            "reason_required"
+        );
+    }
+
+    #[test]
+    fn tracking_exception_escalation_submission_requires_unresolved_exception_and_blocks_duplicates(
+    ) {
+        let mut load = tracking_test_load_with_id("load-118");
+        load.exception_state = Some("late_risk".to_string());
+        load.related_tasks.push(TrackingRelatedTask {
+            task_id: "task-active-escalation".to_string(),
+            title: "Escalated stale tracking".to_string(),
+            task_type: Some("tracking_escalation".to_string()),
+            status: Some("open".to_string()),
+            queue: Some("supervisor".to_string()),
+            owner: Some("ops-lead".to_string()),
+            due_at: Some("2026-05-27T22:00:00Z".to_string()),
+            source: Some("tracking_escalation".to_string()),
+            condition_key: Some("tracking_escalation:stale_tracking".to_string()),
+        });
+
+        let draft = TrackingExceptionEscalationDraft {
+            exception_key: "late_risk".to_string(),
+            target_queue: "supervisor".to_string(),
+            target_user: "ops-lead".to_string(),
+            escalated_at: "2026-05-27T22:15:00Z".to_string(),
+            reason: "Delivery risk needs supervisor review".to_string(),
+            idempotency_key: "tracking-escalation-load-118-late-risk".to_string(),
+        };
+
+        assert_eq!(
+            tracking_exception_escalation_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_exception_escalation_submission_plan(&load, &draft, permissions)
+            .expect("tracking exception escalation plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-118/tracking/exceptions/escalations"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "tracking-escalation-load-118-late-risk".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"exception_key\":\"late_risk\""));
+        assert!(plan.body.contains("\"target_queue\":\"supervisor\""));
+        assert!(plan.body.contains("\"target_user\":\"ops-lead\""));
+        assert!(plan
+            .body
+            .contains("\"escalated_at\":\"2026-05-27T22:15:00Z\""));
+        assert_eq!(
+            plan.owner_effect,
+            "escalation records owner queue user and timestamp"
+        );
+        assert_eq!(
+            plan.duplicate_effect,
+            "duplicate active escalation for same exception is blocked"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "tracking exception escalation requires audit event"
+        );
+
+        let duplicate = TrackingExceptionEscalationDraft {
+            exception_key: "stale_tracking".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_exception_escalation_submission_plan(&load, &duplicate, permissions)
+                .unwrap_err(),
+            "active_tracking_escalation_already_exists"
+        );
+
+        let mut clear = load.clone();
+        clear.exception_state = Some("resolved".to_string());
+        assert_eq!(
+            tracking_exception_escalation_submission_plan(&clear, &draft, permissions).unwrap_err(),
+            "unresolved_tracking_exception_required"
+        );
+
+        let missing_reason = TrackingExceptionEscalationDraft {
+            reason: String::new(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_exception_escalation_submission_plan(&load, &missing_reason, permissions)
+                .unwrap_err(),
+            "reason_required"
+        );
+    }
+
+    #[test]
+    fn tracking_exception_resolution_submission_requires_clear_blockers_and_updates_tasks() {
+        let mut load = tracking_test_load_with_id("load-119");
+        load.exception_state = Some("late_risk".to_string());
+        load.related_tasks.push(TrackingRelatedTask {
+            task_id: "task-late-risk".to_string(),
+            title: "Review late delivery risk".to_string(),
+            task_type: Some("tracking_exception".to_string()),
+            status: Some("open".to_string()),
+            queue: Some("tracking".to_string()),
+            owner: Some("ops-lead".to_string()),
+            due_at: Some("2026-05-27T22:30:00Z".to_string()),
+            source: Some("tracking".to_string()),
+            condition_key: Some("late_risk".to_string()),
+        });
+
+        let draft = TrackingExceptionResolutionDraft {
+            exception_key: "late_risk".to_string(),
+            resolved_at: "2026-05-27T22:45:00Z".to_string(),
+            resolved_by: "ops-lead".to_string(),
+            reason: "Carrier confirmed delivery appointment recovery".to_string(),
+            blocking_state: "cleared".to_string(),
+            related_task_action: "close_matching_tasks".to_string(),
+            idempotency_key: "tracking-resolution-load-119-late-risk".to_string(),
+        };
+
+        assert_eq!(
+            tracking_exception_resolution_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_update_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_exception_resolution_submission_plan(&load, &draft, permissions)
+            .expect("tracking exception resolution plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-119/tracking/exceptions/resolutions"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "tracking-resolution-load-119-late-risk".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"exception_key\":\"late_risk\""));
+        assert!(plan
+            .body
+            .contains("\"resolved_at\":\"2026-05-27T22:45:00Z\""));
+        assert!(plan.body.contains("\"resolved_by\":\"ops-lead\""));
+        assert!(plan.body.contains("\"blocking_state\":\"cleared\""));
+        assert!(plan
+            .body
+            .contains("\"related_task_action\":\"close_matching_tasks\""));
+        assert_eq!(
+            plan.severity_effect,
+            "exception resolution updates row severity and exception state"
+        );
+        assert_eq!(
+            plan.related_task_effect,
+            "matching related tasks are closed or updated"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "tracking exception resolution requires audit event"
+        );
+
+        let blocked = TrackingExceptionResolutionDraft {
+            blocking_state: "still_blocked".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_exception_resolution_submission_plan(&load, &blocked, permissions)
+                .unwrap_err(),
+            "blocking_conditions_not_cleared"
+        );
+
+        let mut clear = load.clone();
+        clear.exception_state = Some("resolved".to_string());
+        assert_eq!(
+            tracking_exception_resolution_submission_plan(&clear, &draft, permissions).unwrap_err(),
+            "unresolved_tracking_exception_required"
+        );
+
+        let missing_actor = TrackingExceptionResolutionDraft {
+            resolved_by: String::new(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_exception_resolution_submission_plan(&load, &missing_actor, permissions)
+                .unwrap_err(),
+            "resolved_by_required"
+        );
+    }
+
+    #[test]
+    fn tracking_attachment_submission_enforces_file_policy_metadata_and_audit() {
+        let load = tracking_test_load_with_id("load-120");
+        let draft = TrackingAttachmentDraft {
+            tracking_event_id: "event-arrival-120".to_string(),
+            attachment_kind: "photo".to_string(),
+            file_name: "delivery-arrival.jpg".to_string(),
+            content_type: "image/jpeg".to_string(),
+            file_size_bytes: "524288".to_string(),
+            scan_state: "clean".to_string(),
+            tenant_scope: "company".to_string(),
+            operation: "upload".to_string(),
+            uploaded_by: "ops-lead".to_string(),
+            idempotency_key: "tracking-attachment-load-120-arrival-photo".to_string(),
+        };
+
+        assert_eq!(
+            tracking_attachment_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions::default()
+            )
+            .unwrap_err(),
+            "tracking_attachment_not_permitted"
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_view_documents: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let plan = tracking_attachment_submission_plan(&load, &draft, permissions)
+            .expect("tracking attachment upload plan");
+        assert_eq!(
+            plan.route,
+            "POST /api/loadboard/loads/load-120/tracking/events/event-arrival-120/attachments"
+        );
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "tracking-attachment-load-120-arrival-photo".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"attachment_kind\":\"photo\""));
+        assert!(plan.body.contains("\"file_name\":\"delivery-arrival.jpg\""));
+        assert!(plan.body.contains("\"content_type\":\"image/jpeg\""));
+        assert!(plan.body.contains("\"file_size_bytes\":524288"));
+        assert!(plan.body.contains("\"scan_state\":\"clean\""));
+        assert_eq!(
+            plan.metadata_effect,
+            "attachment metadata is linked to the tracking event"
+        );
+        assert_eq!(
+            plan.security_effect,
+            "file type size scan state and tenant scope are enforced"
+        );
+        assert_eq!(
+            plan.audit_effect,
+            "tracking attachment upload download and removal require audit events"
+        );
+
+        let download = TrackingAttachmentDraft {
+            operation: "download".to_string(),
+            idempotency_key: "tracking-attachment-load-120-download".to_string(),
+            ..draft.clone()
+        };
+        let download_plan = tracking_attachment_submission_plan(&load, &download, permissions)
+            .expect("tracking attachment download plan");
+        assert_eq!(
+            download_plan.route,
+            "POST /api/loadboard/loads/load-120/tracking/events/event-arrival-120/attachments/download"
+        );
+
+        let oversized = TrackingAttachmentDraft {
+            file_size_bytes: "52428801".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_attachment_submission_plan(&load, &oversized, permissions).unwrap_err(),
+            "tracking_attachment_file_too_large"
+        );
+
+        let unscanned = TrackingAttachmentDraft {
+            scan_state: "pending".to_string(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            tracking_attachment_submission_plan(&load, &unscanned, permissions).unwrap_err(),
+            "tracking_attachment_scan_required"
+        );
+
+        let bad_type = TrackingAttachmentDraft {
+            content_type: "application/x-msdownload".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_attachment_submission_plan(&load, &bad_type, permissions).unwrap_err(),
+            "invalid_tracking_attachment_file_type"
+        );
+    }
+
+    #[test]
     fn tracking_inspector_action_routes_stay_in_existing_surfaces() {
         let load = tracking_test_load_with_id("load 77");
         let links = tracking_inspector_action_links(&load);
@@ -4620,6 +6884,7 @@ mod tests {
         assert!(!none.can_view_customer_notes);
         assert!(!none.can_view_documents);
         assert!(!none.can_view_sensitive_audit);
+        assert!(!none.can_update_tracking);
 
         let admin = tracking_command_permissions(&["search.admin".to_string()]);
         assert!(admin.can_filter);
@@ -4630,6 +6895,7 @@ mod tests {
         assert!(admin.can_view_customer_notes);
         assert!(admin.can_view_documents);
         assert!(admin.can_view_sensitive_audit);
+        assert!(admin.can_update_tracking);
     }
 
     #[test]
