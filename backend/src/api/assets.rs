@@ -69,6 +69,16 @@ pub struct AssetRecord {
     pub equipment_class: Option<String>,
     pub dimensions: Option<String>,
     pub weight_capacity: Option<String>,
+    pub length_inches: Option<i32>,
+    pub width_inches: Option<i32>,
+    pub height_inches: Option<i32>,
+    pub door_width_inches: Option<i32>,
+    pub door_height_inches: Option<i32>,
+    pub weight_capacity_lbs: Option<i32>,
+    pub pallet_capacity: Option<i32>,
+    pub volume_capacity_cuft: Option<i32>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
     pub capabilities: Option<String>,
     pub operational_capabilities: Option<String>,
     pub reefer_capable: Option<bool>,
@@ -103,6 +113,16 @@ pub struct AssetCreateRequest {
     pub equipment_class: Option<String>,
     pub terminal: Option<String>,
     pub owner: Option<String>,
+    pub length_inches: Option<i32>,
+    pub width_inches: Option<i32>,
+    pub height_inches: Option<i32>,
+    pub door_width_inches: Option<i32>,
+    pub door_height_inches: Option<i32>,
+    pub weight_capacity_lbs: Option<i32>,
+    pub pallet_capacity: Option<i32>,
+    pub volume_capacity_cuft: Option<i32>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
     pub reefer_capable: Option<bool>,
     pub hazmat_capable: Option<bool>,
     pub liftgate: Option<bool>,
@@ -140,6 +160,16 @@ pub struct AssetUpdateRequest {
     pub equipment_class: Option<String>,
     pub dimensions: Option<String>,
     pub weight_capacity: Option<String>,
+    pub length_inches: Option<i32>,
+    pub width_inches: Option<i32>,
+    pub height_inches: Option<i32>,
+    pub door_width_inches: Option<i32>,
+    pub door_height_inches: Option<i32>,
+    pub weight_capacity_lbs: Option<i32>,
+    pub pallet_capacity: Option<i32>,
+    pub volume_capacity_cuft: Option<i32>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
     pub capabilities: Option<String>,
     pub reefer_capable: Option<bool>,
     pub hazmat_capable: Option<bool>,
@@ -207,6 +237,34 @@ struct AssetAssignmentCapabilityRequirements {
     temperature_controlled_required: bool,
     high_value_required: bool,
     oversized_required: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct AssetDimensionProfile {
+    length_inches: Option<i32>,
+    width_inches: Option<i32>,
+    height_inches: Option<i32>,
+    door_width_inches: Option<i32>,
+    door_height_inches: Option<i32>,
+    weight_capacity_lbs: Option<i32>,
+    pallet_capacity: Option<i32>,
+    volume_capacity_cuft: Option<i32>,
+    temperature_min_f: Option<i32>,
+    temperature_max_f: Option<i32>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct AssetLoadCompatibilityRequirements {
+    length_inches: Option<i32>,
+    width_inches: Option<i32>,
+    height_inches: Option<i32>,
+    door_width_inches: Option<i32>,
+    door_height_inches: Option<i32>,
+    weight_lbs: Option<i32>,
+    pallet_count: Option<i32>,
+    volume_cuft: Option<i32>,
+    temperature_min_f: Option<i32>,
+    temperature_max_f: Option<i32>,
 }
 
 async fn list_assets(
@@ -293,6 +351,12 @@ async fn create_asset(
         .map(asset_operational_capabilities_text);
     let terminal = normalize_asset_text(request.terminal.as_deref());
     let owner = normalize_asset_text(request.owner.as_deref());
+    let dimension_profile = AssetDimensionProfile::from_create_request(&request);
+    let dimension_summary = asset_dimension_summary(&dimension_profile);
+    let dimensions = (!dimension_summary.is_empty()).then_some(dimension_summary);
+    let weight_capacity = request
+        .weight_capacity_lbs
+        .map(|value| format!("{value} lb"));
     let capability_flags = AssetCapabilityFlags::from_create_request(&request);
     let capabilities = asset_capability_badges(&capability_flags);
     let capabilities = (!capabilities.is_empty()).then_some(capabilities);
@@ -313,13 +377,17 @@ async fn create_asset(
         insert into assets (
             id, company_name, unit_number, asset_type, status, status_reason,
             ownership_type, equipment_class, equipment_type, capabilities, operational_capabilities,
-            terminal, owner, dispatch_blocked, reefer_capable, hazmat_capable, liftgate,
+            terminal, owner, dispatch_blocked, dimensions, weight_capacity, length_inches,
+            width_inches, height_inches, door_width_inches, door_height_inches, weight_capacity_lbs,
+            pallet_capacity, volume_capacity_cuft, temperature_min_f, temperature_max_f,
+            reefer_capable, hazmat_capable, liftgate,
             pallet_jack, straps, e_track, team_capable, temperature_controlled,
             high_value_capable, oversized_capable
         )
         values (
             $1, $2, $3, $4, $5, $10, $6, $7, $12, $14, $13, $8, $9, $11,
-            $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
+            $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+            $27, $28, $29, $30, $31, $32, $33, $34, $35, $36
         )
         returning id::text as id, unit_number, asset_type, status, status_reason,
             null::text as current_location,
@@ -342,8 +410,18 @@ async fn create_asset(
             null::text as model,
             null::text as year,
             equipment_class,
-            null::text as dimensions,
-            null::text as weight_capacity,
+            dimensions,
+            weight_capacity,
+            length_inches,
+            width_inches,
+            height_inches,
+            door_width_inches,
+            door_height_inches,
+            weight_capacity_lbs,
+            pallet_capacity,
+            volume_capacity_cuft,
+            temperature_min_f,
+            temperature_max_f,
             capabilities,
             operational_capabilities,
             reefer_capable,
@@ -377,6 +455,18 @@ async fn create_asset(
     .bind(&equipment_type)
     .bind(&operational_capabilities)
     .bind(&capabilities)
+    .bind(&dimensions)
+    .bind(&weight_capacity)
+    .bind(dimension_profile.length_inches)
+    .bind(dimension_profile.width_inches)
+    .bind(dimension_profile.height_inches)
+    .bind(dimension_profile.door_width_inches)
+    .bind(dimension_profile.door_height_inches)
+    .bind(dimension_profile.weight_capacity_lbs)
+    .bind(dimension_profile.pallet_capacity)
+    .bind(dimension_profile.volume_capacity_cuft)
+    .bind(dimension_profile.temperature_min_f)
+    .bind(dimension_profile.temperature_max_f)
     .bind(capability_flags.reefer)
     .bind(capability_flags.hazmat)
     .bind(capability_flags.liftgate)
@@ -484,6 +574,18 @@ async fn update_asset(
             badges
         }
     });
+    let update_dimension_profile = AssetDimensionProfile::from_update_request(&request);
+    let next_dimension_summary = asset_update_has_dimension_fields(&request).then(|| {
+        let summary = asset_dimension_summary(&update_dimension_profile);
+        if summary.is_empty() {
+            "None".to_string()
+        } else {
+            summary
+        }
+    });
+    let next_weight_capacity = request
+        .weight_capacity_lbs
+        .map(|value| format!("{value} lb"));
 
     let updated = sqlx::query_as::<_, AssetRecord>(
         r#"
@@ -506,31 +608,44 @@ async fn update_asset(
             equipment_class = coalesce($18, equipment_class),
             dimensions = coalesce($19, dimensions),
             weight_capacity = coalesce($20, weight_capacity),
-            capabilities = coalesce($21, capabilities),
-            operational_capabilities = coalesce($22, operational_capabilities),
-            reefer_capable = coalesce($23, reefer_capable),
-            hazmat_capable = coalesce($24, hazmat_capable),
-            liftgate = coalesce($25, liftgate),
-            pallet_jack = coalesce($26, pallet_jack),
-            straps = coalesce($27, straps),
-            e_track = coalesce($28, e_track),
-            team_capable = coalesce($29, team_capable),
-            temperature_controlled = coalesce($30, temperature_controlled),
-            high_value_capable = coalesce($31, high_value_capable),
-            oversized_capable = coalesce($32, oversized_capable),
-            ownership_type = coalesce($33, ownership_type),
-            owner = coalesce($34, owner),
-            lessor = coalesce($35, lessor),
-            notes = coalesce($36, notes),
-            ownership_cost = coalesce($37, ownership_cost),
-            dispatch_blocked = coalesce($38, dispatch_blocked),
+            length_inches = coalesce($21, length_inches),
+            width_inches = coalesce($22, width_inches),
+            height_inches = coalesce($23, height_inches),
+            door_width_inches = coalesce($24, door_width_inches),
+            door_height_inches = coalesce($25, door_height_inches),
+            weight_capacity_lbs = coalesce($26, weight_capacity_lbs),
+            pallet_capacity = coalesce($27, pallet_capacity),
+            volume_capacity_cuft = coalesce($28, volume_capacity_cuft),
+            temperature_min_f = coalesce($29, temperature_min_f),
+            temperature_max_f = coalesce($30, temperature_max_f),
+            capabilities = coalesce($31, capabilities),
+            operational_capabilities = coalesce($32, operational_capabilities),
+            reefer_capable = coalesce($33, reefer_capable),
+            hazmat_capable = coalesce($34, hazmat_capable),
+            liftgate = coalesce($35, liftgate),
+            pallet_jack = coalesce($36, pallet_jack),
+            straps = coalesce($37, straps),
+            e_track = coalesce($38, e_track),
+            team_capable = coalesce($39, team_capable),
+            temperature_controlled = coalesce($40, temperature_controlled),
+            high_value_capable = coalesce($41, high_value_capable),
+            oversized_capable = coalesce($42, oversized_capable),
+            ownership_type = coalesce($43, ownership_type),
+            owner = coalesce($44, owner),
+            lessor = coalesce($45, lessor),
+            notes = coalesce($46, notes),
+            ownership_cost = coalesce($47, ownership_cost),
+            dispatch_blocked = coalesce($48, dispatch_blocked),
             updated_at = now()
         where id = $1 and company_name = $2
         returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
             assigned_driver, assigned_carrier, terminal, current_load, equipment_type,
             vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
             last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
-            make, model, year, equipment_class, dimensions, weight_capacity, capabilities,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
             operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
             straps, e_track, team_capable, temperature_controlled, high_value_capable,
             oversized_capable, ownership_type, lessor, notes, ownership_cost, dispatch_blocked
@@ -554,8 +669,21 @@ async fn update_asset(
     .bind(normalize_asset_text(request.model.as_deref()))
     .bind(normalize_asset_text(request.year.as_deref()))
     .bind(next_equipment_class)
-    .bind(normalize_asset_text(request.dimensions.as_deref()))
-    .bind(normalize_asset_text(request.weight_capacity.as_deref()))
+    .bind(
+        normalize_asset_text(request.dimensions.as_deref())
+            .or_else(|| next_dimension_summary.clone()),
+    )
+    .bind(normalize_asset_text(request.weight_capacity.as_deref()).or(next_weight_capacity))
+    .bind(request.length_inches)
+    .bind(request.width_inches)
+    .bind(request.height_inches)
+    .bind(request.door_width_inches)
+    .bind(request.door_height_inches)
+    .bind(request.weight_capacity_lbs)
+    .bind(request.pallet_capacity)
+    .bind(request.volume_capacity_cuft)
+    .bind(request.temperature_min_f)
+    .bind(request.temperature_max_f)
     .bind(
         normalize_asset_text(request.capabilities.as_deref()).or_else(|| next_capabilities.clone()),
     )
@@ -649,6 +777,8 @@ fn validate_asset_create_request(request: &AssetCreateRequest) -> Result<(), &'s
         return Err("asset_terminal_or_owner_required");
     }
 
+    validate_asset_dimensions(&AssetDimensionProfile::from_create_request(request))?;
+
     Ok(())
 }
 
@@ -672,6 +802,16 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
         request.equipment_class.as_deref(),
         request.dimensions.as_deref(),
         request.weight_capacity.as_deref(),
+        request.length_inches.map(|_| "number"),
+        request.width_inches.map(|_| "number"),
+        request.height_inches.map(|_| "number"),
+        request.door_width_inches.map(|_| "number"),
+        request.door_height_inches.map(|_| "number"),
+        request.weight_capacity_lbs.map(|_| "number"),
+        request.pallet_capacity.map(|_| "number"),
+        request.volume_capacity_cuft.map(|_| "number"),
+        request.temperature_min_f.map(|_| "number"),
+        request.temperature_max_f.map(|_| "number"),
         request.capabilities.as_deref(),
         request.reefer_capable.map(|_| "flag"),
         request.hazmat_capable.map(|_| "flag"),
@@ -716,6 +856,8 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
             return Err("invalid_asset_equipment_class");
         }
     }
+
+    validate_asset_dimensions(&AssetDimensionProfile::from_update_request(request))?;
 
     Ok(())
 }
@@ -1012,6 +1154,216 @@ fn validate_asset_assignment_capabilities(
     Ok(())
 }
 
+impl AssetDimensionProfile {
+    fn from_create_request(request: &AssetCreateRequest) -> Self {
+        Self {
+            length_inches: request.length_inches,
+            width_inches: request.width_inches,
+            height_inches: request.height_inches,
+            door_width_inches: request.door_width_inches,
+            door_height_inches: request.door_height_inches,
+            weight_capacity_lbs: request.weight_capacity_lbs,
+            pallet_capacity: request.pallet_capacity,
+            volume_capacity_cuft: request.volume_capacity_cuft,
+            temperature_min_f: request.temperature_min_f,
+            temperature_max_f: request.temperature_max_f,
+        }
+    }
+
+    fn from_update_request(request: &AssetUpdateRequest) -> Self {
+        Self {
+            length_inches: request.length_inches,
+            width_inches: request.width_inches,
+            height_inches: request.height_inches,
+            door_width_inches: request.door_width_inches,
+            door_height_inches: request.door_height_inches,
+            weight_capacity_lbs: request.weight_capacity_lbs,
+            pallet_capacity: request.pallet_capacity,
+            volume_capacity_cuft: request.volume_capacity_cuft,
+            temperature_min_f: request.temperature_min_f,
+            temperature_max_f: request.temperature_max_f,
+        }
+    }
+}
+
+fn asset_update_has_dimension_fields(request: &AssetUpdateRequest) -> bool {
+    request.length_inches.is_some()
+        || request.width_inches.is_some()
+        || request.height_inches.is_some()
+        || request.door_width_inches.is_some()
+        || request.door_height_inches.is_some()
+        || request.weight_capacity_lbs.is_some()
+        || request.pallet_capacity.is_some()
+        || request.volume_capacity_cuft.is_some()
+        || request.temperature_min_f.is_some()
+        || request.temperature_max_f.is_some()
+}
+
+fn validate_asset_dimensions(profile: &AssetDimensionProfile) -> Result<(), &'static str> {
+    for value in [
+        profile.length_inches,
+        profile.width_inches,
+        profile.height_inches,
+        profile.door_width_inches,
+        profile.door_height_inches,
+        profile.weight_capacity_lbs,
+        profile.pallet_capacity,
+        profile.volume_capacity_cuft,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value <= 0 {
+            return Err("asset_dimension_value_invalid");
+        }
+    }
+
+    if profile.length_inches.is_some_and(|value| value > 1_200)
+        || profile.width_inches.is_some_and(|value| value > 144)
+        || profile.height_inches.is_some_and(|value| value > 240)
+        || profile
+            .weight_capacity_lbs
+            .is_some_and(|value| value > 200_000)
+        || profile.pallet_capacity.is_some_and(|value| value > 100)
+        || profile
+            .volume_capacity_cuft
+            .is_some_and(|value| value > 20_000)
+    {
+        return Err("asset_dimension_value_invalid");
+    }
+
+    if let (Some(door_width), Some(width)) = (profile.door_width_inches, profile.width_inches) {
+        if door_width > width {
+            return Err("asset_door_width_exceeds_width");
+        }
+    }
+
+    if let (Some(door_height), Some(height)) = (profile.door_height_inches, profile.height_inches) {
+        if door_height > height {
+            return Err("asset_door_height_exceeds_height");
+        }
+    }
+
+    if let (Some(min), Some(max)) = (profile.temperature_min_f, profile.temperature_max_f) {
+        if min > max {
+            return Err("asset_temperature_range_invalid");
+        }
+    }
+
+    Ok(())
+}
+
+fn asset_dimension_summary(profile: &AssetDimensionProfile) -> String {
+    let mut parts = Vec::new();
+
+    if profile.length_inches.is_some()
+        || profile.width_inches.is_some()
+        || profile.height_inches.is_some()
+    {
+        let mut dimension_parts = Vec::new();
+        if let Some(length) = profile.length_inches {
+            if length % 12 == 0 {
+                dimension_parts.push(format!("{} ft", length / 12));
+            } else {
+                dimension_parts.push(format!("{length} in"));
+            }
+        }
+        if let Some(width) = profile.width_inches {
+            dimension_parts.push(format!("{width} in"));
+        }
+        if let Some(height) = profile.height_inches {
+            dimension_parts.push(format!("{height} in"));
+        }
+        parts.push(dimension_parts.join(" x "));
+    }
+
+    if profile.door_width_inches.is_some() || profile.door_height_inches.is_some() {
+        let mut door_parts = Vec::new();
+        if let Some(width) = profile.door_width_inches {
+            door_parts.push(format!("{width} in"));
+        }
+        if let Some(height) = profile.door_height_inches {
+            door_parts.push(format!("{height} in"));
+        }
+        parts.push(format!("door {}", door_parts.join(" x ")));
+    }
+
+    if let Some(weight) = profile.weight_capacity_lbs {
+        parts.push(format!("{weight} lb"));
+    }
+    if let Some(pallets) = profile.pallet_capacity {
+        parts.push(format!("{pallets} pallets"));
+    }
+    if let Some(volume) = profile.volume_capacity_cuft {
+        parts.push(format!("{volume} cu ft"));
+    }
+    if profile.temperature_min_f.is_some() || profile.temperature_max_f.is_some() {
+        parts.push(format!(
+            "{} to {} F",
+            profile
+                .temperature_min_f
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            profile
+                .temperature_max_f
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string())
+        ));
+    }
+
+    parts.join("; ")
+}
+
+fn validate_asset_load_compatibility(
+    asset: &AssetRecord,
+    requirements: &AssetLoadCompatibilityRequirements,
+) -> Result<(), &'static str> {
+    if exceeds_capacity(requirements.length_inches, asset.length_inches) {
+        return Err("asset_length_insufficient");
+    }
+    if exceeds_capacity(requirements.width_inches, asset.width_inches) {
+        return Err("asset_width_insufficient");
+    }
+    if exceeds_capacity(requirements.height_inches, asset.height_inches) {
+        return Err("asset_height_insufficient");
+    }
+    if exceeds_capacity(requirements.door_width_inches, asset.door_width_inches) {
+        return Err("asset_door_width_insufficient");
+    }
+    if exceeds_capacity(requirements.door_height_inches, asset.door_height_inches) {
+        return Err("asset_door_height_insufficient");
+    }
+    if exceeds_capacity(requirements.weight_lbs, asset.weight_capacity_lbs) {
+        return Err("asset_weight_capacity_exceeded");
+    }
+    if exceeds_capacity(requirements.pallet_count, asset.pallet_capacity) {
+        return Err("asset_pallet_capacity_exceeded");
+    }
+    if exceeds_capacity(requirements.volume_cuft, asset.volume_capacity_cuft) {
+        return Err("asset_volume_capacity_exceeded");
+    }
+    if let (Some(required_min), Some(asset_min)) =
+        (requirements.temperature_min_f, asset.temperature_min_f)
+    {
+        if required_min < asset_min {
+            return Err("asset_temperature_range_insufficient");
+        }
+    }
+    if let (Some(required_max), Some(asset_max)) =
+        (requirements.temperature_max_f, asset.temperature_max_f)
+    {
+        if required_max > asset_max {
+            return Err("asset_temperature_range_insufficient");
+        }
+    }
+
+    Ok(())
+}
+
+fn exceeds_capacity(required: Option<i32>, available: Option<i32>) -> bool {
+    matches!((required, available), (Some(required), Some(available)) if required > available)
+}
+
 const ASSET_DUPLICATE_UNIT_SQL: &str = r#"
 select exists (
     select 1
@@ -1044,7 +1396,10 @@ async fn fetch_asset_record(
             assigned_driver, assigned_carrier, terminal, current_load, equipment_type,
             vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
             last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
-            make, model, year, equipment_class, dimensions, weight_capacity, capabilities,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
             operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
             straps, e_track, team_capable, temperature_controlled, high_value_capable,
             oversized_capable, ownership_type, lessor, notes, ownership_cost, dispatch_blocked
@@ -1220,6 +1575,66 @@ fn asset_update_changes(before: &AssetRecord, after: &AssetRecord) -> Vec<AssetF
         &before.weight_capacity,
         &after.weight_capacity,
     );
+    push_asset_i32_change(
+        &mut changes,
+        "length_inches",
+        before.length_inches,
+        after.length_inches,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "width_inches",
+        before.width_inches,
+        after.width_inches,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "height_inches",
+        before.height_inches,
+        after.height_inches,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "door_width_inches",
+        before.door_width_inches,
+        after.door_width_inches,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "door_height_inches",
+        before.door_height_inches,
+        after.door_height_inches,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "weight_capacity_lbs",
+        before.weight_capacity_lbs,
+        after.weight_capacity_lbs,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "pallet_capacity",
+        before.pallet_capacity,
+        after.pallet_capacity,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "volume_capacity_cuft",
+        before.volume_capacity_cuft,
+        after.volume_capacity_cuft,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "temperature_min_f",
+        before.temperature_min_f,
+        after.temperature_min_f,
+    );
+    push_asset_i32_change(
+        &mut changes,
+        "temperature_max_f",
+        before.temperature_max_f,
+        after.temperature_max_f,
+    );
     push_asset_change(
         &mut changes,
         "capabilities",
@@ -1332,6 +1747,21 @@ fn push_asset_bool_change(
     }
 }
 
+fn push_asset_i32_change(
+    changes: &mut Vec<AssetFieldChange>,
+    field: &'static str,
+    before: Option<i32>,
+    after: Option<i32>,
+) {
+    if before != after {
+        changes.push(AssetFieldChange {
+            field,
+            before: before.map(|value| value.to_string()),
+            after: after.map(|value| value.to_string()),
+        });
+    }
+}
+
 fn asset_change_audit_map(changes: &[AssetFieldChange]) -> serde_json::Value {
     let mut map = serde_json::Map::new();
 
@@ -1370,6 +1800,16 @@ fn asset_update_audit_snapshot(asset: &AssetRecord) -> serde_json::Value {
         "equipment_class": asset.equipment_class,
         "dimensions": asset.dimensions,
         "weight_capacity": asset.weight_capacity,
+        "length_inches": asset.length_inches,
+        "width_inches": asset.width_inches,
+        "height_inches": asset.height_inches,
+        "door_width_inches": asset.door_width_inches,
+        "door_height_inches": asset.door_height_inches,
+        "weight_capacity_lbs": asset.weight_capacity_lbs,
+        "pallet_capacity": asset.pallet_capacity,
+        "volume_capacity_cuft": asset.volume_capacity_cuft,
+        "temperature_min_f": asset.temperature_min_f,
+        "temperature_max_f": asset.temperature_max_f,
         "capabilities": asset.capabilities,
         "operational_capabilities": asset.operational_capabilities,
         "reefer_capable": asset.reefer_capable,
@@ -1400,6 +1840,18 @@ fn asset_create_audit_snapshot(asset: &AssetRecord) -> serde_json::Value {
         "status_reason": asset.status_reason,
         "ownership_type": asset.ownership_type,
         "equipment_class": asset.equipment_class,
+        "dimensions": asset.dimensions,
+        "weight_capacity": asset.weight_capacity,
+        "length_inches": asset.length_inches,
+        "width_inches": asset.width_inches,
+        "height_inches": asset.height_inches,
+        "door_width_inches": asset.door_width_inches,
+        "door_height_inches": asset.door_height_inches,
+        "weight_capacity_lbs": asset.weight_capacity_lbs,
+        "pallet_capacity": asset.pallet_capacity,
+        "volume_capacity_cuft": asset.volume_capacity_cuft,
+        "temperature_min_f": asset.temperature_min_f,
+        "temperature_max_f": asset.temperature_max_f,
         "operational_capabilities": asset.operational_capabilities,
         "reefer_capable": asset.reefer_capable,
         "hazmat_capable": asset.hazmat_capable,
@@ -1511,7 +1963,7 @@ mod tests {
     fn asset_shell_route_is_auth_scoped_and_empty_until_storage_exists() {
         let source = include_str!("assets.rs");
 
-        assert!(source.contains(".route(\"/\", get(list_assets))"));
+        assert!(source.contains(".route(\"/\", get(list_assets).post(create_asset))"));
         assert!(source.contains("require_user"));
         assert!(source.contains("SEARCH_NETWORK"));
         assert!(source.contains("missing_company_scope"));
@@ -2207,5 +2659,173 @@ mod tests {
 
         assert!(migration.contains("assets_company_reefer_capable_idx"));
         assert!(migration.contains("assets_company_hazmat_capable_idx"));
+    }
+
+    #[test]
+    fn asset_dimension_profile_builds_stable_summary() {
+        let profile = super::AssetDimensionProfile {
+            length_inches: Some(636),
+            width_inches: Some(102),
+            height_inches: Some(162),
+            door_width_inches: Some(100),
+            door_height_inches: Some(110),
+            weight_capacity_lbs: Some(45_000),
+            pallet_capacity: Some(26),
+            volume_capacity_cuft: Some(3_900),
+            temperature_min_f: Some(-10),
+            temperature_max_f: Some(65),
+        };
+
+        assert_eq!(
+            super::asset_dimension_summary(&profile),
+            "53 ft x 102 in x 162 in; door 100 in x 110 in; 45000 lb; 26 pallets; 3900 cu ft; -10 to 65 F"
+        );
+    }
+
+    #[test]
+    fn asset_dimension_fields_validate_create_and_update_payloads() {
+        let create = super::AssetCreateRequest {
+            unit_number: Some("TRL-1300".to_string()),
+            asset_type: Some("trailer".to_string()),
+            status: Some("available".to_string()),
+            ownership_type: Some("company_owned".to_string()),
+            equipment_class: Some("trailer".to_string()),
+            terminal: Some("DFW".to_string()),
+            length_inches: Some(636),
+            width_inches: Some(102),
+            height_inches: Some(162),
+            door_width_inches: Some(100),
+            door_height_inches: Some(110),
+            weight_capacity_lbs: Some(45_000),
+            pallet_capacity: Some(26),
+            volume_capacity_cuft: Some(3_900),
+            temperature_min_f: Some(-10),
+            temperature_max_f: Some(65),
+            ..Default::default()
+        };
+
+        assert_eq!(super::validate_asset_create_request(&create), Ok(()));
+
+        let impossible_door = super::AssetUpdateRequest {
+            width_inches: Some(96),
+            door_width_inches: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_update_request(&impossible_door),
+            Err("asset_door_width_exceeds_width")
+        );
+
+        let impossible_temperature = super::AssetUpdateRequest {
+            temperature_min_f: Some(70),
+            temperature_max_f: Some(20),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_update_request(&impossible_temperature),
+            Err("asset_temperature_range_invalid")
+        );
+    }
+
+    #[test]
+    fn asset_dimension_assignment_validation_requires_capacity_and_clearance() {
+        let asset = super::AssetRecord {
+            id: "asset-dim-1".to_string(),
+            unit_number: "TRL-1301".to_string(),
+            length_inches: Some(636),
+            width_inches: Some(102),
+            height_inches: Some(162),
+            door_width_inches: Some(100),
+            door_height_inches: Some(110),
+            weight_capacity_lbs: Some(45_000),
+            pallet_capacity: Some(26),
+            volume_capacity_cuft: Some(3_900),
+            temperature_min_f: Some(-10),
+            temperature_max_f: Some(65),
+            ..Default::default()
+        };
+
+        let too_heavy = super::AssetLoadCompatibilityRequirements {
+            weight_lbs: Some(46_000),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_load_compatibility(&asset, &too_heavy),
+            Err("asset_weight_capacity_exceeded")
+        );
+
+        let door_blocked = super::AssetLoadCompatibilityRequirements {
+            door_width_inches: Some(101),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_load_compatibility(&asset, &door_blocked),
+            Err("asset_door_width_insufficient")
+        );
+
+        let compatible = super::AssetLoadCompatibilityRequirements {
+            length_inches: Some(600),
+            width_inches: Some(96),
+            height_inches: Some(100),
+            weight_lbs: Some(42_000),
+            pallet_count: Some(24),
+            volume_cuft: Some(3_500),
+            temperature_min_f: Some(0),
+            temperature_max_f: Some(40),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_load_compatibility(&asset, &compatible),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn asset_dimension_audit_records_structured_capacity_changes() {
+        let before = super::AssetRecord {
+            id: "asset-dim-2".to_string(),
+            unit_number: "TRL-1302".to_string(),
+            length_inches: Some(600),
+            weight_capacity_lbs: Some(40_000),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            length_inches: Some(636),
+            weight_capacity_lbs: Some(45_000),
+            dimensions: Some("53 ft x 102 in x 162 in".to_string()),
+            ..before.clone()
+        };
+
+        let changes = super::asset_update_changes(&before, &after);
+
+        assert!(changes.iter().any(|change| change.field == "length_inches"));
+        assert!(changes
+            .iter()
+            .any(|change| change.field == "weight_capacity_lbs"));
+        assert!(changes.iter().any(|change| change.field == "dimensions"));
+    }
+
+    #[test]
+    fn asset_dimension_migration_adds_capacity_fields_and_indexes() {
+        let migration = include_str!("../../migrations/0080_assets_dimensions_capacity.sql")
+            .to_ascii_lowercase();
+
+        for column in [
+            "length_inches",
+            "width_inches",
+            "height_inches",
+            "door_width_inches",
+            "door_height_inches",
+            "weight_capacity_lbs",
+            "pallet_capacity",
+            "volume_capacity_cuft",
+            "temperature_min_f",
+            "temperature_max_f",
+        ] {
+            assert!(migration.contains(column), "missing {column}");
+        }
+
+        assert!(migration.contains("assets_company_weight_capacity_idx"));
+        assert!(migration.contains("assets_company_length_idx"));
     }
 }

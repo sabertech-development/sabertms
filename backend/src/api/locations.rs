@@ -34,6 +34,10 @@ pub fn location_routes() -> Router<AppState> {
             post(review_location_duplicate_candidate),
         )
         .route("/:id/merge", post(merge_location))
+        .route(
+            "/:id/contacts",
+            get(list_location_contacts).post(create_location_contact),
+        )
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -221,6 +225,43 @@ pub struct LocationMergeResponse {
     pub merge_state: &'static str,
     pub irreversible: bool,
     pub impact: LocationMergeImpactSummary,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationContactRecord {
+    pub id: Uuid,
+    #[sqlx(rename = "entity_id")]
+    pub location_id: Option<Uuid>,
+    pub name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub role: Option<String>,
+    pub preferred_communication_method: Option<String>,
+    pub active: bool,
+    pub do_not_contact: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationContactListResponse {
+    pub contacts: Vec<LocationContactRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationContactCreateRequest {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub role: Option<String>,
+    pub preferred_communication_method: Option<String>,
+    pub inactive: Option<bool>,
+    pub do_not_contact: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationContactCreateResponse {
+    pub contact: LocationContactRecord,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -1378,6 +1419,187 @@ async fn merge_location(
     .into_response()
 }
 
+async fn list_location_contacts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match sqlx::query_as::<_, LocationContactRecord>(
+        r#"
+        select id,
+               entity_id,
+               name,
+               email,
+               phone,
+               role,
+               preferred_communication_method,
+               active,
+               do_not_contact,
+               created_at,
+               updated_at
+        from contacts
+        where company_name = $1
+          and entity_type = 'location'
+          and entity_id = $2
+        order by active desc, do_not_contact asc, lower(name) asc, id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(contacts) => Json(LocationContactListResponse { contacts }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_contacts_query_failed",
+        ),
+    }
+}
+
+async fn create_location_contact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationContactCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_location_contact_create_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let contact_id = Uuid::new_v4();
+    let email = normalize_location_contact_email(request.email.as_deref());
+    let phone = normalize_location_contact_phone(request.phone.as_deref());
+    let role = normalize_location_contact_role(request.role.as_deref());
+    let preferred_communication_method =
+        normalize_location_contact_method(request.preferred_communication_method.as_deref())
+            .or_else(|| location_contact_default_method(email.as_deref(), phone.as_deref()));
+    let active = !request.inactive.unwrap_or(false);
+    let do_not_contact = request.do_not_contact.unwrap_or(false);
+
+    let inserted = sqlx::query_as::<_, LocationContactRecord>(
+        r#"
+        insert into contacts (
+            id, company_name, entity_type, entity_id, name, email, phone, role,
+            preferred_communication_method, active, do_not_contact
+        )
+        values ($1, $2, 'location', $3, $4, $5, $6, $7, $8, $9, $10)
+        returning id,
+                  entity_id,
+                  name,
+                  email,
+                  phone,
+                  role,
+                  preferred_communication_method,
+                  active,
+                  do_not_contact,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(contact_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(normalize_location_text(request.name.as_deref()).unwrap_or_default())
+    .bind(&email)
+    .bind(&phone)
+    .bind(&role)
+    .bind(&preferred_communication_method)
+    .bind(active)
+    .bind(do_not_contact)
+    .fetch_one(db)
+    .await;
+
+    let contact = match inserted {
+        Ok(contact) => contact,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_contact_create_failed",
+            );
+        }
+    };
+
+    if write_location_contact_create_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &contact,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_contact_create_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(LocationContactCreateResponse { contact }),
+    )
+        .into_response()
+}
+
 async fn list_locations(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2260,6 +2482,97 @@ fn validate_location_merge_request(
     })
 }
 
+fn validate_location_contact_create_request(
+    request: &LocationContactCreateRequest,
+) -> Result<(), &'static str> {
+    if normalize_location_text(request.name.as_deref()).is_none() {
+        return Err("location_contact_name_required");
+    }
+    if normalize_location_text(request.role.as_deref()).is_none() {
+        return Err("location_contact_role_required");
+    }
+    if normalize_location_contact_role(request.role.as_deref()).is_none() {
+        return Err("invalid_location_contact_role");
+    }
+    if request
+        .preferred_communication_method
+        .as_deref()
+        .is_some_and(|value| normalize_location_contact_method(Some(value)).is_none())
+    {
+        return Err("invalid_location_contact_method");
+    }
+    let email = normalize_location_contact_email(request.email.as_deref());
+    let phone = normalize_location_contact_phone(request.phone.as_deref());
+    if request
+        .email
+        .as_deref()
+        .is_some_and(|value| normalize_location_text(Some(value)).is_some() && email.is_none())
+    {
+        return Err("invalid_location_contact_email");
+    }
+    if request
+        .phone
+        .as_deref()
+        .is_some_and(|value| normalize_location_text(Some(value)).is_some() && phone.is_none())
+    {
+        return Err("invalid_location_contact_phone");
+    }
+    if !request.do_not_contact.unwrap_or(false) && email.is_none() && phone.is_none() {
+        return Err("location_contact_channel_required");
+    }
+
+    Ok(())
+}
+
+fn normalize_location_contact_role(value: Option<&str>) -> Option<String> {
+    match normalize_location_token(value)?.as_str() {
+        "shipping" => Some("shipping".to_string()),
+        "receiving" => Some("receiving".to_string()),
+        "appointmentdesk" | "appointment_desk" => Some("appointment_desk".to_string()),
+        "guardshack" | "guard_shack" => Some("guard_shack".to_string()),
+        "docksupervisor" | "dock_supervisor" => Some("dock_supervisor".to_string()),
+        "afterhours" | "after_hours" => Some("after_hours".to_string()),
+        "billingadmin" | "billing_admin" => Some("billing_admin".to_string()),
+        "escalation" => Some("escalation".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_location_contact_method(value: Option<&str>) -> Option<String> {
+    match normalize_location_token(value)?.as_str() {
+        "email" => Some("email".to_string()),
+        "phone" => Some("phone".to_string()),
+        "sms" | "text" => Some("sms".to_string()),
+        "portal" => Some("portal".to_string()),
+        "none" => Some("none".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_location_contact_email(value: Option<&str>) -> Option<String> {
+    let email = normalize_location_text(value)?.to_ascii_lowercase();
+    (email.contains('@') && email.contains('.') && !email.contains(' ')).then_some(email)
+}
+
+fn normalize_location_contact_phone(value: Option<&str>) -> Option<String> {
+    let phone = normalize_location_text(value)?;
+    let digits = phone
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .collect::<String>();
+    (digits.len() >= 7).then_some(phone)
+}
+
+fn location_contact_default_method(email: Option<&str>, phone: Option<&str>) -> Option<String> {
+    if email.is_some() {
+        Some("email".to_string())
+    } else if phone.is_some() {
+        Some("phone".to_string())
+    } else {
+        None
+    }
+}
+
 fn location_can_merge(user: &AuthUser) -> bool {
     has_permission(user, "locations.admin") || has_permission(user, "search.admin")
 }
@@ -2653,6 +2966,27 @@ async fn write_location_merge_audit(
     .await
 }
 
+async fn write_location_contact_create_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    contact: &LocationContactRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_contact_create_audit_event(
+            actor,
+            company_name,
+            location_id,
+            contact,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
 fn location_create_audit_event(
     actor: &AuthUser,
     company_name: &str,
@@ -2967,6 +3301,50 @@ fn location_merge_audit_event(
     .with_operation(operation)
     .with_record(Some("location"), Some(&retained.id.to_string()))
     .with_correlation_id(correlation_id)
+}
+
+fn location_contact_create_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    contact: &LocationContactRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/contacts",
+            "operation": "location_contact_create",
+            "location_id": location_id,
+            "contact_id": contact.id,
+            "after": location_contact_audit_snapshot(contact),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/contacts")
+    .with_operation("location_contact_create")
+    .with_record(Some("location_contact"), Some(&contact.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_contact_audit_snapshot(contact: &LocationContactRecord) -> serde_json::Value {
+    json!({
+        "id": contact.id,
+        "location_id": contact.location_id,
+        "name": contact.name,
+        "email": contact.email,
+        "phone": contact.phone,
+        "role": contact.role,
+        "preferred_communication_method": contact.preferred_communication_method,
+        "active": contact.active,
+        "do_not_contact": contact.do_not_contact,
+    })
 }
 
 fn location_record_audit_snapshot(location: &LocationRecord) -> serde_json::Value {
@@ -3829,6 +4207,78 @@ mod tests {
         assert!(source.contains("affected_tasks"));
         assert!(source.contains("affected_geofence_events"));
         assert!(source.contains("affected_audit_records"));
+    }
+
+    #[test]
+    fn location_contact_validation_supports_required_roles_methods_and_flags() {
+        for (input, expected) in [
+            ("shipping", "shipping"),
+            ("receiving", "receiving"),
+            ("appointment desk", "appointment_desk"),
+            ("guard shack", "guard_shack"),
+            ("dock supervisor", "dock_supervisor"),
+            ("after-hours", "after_hours"),
+            ("billing/admin", "billing_admin"),
+            ("escalation", "escalation"),
+        ] {
+            assert_eq!(
+                normalize_location_contact_role(Some(input)).as_deref(),
+                Some(expected)
+            );
+        }
+        assert!(normalize_location_contact_role(Some("driver")).is_none());
+        assert_eq!(
+            normalize_location_contact_method(Some("sms")).as_deref(),
+            Some("sms")
+        );
+        assert!(normalize_location_contact_method(Some("fax")).is_none());
+
+        let missing_name = LocationContactCreateRequest {
+            role: Some("shipping".to_string()),
+            email: Some("ship@example.com".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_contact_create_request(&missing_name).unwrap_err(),
+            "location_contact_name_required"
+        );
+
+        let invalid_role = LocationContactCreateRequest {
+            name: Some("Dock desk".to_string()),
+            role: Some("driver".to_string()),
+            email: Some("ship@example.com".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_contact_create_request(&invalid_role).unwrap_err(),
+            "invalid_location_contact_role"
+        );
+
+        let valid = LocationContactCreateRequest {
+            name: Some("Dock desk".to_string()),
+            role: Some("Appointment Desk".to_string()),
+            email: Some("dock@example.com".to_string()),
+            preferred_communication_method: Some("email".to_string()),
+            inactive: Some(true),
+            do_not_contact: Some(false),
+            ..Default::default()
+        };
+        assert!(validate_location_contact_create_request(&valid).is_ok());
+    }
+
+    #[test]
+    fn location_contact_routes_mount_list_create_and_audit_contracts() {
+        let source = include_str!("locations.rs");
+
+        assert!(source.contains("\"/:id/contacts\""));
+        assert!(source.contains("get(list_location_contacts).post(create_location_contact)"));
+        assert!(source.contains("struct LocationContactRecord"));
+        assert!(source.contains("struct LocationContactCreateRequest"));
+        assert!(source.contains("location_contact_create"));
+        assert!(source.contains("preferred_communication_method"));
+        assert!(source.contains("do_not_contact"));
+        assert!(source.contains("active"));
+        assert!(source.contains("entity_type = 'location'"));
     }
 
     #[test]

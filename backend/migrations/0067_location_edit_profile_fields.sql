@@ -36,6 +36,9 @@ create index if not exists locations_company_normalized_address_idx on locations
 create index if not exists locations_company_geocode_state_idx on locations(company_name, geocode_state);
 create index if not exists locations_company_geocode_required_idx on locations(company_name, geocode_required);
 create index if not exists locations_company_timezone_state_idx on locations(company_name, timezone_state);
+create index if not exists contacts_company_location_idx
+    on contacts(company_name, entity_id)
+    where entity_type = 'location';
 
 create table if not exists location_duplicate_reviews (
     id uuid primary key,

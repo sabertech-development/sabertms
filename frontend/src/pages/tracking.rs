@@ -3852,6 +3852,7 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
         can_view_tracking,
         can_filter: can_view_tracking,
         can_export: has_tracking_permission(permissions, "loads.export")
+            || has_tracking_permission(permissions, "loads.tracking.export")
             || has_tracking_permission(permissions, "search.export")
             || has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin")
@@ -3861,9 +3862,11 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
             || has_tracking_permission(permissions, "search.admin")
             || can_admin_tracking,
         can_view_contact: has_tracking_permission(permissions, "loads.contact")
+            || has_tracking_permission(permissions, "loads.tracking.contact")
             || has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
         can_view_precise_location: has_tracking_permission(permissions, "loads.location.precise")
+            || has_tracking_permission(permissions, "loads.tracking.map")
             || has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
         can_view_customer_notes: has_tracking_permission(permissions, "loads.customer_notes")
@@ -3874,6 +3877,7 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
             || has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
         can_view_sensitive_audit: has_tracking_permission(permissions, "loads.admin")
+            || has_tracking_permission(permissions, "loads.tracking.audit")
             || has_tracking_permission(permissions, "search.admin"),
         can_update_tracking,
         can_update_eta: can_update_tracking
@@ -15006,6 +15010,41 @@ mod tests {
         assert!(admin.can_view_documents);
         assert!(admin.can_view_sensitive_audit);
         assert!(admin.can_update_tracking);
+
+        let tracking = tracking_command_permissions(&[
+            "loads.tracking.read".to_string(),
+            "loads.tracking.export".to_string(),
+            "loads.tracking.contact".to_string(),
+            "loads.tracking.map".to_string(),
+            "loads.tracking.audit".to_string(),
+            "loads.tracking.eta".to_string(),
+            "loads.tracking.location".to_string(),
+            "loads.tracking.check_call".to_string(),
+            "loads.tracking.milestone".to_string(),
+            "loads.tracking.exception".to_string(),
+            "loads.tracking.customer_update".to_string(),
+            "loads.tracking.retry".to_string(),
+        ]);
+        assert!(tracking.can_view_tracking);
+        assert!(tracking.can_filter);
+        assert!(tracking.can_export);
+        assert!(tracking.can_view_contact);
+        assert!(tracking.can_view_precise_location);
+        assert!(tracking.can_view_sensitive_audit);
+        assert!(tracking.can_view_map);
+        assert!(tracking.can_update_eta);
+        assert!(tracking.can_update_location);
+        assert!(tracking.can_create_check_call);
+        assert!(tracking.can_update_milestone);
+        assert!(tracking.can_manage_exception);
+        assert!(tracking.can_send_customer_update);
+        assert!(tracking.can_retry_integration);
+
+        let tracking_admin = tracking_command_permissions(&["loads.tracking.admin".to_string()]);
+        assert!(tracking_admin.can_view_tracking);
+        assert!(tracking_admin.can_export);
+        assert!(tracking_admin.can_update_tracking);
+        assert!(tracking_admin.can_admin_tracking);
     }
 
     #[test]

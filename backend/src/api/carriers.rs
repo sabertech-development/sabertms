@@ -46,6 +46,7 @@ pub fn carrier_routes() -> Router<AppState> {
             "/:id/lanes",
             get(list_carrier_lanes).post(create_carrier_lane),
         )
+        .route("/:id/lanes/:lane_id", patch(update_carrier_lane))
         .route(
             "/:id/contacts",
             get(list_carrier_contacts).post(create_carrier_contact),
@@ -593,9 +594,30 @@ pub struct CarrierLaneCreateRequest {
     pub active: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierLaneUpdateRequest {
+    pub lane_type: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub region: Option<String>,
+    pub terminal_location_id: Option<Uuid>,
+    pub pricing_notes: Option<String>,
+    pub service_restrictions: Option<String>,
+    pub seasonal_notes: Option<String>,
+    pub active: Option<bool>,
+    pub assignment_override: Option<bool>,
+    pub assignment_override_reason: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CarrierLaneCreateResponse {
     pub lane: CarrierLaneRecord,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierLaneUpdateResponse {
+    pub lane: CarrierLaneRecord,
+    pub changed_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -609,6 +631,29 @@ struct NormalizedCarrierLaneCreate {
     service_restrictions: Option<String>,
     seasonal_notes: Option<String>,
     active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierLaneUpdatePlan {
+    lane_type: String,
+    origin: Option<String>,
+    destination: Option<String>,
+    region: Option<String>,
+    terminal_location_id: Option<Uuid>,
+    pricing_notes: Option<String>,
+    service_restrictions: Option<String>,
+    seasonal_notes: Option<String>,
+    active: bool,
+    assignment_override: bool,
+    assignment_override_reason: Option<String>,
+    changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CarrierLaneFieldChange {
+    field: &'static str,
+    before: serde_json::Value,
+    after: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -629,6 +674,8 @@ pub struct CarrierLaneRecord {
     pub linked_load_count: i64,
     pub load_search_url: String,
     pub assignment_eligible: bool,
+    pub assignment_override: bool,
+    pub assignment_override_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -646,6 +693,8 @@ struct CarrierLaneRow {
     service_restrictions: Option<String>,
     seasonal_notes: Option<String>,
     active: bool,
+    assignment_override: bool,
+    assignment_override_reason: Option<String>,
     linked_load_count: i64,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -2062,6 +2111,110 @@ async fn create_carrier_lane(
         .into_response()
 }
 
+async fn update_carrier_lane(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, lane_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<CarrierLaneUpdateRequest>,
+) -> Response {
+    // PATCH /api/carriers/:id/lanes/:lane_id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let before = match fetch_carrier_lane(db, company_name, id, lane_id).await {
+        Ok(Some(row)) => carrier_lane_record_from_row(row),
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_lane_query_failed",
+            )
+        }
+    };
+
+    let plan = match validate_carrier_lane_update_request(&before, &request) {
+        Ok(plan) => plan,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    if let Err(error) = validate_carrier_lane_assignment_override(&user, &plan) {
+        return api_error(StatusCode::FORBIDDEN, error);
+    }
+
+    if let Some(terminal_location_id) = plan.terminal_location_id {
+        match location_exists_for_company(db, company_name, terminal_location_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::NOT_FOUND, "carrier_lane_terminal_not_found")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_lane_terminal_lookup_failed",
+                )
+            }
+        }
+    }
+
+    let after = match update_carrier_lane_record(db, company_name, id, lane_id, &plan).await {
+        Ok(row) => carrier_lane_record_from_row(row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_lane_update_failed",
+            )
+        }
+    };
+    let changes = carrier_lane_record_changes(&before, &after);
+
+    if write_carrier_lane_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_lane_update_audit_failed",
+        );
+    }
+
+    Json(CarrierLaneUpdateResponse {
+        lane: after,
+        changed_fields: changes
+            .iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
 async fn update_carrier(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3430,6 +3583,8 @@ async fn fetch_carrier_lanes(
                carrier_lanes.service_restrictions,
                carrier_lanes.seasonal_notes,
                carrier_lanes.active,
+               coalesce(carrier_lanes.assignment_override, false) as assignment_override,
+               carrier_lanes.assignment_override_reason,
                coalesce(load_links.linked_load_count, 0)::bigint as linked_load_count,
                carrier_lanes.created_at,
                carrier_lanes.updated_at
@@ -3478,6 +3633,8 @@ async fn insert_carrier_lane(
                   service_restrictions,
                   seasonal_notes,
                   active,
+                  false as assignment_override,
+                  null::text as assignment_override_reason,
                   0::bigint as linked_load_count,
                   created_at,
                   updated_at
@@ -3495,6 +3652,112 @@ async fn insert_carrier_lane(
     .bind(lane.service_restrictions.as_deref())
     .bind(lane.seasonal_notes.as_deref())
     .bind(lane.active)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_carrier_lane(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    lane_id: Uuid,
+) -> Result<Option<CarrierLaneRow>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierLaneRow>(
+        r#"
+        select carrier_lanes.id,
+               carrier_lanes.carrier_id,
+               carrier_lanes.lane_type,
+               carrier_lanes.origin,
+               carrier_lanes.destination,
+               carrier_lanes.region,
+               carrier_lanes.terminal_location_id,
+               carrier_lanes.pricing_notes,
+               carrier_lanes.service_restrictions,
+               carrier_lanes.seasonal_notes,
+               carrier_lanes.active,
+               coalesce(carrier_lanes.assignment_override, false) as assignment_override,
+               carrier_lanes.assignment_override_reason,
+               coalesce(load_links.linked_load_count, 0)::bigint as linked_load_count,
+               carrier_lanes.created_at,
+               carrier_lanes.updated_at
+        from carrier_lanes
+        left join lateral (
+            select count(distinct loads.id) as linked_load_count
+            from load_events
+            join loads on loads.id = load_events.load_id
+            where loads.company_name = $1
+              and load_events.event_data->>'carrier_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              and (load_events.event_data->>'carrier_id')::uuid = carrier_lanes.carrier_id
+        ) load_links on true
+        where carrier_lanes.company_name = $1
+          and carrier_lanes.carrier_id = $2
+          and carrier_lanes.id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(lane_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn update_carrier_lane_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    lane_id: Uuid,
+    lane: &CarrierLaneUpdatePlan,
+) -> Result<CarrierLaneRow, sqlx::Error> {
+    sqlx::query_as::<_, CarrierLaneRow>(
+        r#"
+        update carrier_lanes
+        set lane_type = $4,
+            origin = $5,
+            destination = $6,
+            region = $7,
+            terminal_location_id = $8,
+            pricing_notes = $9,
+            service_restrictions = $10,
+            seasonal_notes = $11,
+            active = $12,
+            assignment_override = $13,
+            assignment_override_reason = $14,
+            updated_at = now()
+        where company_name = $1
+          and carrier_id = $2
+          and id = $3
+        returning id,
+                  carrier_id,
+                  lane_type,
+                  origin,
+                  destination,
+                  region,
+                  terminal_location_id,
+                  pricing_notes,
+                  service_restrictions,
+                  seasonal_notes,
+                  active,
+                  assignment_override,
+                  assignment_override_reason,
+                  0::bigint as linked_load_count,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(lane_id)
+    .bind(&lane.lane_type)
+    .bind(lane.origin.as_deref())
+    .bind(lane.destination.as_deref())
+    .bind(lane.region.as_deref())
+    .bind(lane.terminal_location_id)
+    .bind(lane.pricing_notes.as_deref())
+    .bind(lane.service_restrictions.as_deref())
+    .bind(lane.seasonal_notes.as_deref())
+    .bind(lane.active)
+    .bind(lane.assignment_override)
+    .bind(lane.assignment_override_reason.as_deref())
     .fetch_one(db)
     .await
 }
@@ -5197,6 +5460,103 @@ fn carrier_lane_create_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+async fn write_carrier_lane_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    before: &CarrierLaneRecord,
+    after: &CarrierLaneRecord,
+    changes: &[CarrierLaneFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_lane_update_audit_event(
+            actor,
+            company_name,
+            carrier_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+fn carrier_lane_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    before: &CarrierLaneRecord,
+    after: &CarrierLaneRecord,
+    changes: &[CarrierLaneFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PATCH /api/carriers/:id/lanes/:lane_id",
+            "operation": "carrier_lane_update",
+            "carrier_id": carrier_id,
+            "lane_id": after.id,
+            "before": carrier_lane_audit_snapshot(before),
+            "after": carrier_lane_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": carrier_lane_change_audit_map(changes),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PATCH /api/carriers/:id/lanes/:lane_id")
+    .with_operation("carrier_lane_update")
+    .with_record(Some("carrier_lane"), Some(&after.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn carrier_lane_audit_snapshot(lane: &CarrierLaneRecord) -> serde_json::Value {
+    json!({
+        "id": lane.id,
+        "carrier_id": lane.carrier_id,
+        "lane_type": lane.lane_type,
+        "lane_label": lane.lane_label,
+        "origin": lane.origin,
+        "destination": lane.destination,
+        "lane": lane.lane,
+        "region": lane.region,
+        "terminal_location_id": lane.terminal_location_id,
+        "pricing_notes": lane.pricing_notes,
+        "service_restrictions": lane.service_restrictions,
+        "seasonal_notes": lane.seasonal_notes,
+        "active": lane.active,
+        "assignment_eligible": lane.assignment_eligible,
+        "assignment_override": lane.assignment_override,
+        "assignment_override_reason": lane.assignment_override_reason,
+        "linked_load_count": lane.linked_load_count,
+        "load_search_url": lane.load_search_url,
+    })
+}
+
+fn carrier_lane_change_audit_map(changes: &[CarrierLaneFieldChange]) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for change in changes {
+        map.insert(
+            change.field.to_string(),
+            json!({
+                "before": change.before,
+                "after": change.after,
+            }),
+        );
+    }
+    serde_json::Value::Object(map)
+}
+
 fn carrier_packet_update_audit_event(
     actor: &AuthUser,
     company_name: &str,
@@ -5436,6 +5796,135 @@ fn validate_carrier_lane_create_request(
     })
 }
 
+fn validate_carrier_lane_update_request(
+    before: &CarrierLaneRecord,
+    request: &CarrierLaneUpdateRequest,
+) -> Result<CarrierLaneUpdatePlan, &'static str> {
+    let lane_type = match request.lane_type.as_ref() {
+        Some(_) => normalize_carrier_lane_type(request.lane_type.as_deref())
+            .ok_or("invalid_carrier_lane_type")?,
+        None => before.lane_type.clone(),
+    };
+    let origin = if request.origin.is_some() {
+        normalize_carrier_text(request.origin.as_deref())
+    } else {
+        before.origin.clone()
+    };
+    let destination = if request.destination.is_some() {
+        normalize_carrier_text(request.destination.as_deref())
+    } else {
+        before.destination.clone()
+    };
+    let region = if request.region.is_some() {
+        normalize_carrier_text(request.region.as_deref())
+    } else {
+        before.region.clone()
+    };
+    let terminal_location_id = request.terminal_location_id.or(before.terminal_location_id);
+    let pricing_notes = if request.pricing_notes.is_some() {
+        normalize_carrier_text(request.pricing_notes.as_deref())
+    } else {
+        before.pricing_notes.clone()
+    };
+    let service_restrictions = if request.service_restrictions.is_some() {
+        normalize_carrier_text(request.service_restrictions.as_deref())
+    } else {
+        before.service_restrictions.clone()
+    };
+    let seasonal_notes = if request.seasonal_notes.is_some() {
+        normalize_carrier_text(request.seasonal_notes.as_deref())
+    } else {
+        before.seasonal_notes.clone()
+    };
+    let active = request.active.unwrap_or(before.active);
+    let assignment_override = request
+        .assignment_override
+        .unwrap_or(before.assignment_override);
+    let assignment_override_reason = if request.assignment_override_reason.is_some() {
+        normalize_carrier_text(request.assignment_override_reason.as_deref())
+    } else {
+        before.assignment_override_reason.clone()
+    };
+
+    match lane_type.as_str() {
+        "preferred" | "blocked" => {
+            if origin.is_none() {
+                return Err("carrier_lane_origin_required");
+            }
+            if destination.is_none() {
+                return Err("carrier_lane_destination_required");
+            }
+        }
+        "operating_region" => {
+            if region.is_none() {
+                return Err("carrier_lane_region_required");
+            }
+        }
+        "terminal" => {
+            if terminal_location_id.is_none() {
+                return Err("carrier_lane_terminal_location_required");
+            }
+        }
+        _ => return Err("invalid_carrier_lane_type"),
+    }
+
+    if assignment_override && lane_type != "blocked" {
+        return Err("carrier_lane_assignment_override_not_allowed");
+    }
+    if assignment_override && assignment_override_reason.is_none() {
+        return Err("carrier_lane_assignment_override_reason_required");
+    }
+
+    let plan = CarrierLaneUpdatePlan {
+        lane_type,
+        origin,
+        destination,
+        region,
+        terminal_location_id,
+        pricing_notes,
+        service_restrictions,
+        seasonal_notes,
+        active,
+        assignment_override,
+        assignment_override_reason,
+        changed_fields: Vec::new(),
+    };
+    let after = carrier_lane_record_from_update_plan(before, &plan);
+    let changed_fields = carrier_lane_record_changes(before, &after)
+        .into_iter()
+        .map(|change| change.field.to_string())
+        .collect::<Vec<_>>();
+    if changed_fields.is_empty() {
+        return Err("carrier_lane_update_no_changes");
+    }
+
+    Ok(CarrierLaneUpdatePlan {
+        changed_fields,
+        ..plan
+    })
+}
+
+fn validate_carrier_lane_assignment_override(
+    user: &AuthUser,
+    plan: &CarrierLaneUpdatePlan,
+) -> Result<(), &'static str> {
+    let override_changed = plan.changed_fields.iter().any(|field| {
+        matches!(
+            field.as_str(),
+            "assignment_override" | "assignment_override_reason"
+        )
+    });
+    if plan.assignment_override
+        && override_changed
+        && !["carriers.lanes.override", "carriers.admin", "search.admin"]
+            .iter()
+            .any(|permission| has_permission(user, permission))
+    {
+        return Err("carrier_lane_assignment_override_forbidden");
+    }
+    Ok(())
+}
+
 fn normalize_carrier_lane_type(value: Option<&str>) -> Option<String> {
     match normalize_carrier_token(value).as_deref() {
         Some("preferred") | Some("preferred_lane") => Some("preferred".to_string()),
@@ -5460,7 +5949,7 @@ fn carrier_lane_label(value: &str) -> &'static str {
 
 fn carrier_lane_record_from_row(row: CarrierLaneRow) -> CarrierLaneRecord {
     let lane = carrier_lane_text(row.origin.as_deref(), row.destination.as_deref());
-    let assignment_eligible = row.active && row.lane_type != "blocked";
+    let assignment_eligible = row.active && (row.lane_type != "blocked" || row.assignment_override);
     let load_search_url = carrier_lane_load_search_url(
         row.carrier_id,
         row.origin.as_deref(),
@@ -5485,9 +5974,84 @@ fn carrier_lane_record_from_row(row: CarrierLaneRow) -> CarrierLaneRecord {
         linked_load_count: row.linked_load_count,
         load_search_url,
         assignment_eligible,
+        assignment_override: row.assignment_override,
+        assignment_override_reason: row.assignment_override_reason,
         created_at: row.created_at,
         updated_at: row.updated_at,
     }
+}
+
+fn carrier_lane_record_from_update_plan(
+    before: &CarrierLaneRecord,
+    plan: &CarrierLaneUpdatePlan,
+) -> CarrierLaneRecord {
+    carrier_lane_record_from_row(CarrierLaneRow {
+        id: before.id,
+        carrier_id: before.carrier_id,
+        lane_type: plan.lane_type.clone(),
+        origin: plan.origin.clone(),
+        destination: plan.destination.clone(),
+        region: plan.region.clone(),
+        terminal_location_id: plan.terminal_location_id,
+        pricing_notes: plan.pricing_notes.clone(),
+        service_restrictions: plan.service_restrictions.clone(),
+        seasonal_notes: plan.seasonal_notes.clone(),
+        active: plan.active,
+        assignment_override: plan.assignment_override,
+        assignment_override_reason: plan.assignment_override_reason.clone(),
+        linked_load_count: before.linked_load_count,
+        created_at: before.created_at,
+        updated_at: before.updated_at,
+    })
+}
+
+fn carrier_lane_record_changes(
+    before: &CarrierLaneRecord,
+    after: &CarrierLaneRecord,
+) -> Vec<CarrierLaneFieldChange> {
+    carrier_lane_value_changes(
+        &carrier_lane_snapshot_values(before),
+        &carrier_lane_snapshot_values(after),
+    )
+}
+
+fn carrier_lane_snapshot_values(
+    lane: &CarrierLaneRecord,
+) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("lane_type", json!(lane.lane_type)),
+        ("origin", json!(lane.origin)),
+        ("destination", json!(lane.destination)),
+        ("region", json!(lane.region)),
+        ("terminal_location_id", json!(lane.terminal_location_id)),
+        ("pricing_notes", json!(lane.pricing_notes)),
+        ("service_restrictions", json!(lane.service_restrictions)),
+        ("seasonal_notes", json!(lane.seasonal_notes)),
+        ("active", json!(lane.active)),
+        ("assignment_eligible", json!(lane.assignment_eligible)),
+        ("assignment_override", json!(lane.assignment_override)),
+        (
+            "assignment_override_reason",
+            json!(lane.assignment_override_reason),
+        ),
+    ]
+}
+
+fn carrier_lane_value_changes(
+    before: &Vec<(&'static str, serde_json::Value)>,
+    after: &Vec<(&'static str, serde_json::Value)>,
+) -> Vec<CarrierLaneFieldChange> {
+    before
+        .iter()
+        .zip(after.iter())
+        .filter_map(|((field, before), (_, after))| {
+            (before != after).then(|| CarrierLaneFieldChange {
+                field,
+                before: before.clone(),
+                after: after.clone(),
+            })
+        })
+        .collect()
 }
 
 fn carrier_lane_text(origin: Option<&str>, destination: Option<&str>) -> Option<String> {
@@ -8262,6 +8826,8 @@ mod tests {
             service_restrictions: Some("No driver unload".to_string()),
             seasonal_notes: Some("Storm season watch".to_string()),
             active: true,
+            assignment_override: false,
+            assignment_override_reason: None,
             linked_load_count: 4,
             created_at: chrono::Utc.with_ymd_and_hms(2026, 5, 28, 1, 0, 0).unwrap(),
             updated_at: chrono::Utc.with_ymd_and_hms(2026, 5, 28, 1, 0, 0).unwrap(),
@@ -8299,6 +8865,8 @@ mod tests {
             service_restrictions: Some("Customer restriction".to_string()),
             seasonal_notes: None,
             active: true,
+            assignment_override: false,
+            assignment_override_reason: None,
             linked_load_count: 0,
             created_at: chrono::Utc.with_ymd_and_hms(2026, 5, 28, 1, 0, 0).unwrap(),
             updated_at: chrono::Utc.with_ymd_and_hms(2026, 5, 28, 1, 0, 0).unwrap(),
@@ -8334,6 +8902,119 @@ mod tests {
         assert!(source.contains("get(list_carrier_lanes).post(create_carrier_lane)"));
         assert!(source.contains("GET /api/carriers/:id/lanes"));
         assert!(source.contains("POST /api/carriers/:id/lanes"));
+        assert!(source.contains("\"/:id/lanes/:lane_id\""));
+        assert!(source.contains("patch(update_carrier_lane)"));
+        assert!(source.contains("PATCH /api/carriers/:id/lanes/:lane_id"));
+    }
+
+    #[test]
+    fn carrier_lane_update_validation_tracks_changes_and_scope() {
+        let before = carrier_test_lane_record("preferred");
+        let request = CarrierLaneUpdateRequest {
+            lane_type: Some("blocked".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Austin, TX".to_string()),
+            service_restrictions: Some("Customer restriction".to_string()),
+            active: Some(true),
+            ..Default::default()
+        };
+
+        let plan = validate_carrier_lane_update_request(&before, &request).unwrap();
+        assert_eq!(plan.lane_type, "blocked");
+        assert_eq!(plan.destination.as_deref(), Some("Austin, TX"));
+        assert!(plan.changed_fields.contains(&"lane_type".to_string()));
+        assert!(plan.changed_fields.contains(&"destination".to_string()));
+        assert!(plan
+            .changed_fields
+            .contains(&"service_restrictions".to_string()));
+
+        assert_eq!(
+            validate_carrier_lane_update_request(
+                &before,
+                &CarrierLaneUpdateRequest {
+                    lane_type: Some("operating region".to_string()),
+                    region: None,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            "carrier_lane_region_required"
+        );
+        assert_eq!(
+            validate_carrier_lane_update_request(&before, &CarrierLaneUpdateRequest::default())
+                .unwrap_err(),
+            "carrier_lane_update_no_changes"
+        );
+    }
+
+    #[test]
+    fn carrier_lane_update_blocks_assignment_override_without_permission() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(117),
+            email: "lanes@saber.test".to_string(),
+            display_name: "Lanes".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let admin = crate::api::auth::AuthUser {
+            permissions: vec!["carriers.lanes.override".to_string()],
+            ..user.clone()
+        };
+        let before = carrier_test_lane_record("blocked");
+        let request = CarrierLaneUpdateRequest {
+            assignment_override: Some(true),
+            assignment_override_reason: Some("Customer approved one-time use".to_string()),
+            ..Default::default()
+        };
+        let plan = validate_carrier_lane_update_request(&before, &request).unwrap();
+
+        assert_eq!(
+            validate_carrier_lane_assignment_override(&user, &plan).unwrap_err(),
+            "carrier_lane_assignment_override_forbidden"
+        );
+        assert!(validate_carrier_lane_assignment_override(&admin, &plan).is_ok());
+
+        let after = carrier_lane_record_from_update_plan(&before, &plan);
+        assert!(after.assignment_override);
+        assert!(after.assignment_eligible);
+    }
+
+    #[test]
+    fn carrier_lane_update_audit_records_changed_fields_and_override() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(117),
+            email: "lanes@saber.test".to_string(),
+            display_name: "Lanes".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["carriers.lanes.override".to_string()],
+        };
+        let before = carrier_test_lane_record("blocked");
+        let request = CarrierLaneUpdateRequest {
+            assignment_override: Some(true),
+            assignment_override_reason: Some("Manager approved".to_string()),
+            active: Some(true),
+            ..Default::default()
+        };
+        let plan = validate_carrier_lane_update_request(&before, &request).unwrap();
+        let after = carrier_lane_record_from_update_plan(&before, &plan);
+        let changes = carrier_lane_record_changes(&before, &after);
+        let event = carrier_lane_update_audit_event(
+            &user,
+            "Saber Logistics",
+            Uuid::from_u128(100),
+            &before,
+            &after,
+            &changes,
+            Some("corr-32"),
+        );
+
+        assert_eq!(event.route, "PATCH /api/carriers/:id/lanes/:lane_id");
+        assert_eq!(event.operation, "carrier_lane_update");
+        assert_eq!(event.filters["after"]["assignment_override"], true);
+        assert_eq!(
+            event.filters["changes"]["assignment_override_reason"]["after"],
+            "Manager approved"
+        );
     }
 
     fn carrier_test_insurance_policy(
@@ -8378,6 +9059,28 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    fn carrier_test_lane_record(lane_type: &str) -> CarrierLaneRecord {
+        let is_blocked = lane_type == "blocked";
+        carrier_lane_record_from_row(CarrierLaneRow {
+            id: Uuid::from_u128(801),
+            carrier_id: Uuid::from_u128(100),
+            lane_type: lane_type.to_string(),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Tulsa, OK".to_string()),
+            region: None,
+            terminal_location_id: None,
+            pricing_notes: Some("Target $2.35/mi".to_string()),
+            service_restrictions: is_blocked.then(|| "Customer restriction".to_string()),
+            seasonal_notes: None,
+            active: true,
+            assignment_override: false,
+            assignment_override_reason: None,
+            linked_load_count: 0,
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 5, 28, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 5, 28, 1, 0, 0).unwrap(),
+        })
     }
 
     fn carrier_test_record() -> CarrierRecord {

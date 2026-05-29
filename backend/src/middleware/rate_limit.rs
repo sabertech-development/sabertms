@@ -28,6 +28,13 @@ const DEFAULT_LOADS_TENDER_EXPORT_BURST: u32 = 12;
 const DEFAULT_LOADS_TENDER_RETRY_BURST: u32 = 20;
 const DEFAULT_LOADS_TENDER_RULES_BURST: u32 = 30;
 const DEFAULT_LOADS_TENDER_REPLAY_BURST: u32 = 20;
+const DEFAULT_TRACKING_READ_BURST: u32 = 180;
+const DEFAULT_TRACKING_WRITE_BURST: u32 = 60;
+const DEFAULT_TRACKING_GPS_BURST: u32 = 30;
+const DEFAULT_TRACKING_CUSTOMER_UPDATE_BURST: u32 = 40;
+const DEFAULT_TRACKING_CARRIER_REQUEST_BURST: u32 = 40;
+const DEFAULT_TRACKING_EXPORT_BURST: u32 = 12;
+const DEFAULT_TRACKING_INTEGRATION_RETRY_BURST: u32 = 20;
 const DEFAULT_TASKS_READ_BURST: u32 = 180;
 const DEFAULT_TASKS_WRITE_BURST: u32 = 60;
 const DEFAULT_TASKS_COMMENT_BURST: u32 = 80;
@@ -60,6 +67,13 @@ pub enum RateLimitTier {
     LoadsTenderRetry,
     LoadsTenderRules,
     LoadsTenderReplay,
+    TrackingRead,
+    TrackingWrite,
+    TrackingGps,
+    TrackingCustomerUpdate,
+    TrackingCarrierRequest,
+    TrackingExport,
+    TrackingIntegrationRetry,
     TasksRead,
     TasksWrite,
     TasksComment,
@@ -94,6 +108,13 @@ impl RateLimitTier {
             Self::LoadsTenderRetry => "loads_tender_retry",
             Self::LoadsTenderRules => "loads_tender_rules",
             Self::LoadsTenderReplay => "loads_tender_replay",
+            Self::TrackingRead => "tracking_read",
+            Self::TrackingWrite => "tracking_write",
+            Self::TrackingGps => "tracking_gps",
+            Self::TrackingCustomerUpdate => "tracking_customer_update",
+            Self::TrackingCarrierRequest => "tracking_carrier_request",
+            Self::TrackingExport => "tracking_export",
+            Self::TrackingIntegrationRetry => "tracking_integration_retry",
             Self::TasksRead => "tasks_read",
             Self::TasksWrite => "tasks_write",
             Self::TasksComment => "tasks_comment",
@@ -194,6 +215,13 @@ impl RateLimiter {
             RateLimitTier::LoadsTenderRetry => DEFAULT_LOADS_TENDER_RETRY_BURST,
             RateLimitTier::LoadsTenderRules => DEFAULT_LOADS_TENDER_RULES_BURST,
             RateLimitTier::LoadsTenderReplay => DEFAULT_LOADS_TENDER_REPLAY_BURST,
+            RateLimitTier::TrackingRead => DEFAULT_TRACKING_READ_BURST,
+            RateLimitTier::TrackingWrite => DEFAULT_TRACKING_WRITE_BURST,
+            RateLimitTier::TrackingGps => DEFAULT_TRACKING_GPS_BURST,
+            RateLimitTier::TrackingCustomerUpdate => DEFAULT_TRACKING_CUSTOMER_UPDATE_BURST,
+            RateLimitTier::TrackingCarrierRequest => DEFAULT_TRACKING_CARRIER_REQUEST_BURST,
+            RateLimitTier::TrackingExport => DEFAULT_TRACKING_EXPORT_BURST,
+            RateLimitTier::TrackingIntegrationRetry => DEFAULT_TRACKING_INTEGRATION_RETRY_BURST,
             RateLimitTier::TasksRead => DEFAULT_TASKS_READ_BURST,
             RateLimitTier::TasksWrite => DEFAULT_TASKS_WRITE_BURST,
             RateLimitTier::TasksComment => DEFAULT_TASKS_COMMENT_BURST,
@@ -285,6 +313,13 @@ mod tests {
             RateLimitTier::LoadsTenderRetry,
             RateLimitTier::LoadsTenderRules,
             RateLimitTier::LoadsTenderReplay,
+            RateLimitTier::TrackingRead,
+            RateLimitTier::TrackingWrite,
+            RateLimitTier::TrackingGps,
+            RateLimitTier::TrackingCustomerUpdate,
+            RateLimitTier::TrackingCarrierRequest,
+            RateLimitTier::TrackingExport,
+            RateLimitTier::TrackingIntegrationRetry,
         ];
 
         for tier in tiers {
