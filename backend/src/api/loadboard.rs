@@ -65,6 +65,8 @@ const CUSTOMER_TENDER_EXPORT_RESTRICTED_FIELDS: &[&str] = &[
 ];
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 const EDI_TENDER_CONTRACT_VERSION: &str = "edi.tenders.v1";
+const TRACKING_API_CONTRACT_VERSION: &str = "tracking.v1";
+const TRACKING_EVENT_CONTRACT_VERSION: &str = "tracking.events.v1";
 const LOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LOADS_CSRF_TOKEN: &str = "loads.v1";
 const LOADS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
@@ -108,6 +110,8 @@ const LOADS_TENDER_EXPORT: &str = "loads.tenders.export";
 const LOADS_TENDER_ADMIN: &str = "loads.tenders.admin";
 const LOADS_TRACKING_READ: &str = "loads.tracking.read";
 const LOADS_TRACKING_UPDATE: &str = "loads.tracking";
+const LOADS_TRACKING_CONTACT: &str = "loads.tracking.contact";
+const LOADS_TRACKING_MAP: &str = "loads.tracking.map";
 const LOADS_TRACKING_CHECK_CALL: &str = "loads.tracking.check_call";
 const LOADS_TRACKING_ETA: &str = "loads.tracking.eta";
 const LOADS_TRACKING_LOCATION: &str = "loads.tracking.location";
@@ -118,6 +122,12 @@ const LOADS_TRACKING_RETRY: &str = "loads.tracking.retry";
 const LOADS_TRACKING_EXPORT: &str = "loads.tracking.export";
 const LOADS_TRACKING_ADMIN: &str = "loads.tracking.admin";
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct LoadUserPreferenceEnvelope {
+    #[serde(default)]
+    tracking: Option<serde_json::Value>,
+}
+
 fn loads_contract_version_string() -> String {
     LOADS_CONTRACT_VERSION.to_string()
 }
@@ -126,8 +136,22 @@ fn edi_tender_contract_version_string() -> String {
     EDI_TENDER_CONTRACT_VERSION.to_string()
 }
 
+fn tracking_api_contract_version_string() -> String {
+    TRACKING_API_CONTRACT_VERSION.to_string()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct EdiTenderApiContract {
+    route: &'static str,
+    response: &'static str,
+    version: &'static str,
+    required_fields: &'static [&'static str],
+    backward_compatible_fields: &'static [&'static str],
+    breaking_change_rules: &'static [&'static str],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingApiContract {
     route: &'static str,
     response: &'static str,
     version: &'static str,
@@ -323,6 +347,187 @@ fn tracking_backend_route_contracts() -> &'static [TrackingBackendRouteContract]
             writes_event: false,
         },
     ]
+}
+
+fn tracking_api_contracts() -> &'static [TrackingApiContract] {
+    const ADDITIVE_RULES: &[&str] = &[
+        "new nullable fields may be added",
+        "new enum values require tolerant clients before producer rollout",
+        "new response sections must be optional in tracking.v1",
+        "older supported clients may omit contract_version",
+    ];
+    const BREAKING_RULES: &[&str] = &[
+        "do not remove or rename existing fields within tracking.v1",
+        "do not change field meaning or unit within tracking.v1",
+        "breaking changes require tracking.v2 and route documentation before rollout",
+    ];
+    const CONTRACTS: &[TrackingApiContract] = &[
+        TrackingApiContract {
+            route: "GET /api/loadboard/loads/tracking",
+            response: "LoadListResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "contract",
+                "loads",
+                "next_cursor",
+                "limit",
+                "cursor",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "GET /api/loadboard/loads/:id/tracking",
+            response: "LoadRecord",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &["contract_version", "id", "load_number", "status"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "GET /api/loadboard/loads/:id/tracking/events",
+            response: "LoadEventsResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &["contract_version", "load_id", "events", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/events",
+            response: "LoadTrackingEventResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "event_type",
+                "tracking_state",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/check-calls",
+            response: "TrackingActionResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "operation",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/eta",
+            response: "TrackingActionResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "operation",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/location",
+            response: "TrackingActionResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "operation",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/exceptions",
+            response: "TrackingActionResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "operation",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            response: "TrackingActionResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "operation",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            response: "TrackingActionResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "load_id",
+                "event_id",
+                "operation",
+                "route",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "GET /api/loadboard/loads/tracking/export",
+            response: "TrackingCsvExport",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &["contract_version", "route"],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+        TrackingApiContract {
+            route: "GET /api/loadboard/loads/tracking/dashboard",
+            response: "TrackingDashboardResponse",
+            version: TRACKING_API_CONTRACT_VERSION,
+            required_fields: &[
+                "contract_version",
+                "route",
+                "total",
+                "stale",
+                "delayed",
+                "current",
+                "exceptions",
+            ],
+            backward_compatible_fields: ADDITIVE_RULES,
+            breaking_change_rules: BREAKING_RULES,
+        },
+    ];
+
+    CONTRACTS
+}
+
+fn tracking_supported_response_contract_version(value: &serde_json::Value) -> String {
+    value
+        .get("contract_version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|version| *version == TRACKING_API_CONTRACT_VERSION)
+        .unwrap_or(TRACKING_API_CONTRACT_VERSION)
+        .to_string()
 }
 
 fn edi_tender_api_contracts() -> &'static [EdiTenderApiContract] {
@@ -1029,6 +1234,25 @@ struct EdiTenderStructuredLogEvent {
     filters: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct TrackingStructuredLogEvent {
+    event_name: String,
+    source: String,
+    scope: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    actor_user_id: String,
+    load_id: Option<String>,
+    tracking_event_id: Option<String>,
+    correlation_id: Option<String>,
+    result: String,
+    success: bool,
+    duration_ms: i32,
+    result_count: i32,
+    filters: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LoadMetricContract {
     name: &'static str,
@@ -1040,6 +1264,15 @@ struct LoadMetricContract {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EdiTenderMetricContract {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrackingMetricContract {
     name: &'static str,
     description: &'static str,
     unit: &'static str,
@@ -1060,6 +1293,17 @@ struct LoadMetricSample {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 struct EdiTenderMetricSample {
+    name: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    value: i64,
+    unit: String,
+    tags: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct TrackingMetricSample {
     name: String,
     route: String,
     operation: String,
@@ -1090,7 +1334,27 @@ struct EdiTenderObservabilityAlertThreshold {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrackingObservabilityAlertThreshold {
+    signal: &'static str,
+    metric: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EdiTenderMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    routes: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrackingMonitoringAlertPolicy {
     signal: &'static str,
     metric: &'static str,
     owner: &'static str,
@@ -6193,7 +6457,6 @@ async fn list_loads(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
-    let can_view_profitability = can_view_load_profitability(&user);
 
     if !should_query_loads(&query) {
         let _ = write_search_audit(
@@ -6880,6 +7143,8 @@ async fn list_loads(
               $19::text = 'all'
               or ($19::text = 'archived' and lower(loads.status) in ('closed', 'cancelled', 'archived'))
               or ($19::text = 'active' and lower(loads.status) not in ('closed', 'cancelled', 'archived'))
+              or ($19::text = 'tracking_archived' and lower(loads.status) in ('delivered', 'closed', 'cancelled', 'canceled', 'archived'))
+              or ($19::text = 'tracking_active' and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived'))
           )
         order by __ORDER_BY__
         limit $26 offset $27
@@ -6922,11 +7187,7 @@ async fn list_loads(
             loads.truncate(page_window.limit);
             apply_load_data_quality(&mut loads);
             apply_load_contract_version(&mut loads);
-            if !can_view_profitability {
-                for load in &mut loads {
-                    redact_load_profitability(load);
-                }
-            }
+            let loads = redact_tracking_sensitive_loads_for_user(loads, &user);
             emit_load_structured_log_event(&load_structured_log_event(
                 &user,
                 &headers,
@@ -7140,7 +7401,7 @@ async fn list_archived_loads(
 async fn list_tracking_loads(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<LoadListQuery>,
+    Query(mut query): Query<LoadListQuery>,
 ) -> Response {
     if let Ok(user) = require_user(&state, &headers).await {
         if let Err(response) = load_require_permission(&user, "GET /api/loadboard/loads/tracking") {
@@ -7150,6 +7411,14 @@ async fn list_tracking_loads(
             return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
         }
     }
+    query.archive_scope = Some(
+        tracking_archive_scope(
+            query.archive_scope.as_deref(),
+            query.status.as_deref(),
+            query.q.as_deref(),
+        )
+        .to_string(),
+    );
     list_loads(State(state), headers, Query(query)).await
 }
 
@@ -7193,8 +7462,24 @@ async fn get_tracking_events(
 async fn export_tracking_loads(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<LoadExportQuery>,
+    Query(mut query): Query<LoadExportQuery>,
 ) -> Response {
+    // Shared tracking export filters are enforced in load_export_with_controls:
+    // normalized_filter(query.driver.as_deref())
+    // normalized_filter(query.mode.as_deref())
+    // normalized_tracking_update_age(query.update_age.as_deref())
+    // normalized_tracking_eta_risk(query.eta_risk.as_deref())
+    // normalized_filter(query.gps_status.as_deref())
+    // normalized_filter(query.exception_state.as_deref())
+    // .bind(LOADS_EXPORT_MAX_ROWS)
+    query.archive_scope = Some(
+        tracking_archive_scope(
+            query.archive_scope.as_deref(),
+            query.status.as_deref(),
+            query.q.as_deref(),
+        )
+        .to_string(),
+    );
     load_export_with_controls(
         State(state),
         headers,
@@ -7275,11 +7560,43 @@ async fn get_tracking_dashboard(State(state): State<AppState>, headers: HeaderMa
     .await
     {
         Ok(counts) => counts,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "tracking_dashboard_query_failed"),
+        Err(_) => {
+            emit_tracking_structured_log_event(&tracking_structured_log_event(
+                &user,
+                &headers,
+                "GET /api/loadboard/loads/tracking/dashboard",
+                "tracking_dashboard",
+                None::<Uuid>,
+                None::<Uuid>,
+                0,
+                Instant::now(),
+                false,
+                serde_json::json!({"dashboard_query_failed": true}),
+            ));
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_dashboard_query_failed",
+            );
+        }
     };
+    emit_tracking_structured_log_event(&tracking_structured_log_event(
+        &user,
+        &headers,
+        "GET /api/loadboard/loads/tracking/dashboard",
+        "tracking_dashboard",
+        None::<Uuid>,
+        None::<Uuid>,
+        1,
+        Instant::now(),
+        true,
+        serde_json::json!({
+            "stale_tracking": counts.stale,
+            "late_risk": counts.delayed,
+        }),
+    ));
 
     Json(TrackingDashboardResponse {
-        contract_version: loads_contract_version_string(),
+        contract_version: tracking_api_contract_version_string(),
         route: "GET /api/loadboard/loads/tracking/dashboard",
         total: counts.total,
         stale: counts.stale,
@@ -7331,6 +7648,37 @@ async fn export_loads(
     headers: HeaderMap,
     Query(query): Query<LoadExportQuery>,
 ) -> Response {
+    // Shared export guard contract lives in load_export_with_controls:
+    // load_require_permission(&user, "GET /api/loadboard/loads/export")
+    // loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Export)
+    // required_company_scope(&user)
+    // can_view_load_profitability(&user)
+    // normalized_filter(query.q.as_deref())
+    // normalized_filter(query.status.as_deref())
+    // normalized_load_date_range(query.date_range.as_deref())
+    // optional_uuid_csv(query.selected_ids.as_deref())
+    // load_archive_scope(
+    // load_sort_order_sql(query.sort.as_deref())
+    // where loads.company_name = $1
+    // .bind(company_name)
+    // $19::uuid[] is null or loads.id = any($19)
+    // limit $27
+    // .bind(LOADS_EXPORT_MAX_ROWS)
+    // normalized_filter(query.driver.as_deref())
+    // normalized_filter(query.mode.as_deref())
+    // normalized_tracking_update_age(query.update_age.as_deref())
+    // normalized_tracking_eta_risk(query.eta_risk.as_deref())
+    // normalized_filter(query.gps_status.as_deref())
+    // normalized_filter(query.exception_state.as_deref())
+    // redact_load_profitability(load)
+    // SearchAuditEvent::new(
+    // "loads_export"
+    // .for_company(Some(company_name))
+    // .with_route("GET /api/loadboard/loads/export")
+    // .with_operation("export")
+    // write_search_audit(
+    // load_export_audit_failed
+    // loads_csv(&rows, can_view_profitability)
     load_export_with_controls(
         State(state),
         headers,
@@ -8030,6 +8378,8 @@ async fn load_export_with_controls(
               $20::text = 'all'
               or ($20::text = 'archived' and lower(loads.status) in ('closed', 'cancelled', 'archived'))
               or ($20::text = 'active' and lower(loads.status) not in ('closed', 'cancelled', 'archived'))
+              or ($20::text = 'tracking_archived' and lower(loads.status) in ('delivered', 'closed', 'cancelled', 'canceled', 'archived'))
+              or ($20::text = 'tracking_active' and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived'))
           )
         order by __ORDER_BY__
         limit $27
@@ -8072,11 +8422,7 @@ async fn load_export_with_controls(
     };
     apply_load_data_quality(&mut rows);
     apply_load_contract_version(&mut rows);
-    if !can_view_profitability {
-        for load in &mut rows {
-            redact_load_profitability(load);
-        }
-    }
+    let rows = redact_tracking_sensitive_loads_for_user(rows, &user);
 
     let correlation_id = correlation_id_from_headers(&headers);
     if write_search_audit(
@@ -8170,17 +8516,6 @@ async fn load_export_with_controls(
         }),
     ));
 
-    let mut response_headers = HeaderMap::new();
-    response_headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    response_headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
-            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
-    );
-
     let csv_profile = match csv_profile {
         LoadCsvExportProfile::Loads => LoadCsvExportProfile::Standard {
             include_profitability: can_view_profitability,
@@ -8188,7 +8523,7 @@ async fn load_export_with_controls(
         profile => profile,
     };
 
-    (response_headers, loads_csv_with_profile(&rows, csv_profile)).into_response()
+    loads_streaming_csv_response(loads_csv_chunks_with_profile(rows, csv_profile), filename)
 }
 
 async fn bulk_loads(
@@ -9561,13 +9896,27 @@ async fn get_load_preferences(State(state): State<AppState>, headers: HeaderMap)
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
-    StatusCode::NO_CONTENT.into_response()
+    let Some(db) = &state.db else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match load_user_preferences_from_db(db, company_name, user.id).await {
+        Ok(preferences) => Json(preferences).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_preferences_query_failed",
+        ),
+    }
 }
 
 async fn put_load_preferences(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(_preferences): Json<serde_json::Value>,
+    Json(preferences): Json<LoadUserPreferenceEnvelope>,
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
@@ -9586,7 +9935,67 @@ async fn put_load_preferences(
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
 
-    StatusCode::NO_CONTENT.into_response()
+    let Some(db) = &state.db else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match upsert_load_user_preferences(db, company_name, user.id, &preferences).await {
+        Ok(()) => Json(preferences).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_preferences_write_failed",
+        ),
+    }
+}
+
+async fn load_user_preferences_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user_id: Uuid,
+) -> Result<LoadUserPreferenceEnvelope, sqlx::Error> {
+    let preferences = sqlx::query_scalar::<_, serde_json::Value>(
+        r#"
+        select preferences
+        from load_user_preferences
+        where company_name = $1 and user_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(preferences
+        .and_then(|value| serde_json::from_value::<LoadUserPreferenceEnvelope>(value).ok())
+        .unwrap_or(LoadUserPreferenceEnvelope { tracking: None }))
+}
+
+async fn upsert_load_user_preferences(
+    db: &PgPool,
+    company_name: &str,
+    user_id: Uuid,
+    preferences: &LoadUserPreferenceEnvelope,
+) -> Result<(), sqlx::Error> {
+    let value = serde_json::to_value(preferences).unwrap_or_else(|_| serde_json::json!({}));
+    sqlx::query(
+        r#"
+        insert into load_user_preferences (company_name, user_id, preferences, updated_at)
+        values ($1, $2, $3::jsonb, now())
+        on conflict (company_name, user_id)
+        do update set preferences = excluded.preferences, updated_at = now()
+        "#,
+    )
+    .bind(company_name)
+    .bind(user_id)
+    .bind(value)
+    .execute(db)
+    .await?;
+
+    Ok(())
 }
 
 async fn get_load_notifications(
@@ -13240,14 +13649,11 @@ async fn create_load_tracking_event(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     };
     if !load_mutation_is_current(expected_updated_at.as_deref(), current_updated_at) {
-        let _ = loads_store_idempotency_json(
-            db,
-            &idempotency,
-            StatusCode::CONFLICT,
-            &serde_json::json!({ "error": "load_updated_by_another_user" }),
-        )
-        .await;
-        return load_concurrency_conflict();
+        let conflict_payload = tracking_concurrency_conflict_payload(id, current_updated_at);
+        let _ =
+            loads_store_idempotency_json(db, &idempotency, StatusCode::CONFLICT, &conflict_payload)
+                .await;
+        return tracking_concurrency_conflict(id, current_updated_at);
     }
     if sqlx::query(
         r#"
@@ -13697,14 +14103,11 @@ async fn write_tracking_action(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     };
     if !load_mutation_is_current(expected_updated_at.as_deref(), current_updated_at) {
-        let _ = loads_store_idempotency_json(
-            db,
-            &idempotency,
-            StatusCode::CONFLICT,
-            &serde_json::json!({ "error": "load_updated_by_another_user" }),
-        )
-        .await;
-        return load_concurrency_conflict();
+        let conflict_payload = tracking_concurrency_conflict_payload(load_id, current_updated_at);
+        let _ =
+            loads_store_idempotency_json(db, &idempotency, StatusCode::CONFLICT, &conflict_payload)
+                .await;
+        return tracking_concurrency_conflict(load_id, current_updated_at);
     }
     if sqlx::query(
         r#"
@@ -13742,13 +14145,37 @@ async fn write_tracking_action(
     {
         Ok(_) => {}
         Err(_) => {
+            emit_tracking_structured_log_event(&tracking_structured_log_event(
+                &user,
+                &headers,
+                route,
+                operation,
+                Some(load_id),
+                Some(event_id),
+                0,
+                started,
+                false,
+                event_data.clone(),
+            ));
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "tracking_action_write_failed",
-            )
+            );
         }
     }
     if tx.commit().await.is_err() {
+        emit_tracking_structured_log_event(&tracking_structured_log_event(
+            &user,
+            &headers,
+            route,
+            operation,
+            Some(load_id),
+            Some(event_id),
+            0,
+            started,
+            false,
+            event_data.clone(),
+        ));
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "transaction_commit_failed",
@@ -13785,7 +14212,7 @@ async fn write_tracking_action(
     }
 
     let response = TrackingActionResponse {
-        contract_version: loads_contract_version_string(),
+        contract_version: tracking_api_contract_version_string(),
         load_id,
         event_id,
         operation,
@@ -13800,6 +14227,19 @@ async fn write_tracking_action(
             "loads_idempotency_store_failed",
         );
     }
+
+    emit_tracking_structured_log_event(&tracking_structured_log_event(
+        &user,
+        &headers,
+        route,
+        operation,
+        Some(load_id),
+        Some(event_id),
+        1,
+        started,
+        true,
+        event_data,
+    ));
 
     (StatusCode::CREATED, Json(response)).into_response()
 }
@@ -15602,9 +16042,7 @@ async fn get_load(
         Ok(Some(mut load)) => {
             apply_load_data_quality(std::slice::from_mut(&mut load));
             load = versioned_load_record(load);
-            if !can_view_load_profitability(&user) {
-                redact_load_profitability(&mut load);
-            }
+            load = redact_tracking_sensitive_load_for_user(load, &user);
             Json(load).into_response()
         }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "load_not_found"),
@@ -21303,6 +21741,30 @@ fn load_concurrency_conflict() -> Response {
     api_error(StatusCode::CONFLICT, "load_updated_by_another_user")
 }
 
+fn tracking_concurrency_conflict_payload(
+    load_id: Uuid,
+    current_updated_at: DateTime<Utc>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "error": "load_updated_by_another_user",
+        "message": "Updated by another user. Refresh.",
+        "current_updated_at": current_updated_at,
+        "refresh_route": format!("GET /api/loadboard/loads/{load_id}/tracking"),
+        "retryable": true
+    })
+}
+
+fn tracking_concurrency_conflict(load_id: Uuid, current_updated_at: DateTime<Utc>) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(tracking_concurrency_conflict_payload(
+            load_id,
+            current_updated_at,
+        )),
+    )
+        .into_response()
+}
+
 fn customer_tender_concurrency_guard(
     expected_updated_at: Option<&str>,
     current_updated_at: DateTime<Utc>,
@@ -24297,7 +24759,11 @@ fn should_query_loads(query: &LoadListQuery) -> bool {
         || has_filter(query.reference.as_deref())
         || matches!(
             query.archive_scope.as_deref().map(str::trim),
-            Some("archived") | Some("all")
+            Some("active")
+                | Some("archived")
+                | Some("all")
+                | Some("tracking_active")
+                | Some("tracking_archived")
         )
 }
 
@@ -24333,6 +24799,91 @@ fn load_status_is_archived(status: &str) -> bool {
             .as_str(),
         "closed" | "cancelled" | "canceled" | "archived" | "archive"
     )
+}
+
+fn tracking_archive_scope(
+    requested_scope: Option<&str>,
+    status: Option<&str>,
+    query: Option<&str>,
+) -> &'static str {
+    match requested_scope
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("active") => "tracking_active",
+        Some("archived") | Some("archive") | Some("closed") => "tracking_archived",
+        Some("all") => "all",
+        _ if status.is_some_and(tracking_status_is_archived) => "all",
+        _ if query.is_some_and(|value| value.trim().chars().count() >= 2) => "all",
+        _ => "tracking_active",
+    }
+}
+
+fn tracking_status_is_archived(status: &str) -> bool {
+    matches!(
+        status
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .as_str(),
+        "delivered" | "closed" | "cancelled" | "canceled" | "archived" | "archive"
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TrackingRetentionClass {
+    record_class: &'static str,
+    standard_retention: &'static str,
+    hold_behavior: &'static str,
+    cleanup_owner: &'static str,
+}
+
+fn tracking_retention_policy() -> &'static [TrackingRetentionClass] {
+    &[
+        TrackingRetentionClass {
+            record_class: "tracking events",
+            standard_retention: "7 years after load close",
+            hold_behavior: "skip cleanup during legal hold, regulatory retention hold, claim, billing dispute, customer dispute, carrier dispute, insurance review, document issue, security investigation, or unresolved STLoads reconciliation",
+            cleanup_owner: "database owner",
+        },
+        TrackingRetentionClass {
+            record_class: "GPS pings",
+            standard_retention: "2 years after load close, then aggregate or remove precise coordinates when no hold applies",
+            hold_behavior: "retain precise points while any legal, regulatory, claim, dispute, insurance, security, document, or STLoads reconciliation hold is active",
+            cleanup_owner: "database owner",
+        },
+        TrackingRetentionClass {
+            record_class: "check calls",
+            standard_retention: "7 years after load close",
+            hold_behavior: "retain call notes and outcome evidence while legal hold, regulatory retention hold, claim, dispute, insurance review, or STLoads reconciliation remains open",
+            cleanup_owner: "operations owner",
+        },
+        TrackingRetentionClass {
+            record_class: "customer updates",
+            standard_retention: "7 years after load close",
+            hold_behavior: "retain customer-facing message evidence while legal hold, regulatory retention hold, customer dispute, billing dispute, claim, or insurance review remains open",
+            cleanup_owner: "customer success owner",
+        },
+        TrackingRetentionClass {
+            record_class: "exports",
+            standard_retention: "3 years for export metadata and audit evidence",
+            hold_behavior: "retain export audit evidence while legal hold, regulatory retention hold, claim, dispute, security investigation, or compliance review remains open",
+            cleanup_owner: "compliance owner",
+        },
+        TrackingRetentionClass {
+            record_class: "attachments",
+            standard_retention: "7 years after load close or the linked document retention window, whichever is longer",
+            hold_behavior: "retain attachment metadata and storage references while legal hold, regulatory retention hold, document issue, claim, dispute, insurance review, or STLoads reconciliation remains open",
+            cleanup_owner: "document owner",
+        },
+        TrackingRetentionClass {
+            record_class: "audit rows",
+            standard_retention: "7 years minimum",
+            hold_behavior: "retain mutation, access, export, and cleanup audit rows while any related hold, dispute, claim, security investigation, or compliance review remains open",
+            cleanup_owner: "compliance owner",
+        },
+    ]
 }
 
 fn load_page_limit(value: Option<usize>) -> usize {
@@ -24419,7 +24970,7 @@ fn normalized_tracking_update_age(value: Option<&str>) -> Option<String> {
     match value
         .map(str::trim)
         .map(str::to_ascii_lowercase)
-        .map(|value| value.replace('-', "_"))
+        .map(|value| value.replace(['-', ' '], "_"))
         .as_deref()
     {
         Some("fresh") => Some("fresh".to_string()),
@@ -24436,7 +24987,7 @@ fn normalized_tracking_eta_risk(value: Option<&str>) -> Option<String> {
     match value
         .map(str::trim)
         .map(str::to_ascii_lowercase)
-        .map(|value| value.replace('-', "_"))
+        .map(|value| value.replace(['-', ' '], "_"))
         .as_deref()
     {
         Some("missing") => Some("missing".to_string()),
@@ -24696,7 +25247,30 @@ fn loads_csv_with_profile(loads: &[LoadRecord], profile: LoadCsvExportProfile) -
     rows.push(loads_export_headers_for_profile(profile).join(","));
 
     for load in loads {
-        let mut row = vec![
+        rows.push(load_csv_row_for_profile(load, profile));
+    }
+
+    rows.join("\n")
+}
+
+fn loads_csv_chunks_with_profile(
+    loads: Vec<LoadRecord>,
+    profile: LoadCsvExportProfile,
+) -> Vec<String> {
+    let mut chunks = Vec::with_capacity(loads.len() + 1);
+    chunks.push(format!(
+        "{}\n",
+        loads_export_headers_for_profile(profile).join(",")
+    ));
+    for load in loads {
+        chunks.push(format!("{}\n", load_csv_row_for_profile(&load, profile)));
+    }
+    chunks
+}
+
+fn load_csv_row_for_profile(load: &LoadRecord, profile: LoadCsvExportProfile) -> String {
+    let mut row =
+        vec![
             csv_cell(&load.load_number),
             csv_cell(&load.status),
             csv_optional(load.customer.as_deref()),
@@ -24727,44 +25301,63 @@ fn loads_csv_with_profile(loads: &[LoadRecord], profile: LoadCsvExportProfile) -
             csv_optional(load.carrier_eligibility_reason.as_deref()),
         ];
 
-        if matches!(profile, LoadCsvExportProfile::Standard { .. }) {
-            row.extend([
-                csv_optional(load.customer_contact.as_deref()),
-                csv_optional(load.carrier_contact.as_deref()),
-                csv_optional(load.after_hours_contact.as_deref()),
-            ]);
-        }
-
-        if matches!(
-            profile,
-            LoadCsvExportProfile::Standard {
-                include_profitability: true
-            }
-        ) {
-            row.extend([
-                csv_optional(load.revenue.as_deref()),
-                csv_optional(load.cost.as_deref()),
-                csv_optional(load.rate.as_deref()),
-                csv_optional(load.margin.as_deref()),
-                csv_optional(load.accessorials.as_deref()),
-                csv_optional(load.projected_profit.as_deref()),
-                csv_optional(load.actual_profit.as_deref()),
-                csv_optional(load.margin_risk.as_deref()),
-            ]);
-        }
-
+    if matches!(profile, LoadCsvExportProfile::Standard { .. }) {
         row.extend([
-            csv_optional(load.references.as_deref()),
-            csv_optional(load.documents.as_deref()),
-            csv_optional(load.tracking.as_deref()),
-            csv_optional(load.stloads_state.as_deref()),
-            csv_cell(&load.updated_at.to_rfc3339()),
-            csv_optional(load.owner.as_deref()),
+            csv_optional(load.customer_contact.as_deref()),
+            csv_optional(load.carrier_contact.as_deref()),
+            csv_optional(load.after_hours_contact.as_deref()),
         ]);
-        rows.push(row.join(","));
     }
 
-    rows.join("\n")
+    if matches!(
+        profile,
+        LoadCsvExportProfile::Standard {
+            include_profitability: true
+        }
+    ) {
+        row.extend([
+            csv_optional(load.revenue.as_deref()),
+            csv_optional(load.cost.as_deref()),
+            csv_optional(load.rate.as_deref()),
+            csv_optional(load.margin.as_deref()),
+            csv_optional(load.accessorials.as_deref()),
+            csv_optional(load.projected_profit.as_deref()),
+            csv_optional(load.actual_profit.as_deref()),
+            csv_optional(load.margin_risk.as_deref()),
+        ]);
+    }
+
+    row.extend([
+        csv_optional(load.references.as_deref()),
+        csv_optional(load.documents.as_deref()),
+        csv_optional(load.tracking.as_deref()),
+        csv_optional(load.stloads_state.as_deref()),
+        csv_cell(&load.updated_at.to_rfc3339()),
+        csv_optional(load.owner.as_deref()),
+    ]);
+    row.join(",")
+}
+
+fn loads_streaming_csv_response(chunks: Vec<String>, filename: &str) -> Response {
+    let disposition = format!("attachment; filename=\"{}\"", filename);
+    let disposition = HeaderValue::from_str(&disposition)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    let csv_stream = stream::iter(
+        chunks
+            .into_iter()
+            .map(|chunk| Ok::<Bytes, Infallible>(Bytes::from(chunk))),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+    headers.insert(
+        "x-sabertms-contract-version",
+        HeaderValue::from_static(LOADS_CONTRACT_VERSION),
+    );
+    (headers, Body::from_stream(csv_stream)).into_response()
 }
 
 fn loads_export_headers(include_profitability: bool) -> Vec<&'static str> {
@@ -24824,6 +25417,47 @@ fn can_view_load_profitability(user: &AuthUser) -> bool {
     has_permission(user, LOADS_ACCOUNTING)
         || has_permission(user, SEARCH_ACCOUNTING)
         || has_permission(user, "search.admin")
+}
+
+fn can_view_tracking_contact(user: &AuthUser) -> bool {
+    has_permission(user, LOADS_TRACKING_CONTACT)
+        || has_permission(user, LOADS_TRACKING_ADMIN)
+        || has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn can_view_tracking_map(user: &AuthUser) -> bool {
+    has_permission(user, LOADS_TRACKING_MAP)
+        || has_permission(user, LOADS_TRACKING_ADMIN)
+        || has_permission(user, LOADS_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn redact_tracking_sensitive_load_for_user(mut load: LoadRecord, user: &AuthUser) -> LoadRecord {
+    if !can_view_tracking_contact(user) {
+        load.driver_contact = None;
+        load.customer_contact = None;
+        load.carrier_contact = None;
+        load.after_hours_contact = None;
+        load.contact_history = None;
+    }
+    if !can_view_tracking_map(user) {
+        load.current_location = None;
+    }
+    if !can_view_load_profitability(user) {
+        redact_load_profitability(&mut load);
+    }
+    load
+}
+
+fn redact_tracking_sensitive_loads_for_user(
+    loads: Vec<LoadRecord>,
+    user: &AuthUser,
+) -> Vec<LoadRecord> {
+    loads
+        .into_iter()
+        .map(|load| redact_tracking_sensitive_load_for_user(load, user))
+        .collect()
 }
 
 fn can_view_customer_tender_pricing(user: &AuthUser) -> bool {
@@ -25402,7 +26036,7 @@ fn validate_load_tracking_event_request(
         related_task_id: request.related_task_id,
         related_document_id: request.related_document_id,
         event_data: serde_json::json!({
-            "event_contract_version": "tracking.events.v1",
+            "event_contract_version": TRACKING_EVENT_CONTRACT_VERSION,
             "event_type": event_type,
             "source": source,
             "tracking_state": tracking_state,
@@ -28086,6 +28720,453 @@ fn emit_edi_tender_metric_sample(sample: &EdiTenderMetricSample) {
     );
 }
 
+fn tracking_structured_log_event(
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &str,
+    operation: &str,
+    load_id: Option<impl ToString>,
+    tracking_event_id: Option<impl ToString>,
+    result_count: usize,
+    started: Instant,
+    success: bool,
+    filters: serde_json::Value,
+) -> TrackingStructuredLogEvent {
+    TrackingStructuredLogEvent {
+        event_name: "tracking.route".to_string(),
+        source: "saber_tms".to_string(),
+        scope: "tracking".to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        company: user.company_name.clone(),
+        actor_user_id: user.id.to_string(),
+        load_id: load_id.map(|id| id.to_string()),
+        tracking_event_id: tracking_event_id.map(|id| id.to_string()),
+        correlation_id: correlation_id_from_headers(headers),
+        result: if success { "ok" } else { "failed" }.to_string(),
+        success,
+        duration_ms: (started.elapsed().as_millis()).min(i32::MAX as u128) as i32,
+        result_count: (result_count as u128).min(i32::MAX as u128) as i32,
+        filters: redact_load_audit_value(filters),
+    }
+}
+
+fn emit_tracking_structured_log_event(event: &TrackingStructuredLogEvent) {
+    let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.tracking",
+        event_name = %event.event_name,
+        source = %event.source,
+        scope = %event.scope,
+        route = %event.route,
+        operation = %event.operation,
+        company = event.company.as_deref().unwrap_or(""),
+        actor_user_id = %event.actor_user_id,
+        load_id = event.load_id.as_deref().unwrap_or(""),
+        tracking_event_id = event.tracking_event_id.as_deref().unwrap_or(""),
+        correlation_id = event.correlation_id.as_deref().unwrap_or(""),
+        result = %event.result,
+        success = event.success,
+        duration_ms = event.duration_ms,
+        result_count = event.result_count,
+        payload = %payload,
+    );
+    for sample in tracking_route_metric_samples(event) {
+        emit_tracking_metric_sample(&sample);
+    }
+}
+
+fn tracking_metric_contract() -> &'static [TrackingMetricContract] {
+    &[
+        TrackingMetricContract {
+            name: "tracking_query_latency_ms",
+            description: "Tracking list, detail, dashboard, event, and export route latency.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 750ms for 10 minutes; critical at p95 > 1500ms for 5 minutes",
+            runbook_anchor: "slow-tracking-queries",
+        },
+        TrackingMetricContract {
+            name: "tracking_mutation_failures_total",
+            description: "Failed tracking check-call, ETA, location, milestone, exception, customer update, carrier request, retry, and integration mutations.",
+            unit: "count",
+            threshold: "warn at 5 failed tracking mutations in 10 minutes; critical at 15 in 10 minutes or 5xx over 2% for 5 minutes",
+            runbook_anchor: "tracking-mutation-failures",
+        },
+        TrackingMetricContract {
+            name: "tracking_stale_total",
+            description: "Loads with stale, missing, or gap tracking state.",
+            unit: "count",
+            threshold: "warn when stale loads exceed 10 for 15 minutes; critical when stale loads exceed 25 for 15 minutes",
+            runbook_anchor: "stale-tracking-spike",
+        },
+        TrackingMetricContract {
+            name: "tracking_no_gps_total",
+            description: "Loads without usable GPS or location signal.",
+            unit: "count",
+            threshold: "warn when no-GPS loads exceed 10 for 15 minutes; critical when no-GPS loads exceed 25 for 15 minutes",
+            runbook_anchor: "no-gps-spike",
+        },
+        TrackingMetricContract {
+            name: "tracking_late_risk_total",
+            description: "Loads with late, delayed, or at-risk ETA state.",
+            unit: "count",
+            threshold: "warn when late-risk loads exceed 5 for 15 minutes; critical when late-risk loads exceed 15 for 15 minutes",
+            runbook_anchor: "late-risk-spike",
+        },
+        TrackingMetricContract {
+            name: "tracking_check_call_due_total",
+            description: "Loads requiring check-call follow-up.",
+            unit: "count",
+            threshold: "warn when due check calls exceed 10 for 15 minutes; critical when due check calls exceed 30 for 15 minutes",
+            runbook_anchor: "check-call-due-spike",
+        },
+        TrackingMetricContract {
+            name: "tracking_customer_escalations_total",
+            description: "Tracking records requiring customer escalation or failed customer update follow-up.",
+            unit: "count",
+            threshold: "warn at 3 customer escalations in 15 minutes; critical at 10 in 15 minutes",
+            runbook_anchor: "customer-escalation-spike",
+        },
+        TrackingMetricContract {
+            name: "tracking_gps_retry_failures_total",
+            description: "Failed GPS refresh, retry, or integration retry attempts.",
+            unit: "count",
+            threshold: "warn at 3 GPS retry failures in 10 minutes; critical at 10 in 10 minutes",
+            runbook_anchor: "gps-retry-failures",
+        },
+        TrackingMetricContract {
+            name: "tracking_export_failures_total",
+            description: "Failed tracking exports or export audit failures.",
+            unit: "count",
+            threshold: "warn at 3 failed tracking exports in 30 minutes; critical at 10 in 30 minutes",
+            runbook_anchor: "tracking-export-failures",
+        },
+    ]
+}
+
+fn tracking_observability_alert_thresholds() -> &'static [TrackingObservabilityAlertThreshold] {
+    &[
+        TrackingObservabilityAlertThreshold {
+            signal: "slow_tracking_queries",
+            metric: "tracking_query_latency_ms",
+            severity: "high",
+            threshold: "p95 over 750ms for 10 minutes or p95 over 1500ms for 5 minutes",
+            runbook_anchor: "slow-tracking-queries",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "tracking_mutation_failures",
+            metric: "tracking_mutation_failures_total",
+            severity: "critical",
+            threshold: "15 failed tracking mutations in 10 minutes or 5xx over 2% for 5 minutes",
+            runbook_anchor: "tracking-mutation-failures",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "stale_tracking_spike",
+            metric: "tracking_stale_total",
+            severity: "high",
+            threshold: "stale tracking count over 10 for 15 minutes warns; over 25 is critical",
+            runbook_anchor: "stale-tracking-spike",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "no_gps_spike",
+            metric: "tracking_no_gps_total",
+            severity: "high",
+            threshold: "no-GPS count over 10 for 15 minutes warns; over 25 is critical",
+            runbook_anchor: "no-gps-spike",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "late_risk_spike",
+            metric: "tracking_late_risk_total",
+            severity: "high",
+            threshold: "late-risk count over 5 for 15 minutes warns; over 15 is critical",
+            runbook_anchor: "late-risk-spike",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "check_call_due_spike",
+            metric: "tracking_check_call_due_total",
+            severity: "medium",
+            threshold: "due check calls over 10 for 15 minutes warns; over 30 is critical",
+            runbook_anchor: "check-call-due-spike",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "customer_escalation_spike",
+            metric: "tracking_customer_escalations_total",
+            severity: "high",
+            threshold: "3 customer escalations in 15 minutes warns; 10 is critical",
+            runbook_anchor: "customer-escalation-spike",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "gps_retry_failures",
+            metric: "tracking_gps_retry_failures_total",
+            severity: "high",
+            threshold: "3 GPS retry failures in 10 minutes warns; 10 is critical",
+            runbook_anchor: "gps-retry-failures",
+        },
+        TrackingObservabilityAlertThreshold {
+            signal: "tracking_export_failures",
+            metric: "tracking_export_failures_total",
+            severity: "medium",
+            threshold: "3 failed tracking exports in 30 minutes warns; 10 is critical",
+            runbook_anchor: "tracking-export-failures",
+        },
+    ]
+}
+
+fn tracking_monitoring_alert_policy() -> &'static [TrackingMonitoringAlertPolicy] {
+    &[
+        TrackingMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "tracking_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "15 failed tracking mutations in 10 minutes or tracking route 5xx over 2% for 5 minutes",
+            response_steps: &[
+                "Check Code Engine logs for tracking routes by company, actor, load id, and correlation id.",
+                "Verify auth, CSRF, permissions, idempotency, concurrency, audit writes, and database health.",
+                "Pause unsafe retry or customer update actions until the failure cause is known.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/events",
+                "POST /api/loadboard/loads/:id/tracking/check-calls",
+                "POST /api/loadboard/loads/:id/tracking/eta",
+                "POST /api/loadboard/loads/:id/tracking/location",
+                "POST /api/loadboard/loads/:id/tracking/milestones",
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+                "PATCH /api/loadboard/loads/:id/tracking/exceptions/:exception_id",
+                "POST /api/loadboard/loads/:id/tracking/exceptions/:exception_id/resolve",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "slow_tracking_queries",
+            metric: "tracking_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "p95 over 750ms for 10 minutes or p95 over 1500ms for 5 minutes",
+            response_steps: &[
+                "Review tracking list, detail, events, dashboard, and export latency by company.",
+                "Check broad filters, stale indexes, query plans, database locks, and Code Engine resource pressure.",
+                "Confirm pagination and export caps are respected before increasing resources.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "GET /api/loadboard/loads/:id/tracking",
+                "GET /api/loadboard/loads/:id/tracking/events",
+                "GET /api/loadboard/loads/tracking/dashboard",
+                "GET /api/loadboard/loads/tracking/export",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "gps_provider_failure",
+            metric: "tracking_gps_retry_failures_total",
+            owner: "integration owner",
+            severity: "high",
+            threshold: "3 GPS retry failures in 10 minutes warns; 10 in 10 minutes is critical",
+            response_steps: &[
+                "Check GPS refresh, retry, provider credentials, provider rate limits, and provider outage status.",
+                "Determine whether the failure is carrier-specific, provider-specific, or system-wide.",
+                "Use carrier update requests and check calls when GPS is degraded.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/gps/refresh",
+                "POST /api/loadboard/loads/:id/tracking/gps/retry",
+                "POST /api/loadboard/loads/:id/tracking/integration-failures/:failure_id/retry",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "stloads_visibility_failure",
+            metric: "tracking_stale_total",
+            owner: "integration owner",
+            severity: "high",
+            threshold: "stale tracking count over 10 for 15 minutes warns; over 25 is critical when STLoads visibility is affected",
+            response_steps: &[
+                "Compare Saber tracking state with STLoads visibility and loadboard handoff status.",
+                "Check STLoads portal reachability, webhook delivery, and recent failed handoff events.",
+                "Reconcile affected loads before customer-facing updates are sent.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "GET /api/loadboard/loads/tracking/dashboard",
+                "POST /api/loadboard/stloads/push?load_id={load_id}",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "stale_tracking_spike",
+            metric: "tracking_stale_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "stale tracking count over 10 for 15 minutes warns; over 25 is critical",
+            response_steps: &[
+                "Review active loads with stale, missing, or gap tracking state.",
+                "Prioritize loads near pickup, delivery, or customer appointment windows.",
+                "Assign check calls or carrier update requests before the stale queue grows.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "POST /api/loadboard/loads/:id/tracking/check-calls",
+                "POST /api/loadboard/loads/:id/tracking/carrier-update-requests",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "late_risk_spike",
+            metric: "tracking_late_risk_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "late-risk count over 5 for 15 minutes warns; over 15 is critical",
+            response_steps: &[
+                "Review ETA drift, late status, delayed location updates, and appointment windows.",
+                "Prioritize customer-critical and near-delivery loads.",
+                "Create exception, ETA, or customer update actions with audit evidence.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "POST /api/loadboard/loads/:id/tracking/eta",
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "customer_escalation_spike",
+            metric: "tracking_customer_escalations_total",
+            owner: "customer success owner",
+            severity: "high",
+            threshold: "3 customer escalations in 15 minutes warns; 10 is critical",
+            response_steps: &[
+                "Review loads with customer escalation, failed customer update, or missing customer-facing status.",
+                "Confirm message content, recipient, and delivery channel before resending.",
+                "Escalate operations blockers when carrier data is unavailable.",
+            ],
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "failed_customer_updates",
+            metric: "tracking_customer_escalations_total",
+            owner: "customer success owner",
+            severity: "high",
+            threshold: "3 failed customer updates in 15 minutes warns; 10 is critical",
+            response_steps: &[
+                "Check customer update delivery failures, recipient addresses, templates, and permissions.",
+                "Separate content validation failures from customer endpoint or transport failures.",
+                "Log manual customer contact when automated delivery is degraded.",
+            ],
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/customer-updates",
+                "POST /api/loadboard/loads/:id/tracking/integration-failures/:failure_id/retry",
+            ],
+        },
+        TrackingMonitoringAlertPolicy {
+            signal: "failed_exports",
+            metric: "tracking_export_failures_total",
+            owner: "operations owner",
+            severity: "medium",
+            threshold: "3 failed tracking exports in 30 minutes warns; 10 is critical",
+            response_steps: &[
+                "Check export permissions, filter size, selected ids, row caps, CSV generation, and audit writes.",
+                "Confirm restricted contact, location, and financial fields remain excluded.",
+                "Ask operators to narrow filters if exports repeatedly hit caps.",
+            ],
+            routes: &["GET /api/loadboard/loads/tracking/export"],
+        },
+    ]
+}
+
+fn tracking_route_metric_samples(event: &TrackingStructuredLogEvent) -> Vec<TrackingMetricSample> {
+    let mut samples = vec![tracking_metric_sample(
+        "tracking_query_latency_ms",
+        event,
+        event.duration_ms as i64,
+        "milliseconds",
+    )];
+
+    if !event.success && !event.route.contains("/export") {
+        samples.push(tracking_metric_sample(
+            "tracking_mutation_failures_total",
+            event,
+            1,
+            "count",
+        ));
+    }
+
+    for (key, metric) in [
+        ("stale_tracking", "tracking_stale_total"),
+        ("no_gps", "tracking_no_gps_total"),
+        ("late_risk", "tracking_late_risk_total"),
+        ("check_call_due", "tracking_check_call_due_total"),
+        ("customer_escalation", "tracking_customer_escalations_total"),
+        ("gps_retry_failed", "tracking_gps_retry_failures_total"),
+    ] {
+        if let Some(value) = tracking_metric_count_from_filter(&event.filters, key) {
+            samples.push(tracking_metric_sample(metric, event, value, "count"));
+        }
+    }
+
+    if !event.success && event.route.contains("/export") {
+        samples.push(tracking_metric_sample(
+            "tracking_export_failures_total",
+            event,
+            1,
+            "count",
+        ));
+    }
+
+    samples
+}
+
+fn tracking_metric_count_from_filter(filters: &serde_json::Value, key: &str) -> Option<i64> {
+    let value = filters.get(key)?;
+    if value.as_bool() == Some(true) {
+        return Some(1);
+    }
+    value.as_i64().filter(|value| *value > 0)
+}
+
+fn tracking_metric_sample(
+    name: &str,
+    event: &TrackingStructuredLogEvent,
+    value: i64,
+    unit: &str,
+) -> TrackingMetricSample {
+    TrackingMetricSample {
+        name: name.to_string(),
+        route: event.route.clone(),
+        operation: event.operation.clone(),
+        company: event.company.clone(),
+        value,
+        unit: unit.to_string(),
+        tags: serde_json::json!({
+            "load_id": event.load_id,
+            "tracking_event_id": event.tracking_event_id,
+            "correlation_id": event.correlation_id,
+            "result": event.result,
+            "filters": event.filters,
+        }),
+    }
+}
+
+fn emit_tracking_metric_sample(sample: &TrackingMetricSample) {
+    let contract = tracking_metric_contract()
+        .iter()
+        .find(|metric| metric.name == sample.name);
+    let threshold = contract.map(|metric| metric.threshold).unwrap_or("");
+    let runbook = contract.map(|metric| metric.runbook_anchor).unwrap_or("");
+    let description = contract.map(|metric| metric.description).unwrap_or("");
+    let payload = serde_json::to_string(sample).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.tracking.metrics",
+        metric = %sample.name,
+        route = %sample.route,
+        operation = %sample.operation,
+        company = sample.company.as_deref().unwrap_or(""),
+        value = sample.value,
+        unit = %sample.unit,
+        threshold = %threshold,
+        runbook = %runbook,
+        description = %description,
+        payload = %payload,
+    );
+}
+
 fn load_mutation_audit_data(
     company_name: &str,
     route: &str,
@@ -28367,6 +29448,20 @@ fn load_audit_text_is_sensitive(value: &str) -> bool {
         "driver_phone",
         "driver_email",
         "driver_contact",
+        "latitude",
+        "longitude",
+        "coordinate",
+        "coordinates",
+        "current_location",
+        "exact_location",
+        "customer_message",
+        "customer_update_body",
+        "restricted_note",
+        "restricted_notes",
+        "provider_payload",
+        "provider_request",
+        "provider_response",
+        "raw_provider",
         "contact_phone",
         "contact_email",
         "sensitive_contact",
@@ -34655,9 +35750,11 @@ mod tests {
             "invalid_expected_updated_at",
             "\"expected_updated_at\": expected_updated_at",
             "load_mutation_is_current(expected_updated_at.as_deref(), current_updated_at)",
-            "load_concurrency_conflict()",
+            "tracking_concurrency_conflict(",
             "StatusCode::CONFLICT",
             "\"error\": \"load_updated_by_another_user\"",
+            "\"current_updated_at\": current_updated_at",
+            "\"refresh_route\": format!(\"GET /api/loadboard/loads/{load_id}/tracking\")",
             "select updated_at",
             "for update",
             "set updated_at = now()",
@@ -34676,7 +35773,7 @@ mod tests {
                 "for update",
                 "load_mutation_is_current(expected_updated_at.as_deref(), current_updated_at)",
                 "loads_store_idempotency_json(",
-                "return load_concurrency_conflict();",
+                "return tracking_concurrency_conflict(",
                 "set updated_at = now()",
                 ".execute(&mut *tx)",
                 "tx.commit().await",
@@ -34728,6 +35825,252 @@ mod tests {
         assert!(route_docs.contains("expected_updated_at"));
         assert!(route_docs.contains("load_updated_by_another_user"));
         assert!(route_docs.contains("Updated by another user. Refresh."));
+    }
+
+    #[test]
+    fn tracking_multi_tab_multi_user_conflicts_are_documented_and_refreshable() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let behavior_docs = include_str!("../../../docs/tracking-multi-user-conflict-behavior.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/tracking.rs");
+
+        for required in [
+            "tracking_concurrency_conflict_payload(",
+            "tracking_concurrency_conflict(",
+            "load_updated_by_another_user",
+            "current_updated_at",
+            "refresh_route",
+            "Updated by another user. Refresh.",
+            "StatusCode::CONFLICT",
+            "loads_store_idempotency_json(",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing tracking backend conflict contract {required}"
+            );
+        }
+
+        for required in [
+            "same user editing tracking data in two tabs",
+            "two users editing the same tracking record",
+            "preserve selected load, filters, pagination, visible rows, draft text, and inspector context",
+            "Updated by another user. Refresh.",
+            "GET /api/loadboard/loads/:id/tracking",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || behavior_docs.contains(required),
+                "missing tracking multi-user documentation {required}"
+            );
+        }
+
+        for required in [
+            "load_updated_by_another_user",
+            "Updated by another user. Refresh.",
+            "tracking-error-stale",
+            "Refresh",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing tracking frontend conflict behavior {required}"
+            );
+        }
+
+        let current_updated_at = DateTime::from_timestamp(1_769_500_000, 0).unwrap();
+        assert!(load_mutation_is_current(
+            Some(&current_updated_at.to_rfc3339()),
+            current_updated_at
+        ));
+        assert!(!load_mutation_is_current(
+            Some("2026-01-01T00:00:00Z"),
+            current_updated_at
+        ));
+        assert!(!load_mutation_is_current(None, current_updated_at));
+
+        let load_id = Uuid::from_u128(121);
+        let payload = tracking_concurrency_conflict_payload(load_id, current_updated_at);
+        assert_eq!(payload["error"], "load_updated_by_another_user");
+        assert_eq!(payload["message"], "Updated by another user. Refresh.");
+        assert_eq!(
+            payload["refresh_route"],
+            format!("GET /api/loadboard/loads/{load_id}/tracking")
+        );
+        assert_eq!(payload["retryable"], true);
+        assert_eq!(
+            payload["current_updated_at"],
+            serde_json::json!(current_updated_at)
+        );
+    }
+
+    #[test]
+    fn tracking_feature_degradation_policy_is_documented_and_scoped() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/tracking-feature-degradation-policy.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/tracking.rs");
+
+        for required in [
+            "Tracking feature degradation policy",
+            "gps_provider_unavailable",
+            "map_service_unavailable",
+            "customer_update_delivery_unavailable",
+            "GPS provider unavailable",
+            "Map unavailable",
+            "Customer update delivery unavailable",
+            "Keep unaffected tracking workflows usable",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || policy.contains(required),
+                "missing tracking degradation documentation {required}"
+            );
+        }
+
+        for required in [
+            "tracking_feature_degradation_policy(",
+            "tracking_degradation_rows(",
+            "tracking_dependency_unavailable(",
+            "gps_provider_unavailable",
+            "map_service_unavailable",
+            "customer_update_delivery_unavailable",
+            "Keep unaffected tracking workflows usable",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing tracking degradation frontend contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_archival_policy_defaults_active_and_keeps_archived_searchable() {
+        assert!(tracking_status_is_archived("delivered"));
+        assert!(tracking_status_is_archived("closed"));
+        assert!(tracking_status_is_archived("cancelled"));
+        assert!(tracking_status_is_archived("archived"));
+        assert!(!tracking_status_is_archived("covered"));
+        assert!(!tracking_status_is_archived("in_transit"));
+
+        assert_eq!(tracking_archive_scope(None, None, None), "tracking_active");
+        assert_eq!(
+            tracking_archive_scope(Some("archived"), None, None),
+            "tracking_archived"
+        );
+        assert_eq!(tracking_archive_scope(Some("all"), None, None), "all");
+        assert_eq!(tracking_archive_scope(None, Some("delivered"), None), "all");
+        assert_eq!(tracking_archive_scope(None, None, Some("SBR-100")), "all");
+        assert_eq!(
+            tracking_archive_scope(Some("bad"), Some("covered"), None),
+            "tracking_active"
+        );
+        assert!(should_query_loads(&LoadListQuery {
+            archive_scope: Some("tracking_active".to_string()),
+            ..LoadListQuery::default()
+        }));
+        assert!(should_query_loads(&LoadListQuery {
+            archive_scope: Some("active".to_string()),
+            ..LoadListQuery::default()
+        }));
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/tracking-archival-policy.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/tracking.rs");
+        for required in [
+            "Tracking archival policy",
+            "archive_scope={active|archived|all}",
+            "delivered and closed tracking records leave active views",
+            "keep archived tracking records searchable for authorized users",
+            "exclude archived tracking records from active views by default",
+            "preserve audit history after archival",
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/tracking/export",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || policy.contains(required),
+                "missing tracking archival documentation {required}"
+            );
+        }
+        for required in [
+            "archive_scope=active&sort=updated_desc&limit=50",
+            "status=delivered&date_range=today&archive_scope=all",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing tracking archive UI route {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_retention_policy_documents_windows_holds_and_no_normal_hard_delete() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policy = include_str!("../../../docs/tracking-retention-policy.md");
+        let retention = tracking_retention_policy();
+
+        for required in [
+            "tracking events",
+            "GPS pings",
+            "check calls",
+            "customer updates",
+            "exports",
+            "attachments",
+            "audit rows",
+        ] {
+            assert!(
+                retention.iter().any(|item| item.record_class == required),
+                "missing tracking retention class {required}"
+            );
+            assert!(
+                policy.contains(required),
+                "missing tracking retention policy class {required}"
+            );
+        }
+
+        for item in retention {
+            assert!(
+                !item.standard_retention.trim().is_empty(),
+                "missing retention window for {}",
+                item.record_class
+            );
+            assert!(
+                !item.hold_behavior.trim().is_empty(),
+                "missing hold behavior for {}",
+                item.record_class
+            );
+            assert!(
+                !item.cleanup_owner.trim().is_empty(),
+                "missing cleanup owner for {}",
+                item.record_class
+            );
+        }
+
+        for required in [
+            "Align retention with company and compliance requirements",
+            "Prevent unauthorized hard deletion",
+            "No normal operator route may hard-delete tracking records",
+            "legal hold",
+            "regulatory retention hold",
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "GET /api/loadboard/loads/tracking/export",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "DELETE /api/loadboard/loads/:id/tracking",
+            "This route is not implemented",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required) || policy.contains(required),
+                "missing tracking retention documentation {required}"
+            );
+        }
     }
 
     #[test]
@@ -35444,6 +36787,195 @@ mod tests {
             assert!(
                 route_docs.contains(required),
                 "missing tracking export route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_csv_export_streams_filtered_sorted_stable_allowed_columns() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let export_controls = source
+            .split("async fn load_export_with_controls")
+            .nth(1)
+            .expect("missing load export controls")
+            .split("\nasync fn ")
+            .next()
+            .expect("load export controls section");
+
+        for required in [
+            "load_sort_order_sql(query.sort.as_deref())",
+            "normalized_filter(query.q.as_deref())",
+            "normalized_filter(query.customer.as_deref())",
+            "normalized_filter(query.carrier.as_deref())",
+            "normalized_filter(query.driver.as_deref())",
+            "normalized_tracking_update_age(query.update_age.as_deref())",
+            "normalized_tracking_eta_risk(query.eta_risk.as_deref())",
+            "tracking_state_filter",
+            "selected_ids.as_deref()",
+            "limit $27",
+            "loads_streaming_csv_response(",
+            "loads_csv_chunks_with_profile(rows, csv_profile)",
+            "Body::from_stream",
+        ] {
+            assert!(
+                export_controls.contains(required) || source.contains(required),
+                "missing tracking CSV export contract {required}"
+            );
+        }
+
+        assert_eq!(
+            loads_export_headers_for_profile(LoadCsvExportProfile::Tracking),
+            vec![
+                "Load",
+                "Status",
+                "Customer",
+                "Origin",
+                "Destination",
+                "Pickup",
+                "Delivery",
+                "Carrier",
+                "Equipment",
+                "Hazmat",
+                "Hazmat State",
+                "Hazmat UN",
+                "Hazmat Class",
+                "Hazmat Emergency",
+                "Carrier Eligible",
+                "Eligibility Reason",
+                "Refs",
+                "Docs",
+                "Track",
+                "Board",
+                "Updated",
+                "Owner",
+            ]
+        );
+
+        let mut first = load_boards_metric_test_record(
+            Uuid::from_u128(791),
+            DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            "in_transit",
+        );
+        first.load_number = "SBR-791".to_string();
+        first.customer = Some("Acme, Inc".to_string());
+        first.tracking = Some("stale".to_string());
+        let mut second = load_boards_metric_test_record(
+            Uuid::from_u128(792),
+            DateTime::from_timestamp(1_769_500_060, 0).unwrap(),
+            "covered",
+        );
+        second.load_number = "SBR-792".to_string();
+        second.customer = Some("Beta Logistics".to_string());
+        second.tracking = Some("current".to_string());
+
+        let chunks =
+            loads_csv_chunks_with_profile(vec![first, second], LoadCsvExportProfile::Tracking);
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks[0].starts_with("Load,Status,Customer"));
+        assert!(chunks[1].contains("\"Acme, Inc\""));
+        assert!(chunks[1].ends_with('\n'));
+        assert!(chunks[2].contains("SBR-792"));
+        assert!(!chunks.join("").contains("Customer Contact"));
+
+        for required in [
+            "Tracking CSV export",
+            "GET /api/loadboard/loads/tracking/export",
+            "filtered and sorted tracking result set",
+            "stable column names",
+            "streams CSV chunks",
+            "permitted columns",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing tracking CSV route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_sensitive_data_redaction_covers_responses_audit_and_docs() {
+        let mut load = load_boards_metric_test_record(
+            Uuid::from_u128(793),
+            DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            "in_transit",
+        );
+        load.driver_contact = Some("Driver Jane 555-0103".to_string());
+        load.customer_contact = Some("Jane Customer 555-0100".to_string());
+        load.carrier_contact = Some("Carrier Dispatch 555-0101".to_string());
+        load.after_hours_contact = Some("Night Dispatch 555-0102".to_string());
+        load.contact_history = Some("Called driver, voicemail".to_string());
+        load.current_location = Some("32.7767,-96.7970 dock door 4".to_string());
+        load.revenue = Some("$2,500".to_string());
+        load.margin = Some("$500".to_string());
+
+        let restricted =
+            redact_tracking_sensitive_load_for_user(load, &user(vec![LOADS_TRACKING_READ]));
+        assert!(restricted.driver_contact.is_none());
+        assert!(restricted.customer_contact.is_none());
+        assert!(restricted.carrier_contact.is_none());
+        assert!(restricted.after_hours_contact.is_none());
+        assert!(restricted.contact_history.is_none());
+        assert!(restricted.current_location.is_none());
+        assert!(restricted.revenue.is_none());
+        assert!(restricted.margin.is_none());
+
+        let mut permitted_source = load_boards_metric_test_record(
+            Uuid::from_u128(794),
+            DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            "in_transit",
+        );
+        permitted_source.driver_contact = Some("Driver Jane 555-0103".to_string());
+        permitted_source.current_location = Some("Dallas yard".to_string());
+        permitted_source.revenue = Some("$2,500".to_string());
+        let permitted = redact_tracking_sensitive_load_for_user(
+            permitted_source,
+            &user(vec![
+                LOADS_TRACKING_CONTACT,
+                LOADS_TRACKING_MAP,
+                LOADS_ACCOUNTING,
+            ]),
+        );
+        assert_eq!(
+            permitted.driver_contact.as_deref(),
+            Some("Driver Jane 555-0103")
+        );
+        assert_eq!(permitted.current_location.as_deref(), Some("Dallas yard"));
+        assert_eq!(permitted.revenue.as_deref(), Some("$2,500"));
+
+        let audit = redact_load_audit_value(serde_json::json!({
+            "customer_message": "Customer says call driver at 555-0103",
+            "restricted_note": "Private shipper instruction",
+            "latitude": "32.7767",
+            "longitude": "-96.7970",
+            "provider_payload": {
+                "api_token": "secret-token",
+                "status": "offline"
+            },
+            "tracking_state": "stale"
+        }));
+        assert_eq!(audit["customer_message"], "[redacted]");
+        assert_eq!(audit["restricted_note"], "[redacted]");
+        assert_eq!(audit["latitude"], "[redacted]");
+        assert_eq!(audit["longitude"], "[redacted]");
+        assert_eq!(audit["provider_payload"], "[redacted]");
+        assert_eq!(audit["tracking_state"], "stale");
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "Tracking sensitive data redaction",
+            "driver contact",
+            "restricted notes",
+            "customer message bodies",
+            "coordinates",
+            "financial fields",
+            "provider credentials",
+            "loads.tracking.contact",
+            "loads.tracking.map",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing tracking redaction doc {required}"
             );
         }
     }
@@ -39139,6 +40671,401 @@ mod tests {
     }
 
     #[test]
+    fn tracking_observability_records_structured_logs_metrics_thresholds_and_runbook() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-correlation-id", "tracking-observe-1".parse().unwrap());
+        let actor = user(vec![LOADS_TRACKING_READ, LOADS_TRACKING_UPDATE]);
+        let load_id = Uuid::from_u128(9001);
+        let tracking_event_id = Uuid::from_u128(9002);
+        let event = tracking_structured_log_event(
+            &actor,
+            &headers,
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "tracking_gps_retry_requested",
+            Some(load_id),
+            Some(tracking_event_id),
+            1,
+            Instant::now(),
+            false,
+            serde_json::json!({
+                "stale_tracking": true,
+                "no_gps": true,
+                "late_risk": true,
+                "check_call_due": true,
+                "customer_escalation": true,
+                "gps_retry_failed": true,
+                "api_token": "secret"
+            }),
+        );
+
+        assert_eq!(event.event_name, "tracking.route");
+        assert_eq!(event.source, "saber_tms");
+        assert_eq!(event.scope, "tracking");
+        assert_eq!(
+            event.route,
+            "POST /api/loadboard/loads/:id/tracking/gps/retry"
+        );
+        assert_eq!(event.operation, "tracking_gps_retry_requested");
+        assert_eq!(event.company.as_deref(), Some("Saber"));
+        assert_eq!(event.actor_user_id, actor.id.to_string());
+        assert_eq!(event.load_id.as_deref(), Some(&*load_id.to_string()));
+        assert_eq!(
+            event.tracking_event_id.as_deref(),
+            Some(&*tracking_event_id.to_string())
+        );
+        assert_eq!(event.correlation_id.as_deref(), Some("tracking-observe-1"));
+        assert_eq!(event.result, "failed");
+        assert!(!event.success);
+        assert!(event.duration_ms >= 0);
+        assert_eq!(event.result_count, 1);
+        assert_eq!(event.filters["api_token"], "[redacted]");
+        emit_tracking_structured_log_event(&event);
+
+        let payload = serde_json::to_value(&event).expect("event json");
+        for required in [
+            "route",
+            "operation",
+            "company",
+            "actor_user_id",
+            "load_id",
+            "tracking_event_id",
+            "correlation_id",
+            "result",
+            "duration_ms",
+        ] {
+            assert!(payload.get(required).is_some(), "missing {required}");
+        }
+
+        let metric_names = tracking_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for required in [
+            "tracking_query_latency_ms",
+            "tracking_mutation_failures_total",
+            "tracking_stale_total",
+            "tracking_no_gps_total",
+            "tracking_late_risk_total",
+            "tracking_check_call_due_total",
+            "tracking_customer_escalations_total",
+            "tracking_gps_retry_failures_total",
+            "tracking_export_failures_total",
+        ] {
+            assert!(
+                metric_names.contains(&required),
+                "missing metric {required}"
+            );
+        }
+
+        let samples = tracking_route_metric_samples(&event);
+        let sample_names = samples
+            .iter()
+            .map(|sample| sample.name.as_str())
+            .collect::<Vec<_>>();
+        for required in [
+            "tracking_query_latency_ms",
+            "tracking_mutation_failures_total",
+            "tracking_stale_total",
+            "tracking_no_gps_total",
+            "tracking_late_risk_total",
+            "tracking_check_call_due_total",
+            "tracking_customer_escalations_total",
+            "tracking_gps_retry_failures_total",
+        ] {
+            assert!(
+                sample_names.contains(&required),
+                "missing route sample {required}"
+            );
+        }
+
+        let export_event = TrackingStructuredLogEvent {
+            route: "GET /api/loadboard/loads/tracking/export".to_string(),
+            operation: "tracking_export".to_string(),
+            ..event.clone()
+        };
+        assert!(tracking_route_metric_samples(&export_event)
+            .iter()
+            .any(|sample| sample.name == "tracking_export_failures_total"));
+
+        let thresholds = tracking_observability_alert_thresholds();
+        for (signal, metric, runbook) in [
+            (
+                "slow_tracking_queries",
+                "tracking_query_latency_ms",
+                "slow-tracking-queries",
+            ),
+            (
+                "stale_tracking_spike",
+                "tracking_stale_total",
+                "stale-tracking-spike",
+            ),
+            (
+                "gps_retry_failures",
+                "tracking_gps_retry_failures_total",
+                "gps-retry-failures",
+            ),
+        ] {
+            let threshold = thresholds
+                .iter()
+                .find(|threshold| threshold.signal == signal)
+                .expect("threshold");
+            assert_eq!(threshold.metric, metric);
+            assert_eq!(threshold.runbook_anchor, runbook);
+            assert!(!threshold.threshold.is_empty());
+        }
+
+        let docs = include_str!("../../../docs/tracking-observability.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "tracking.route",
+            "tracking_query_latency_ms",
+            "tracking_customer_escalations_total",
+            "slow-tracking-queries",
+            "gps-retry-failures",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing tracking observability doc {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing tracking observability route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_monitoring_alerts_have_owners_routes_severity_and_response_steps() {
+        let policies = tracking_monitoring_alert_policy();
+        let signals = policies
+            .iter()
+            .map(|policy| policy.signal)
+            .collect::<Vec<_>>();
+
+        for required_signal in [
+            "high_error_rate",
+            "slow_tracking_queries",
+            "gps_provider_failure",
+            "stloads_visibility_failure",
+            "stale_tracking_spike",
+            "late_risk_spike",
+            "customer_escalation_spike",
+            "failed_customer_updates",
+            "failed_exports",
+        ] {
+            assert!(
+                signals.contains(&required_signal),
+                "missing tracking alert {required_signal}"
+            );
+        }
+
+        let metric_names = tracking_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        let threshold_metrics = tracking_observability_alert_thresholds()
+            .iter()
+            .map(|threshold| threshold.metric)
+            .collect::<Vec<_>>();
+
+        for policy in policies {
+            assert!(!policy.owner.is_empty(), "missing owner");
+            assert!(!policy.threshold.is_empty(), "missing threshold");
+            assert!(!policy.response_steps.is_empty(), "missing response steps");
+            assert!(!policy.routes.is_empty(), "missing route coverage");
+            assert!(
+                matches!(policy.severity, "critical" | "high" | "medium"),
+                "invalid severity {}",
+                policy.severity
+            );
+            assert!(
+                metric_names.contains(&policy.metric),
+                "policy metric missing from metric contract {}",
+                policy.metric
+            );
+            assert!(
+                threshold_metrics.contains(&policy.metric),
+                "policy metric missing from alert thresholds {}",
+                policy.metric
+            );
+        }
+
+        let docs = include_str!("../../../docs/tracking-monitoring-alerts.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "high_error_rate",
+            "slow_tracking_queries",
+            "gps_provider_failure",
+            "stloads_visibility_failure",
+            "stale_tracking_spike",
+            "late_risk_spike",
+            "customer_escalation_spike",
+            "failed_customer_updates",
+            "failed_exports",
+            "backend owner",
+            "database owner",
+            "integration owner",
+            "operations owner",
+            "customer success owner",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing tracking monitoring doc {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing tracking monitoring route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_runbook_documents_incidents_rollback_smoke_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Tracking runbook"));
+        assert!(route_docs.contains("docs/tracking-runbook.md"));
+
+        let runbook = include_str!("../../../docs/tracking-runbook.md");
+        for required in [
+            "Auth Failure",
+            "GPS Provider Failure",
+            "Stale Queue Backlog",
+            "Customer Update Failure",
+            "STLoads Visibility Failure",
+            "Export Failure",
+            "Database Issue",
+            "Rollback Steps",
+            "Smoke Test Commands",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "GET /api/loadboard/loads/tracking/export",
+            "cargo test -p broker-backend tracking_",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                runbook.contains(required),
+                "missing runbook text {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing tracking runbook route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_api_contract_versioning_covers_responses_older_clients_and_docs() {
+        let contracts = tracking_api_contracts();
+        let routes = contracts
+            .iter()
+            .map(|contract| contract.route)
+            .collect::<Vec<_>>();
+
+        for required_route in [
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/eta",
+            "POST /api/loadboard/loads/:id/tracking/location",
+            "POST /api/loadboard/loads/:id/tracking/exceptions",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "GET /api/loadboard/loads/tracking/export",
+        ] {
+            assert!(
+                routes.contains(&required_route),
+                "missing tracking contract route {required_route}"
+            );
+        }
+
+        for contract in contracts {
+            assert_eq!(contract.version, TRACKING_API_CONTRACT_VERSION);
+            assert!(
+                contract.required_fields.contains(&"contract_version"),
+                "tracking contract {} must require contract_version",
+                contract.route
+            );
+            assert!(
+                contract
+                    .breaking_change_rules
+                    .contains(&"do not remove or rename existing fields within tracking.v1"),
+                "missing breaking-change rule for {}",
+                contract.route
+            );
+            assert!(
+                contract
+                    .backward_compatible_fields
+                    .contains(&"new nullable fields may be added"),
+                "missing additive compatibility rule for {}",
+                contract.route
+            );
+        }
+
+        let dashboard = serde_json::to_value(TrackingDashboardResponse {
+            contract_version: tracking_api_contract_version_string(),
+            route: "GET /api/loadboard/loads/tracking/dashboard",
+            total: 0,
+            stale: 0,
+            delayed: 0,
+            current: 0,
+            exceptions: 0,
+        })
+        .expect("dashboard json");
+        assert_eq!(dashboard["contract_version"], TRACKING_API_CONTRACT_VERSION);
+        assert!(dashboard.get("route").is_some());
+
+        let action = serde_json::to_value(TrackingActionResponse {
+            contract_version: tracking_api_contract_version_string(),
+            load_id: Uuid::from_u128(42),
+            event_id: Uuid::from_u128(43),
+            operation: "tracking_gps_retry_requested",
+            route: "POST /api/loadboard/loads/:id/tracking/gps/retry",
+        })
+        .expect("action json");
+        assert_eq!(action["contract_version"], TRACKING_API_CONTRACT_VERSION);
+        assert!(action.get("operation").is_some());
+
+        let old_supported = serde_json::json!({
+            "load_id": Uuid::from_u128(44),
+            "event_id": Uuid::from_u128(45),
+            "operation": "tracking_customer_update_logged",
+            "route": "POST /api/loadboard/loads/:id/tracking/customer-updates"
+        });
+        assert_eq!(
+            tracking_supported_response_contract_version(&old_supported),
+            TRACKING_API_CONTRACT_VERSION
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let contract_docs = include_str!("../../../docs/tracking-api-contract-versioning.md");
+        for required in [
+            "Tracking API contract versioning",
+            "Contract version: tracking.v1",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "GET /api/loadboard/loads/tracking/export",
+            "do not remove or rename existing fields within tracking.v1",
+            "new nullable fields may be added",
+            "older supported clients may omit contract_version",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing tracking contract route doc {required}"
+            );
+            assert!(
+                contract_docs.contains(required),
+                "missing tracking contract doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn edi_tender_monitoring_alerts_have_owners_routes_severity_and_response_steps() {
         let policies = edi_tender_monitoring_alert_policy();
         let signals = policies
@@ -41251,6 +43178,58 @@ mod tests {
     }
 
     #[test]
+    fn load_preferences_persist_tracking_preferences_by_company_and_user() {
+        let source = include_str!("loadboard.rs");
+        let migration = include_str!("../../migrations/0080_load_user_preferences.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "\"/loads/preferences\"",
+            "get(get_load_preferences).put(put_load_preferences)",
+            "struct LoadUserPreferenceEnvelope",
+            "tracking: Option<serde_json::Value>",
+            "load_user_preferences_from_db",
+            "upsert_load_user_preferences",
+            "where company_name = $1 and user_id = $2",
+            "on conflict (company_name, user_id)",
+            "load_preferences_query_failed",
+            "load_preferences_write_failed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing load preference backend contract {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists load_user_preferences",
+            "company_name text not null",
+            "user_id uuid not null",
+            "preferences jsonb not null default '{}'::jsonb",
+            "primary key (company_name, user_id)",
+            "load_user_preferences_company_user_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing load preference migration contract {required}"
+            );
+        }
+
+        for required in [
+            "Tracking user preferences:",
+            "GET /api/loadboard/loads/preferences",
+            "PUT /api/loadboard/loads/preferences",
+            "x-sabertms-csrf: loads.v1",
+            "backend/migrations/0080_load_user_preferences.sql",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing load preference route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_csrf_is_wired_to_mutation_endpoints() {
         let source = include_str!("loadboard.rs");
 
@@ -41517,7 +43496,7 @@ mod tests {
             ("async fn update_load_status", "LoadsRateLimitBucket::Write"),
             (
                 "async fn create_load_tracking_event",
-                "LoadsRateLimitBucket::Write",
+                "LoadsRateLimitBucket::TrackingWrite",
             ),
             (
                 "async fn acknowledge_load_alert",

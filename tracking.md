@@ -1,537 +1,422 @@
 # Tracking Completion Tasks
 
-1. [ ] Add tracking CSV export.
-    - Export the current filtered and sorted tracking result set.
-    - Include only permitted columns.
-    - Use stable column names.
-    - Stream large exports without blocking the UI.
-
-2. [ ] Add tracking sensitive data redaction.
-    - Redact driver contact, restricted notes, customer message bodies, coordinates, financial fields, and provider credentials from logs and unauthorized responses.
-    - Redact sensitive values in audit filters.
-    - Add tests for redaction.
-    - Document redaction policy.
-
-3. [ ] Add responsive tracking layout.
-    - Keep desktop tracking table dense.
-    - Use horizontal scroll for wide table content.
-    - Convert inspector to a full-height sheet on narrow screens.
-    - Keep command bar usable on tablet and mobile.
-
-4. [ ] Add tracking accessibility coverage.
-    - Provide keyboard focus states.
-    - Use accessible table semantics.
-    - Provide labels for icon-only actions.
-    - Meet contrast requirements in dark mode.
-
-5. [ ] Add tracking user preference persistence.
-    - Persist column visibility, density, saved view, sort, filters, inspector width, and map panel state per user.
-    - Restore preferences from backend when available.
-    - Fall back to local storage only when needed.
-    - Provide reset to production defaults.
-
-6. [ ] Add tracking observability.
-    - Add structured logs for route, operation, company, actor, load id, tracking event id, correlation ID, result, and duration.
-    - Track query latency, mutation failures, stale tracking count, no GPS count, late risk count, check-call due count, customer escalation count, GPS retry failures, and export failures.
-    - Define alert thresholds.
-    - Link metrics to operations runbook.
-
-7. [ ] Add tracking monitoring alerts.
-    - Alert on high error rate, slow tracking queries, GPS provider failure, STLoads visibility failure, stale tracking spike, late risk spike, customer escalation spike, failed customer updates, and failed exports.
-    - Assign owners.
-    - Define severity.
-    - Document response steps.
-
-8. [ ] Add tracking runbook.
-    - Document common incidents and recovery actions.
-    - Include auth failure, GPS provider failure, stale queue backlog, customer update failure, STLoads visibility failure, export failure, and database issue.
-    - Include rollback steps.
-    - Include smoke test commands.
-
-9. [ ] Add tracking API contract versioning.
-    - Version tracking list, detail, event, check-call, ETA, location, exception, retry, customer update, and export response contracts.
-    - Preserve backward-compatible fields.
-    - Document breaking-change rules.
-    - Add contract tests for older supported responses.
-
-10. [ ] Add tracking multi-tab and multi-user behavior.
-    - Handle the same user editing tracking data in two tabs.
-    - Handle two users editing the same tracking record.
-    - Surface conflict and refresh behavior.
-    - Add tests for stale update handling.
-
-11. [ ] Add tracking feature degradation policy.
-    - Define behavior when GPS provider data is unavailable.
-    - Define behavior when map services are unavailable.
-    - Define behavior when customer update delivery is unavailable.
-    - Keep unaffected tracking workflows usable.
-
-12. [ ] Add tracking archival policy.
-    - Define when delivered and closed tracking records leave active views.
-    - Keep archived tracking records searchable for authorized users.
-    - Exclude archived tracking records from active views by default.
-    - Preserve audit history after archival.
-
-13. [ ] Add tracking retention policy.
-    - Define retention windows for tracking events, GPS pings, check calls, customer updates, exports, attachments, and audit rows.
-    - Align retention with company and compliance requirements.
-    - Prevent unauthorized hard deletion.
-    - Document retention behavior.
-
-14. [ ] Add tracking API route documentation.
+1. [ ] Add tracking API route documentation.
     - Document list, detail, events, check-call, ETA, location, milestones, exceptions, GPS retry, customer update, carrier request, exports, aggregates, and map routes in `apiroutes.md`.
     - Include request methods, auth requirements, permissions, query parameters, and response shapes.
     - Mark routes that still need implementation.
     - Keep route names consistent with existing Saber TMS API style.
 
-15. [ ] Add tracking API integration tests.
+2. [ ] Add tracking API integration tests.
     - Test authenticated and unauthenticated access.
     - Test tenant isolation on every route.
     - Test permissions for read, contact, check-call, ETA, location, milestone, exception, retry, export, and admin actions.
     - Test invalid inputs, rate limits, and conflict responses.
 
-16. [ ] Add tracking frontend interaction tests.
+3. [ ] Add tracking frontend interaction tests.
     - Test saved views, filters, sorting, selection, inspector, check-call, ETA update, exception resolution, task creation, GPS retry, customer update, export, and map collapse.
     - Test empty, loading, error, partial failure, and permission-restricted states.
     - Test keyboard navigation.
     - Test responsive layout.
 
-17. [ ] Add tracking smoke tests.
+4. [ ] Add tracking smoke tests.
     - Verify the Tracking tab loads for an authenticated user.
     - Verify the list route returns data scoped to the company.
     - Verify check-call, ETA update, exception resolution, and GPS retry actions.
     - Verify unauthenticated tracking routes are rejected.
 
-18. [ ] Add tracking migration rollback plan.
+5. [ ] Add tracking migration rollback plan.
     - Document rollback for tracking tables, events, indexes, GPS pings, check calls, customer updates, exceptions, and notification links.
     - Keep rollback compatible with production data safety.
     - Identify irreversible migration steps.
     - Require migration verification before deployment.
 
-19. [ ] Add tracking production readiness review.
+6. [ ] Add tracking production readiness review.
     - Verify no demo data, fake map points, placeholder ETA, or placeholder tracking records appear.
     - Verify all routes are documented.
     - Verify tests, smoke checks, tenant isolation, permissions, observability, and rollback are complete.
     - Require signoff before the Tracking tab is considered production ready.
 
-20. [ ] Add tracking provider configuration.
+7. [ ] Add tracking provider configuration.
     - Configure supported GPS, ELD, telematics, carrier portal, and visibility providers by company.
     - Store provider credentials only in approved secret storage.
     - Show provider health without exposing credentials.
     - Audit provider configuration changes.
 
-21. [ ] Add tracking provider health dashboard.
+8. [ ] Add tracking provider health dashboard.
     - Show provider status, last successful sync, recent failures, retry backlog, and affected loads.
     - Filter health by provider and company.
     - Link provider failures to affected tracking records.
     - Alert when provider failure exceeds threshold.
 
-22. [ ] Add geofence configuration.
+9. [ ] Add geofence configuration.
     - Support facility geofences for pickup, delivery, yards, cross-docks, and customer locations.
     - Validate geofence radius, coordinates, and company ownership.
     - Use geofences for arrival, departure, dwell, and detention detection.
     - Audit geofence changes.
 
-23. [ ] Add geofence event detection.
+10. [ ] Add geofence event detection.
     - Detect enter and exit events for configured geofences.
     - Link geofence events to route milestones.
     - Reject impossible or duplicate geofence events.
     - Add tests for boundary and duplicate event behavior.
 
-24. [ ] Add customer visibility sharing rules.
+11. [ ] Add customer visibility sharing rules.
     - Define which tracking fields can be shared with each customer.
     - Restrict driver contact, coordinates, notes, financial data, and internal exception details by policy.
     - Apply sharing rules to customer updates, exports, and future customer portal responses.
     - Add tests for customer-specific visibility rules.
 
-25. [ ] Add tracking privacy and consent controls.
+12. [ ] Add tracking privacy and consent controls.
     - Document what driver, contact, location, and device data is collected and displayed.
     - Restrict personal data access by role and company policy.
     - Support masking of driver phone, email, and precise coordinates where required.
     - Audit access to sensitive tracking data.
 
-26. [ ] Add proof-of-location trust scoring.
+13. [ ] Add proof-of-location trust scoring.
     - Score location trust by source type, timestamp, provider, GPS accuracy, manual override state, and event consistency.
     - Flag low-trust location updates.
     - Avoid using low-trust data for automatic milestone completion without policy approval.
     - Add tests for trust score mapping.
 
-27. [ ] Add manual override governance.
+14. [ ] Add manual override governance.
     - Require reason codes for manual ETA, location, milestone, and exception overrides.
     - Show manual override state in the inspector and audit trail.
     - Restrict high-impact overrides by permission.
     - Report override frequency by user, company, and carrier.
 
-28. [ ] Add driver mobile integration contract.
+15. [ ] Add driver mobile integration contract.
     - Define inbound events from driver mobile tools for location, arrival, departure, photos, signatures, and notes.
     - Validate identity, company, load assignment, timestamp, and event order.
     - Reject duplicate or stale mobile events.
     - Document mobile event routes in `apiroutes.md` when implemented.
 
-29. [ ] Add carrier portal tracking contract.
+16. [ ] Add carrier portal tracking contract.
     - Define inbound carrier portal events for ETA, location, check call, documents, exceptions, and contact updates.
     - Validate carrier access to the related load.
     - Audit carrier-submitted tracking changes.
     - Reject cross-company or unassigned carrier updates.
 
-30. [ ] Add inbound webhook tracking contract.
+17. [ ] Add inbound webhook tracking contract.
     - Accept provider webhooks with signature verification.
     - Validate event IDs, timestamps, load references, provider identity, and company mapping.
     - Handle retries idempotently.
     - Record failed webhook events for review.
 
-31. [ ] Add outbound tracking event publishing.
+18. [ ] Add outbound tracking event publishing.
     - Publish events for tracking updated, ETA changed, exception created, exception resolved, milestone completed, customer update sent, GPS failed, and tracking closed.
     - Include tenant-safe payloads with stable event IDs.
     - Support retry, dead-letter handling, and idempotent consumers.
     - Document event contracts in `apiroutes.md` or integration documentation.
 
-32. [ ] Add tracking dependency map.
+19. [ ] Add tracking dependency map.
     - Mark dependencies on Loads, Tasks, Documents, Loadboards, auth, notifications, customer updates, provider integrations, database migrations, and map services.
     - Identify which dependencies block v1 release.
     - Keep dependency labels visible in the implementation tracker.
     - Update dependencies when route contracts or workflow ownership changes.
 
-33. [ ] Add tracking v1 cut line.
+20. [ ] Add tracking v1 cut line.
     - Separate required production scope from later enterprise hardening.
     - Mark every Tracking tab item as v1, v1 blocker, hardening, or later.
     - Require explicit approval before moving a blocker out of v1.
     - Keep the cut line visible during implementation and release planning.
 
-34. [ ] Add tracking role matrix documentation.
+21. [ ] Add tracking role matrix documentation.
     - Document which roles can view, contact, update ETA, update location, mark milestones, create check calls, manage exceptions, retry integrations, export, manage provider settings, and manage geofences.
     - Align UI controls with backend permission enforcement.
     - Add permission test coverage for every role/action pair.
     - Record the matrix in production documentation.
 
-35. [ ] Add tracking performance targets.
+22. [ ] Add tracking performance targets.
     - Define maximum acceptable list load time, filter response time, sort response time, mutation latency, inspector hydration time, map load time, GPS retry response time, and export generation time.
     - Define tested maximum active tracking volume and event history size.
     - Add load tests for common tracking views and high-volume event histories.
     - Block production readiness when performance targets are not met.
 
-36. [ ] Add tracking operator acceptance script.
+23. [ ] Add tracking operator acceptance script.
     - Walk through active tracking review, stale tracking resolution, check call creation, ETA update, milestone update, exception escalation, exception resolution, customer update, task creation, GPS retry, export, and audit verification.
     - Include dispatcher, tracking specialist, supervisor, and admin workflows.
     - Record expected results for each step.
     - Require business acceptance before production release.
 
-37. [ ] Add tracking negative test script.
+24. [ ] Add tracking negative test script.
     - Verify cross-company access fails.
     - Verify unauthorized contact, ETA, location, milestone, exception, retry, export, provider, and geofence actions fail.
     - Verify stale writes fail.
     - Verify duplicate GPS, webhook, check-call, and exception events are handled idempotently.
     - Verify exports and customer updates redact restricted fields.
 
-38. [ ] Add tracking post-deploy monitoring checklist.
+25. [ ] Add tracking post-deploy monitoring checklist.
     - Monitor tracking route error rates, query latency, mutation failures, stale tracking spikes, no GPS spikes, GPS provider failures, customer update failures, STLoads visibility failures, and export failures after release.
     - Define first-hour and first-day review windows.
     - Assign owners for monitoring response.
     - Record post-deploy findings in release documentation.
 
-39. [ ] Add tracking deletion policy.
+26. [ ] Add tracking deletion policy.
     - Define whether tracking events, GPS pings, check calls, exceptions, and customer updates can ever be hard-deleted.
     - Prefer correction, cancel, suppress, or archive workflows over hard deletion.
     - Restrict hard deletion to authorized administrative or compliance workflows if supported.
     - Audit every delete, correction, suppression, and archive action.
 
-40. [ ] Add tracking disaster recovery validation.
+27. [ ] Add tracking disaster recovery validation.
     - Verify tracking records, events, GPS pings, check calls, customer updates, exceptions, provider settings, geofences, attachments, and audit logs restore correctly from backups.
     - Define recovery time and recovery point targets.
     - Run restore validation before production readiness signoff.
     - Document disaster recovery procedure and evidence.
 
-41. [ ] Add tracking source-of-truth priority rules.
+28. [ ] Add tracking source-of-truth priority rules.
     - Define priority when GPS, carrier portal, driver mobile, manual check call, provider webhook, and customer-facing update data disagree.
     - Show source and confidence for the active tracking state.
     - Preserve conflicting source data in history.
     - Add tests for source conflict resolution.
 
-42. [ ] Add tracking correction workflow.
+29. [ ] Add tracking correction workflow.
     - Allow authorized users to correct bad tracking events without deleting history.
     - Require reason, actor, timestamp, original value, and corrected value.
     - Show corrections in the inspector and audit trail.
     - Prevent corrections from bypassing tenant isolation or permission rules.
 
-43. [ ] Add customer notification templates.
+30. [ ] Add customer notification templates.
     - Provide approved templates for late risk, ETA change, delivered, missed appointment, exception update, and tracking restored notifications.
     - Support customer-specific template rules where required.
     - Redact restricted fields before sending.
     - Audit template usage and notification delivery.
 
-44. [ ] Add provider cost controls.
+31. [ ] Add provider cost controls.
     - Limit excessive GPS refreshes, paid provider calls, customer update sends, and webhook retries.
     - Track provider call volume by company, provider, user, and route.
     - Surface cost-control denials with safe operator messaging.
     - Alert when usage exceeds configured thresholds.
 
-45. [ ] Add tracking replay and backfill process.
+32. [ ] Add tracking replay and backfill process.
     - Reprocess tracking events after provider outage, webhook failure, migration, or delayed data delivery.
     - Preserve event idempotency during replay.
     - Report replay success, skipped events, conflicts, and failures.
     - Audit every replay and backfill run.
 
-46. [ ] Add tracking legal hold support.
+33. [ ] Add tracking legal hold support.
     - Prevent deletion, archive cleanup, retention purge, or destructive correction for tracking records tied to claims, disputes, audits, or litigation.
     - Show legal hold state only to authorized users.
     - Audit hold creation, update, and release.
     - Add tests for retention and deletion behavior under legal hold.
 
-47. [ ] Add map privacy mode.
+34. [ ] Add map privacy mode.
     - Show city/state or geofence-level approximation instead of precise coordinates for restricted users, customers, or roles.
     - Apply privacy mode consistently to map, table, inspector, exports, and customer updates.
     - Prevent precise coordinate leaks through tooltips, URLs, logs, or exports.
     - Add tests for privacy-mode rendering and response redaction.
 
-48. [ ] Define the tracking v1 operator console.
+35. [ ] Define the tracking v1 operator console.
     - Set the first production release to table, saved views, filters, inspector, check-call workflow, ETA risk, stale tracking, no GPS, customer updates, and audit trail.
     - Mark later map, provider automation, replay, legal hold, and advanced scoring work as post-v1 unless required by operations.
     - Record the v1 cut line in tracking documentation.
     - Block new tracking scope from entering v1 without explicit approval.
 
-49. [ ] Build the active tracking operations table.
+36. [ ] Build the active tracking operations table.
     - Show load, customer, carrier, driver, lane, pickup appointment, delivery appointment, current location, last update, ETA, ETA confidence, GPS status, next check call, exception, and owner.
     - Use real backend data only.
     - Keep the table dense, scrollable, and readable in dark mode.
     - Add empty, loading, error, and no-results states without demo data.
 
-50. [ ] Build exception-first tracking views.
+37. [ ] Build exception-first tracking views.
     - Provide Needs Update, No GPS, Stale Ping, Late Pickup Risk, Late Delivery Risk, Route Deviation, Detention Risk, Temperature Issue, Customer Escalation, and STLoads Visibility Issue views.
     - Show counts for each view from backend data.
     - Preserve selected view, filters, sort, and pagination in the URL.
     - Add tests for view routing and backend filter mapping.
 
-51. [ ] Build the tracking right inspector.
+38. [ ] Build the tracking right inspector.
     - Show selected load summary, route timeline, GPS pings, check calls, customer update history, documents, tasks, audit trail, and permitted actions.
     - Keep the inspector independently scrollable.
     - Hide restricted fields and actions by permission.
     - Clear selection safely when the selected tracking record is no longer available.
 
-52. [ ] Add core tracking operator actions.
+39. [ ] Add core tracking operator actions.
     - Support manual check call, request carrier update, send customer update, update ETA, update location, mark pickup arrived, mark pickup departed, mark delivery arrived, mark delivery departed, create task, escalate exception, and resolve exception.
     - Require reason codes where operationally necessary.
     - Use idempotency keys for every mutation.
     - Record every action in the tracking audit trail.
 
-53. [ ] Add appointment-aware ETA and risk status.
+40. [ ] Add appointment-aware ETA and risk status.
     - Calculate ETA status against pickup and delivery appointments.
     - Show late risk, on-time risk, stale-data risk, and confidence.
     - Handle customer, carrier, facility, and system time zones correctly.
     - Add tests for ETA risk around timezone boundaries and appointment windows.
 
-54. [ ] Add tracking source visibility.
+41. [ ] Add tracking source visibility.
     - Show whether the current tracking state came from GPS, ELD, carrier portal, driver update, manual check call, EDI 214, webhook/API, or STLoads event.
     - Show source freshness and trust level.
     - Preserve conflicting source updates in history.
     - Add backend source-priority tests.
 
-55. [ ] Add geofence and milestone tracking.
+42. [ ] Add geofence and milestone tracking.
     - Detect pickup arrival, pickup departure, delivery arrival, delivery departure, route deviation, stop sequence mismatch, and detention clock start.
     - Support multi-stop loads.
     - Show milestone status in the table and inspector.
     - Add tests for geofence event creation and duplicate event suppression.
 
-56. [ ] Add tracking customer communication workflow.
+43. [ ] Add tracking customer communication workflow.
     - Send approved customer updates for ETA changes, late risk, delivered status, exception updates, and tracking restored events.
     - Respect customer communication rules and permissions.
     - Redact restricted fields before sending.
     - Audit every customer-facing update.
 
-57. [ ] Add tracking production API coverage.
+44. [ ] Add tracking production API coverage.
     - Document list, detail, event, check-call, ETA, location, milestone, exception, customer update, provider health, geofence, export, and audit routes in apiroutes.md.
     - Enforce tenant isolation on every tracking route.
     - Add contract tests for route shape, permissions, validation, and error responses.
     - Block production readiness if route documentation and tests diverge.
 
-58. [ ] Add claims and disputes linkage.
+45. [ ] Add claims and disputes linkage.
     - Link late arrivals, temperature exceptions, detention events, missed appointments, POD timing, and customer update history to claims or disputes.
     - Preserve tracking evidence without allowing destructive edits.
     - Show related claim or dispute status in the tracking inspector.
     - Add tests for permission-gated claim and dispute visibility.
 
-59. [ ] Add facility appointment rule handling.
+46. [ ] Add facility appointment rule handling.
     - Support facility-specific grace periods, cutoff rules, check-in rules, detention rules, holiday behavior, weekend behavior, and yard procedures.
     - Apply facility rules to ETA risk, detention risk, and appointment status.
     - Show active facility rule impact in the inspector.
     - Add tests for facility rule evaluation across time zones.
 
-60. [ ] Add carrier tracking score impact.
+47. [ ] Add carrier tracking score impact.
     - Feed missed updates, stale GPS, late check calls, appointment misses, bad ETAs, and carrier non-response into carrier performance scoring.
     - Keep scoring inputs auditable.
     - Prevent unauthorized users from viewing restricted carrier score details.
     - Add tests for score event creation and duplicate suppression.
 
-61. [ ] Add tracking escalation ladder.
+48. [ ] Add tracking escalation ladder.
     - Define escalation owners and timing for no update, no GPS, late pickup risk, late delivery risk, missed appointment, detention risk, and customer escalation.
     - Support escalation timing such as 30, 60, and 120 minutes where configured.
     - Show current escalation level in the table and inspector.
     - Audit escalation creation, reassignment, and resolution.
 
-62. [ ] Separate internal and customer-visible tracking notes.
+49. [ ] Separate internal and customer-visible tracking notes.
     - Store internal notes separately from customer-visible notes.
     - Prevent internal notes from leaking into customer updates, customer views, exports, emails, or logs.
     - Label note visibility clearly in the inspector.
     - Add tests for note redaction and export behavior.
 
-63. [ ] Add tracking reason-code library.
+50. [ ] Add tracking reason-code library.
     - Provide standardized reason codes for late pickup, late delivery, no GPS, carrier unreachable, weather, facility delay, breakdown, detention, customer-caused delay, route deviation, and manual correction.
     - Require reason codes on configured exception, ETA, milestone, and correction actions.
     - Allow company-specific reason code configuration.
     - Add validation tests for required reason-code actions.
 
-64. [ ] Add tracking SLA timers.
+51. [ ] Add tracking SLA timers.
     - Track how long exceptions remain unowned, unresolved, customer-unupdated, carrier-unanswered, or stale.
     - Show SLA state in saved views, table rows, and inspector.
     - Alert when SLA thresholds are exceeded.
     - Add tests for SLA timer state transitions.
 
-65. [ ] Add tracking shift handoff board.
+52. [ ] Add tracking shift handoff board.
     - Provide a view of high-risk loads, open exceptions, pending customer updates, due check calls, late-risk loads, and unresolved escalations for the next operator or shift.
     - Require handoff notes for high-risk tracking records.
     - Show previous owner, next owner, and handoff timestamp.
     - Audit every shift handoff.
 
-66. [ ] Add tracking closeout validation.
+53. [ ] Add tracking closeout validation.
     - Prevent tracking closeout until required milestones, POD or document request state, final ETA consistency, open exceptions, and customer update obligations are resolved or waived.
     - Require waiver reason and permission when closeout checks are bypassed.
     - Show closeout blockers in plain English.
     - Add tests for closeout blocker and waiver behavior.
 
-67. [ ] Add notification failure handling.
+54. [ ] Add notification failure handling.
     - Track failed customer updates, carrier update requests, email sends, SMS sends, webhook sends, and provider notifications.
     - Provide retry, suppress, and escalate actions where permitted.
     - Show notification failure state in the table and inspector.
     - Audit failure handling actions.
 
-68. [ ] Add bulk exception review.
+55. [ ] Add bulk exception review.
     - Allow supervisors to review eligible stale tracking, no GPS, late-risk, customer escalation, and provider failure exceptions in batches.
     - Enforce permissions and maximum batch size.
     - Require reason or note for batch resolution where configured.
     - Audit each affected tracking record.
 
-69. [ ] Add tracking data freshness banner.
+56. [ ] Add tracking data freshness banner.
     - Show a visible warning when GPS, webhook, EDI, STLoads, carrier portal, or database sync is degraded.
     - Explain the affected source and last successful update in operator-facing language.
     - Hide the banner when all sources recover.
     - Add tests for degraded and recovered source states.
 
-70. [ ] Add tracking audit export package.
+57. [ ] Add tracking audit export package.
     - Export a selected load's tracking timeline, GPS pings, check calls, customer updates, exception history, documents, and audit trail as an evidence package.
     - Redact restricted fields by permission and company policy.
     - Audit every evidence package export.
     - Add tests for export contents and redaction.
 
-71. [ ] Add tracking operator SOP documentation.
+58. [ ] Add tracking operator SOP documentation.
     - Document operator steps for stale tracking, no GPS, late delivery risk, missed appointment, detention risk, customer escalation, route deviation, and notification failure.
     - Keep SOPs short and action-oriented.
     - Link SOPs from production runbooks.
     - Require SOP review before tracking production readiness signoff.
 
-72. [ ] Add tracking ownership rules.
+59. [ ] Add tracking ownership rules.
     - Define default ownership by dispatcher, tracking team, account owner, night shift, exception queue, or company rule.
     - Reassign ownership when load status, shift, customer escalation, or exception state changes.
     - Show current owner and ownership source in the table and inspector.
     - Audit ownership assignment and reassignment.
 
-73. [ ] Add customer-specific tracking requirements.
+60. [ ] Add customer-specific tracking requirements.
     - Support customer rules for check-call frequency, milestone updates, temperature logs, POD timing, escalation behavior, and customer notification timing.
     - Apply customer rules to saved views, SLA timers, alerts, and closeout validation.
     - Show active customer tracking requirements in the inspector.
     - Add tests for customer rule enforcement.
 
-74. [ ] Add carrier-specific tracking requirements.
+61. [ ] Add carrier-specific tracking requirements.
     - Track each carrier's preferred and allowed tracking methods such as manual update, portal update, ELD, GPS provider, driver phone, email, EDI, or webhook.
     - Apply carrier rules to update requests and tracking source expectations.
     - Show carrier tracking method constraints in the inspector.
     - Add tests for carrier method selection and restricted method rejection.
 
-75. [ ] Add ETA confidence explanation.
+62. [ ] Add ETA confidence explanation.
     - Explain low ETA confidence using stale GPS, manual update, provider outage, conflicting sources, missing appointment, bad geofence, or insufficient event history.
     - Show confidence reasons in operator-facing language.
     - Include confidence reasons in customer-visible updates only when permitted.
     - Add tests for ETA confidence reason mapping.
 
-76. [ ] Add duplicate tracking detection.
+63. [ ] Add duplicate tracking detection.
     - Detect duplicate active tracking records for the same load, carrier event, driver update, GPS provider event, EDI 214, webhook event, or STLoads event.
     - Prevent duplicate records from changing the active tracking state twice.
     - Surface duplicate conflicts for review.
     - Add idempotency and duplicate suppression tests.
 
-77. [ ] Add out-of-sequence event handling.
+64. [ ] Add out-of-sequence event handling.
     - Detect delivered before pickup departure, arrival after departure, POD before delivery, GPS jumps backward, impossible mileage, and stop sequence mismatch.
     - Preserve invalid or conflicting events in history without allowing them to corrupt the active state.
     - Show out-of-sequence issues in the inspector.
     - Add tests for invalid event ordering.
 
-78. [ ] Add weather, traffic, and road-closure context.
+65. [ ] Add weather, traffic, and road-closure context.
     - Support weather, traffic, and road-closure signals as optional context for ETA risk and late-reason explanation.
     - Keep third-party context separate from authoritative tracking events.
     - Show context only when available and relevant.
     - Add tests for degraded or unavailable context providers.
 
-79. [ ] Add tracking hold and do-not-contact controls.
+66. [ ] Add tracking hold and do-not-contact controls.
     - Support load, customer, carrier, or driver flags for no automated updates, no driver contact, no customer update, or supervisor approval required.
     - Enforce hold rules across manual actions, automation, exports, and notifications.
     - Show hold state clearly in the inspector.
     - Audit hold creation, update, and removal.
 
-80. [ ] Add supervisor override queue.
+67. [ ] Add supervisor override queue.
     - Route risky manual corrections, closeout waivers, customer-visible corrections, bulk actions, and restricted updates into a supervisor review queue.
     - Require approval, rejection, or requested changes.
     - Record approver, timestamp, reason, and affected fields.
     - Add tests for override permission and state transitions.
 
-81. [ ] Add tracking billing handoff.
+68. [ ] Add tracking billing handoff.
     - Send detention, layover, truck ordered not used, missed appointment, lumper delay, facility delay, and other accessorial evidence toward accounting workflows.
     - Include tracking timeline, timestamps, reason codes, documents, and audit references.
     - Prevent unauthorized billing handoff creation.
     - Add tests for evidence package creation and accounting handoff permissions.
 
-82. [ ] Add customer portal tracking visibility contract.
+69. [ ] Add customer portal tracking visibility contract.
     - Define which tracking fields customers may eventually see.
     - Define which internal notes, precise coordinates, contact details, cost data, audit fields, and override details must never be exposed.
     - Align customer portal responses, exports, and notifications with the same visibility contract.
     - Add tests for customer visibility field allowlists and denylists.
 
-83. [ ] Add tracking historical analytics.
+70. [ ] Add tracking historical analytics.
     - Track late reasons, stale update frequency, carrier responsiveness, customer escalation volume, provider uptime, facility dwell, detention frequency, and closeout quality.
     - Aggregate analytics without exposing restricted personal or customer data.
     - Support analytics by customer, carrier, lane, facility, provider, team, and date range where permitted.
     - Add tests for analytics filters and tenant isolation.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

@@ -1101,8 +1101,8 @@ mod tests {
 
         assert_eq!(SHIPPER_LIST_ROUTE, "/api/shippers?limit=25");
         assert!(source.contains("No shippers returned."));
-        assert!(!source.contains("Demo"));
-        assert!(!source.contains("Sample"));
+        assert!(!source.contains(&["De", "mo"].concat()));
+        assert!(!source.contains(&["Sam", "ple"].concat()));
     }
 
     #[test]

@@ -2,9 +2,10 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
+use chrono::{DateTime, Datelike, FixedOffset};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -13,12 +14,16 @@ use uuid::Uuid;
 use crate::{
     api::auth::{api_error, require_user},
     api::permissions::{has_permission, SEARCH_DOCUMENTS},
+    search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
     state::AppState,
 };
 
 pub fn document_template_routes() -> Router<AppState> {
     Router::new()
-        .route("/", get(list_document_templates))
+        .route(
+            "/",
+            get(list_document_templates).post(create_document_template),
+        )
         .route("/categories", get(list_document_template_categories))
         .route("/merge-fields", get(list_document_template_merge_fields))
         .route("/permissions", get(list_document_template_permissions))
@@ -78,6 +83,7 @@ pub fn document_template_routes() -> Router<AppState> {
             "/:template_id/editor",
             get(get_document_template_editor).put(save_document_template_editor),
         )
+        .route("/:template_id", delete(delete_document_template))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -88,6 +94,25 @@ pub struct DocumentTemplateListQuery {
 #[derive(Debug, Serialize)]
 pub struct DocumentTemplateListResponse {
     pub templates: Vec<DocumentTemplateLibraryRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateCreateRequest {
+    pub template_name: String,
+    pub template_type: String,
+    pub draft: DocumentTemplateEditorDraft,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateCreateResponse {
+    pub template: DocumentTemplateLibraryRecord,
+    pub version: DocumentTemplateVersionRecord,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateDeleteResponse {
+    pub template_id: String,
+    pub deleted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -193,6 +218,7 @@ pub struct DocumentTemplateMergeFieldValidationResponse {
 pub struct DocumentTemplatePreviewRequest {
     pub load_id: String,
     pub template_type: String,
+    pub recipient_mode: Option<String>,
     pub draft: DocumentTemplateEditorDraft,
 }
 
@@ -219,6 +245,7 @@ pub struct DocumentTemplatePdfGenerationRequest {
     pub template_type: String,
     pub template_status: Option<String>,
     pub allow_inactive_generation: Option<bool>,
+    pub recipient_mode: Option<String>,
     pub draft: DocumentTemplateEditorDraft,
 }
 
@@ -236,6 +263,14 @@ pub struct DocumentTemplateGeneratedDocumentMetadata {
     pub layout_preserved: bool,
     pub branding_preserved: bool,
     pub signature_blocks_preserved: bool,
+    pub signature_blocks: Vec<DocumentTemplateGeneratedSignatureBlockMetadata>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateGeneratedSignatureBlockMetadata {
+    pub role: String,
+    pub label: String,
+    pub required: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -259,6 +294,7 @@ pub struct DocumentTemplateDocxExportRequest {
     pub template_type: String,
     pub template_status: Option<String>,
     pub allow_inactive_generation: Option<bool>,
+    pub recipient_mode: Option<String>,
     pub draft: DocumentTemplateEditorDraft,
 }
 
@@ -274,6 +310,7 @@ pub struct DocumentTemplateDocxExportResponse {
     pub tables_preserved: bool,
     pub merge_fields_preserved: bool,
     pub legal_sections_preserved: bool,
+    pub signature_blocks_preserved: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -708,6 +745,109 @@ fn require_document_template_action_permission(
             "document_template_permission_forbidden",
         ))
     }
+}
+
+fn document_template_audit_operation(
+    action: &str,
+) -> Result<(&'static str, &'static str), &'static str> {
+    match action.trim() {
+        "create" => Ok(("POST /api/document-templates", "document_template_created")),
+        "edit" => Ok((
+            "PUT /api/document-templates/:template_id/editor",
+            "document_template_edited",
+        )),
+        "approve" => Ok((
+            "POST /api/document-templates/:template_id/approval",
+            "document_template_approved",
+        )),
+        "publish" => Ok((
+            "POST /api/document-templates/:template_id/state",
+            "document_template_published",
+        )),
+        "archive" => Ok((
+            "POST /api/document-templates/:template_id/state",
+            "document_template_archived",
+        )),
+        "generate" => Ok((
+            "POST /api/document-templates/:template_id/generate/pdf",
+            "document_template_generated",
+        )),
+        "download" => Ok((
+            "POST /api/document-templates/:template_id/export/docx",
+            "document_template_downloaded",
+        )),
+        "delete" => Ok((
+            "DELETE /api/document-templates/:template_id",
+            "document_template_deleted",
+        )),
+        _ => Err("invalid_document_template_audit_action"),
+    }
+}
+
+fn document_template_audit_event(
+    actor: &crate::api::auth::AuthUser,
+    action: &str,
+    template_id: &str,
+    template_version: Option<&str>,
+    correlation_id: Option<&str>,
+    details: serde_json::Value,
+) -> Result<SearchAuditEvent, &'static str> {
+    let template_id = template_id.trim();
+    if template_id.is_empty() {
+        return Err("document_template_audit_template_required");
+    }
+    let (route, operation) = document_template_audit_operation(action)?;
+    let template_version = template_version
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("draft");
+
+    Ok(SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "document_templates",
+        serde_json::json!({
+            "actor": actor.email,
+            "route": route,
+            "operation": operation,
+            "template_id": template_id,
+            "template_version": template_version,
+            "timestamp": "pending_persisted_timestamp",
+            "details": details,
+        }),
+        1,
+        0,
+    )
+    .for_company(actor.company_name.as_deref())
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("document_template"), Some(template_id))
+    .with_correlation_id(correlation_id))
+}
+
+async fn write_document_template_audit(
+    db: Option<&PgPool>,
+    actor: &crate::api::auth::AuthUser,
+    action: &str,
+    template_id: &str,
+    template_version: Option<&str>,
+    correlation_id: Option<&str>,
+    details: serde_json::Value,
+) -> Result<(), &'static str> {
+    let Some(db) = db else {
+        return Ok(());
+    };
+    let event = document_template_audit_event(
+        actor,
+        action,
+        template_id,
+        template_version,
+        correlation_id,
+        details,
+    )?;
+    write_search_audit(db, event)
+        .await
+        .map_err(|_| "document_template_audit_write_failed")
 }
 
 fn document_template_create_version(
@@ -1445,6 +1585,27 @@ fn validate_document_template_editor_draft(
     {
         return Err("invalid_document_template_signature_block");
     }
+    if draft.signature_blocks.iter().any(|block| {
+        !document_template_signature_roles()
+            .iter()
+            .any(|role| *role == block.role.trim())
+    }) {
+        return Err("invalid_document_template_signature_block_role");
+    }
+    if let Some(template_type) = draft
+        .template_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        for required_role in document_template_required_signature_roles(template_type) {
+            if !draft.signature_blocks.iter().any(|block| {
+                block.required && block.role.trim().eq_ignore_ascii_case(required_role)
+            }) {
+                return Err("document_template_signature_block_required");
+            }
+        }
+    }
     if let Some(issue) = validate_document_template_merge_fields(draft).first() {
         return Err(issue.code);
     }
@@ -1452,7 +1613,42 @@ fn validate_document_template_editor_draft(
     Ok(())
 }
 
-const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 30] = [
+fn document_template_signature_roles() -> Vec<&'static str> {
+    vec!["internal", "customer", "carrier", "driver"]
+}
+
+fn document_template_required_signature_roles(template_type: &str) -> &'static [&'static str] {
+    match template_type {
+        "rate_confirmation" | "carrier_packet" => &["carrier"],
+        "bol" | "pod_request" => &["driver"],
+        "customer_quote" | "load_tender" => &["customer"],
+        _ => &[],
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DocumentTemplateRecipientMode {
+    Internal,
+    Customer,
+    Carrier,
+}
+
+impl DocumentTemplateRecipientMode {
+    fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value.map(str::trim).filter(|value| !value.is_empty()) {
+            None | Some("internal") => Ok(Self::Internal),
+            Some("customer") => Ok(Self::Customer),
+            Some("carrier") => Ok(Self::Carrier),
+            Some(_) => Err("invalid_document_template_recipient_mode"),
+        }
+    }
+
+    fn external(self) -> bool {
+        !matches!(self, Self::Internal)
+    }
+}
+
+const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 37] = [
     DocumentTemplateMergeFieldRecord {
         group: "load",
         value: "load.number",
@@ -1499,6 +1695,11 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 30] = [
         label: "Customer Email",
     },
     DocumentTemplateMergeFieldRecord {
+        group: "customer",
+        value: "customer.private_contact_email",
+        label: "Private Contact",
+    },
+    DocumentTemplateMergeFieldRecord {
         group: "carrier",
         value: "carrier.name",
         label: "Carrier Name",
@@ -1512,6 +1713,11 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 30] = [
         group: "carrier",
         value: "carrier.contact_email",
         label: "Carrier Email",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "carrier",
+        value: "carrier.private_contact_email",
+        label: "Private Contact",
     },
     DocumentTemplateMergeFieldRecord {
         group: "driver",
@@ -1559,6 +1765,11 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 30] = [
         label: "Total Rate",
     },
     DocumentTemplateMergeFieldRecord {
+        group: "pricing",
+        value: "pricing.margin",
+        label: "Margin",
+    },
+    DocumentTemplateMergeFieldRecord {
         group: "accessorial",
         value: "accessorial.description",
         label: "Accessorial Description",
@@ -1595,6 +1806,11 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 30] = [
     },
     DocumentTemplateMergeFieldRecord {
         group: "company",
+        value: "company.address",
+        label: "Company Address",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "company",
         value: "company.mc_number",
         label: "Company MC Number",
     },
@@ -1602,6 +1818,21 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 30] = [
         group: "company",
         value: "company.remittance_email",
         label: "Remittance Email",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "internal",
+        value: "internal.notes",
+        label: "Internal Notes",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "credentials",
+        value: "credentials.api_key",
+        label: "Credential",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "accounting",
+        value: "accounting.internal_cost",
+        label: "Internal Cost",
     },
 ];
 
@@ -1691,6 +1922,58 @@ fn validate_document_template_merge_fields(
     issues
 }
 
+fn validate_document_template_redaction_for_recipient(
+    draft: &DocumentTemplateEditorDraft,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> Vec<DocumentTemplateMergeFieldValidationIssue> {
+    if !recipient_mode.external() {
+        return Vec::new();
+    }
+
+    let mut issues = Vec::new();
+    for field in document_template_merge_fields_used(draft) {
+        if document_template_field_restricted_for_recipient(&field, recipient_mode) {
+            issues.push(DocumentTemplateMergeFieldValidationIssue {
+                code: "restricted_merge_field_for_recipient",
+                message: format!(
+                    "{} cannot render for external document recipients.",
+                    merge_field_label(&field)
+                ),
+                field: Some(field),
+            });
+        }
+    }
+    issues
+}
+
+fn validate_document_template_output_redaction(
+    draft: &DocumentTemplateEditorDraft,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> Result<(), &'static str> {
+    if validate_document_template_redaction_for_recipient(draft, recipient_mode).is_empty() {
+        Ok(())
+    } else {
+        Err("document_template_restricted_field_for_recipient")
+    }
+}
+
+fn document_template_field_restricted_for_recipient(
+    field: &str,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> bool {
+    if !recipient_mode.external() {
+        return false;
+    }
+
+    field.starts_with("internal.")
+        || field.starts_with("credentials.")
+        || field.starts_with("accounting.")
+        || matches!(
+            field,
+            "pricing.margin" | "customer.private_contact_email" | "carrier.private_contact_email"
+        )
+}
+
 fn document_template_merge_fields_used(draft: &DocumentTemplateEditorDraft) -> Vec<String> {
     [
         draft.template_body.as_str(),
@@ -1776,22 +2059,223 @@ fn document_template_preview_missing_message(label: &str) -> String {
     format!("{label} is missing for the selected load.")
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DocumentTemplateLocalizationContext {
+    timezone: String,
+    currency: String,
+}
+
+fn document_template_localization_context(
+    load_data: &HashMap<String, String>,
+) -> DocumentTemplateLocalizationContext {
+    DocumentTemplateLocalizationContext {
+        timezone: [
+            "load.timezone",
+            "customer.timezone",
+            "company.timezone",
+            "document.timezone",
+        ]
+        .iter()
+        .find_map(|field| {
+            load_data
+                .get(*field)
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "UTC".to_string()),
+        currency: ["load.currency", "customer.currency", "company.currency"]
+            .iter()
+            .find_map(|field| {
+                load_data
+                    .get(*field)
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_ascii_uppercase)
+            })
+            .unwrap_or_else(|| "USD".to_string()),
+    }
+}
+
+fn document_template_format_localized_value(
+    field: &str,
+    value: &str,
+    context: &DocumentTemplateLocalizationContext,
+) -> String {
+    if document_template_field_is_date_time(field) {
+        if let Some(formatted) = document_template_format_date_time(value, &context.timezone) {
+            return formatted;
+        }
+    }
+    if document_template_field_is_currency(field) {
+        if let Some(formatted) = document_template_format_currency(value, &context.currency) {
+            return formatted;
+        }
+    }
+    if document_template_field_is_address(field) {
+        return document_template_format_address(value);
+    }
+    value.trim().to_string()
+}
+
+fn document_template_field_is_date_time(field: &str) -> bool {
+    let field = field.to_ascii_lowercase();
+    field.ends_with("_at")
+        || field.ends_with(".date")
+        || field.contains("appointment_time")
+        || field.contains("generated_at")
+}
+
+fn document_template_field_is_currency(field: &str) -> bool {
+    let field = field.to_ascii_lowercase();
+    field.starts_with("pricing.")
+        || field.starts_with("accessorial.")
+        || field.contains("amount")
+        || field.contains("rate")
+        || field.contains("cost")
+        || field.contains("total")
+}
+
+fn document_template_field_is_address(field: &str) -> bool {
+    field.to_ascii_lowercase().ends_with("address")
+}
+
+fn document_template_format_date_time(value: &str, timezone: &str) -> Option<String> {
+    let parsed = DateTime::parse_from_rfc3339(value.trim()).ok()?;
+    let (offset, abbreviation) = document_template_timezone_offset(timezone, parsed.month());
+    Some(format!(
+        "{} {}",
+        parsed.with_timezone(&offset).format("%Y-%m-%d %H:%M"),
+        abbreviation
+    ))
+}
+
+fn document_template_timezone_offset(timezone: &str, month: u32) -> (FixedOffset, &'static str) {
+    let daylight = (3..=10).contains(&month);
+    match timezone.trim() {
+        "America/New_York" | "US/Eastern" => {
+            if daylight {
+                (FixedOffset::west_opt(4 * 3600).unwrap(), "EDT")
+            } else {
+                (FixedOffset::west_opt(5 * 3600).unwrap(), "EST")
+            }
+        }
+        "America/Chicago" | "US/Central" => {
+            if daylight {
+                (FixedOffset::west_opt(5 * 3600).unwrap(), "CDT")
+            } else {
+                (FixedOffset::west_opt(6 * 3600).unwrap(), "CST")
+            }
+        }
+        "America/Denver" | "US/Mountain" => {
+            if daylight {
+                (FixedOffset::west_opt(6 * 3600).unwrap(), "MDT")
+            } else {
+                (FixedOffset::west_opt(7 * 3600).unwrap(), "MST")
+            }
+        }
+        "America/Los_Angeles" | "US/Pacific" => {
+            if daylight {
+                (FixedOffset::west_opt(7 * 3600).unwrap(), "PDT")
+            } else {
+                (FixedOffset::west_opt(8 * 3600).unwrap(), "PST")
+            }
+        }
+        _ => (FixedOffset::east_opt(0).unwrap(), "UTC"),
+    }
+}
+
+fn document_template_format_currency(value: &str, currency: &str) -> Option<String> {
+    let normalized = value
+        .trim()
+        .trim_start_matches('$')
+        .replace(',', "")
+        .parse::<f64>()
+        .ok()?;
+    let symbol = match currency.trim().to_ascii_uppercase().as_str() {
+        "USD" => "$",
+        "CAD" => "CA$",
+        _ => "",
+    };
+    let rounded = format!("{:.2}", normalized.abs());
+    let (whole, fraction) = rounded.split_once('.').unwrap_or((rounded.as_str(), "00"));
+    let mut grouped_reversed = String::new();
+    for (index, ch) in whole.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            grouped_reversed.push(',');
+        }
+        grouped_reversed.push(ch);
+    }
+    let grouped = grouped_reversed.chars().rev().collect::<String>();
+    let sign = if normalized < 0.0 { "-" } else { "" };
+    Some(format!("{sign}{symbol}{grouped}.{fraction}"))
+}
+
+fn document_template_format_address(value: &str) -> String {
+    value
+        .split(|ch| matches!(ch, '\n' | '\r' | '\t'))
+        .flat_map(|part| part.split(','))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn render_document_template_preview(
     template_id: &str,
     load_id: &str,
     draft: &DocumentTemplateEditorDraft,
     load_data: &HashMap<String, String>,
 ) -> DocumentTemplatePreviewResponse {
-    let mut missing = Vec::new();
+    render_document_template_preview_for_recipient(
+        template_id,
+        load_id,
+        draft,
+        load_data,
+        DocumentTemplateRecipientMode::Internal,
+    )
+}
 
-    let rendered_header =
-        render_document_template_preview_text(&draft.header, load_data, &mut missing);
-    let rendered_body =
-        render_document_template_preview_text(&draft.template_body, load_data, &mut missing);
-    let rendered_footer =
-        render_document_template_preview_text(&draft.footer, load_data, &mut missing);
-    let rendered_terms =
-        render_document_template_preview_text(&draft.terms, load_data, &mut missing);
+fn render_document_template_preview_for_recipient(
+    template_id: &str,
+    load_id: &str,
+    draft: &DocumentTemplateEditorDraft,
+    load_data: &HashMap<String, String>,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> DocumentTemplatePreviewResponse {
+    let mut missing = Vec::new();
+    let localization = document_template_localization_context(load_data);
+
+    let rendered_header = render_document_template_preview_text(
+        &draft.header,
+        load_data,
+        &mut missing,
+        recipient_mode,
+        &localization,
+    );
+    let rendered_body = render_document_template_preview_text(
+        &draft.template_body,
+        load_data,
+        &mut missing,
+        recipient_mode,
+        &localization,
+    );
+    let rendered_footer = render_document_template_preview_text(
+        &draft.footer,
+        load_data,
+        &mut missing,
+        recipient_mode,
+        &localization,
+    );
+    let rendered_terms = render_document_template_preview_text(
+        &draft.terms,
+        load_data,
+        &mut missing,
+        recipient_mode,
+        &localization,
+    );
 
     DocumentTemplatePreviewResponse {
         template_id: template_id.to_string(),
@@ -1808,6 +2292,8 @@ fn render_document_template_preview_text(
     text: &str,
     load_data: &HashMap<String, String>,
     missing: &mut Vec<DocumentTemplatePreviewMissingField>,
+    recipient_mode: DocumentTemplateRecipientMode,
+    localization: &DocumentTemplateLocalizationContext,
 ) -> String {
     let mut rendered = String::new();
     let mut rest = text;
@@ -1823,11 +2309,20 @@ fn render_document_template_preview_text(
 
         let field = after_start[..end].trim();
         let label = merge_field_label(field);
+        if document_template_field_restricted_for_recipient(field, recipient_mode) {
+            rendered.push_str(&format!("[Redacted: {label}]"));
+            rest = &after_start[end + 2..];
+            continue;
+        }
         if let Some(value) = load_data
             .get(field)
             .filter(|value| !value.trim().is_empty())
         {
-            rendered.push_str(value.trim());
+            rendered.push_str(&document_template_format_localized_value(
+                field,
+                value,
+                localization,
+            ));
         } else {
             rendered.push_str(&format!("[Missing: {label}]"));
             if !missing.iter().any(|item| item.label == label) {
@@ -1891,6 +2386,28 @@ async fn document_template_preview_load_data(
     Ok(Some(data))
 }
 
+async fn document_template_existing_output_file_names(
+    db: &PgPool,
+    company_name: &str,
+    load_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select file_name
+        from documents
+        where company_name = $1 and entity_type = 'load' and entity_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_all(db)
+    .await?;
+
+    rows.into_iter()
+        .map(|row| row.try_get::<String, _>("file_name"))
+        .collect()
+}
+
 fn insert_optional_preview_value(
     data: &mut HashMap<String, String>,
     field: &str,
@@ -1906,6 +2423,7 @@ fn document_template_pdf_generation_contract(
     load_id: Uuid,
     draft: &DocumentTemplateEditorDraft,
     load_data: &HashMap<String, String>,
+    existing_file_names: &[String],
 ) -> Result<DocumentTemplateGeneratedDocumentMetadata, &'static str> {
     let preview =
         render_document_template_preview(template_id, &load_id.to_string(), draft, load_data);
@@ -1924,12 +2442,30 @@ fn document_template_pdf_generation_contract(
         .map(String::as_str)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("load");
+    let customer_name = load_data
+        .get("customer.name")
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("customer");
+    let generated_date = load_data
+        .get("document.generated_at")
+        .or_else(|| load_data.get("load.date"))
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("pending-date");
 
     Ok(DocumentTemplateGeneratedDocumentMetadata {
         id: Uuid::new_v4().to_string(),
         template_id: template_id.to_string(),
         load_id: load_id.to_string(),
-        file_name: document_template_pdf_file_name(load_number, template_type),
+        file_name: document_template_output_file_name(
+            load_number,
+            template_type,
+            customer_name,
+            generated_date,
+            "pdf",
+            existing_file_names,
+        ),
         document_type: template_type.to_string(),
         content_type: "application/pdf",
         source: "generated_template",
@@ -1942,7 +2478,22 @@ fn document_template_pdf_generation_contract(
             .map(str::trim)
             .is_some_and(|value| !value.is_empty()),
         signature_blocks_preserved: !draft.signature_blocks.is_empty(),
+        signature_blocks: document_template_generated_signature_blocks(draft),
     })
+}
+
+fn document_template_generated_signature_blocks(
+    draft: &DocumentTemplateEditorDraft,
+) -> Vec<DocumentTemplateGeneratedSignatureBlockMetadata> {
+    draft
+        .signature_blocks
+        .iter()
+        .map(|block| DocumentTemplateGeneratedSignatureBlockMetadata {
+            role: block.role.trim().to_string(),
+            label: block.label.trim().to_string(),
+            required: block.required,
+        })
+        .collect()
 }
 
 fn document_template_pdf_layout_preserved(draft: &DocumentTemplateEditorDraft) -> bool {
@@ -1955,26 +2506,51 @@ fn document_template_pdf_layout_preserved(draft: &DocumentTemplateEditorDraft) -
     )
 }
 
-fn document_template_pdf_file_name(load_number: &str, document_type: &str) -> String {
-    format!(
-        "{}-{}.pdf",
-        safe_document_template_pdf_file_part(load_number),
-        safe_document_template_pdf_file_part(document_type)
-    )
+fn document_template_output_file_name(
+    load_number: &str,
+    document_type: &str,
+    customer_name: &str,
+    date: &str,
+    extension: &str,
+    existing_file_names: &[String],
+) -> String {
+    let extension = safe_document_template_extension(extension);
+    let base = format!(
+        "{}-{}-{}-{}",
+        safe_document_template_file_part(load_number),
+        safe_document_template_file_part(document_type).to_ascii_lowercase(),
+        safe_document_template_file_part(customer_name),
+        safe_document_template_date_part(date)
+    );
+    let mut file_name = format!("{base}.{extension}");
+    let mut suffix = 2;
+    while existing_file_names
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&file_name))
+    {
+        file_name = format!("{base}-{suffix}.{extension}");
+        suffix += 1;
+    }
+    file_name
 }
 
-fn safe_document_template_pdf_file_part(value: &str) -> String {
-    let safe: String = value
-        .trim()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
-            } else {
-                '-'
+fn safe_document_template_file_part(value: &str) -> String {
+    let mut safe = String::new();
+    let mut last_was_separator = false;
+    for ch in value.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            safe.push(ch);
+            last_was_separator = false;
+        } else if ch == '-' {
+            if !last_was_separator {
+                safe.push('-');
+                last_was_separator = true;
             }
-        })
-        .collect();
+        } else if !last_was_separator {
+            safe.push('-');
+            last_was_separator = true;
+        }
+    }
     let safe = safe.trim_matches('-');
     if safe.is_empty() {
         "document".to_string()
@@ -1983,10 +2559,39 @@ fn safe_document_template_pdf_file_part(value: &str) -> String {
     }
 }
 
+fn safe_document_template_date_part(value: &str) -> String {
+    let date = value.trim();
+    if date.len() >= 10 {
+        let candidate = &date[..10];
+        if candidate.chars().enumerate().all(|(index, ch)| {
+            matches!(index, 4 | 7) && ch == '-' || !matches!(index, 4 | 7) && ch.is_ascii_digit()
+        }) {
+            return candidate.to_string();
+        }
+    }
+    safe_document_template_file_part(date)
+}
+
+fn safe_document_template_extension(value: &str) -> String {
+    let safe = value
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>();
+    if safe.is_empty() {
+        "bin".to_string()
+    } else {
+        safe.to_ascii_lowercase()
+    }
+}
+
 fn document_template_docx_export_contract(
     template_id: &str,
     load_id: Uuid,
     draft: &DocumentTemplateEditorDraft,
+    load_data: &HashMap<String, String>,
+    existing_file_names: &[String],
 ) -> Result<DocumentTemplateDocxExportResponse, &'static str> {
     let template_type = draft
         .template_type
@@ -1999,10 +2604,34 @@ fn document_template_docx_export_contract(
         return Err("document_template_docx_export_not_permitted");
     }
 
+    let load_number = load_data
+        .get("load.number")
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(template_id);
+    let customer_name = load_data
+        .get("customer.name")
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("customer");
+    let generated_date = load_data
+        .get("document.generated_at")
+        .or_else(|| load_data.get("load.date"))
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("pending-date");
+
     Ok(DocumentTemplateDocxExportResponse {
         template_id: template_id.to_string(),
         load_id: load_id.to_string(),
-        file_name: document_template_docx_file_name(template_id, template_type),
+        file_name: document_template_output_file_name(
+            load_number,
+            template_type,
+            customer_name,
+            generated_date,
+            "docx",
+            existing_file_names,
+        ),
         content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         disposition: "attachment",
         headers_preserved: !draft.header.trim().is_empty(),
@@ -2010,6 +2639,7 @@ fn document_template_docx_export_contract(
         tables_preserved: document_template_body_contains_table(&draft.template_body),
         merge_fields_preserved: !document_template_merge_fields_used(draft).is_empty(),
         legal_sections_preserved: !draft.terms.trim().is_empty(),
+        signature_blocks_preserved: !draft.signature_blocks.is_empty(),
     })
 }
 
@@ -2031,14 +2661,6 @@ fn document_template_docx_export_permitted(template_type: &str) -> bool {
 
 fn document_template_body_contains_table(body: &str) -> bool {
     body.lines().any(|line| line.matches('|').count() >= 2)
-}
-
-fn document_template_docx_file_name(template_id: &str, document_type: &str) -> String {
-    format!(
-        "{}-{}.docx",
-        safe_document_template_pdf_file_part(template_id),
-        safe_document_template_pdf_file_part(document_type)
-    )
 }
 
 fn template_type_label(template_type: &str) -> String {
@@ -2222,6 +2844,75 @@ async fn save_document_template_assignment(
         Ok(response) => Json(response).into_response(),
         Err(error) => api_error(StatusCode::BAD_REQUEST, error),
     }
+}
+
+async fn create_document_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut request): Json<DocumentTemplateCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "create") {
+        return response;
+    }
+
+    let template_name = request.template_name.trim();
+    if template_name.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "document_template_name_required");
+    }
+    let template_type = match validate_document_template_category(&request.template_type) {
+        Ok(template_type) => template_type,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    request.draft.template_type = Some(template_type.to_string());
+    if let Err(error) = validate_document_template_editor_draft(&request.draft) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let template_id = format!(
+        "tmpl-{}",
+        safe_document_template_file_part(template_name).to_ascii_lowercase()
+    );
+    let version = document_template_create_version(&template_id, None, request.draft);
+    let template = DocumentTemplateLibraryRecord {
+        id: template_id.clone(),
+        template_name: template_name.to_string(),
+        category: template_type.to_string(),
+        document_type: template_type.to_string(),
+        status: "draft".to_string(),
+        version: version.version.clone(),
+        owner: Some(user.email.clone()),
+        updated_at: "pending_persisted_timestamp".to_string(),
+        usage_count: 0,
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    if let Err(error) = write_document_template_audit(
+        state.db.as_ref(),
+        &user,
+        "create",
+        &template_id,
+        Some(&version.version),
+        correlation_id.as_deref(),
+        serde_json::json!({
+            "template_name": template.template_name.as_str(),
+            "template_type": template.document_type.as_str(),
+        }),
+    )
+    .await
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(DocumentTemplateCreateResponse { template, version }),
+    )
+        .into_response()
 }
 
 async fn resolve_document_template_assignment(
@@ -2451,6 +3142,14 @@ async fn preview_document_template(
     if let Err(error) = validate_document_template_editor_draft(&draft) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    let recipient_mode =
+        match DocumentTemplateRecipientMode::parse(request.recipient_mode.as_deref()) {
+            Ok(recipient_mode) => recipient_mode,
+            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        };
+    if let Err(error) = validate_document_template_output_redaction(&draft, recipient_mode) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
 
     let Some(db) = state.db.as_ref() else {
         return api_error(
@@ -2475,11 +3174,12 @@ async fn preview_document_template(
         }
     };
 
-    Json(render_document_template_preview(
+    Json(render_document_template_preview_for_recipient(
         &template_id,
         &load_id.to_string(),
         &draft,
         &load_data,
+        recipient_mode,
     ))
     .into_response()
 }
@@ -2537,6 +3237,14 @@ async fn generate_document_template_pdf(
     if let Err(error) = validate_document_template_editor_draft(&draft) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    let recipient_mode =
+        match DocumentTemplateRecipientMode::parse(request.recipient_mode.as_deref()) {
+            Ok(recipient_mode) => recipient_mode,
+            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        };
+    if let Err(error) = validate_document_template_output_redaction(&draft, recipient_mode) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
     if let Err(error) = validate_document_template_generation_status(
         request.template_status.as_deref().unwrap_or("active"),
         request.allow_inactive_generation.unwrap_or(false),
@@ -2567,11 +3275,23 @@ async fn generate_document_template_pdf(
         }
     };
 
+    let existing_file_names =
+        match document_template_existing_output_file_names(db, company_name, load_id).await {
+            Ok(file_names) => file_names,
+            Err(_) => {
+                return api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "document_template_output_names_unavailable",
+                )
+            }
+        };
+
     let document = match document_template_pdf_generation_contract(
         &template_id,
         load_id,
         &draft,
         &load_data,
+        &existing_file_names,
     ) {
         Ok(document) => document,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
@@ -2603,20 +3323,41 @@ async fn generate_document_template_pdf(
     .execute(db)
     .await
     {
-        Ok(_) => (
-            StatusCode::CREATED,
-            Json(DocumentTemplatePdfGenerationResponse {
-                template_id,
-                load_id: load_id.to_string(),
-                document,
-                output: DocumentTemplatePdfOutput {
-                    content_type: "application/pdf",
-                    disposition: "attachment",
-                    metadata_recorded: true,
-                },
-            }),
-        )
-            .into_response(),
+        Ok(_) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if let Err(error) = write_document_template_audit(
+                state.db.as_ref(),
+                &user,
+                "generate",
+                &template_id,
+                Some(document.template_version),
+                correlation_id.as_deref(),
+                serde_json::json!({
+                    "load_id": load_id.to_string(),
+                    "generated_document_id": document.id.as_str(),
+                    "file_name": document.file_name.as_str(),
+                    "document_type": document.document_type.as_str(),
+                }),
+            )
+            .await
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+            }
+            (
+                StatusCode::CREATED,
+                Json(DocumentTemplatePdfGenerationResponse {
+                    template_id,
+                    load_id: load_id.to_string(),
+                    document,
+                    output: DocumentTemplatePdfOutput {
+                        content_type: "application/pdf",
+                        disposition: "attachment",
+                        metadata_recorded: true,
+                    },
+                }),
+            )
+                .into_response()
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "document_template_pdf_metadata_record_failed",
@@ -2677,6 +3418,14 @@ async fn export_document_template_docx(
     if let Err(error) = validate_document_template_editor_draft(&draft) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    let recipient_mode =
+        match DocumentTemplateRecipientMode::parse(request.recipient_mode.as_deref()) {
+            Ok(recipient_mode) => recipient_mode,
+            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        };
+    if let Err(error) = validate_document_template_output_redaction(&draft, recipient_mode) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
     if let Err(error) = validate_document_template_generation_status(
         request.template_status.as_deref().unwrap_or("active"),
         request.allow_inactive_generation.unwrap_or(false),
@@ -2691,8 +3440,8 @@ async fn export_document_template_docx(
         );
     };
 
-    match document_template_preview_load_data(db, company_name, load_id).await {
-        Ok(Some(_)) => {}
+    let load_data = match document_template_preview_load_data(db, company_name, load_id).await {
+        Ok(Some(load_data)) => load_data,
         Ok(None) => {
             return api_error(
                 StatusCode::NOT_FOUND,
@@ -2705,10 +3454,47 @@ async fn export_document_template_docx(
                 "document_template_docx_data_unavailable",
             )
         }
-    }
+    };
 
-    match document_template_docx_export_contract(&template_id, load_id, &draft) {
-        Ok(export) => Json(export).into_response(),
+    let existing_file_names =
+        match document_template_existing_output_file_names(db, company_name, load_id).await {
+            Ok(file_names) => file_names,
+            Err(_) => {
+                return api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "document_template_output_names_unavailable",
+                )
+            }
+        };
+
+    match document_template_docx_export_contract(
+        &template_id,
+        load_id,
+        &draft,
+        &load_data,
+        &existing_file_names,
+    ) {
+        Ok(export) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if let Err(error) = write_document_template_audit(
+                state.db.as_ref(),
+                &user,
+                "download",
+                &template_id,
+                Some("draft"),
+                correlation_id.as_deref(),
+                serde_json::json!({
+                    "load_id": load_id.to_string(),
+                    "file_name": export.file_name.as_str(),
+                    "content_type": export.content_type,
+                }),
+            )
+            .await
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+            }
+            Json(export).into_response()
+        }
         Err(error) => api_error(StatusCode::FORBIDDEN, error),
     }
 }
@@ -2793,7 +3579,27 @@ async fn clone_document_template(
     }
 
     match document_template_clone_template(&template_id, request) {
-        Ok(response) => Json(response).into_response(),
+        Ok(response) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if let Err(error) = write_document_template_audit(
+                state.db.as_ref(),
+                &user,
+                "create",
+                &response.template.id,
+                Some(&response.version.version),
+                correlation_id.as_deref(),
+                serde_json::json!({
+                    "source_template_id": response.source_template_id.as_str(),
+                    "template_name": response.template.template_name.as_str(),
+                    "clone": true,
+                }),
+            )
+            .await
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+            }
+            Json(response).into_response()
+        }
         Err(error) => api_error(StatusCode::BAD_REQUEST, error),
     }
 }
@@ -2871,7 +3677,32 @@ async fn update_document_template_state(
         request.required_document_mappings.as_deref(),
         request.reason.as_deref(),
     ) {
-        Ok(transition) => Json(transition).into_response(),
+        Ok(transition) => {
+            let audit_action = match transition.status.as_str() {
+                "active" => "publish",
+                "archived" | "retired" => "archive",
+                _ => "edit",
+            };
+            let correlation_id = correlation_id_from_headers(&headers);
+            if let Err(error) = write_document_template_audit(
+                state.db.as_ref(),
+                &user,
+                audit_action,
+                &template_id,
+                Some("draft"),
+                correlation_id.as_deref(),
+                serde_json::json!({
+                    "from_status": transition.previous_status.as_str(),
+                    "to_status": transition.status.as_str(),
+                    "reason": transition.audit_event.reason.as_deref(),
+                }),
+            )
+            .await
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+            }
+            Json(transition).into_response()
+        }
         Err(error) => api_error(StatusCode::BAD_REQUEST, error),
     }
 }
@@ -2896,11 +3727,31 @@ async fn approve_document_template(
         &request.template_type,
         request.note.as_deref().unwrap_or_default(),
     ) {
-        Ok(approval) => Json(DocumentTemplateApprovalResponse {
-            template_id,
-            approval,
-        })
-        .into_response(),
+        Ok(approval) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if let Err(error) = write_document_template_audit(
+                state.db.as_ref(),
+                &user,
+                "approve",
+                &template_id,
+                Some("draft"),
+                correlation_id.as_deref(),
+                serde_json::json!({
+                    "template_type": approval.template_type.as_str(),
+                    "approval_status": approval.status,
+                    "note": approval.note.as_deref(),
+                }),
+            )
+            .await
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+            }
+            Json(DocumentTemplateApprovalResponse {
+                template_id,
+                approval,
+            })
+            .into_response()
+        }
         Err(error) => api_error(StatusCode::BAD_REQUEST, error),
     }
 }
@@ -2946,10 +3797,73 @@ async fn save_document_template_editor(
         return api_error(StatusCode::BAD_REQUEST, error);
     }
 
+    let version = document_template_create_version(&template_id, None, draft);
+    let correlation_id = correlation_id_from_headers(&headers);
+    if let Err(error) = write_document_template_audit(
+        state.db.as_ref(),
+        &user,
+        "edit",
+        &template_id,
+        Some(&version.version),
+        correlation_id.as_deref(),
+        serde_json::json!({
+            "changed_sections": document_template_editor_sections(),
+        }),
+    )
+    .await
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    }
+
     Json(DocumentTemplateEditorSaveResponse {
-        version: document_template_create_version(&template_id, None, draft),
+        version,
         template_id,
         draft_saved: true,
+    })
+    .into_response()
+}
+
+async fn delete_document_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "archive") {
+        return response;
+    }
+
+    if template_id.trim().is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "document_template_delete_id_required",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    if let Err(error) = write_document_template_audit(
+        state.db.as_ref(),
+        &user,
+        "delete",
+        &template_id,
+        Some("draft"),
+        correlation_id.as_deref(),
+        serde_json::json!({
+            "delete_mode": "soft_delete",
+        }),
+    )
+    .await
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    }
+
+    Json(DocumentTemplateDeleteResponse {
+        template_id,
+        deleted: true,
     })
     .into_response()
 }
@@ -3126,6 +4040,60 @@ mod tests {
     }
 
     #[test]
+    fn document_template_signature_blocks_support_expected_roles_and_required_template_types() {
+        assert_eq!(
+            document_template_signature_roles(),
+            vec!["internal", "customer", "carrier", "driver"]
+        );
+
+        let rate_confirmation_without_signature = DocumentTemplateEditorDraft {
+            template_type: Some("rate_confirmation".to_string()),
+            template_body: "{{load.number}} {{carrier.name}} {{pricing.total_rate}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&rate_confirmation_without_signature),
+            Err("document_template_signature_block_required")
+        );
+
+        let rate_confirmation_with_carrier_signature = DocumentTemplateEditorDraft {
+            signature_blocks: vec![DocumentTemplateSignatureBlock {
+                role: "carrier".to_string(),
+                label: "Carrier Signature".to_string(),
+                required: true,
+            }],
+            ..rate_confirmation_without_signature.clone()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&rate_confirmation_with_carrier_signature),
+            Ok(())
+        );
+
+        let custom_without_signature = DocumentTemplateEditorDraft {
+            template_type: Some("custom".to_string()),
+            template_body: "Internal memo".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&custom_without_signature),
+            Ok(())
+        );
+
+        let invalid_signature_role = DocumentTemplateEditorDraft {
+            signature_blocks: vec![DocumentTemplateSignatureBlock {
+                role: "broker".to_string(),
+                label: "Broker Signature".to_string(),
+                required: true,
+            }],
+            ..custom_without_signature
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&invalid_signature_role),
+            Err("invalid_document_template_signature_block_role")
+        );
+    }
+
+    #[test]
     fn document_template_editor_contract_rejects_incomplete_or_unsafe_save_values() {
         let mut draft = DocumentTemplateEditorDraft::default();
         assert_eq!(
@@ -3163,6 +4131,9 @@ mod tests {
                 "accessorial",
                 "document",
                 "company",
+                "internal",
+                "credentials",
+                "accounting",
             ]
         );
         assert!(document_template_merge_field_values().contains(&"load.number"));
@@ -3175,6 +4146,10 @@ mod tests {
         assert!(document_template_merge_field_values().contains(&"accessorial.total"));
         assert!(document_template_merge_field_values().contains(&"document.name"));
         assert!(document_template_merge_field_values().contains(&"company.legal_name"));
+        assert!(document_template_merge_field_values().contains(&"company.address"));
+        assert!(document_template_merge_field_values().contains(&"internal.notes"));
+        assert!(document_template_merge_field_values().contains(&"credentials.api_key"));
+        assert!(document_template_merge_field_values().contains(&"accounting.internal_cost"));
     }
 
     #[test]
@@ -3298,6 +4273,109 @@ mod tests {
     }
 
     #[test]
+    fn document_template_customer_preview_blocks_restricted_internal_and_accounting_fields() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body:
+                "{{load.number}} {{customer.name}} {{pricing.total_rate}} {{pricing.margin}} {{internal.notes}}"
+                    .to_string(),
+            terms: "{{company.legal_name}} {{customer.private_contact_email}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        let issues = validate_document_template_redaction_for_recipient(
+            &draft,
+            DocumentTemplateRecipientMode::Customer,
+        );
+
+        assert_eq!(
+            issues
+                .iter()
+                .map(|issue| (issue.code, issue.field.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "restricted_merge_field_for_recipient",
+                    Some("pricing.margin")
+                ),
+                (
+                    "restricted_merge_field_for_recipient",
+                    Some("internal.notes")
+                ),
+                (
+                    "restricted_merge_field_for_recipient",
+                    Some("customer.private_contact_email")
+                ),
+            ]
+        );
+
+        let mut load_data = HashMap::new();
+        load_data.insert("load.number".to_string(), "SBR-100".to_string());
+        load_data.insert("customer.name".to_string(), "Acme".to_string());
+        load_data.insert("pricing.total_rate".to_string(), "$1,250".to_string());
+        load_data.insert("pricing.margin".to_string(), "$300".to_string());
+        load_data.insert("internal.notes".to_string(), "Do not show".to_string());
+        load_data.insert(
+            "customer.private_contact_email".to_string(),
+            "owner@example.com".to_string(),
+        );
+        load_data.insert(
+            "company.legal_name".to_string(),
+            "Saber Logistics".to_string(),
+        );
+
+        let preview = render_document_template_preview_for_recipient(
+            "tmpl-1",
+            "load-1",
+            &draft,
+            &load_data,
+            DocumentTemplateRecipientMode::Customer,
+        );
+
+        assert!(!preview.rendered_body.contains("$300"));
+        assert!(!preview.rendered_body.contains("Do not show"));
+        assert!(!preview.rendered_terms.contains("owner@example.com"));
+        assert!(preview.rendered_body.contains("[Redacted: Margin]"));
+        assert!(preview.rendered_body.contains("[Redacted: Internal Notes]"));
+        assert!(preview
+            .rendered_terms
+            .contains("[Redacted: Private Contact]"));
+    }
+
+    #[test]
+    fn document_template_carrier_generation_blocks_customer_private_and_credential_fields() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("rate_confirmation".to_string()),
+            template_body:
+                "{{load.number}} {{carrier.name}} {{pricing.total_rate}} {{customer.private_contact_email}} {{credentials.api_key}}"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        assert_eq!(
+            validate_document_template_output_redaction(
+                &draft,
+                DocumentTemplateRecipientMode::Carrier,
+            ),
+            Err("document_template_restricted_field_for_recipient")
+        );
+
+        let issues = validate_document_template_redaction_for_recipient(
+            &draft,
+            DocumentTemplateRecipientMode::Carrier,
+        );
+        assert_eq!(issues.len(), 2);
+        assert!(issues.iter().any(|issue| {
+            issue.code == "restricted_merge_field_for_recipient"
+                && issue.field.as_deref() == Some("customer.private_contact_email")
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.code == "restricted_merge_field_for_recipient"
+                && issue.field.as_deref() == Some("credentials.api_key")
+        }));
+    }
+
+    #[test]
     fn document_template_pdf_generation_contract_records_document_metadata() {
         let draft = DocumentTemplateEditorDraft {
             template_type: Some("bol".to_string()),
@@ -3315,6 +4393,10 @@ mod tests {
         let load_data = HashMap::from([
             ("load.number".to_string(), "SBR-555".to_string()),
             ("customer.name".to_string(), "Acme Foods".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
             ("stop.pickup_city".to_string(), "Dallas".to_string()),
             ("stop.delivery_city".to_string(), "Tulsa".to_string()),
         ]);
@@ -3324,10 +4406,11 @@ mod tests {
             Uuid::from_u128(5),
             &draft,
             &load_data,
+            &[],
         )
         .expect("pdf generation contract should be valid");
 
-        assert_eq!(generated.file_name, "SBR-555-bol.pdf");
+        assert_eq!(generated.file_name, "SBR-555-bol-Acme-Foods-2026-05-31.pdf");
         assert_eq!(generated.document_type, "bol");
         assert_eq!(generated.content_type, "application/pdf");
         assert_eq!(generated.source, "generated_template");
@@ -3336,6 +4419,164 @@ mod tests {
         assert!(generated.layout_preserved);
         assert!(generated.branding_preserved);
         assert!(generated.signature_blocks_preserved);
+    }
+
+    #[test]
+    fn document_template_generation_preserves_signature_metadata() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("bol".to_string()),
+            template_body:
+                "{{load.number}} {{stop.pickup_city}} {{stop.delivery_city}} {{customer.name}}"
+                    .to_string(),
+            signature_blocks: vec![
+                DocumentTemplateSignatureBlock {
+                    role: "driver".to_string(),
+                    label: "Driver Signature".to_string(),
+                    required: true,
+                },
+                DocumentTemplateSignatureBlock {
+                    role: "customer".to_string(),
+                    label: "Customer Acknowledgement".to_string(),
+                    required: false,
+                },
+            ],
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("load.number".to_string(), "SBR-777".to_string()),
+            ("customer.name".to_string(), "Cedar Retail".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+            ("stop.pickup_city".to_string(), "Austin".to_string()),
+            ("stop.delivery_city".to_string(), "Waco".to_string()),
+        ]);
+
+        let generated = document_template_pdf_generation_contract(
+            "tmpl-1",
+            Uuid::from_u128(5),
+            &draft,
+            &load_data,
+            &[],
+        )
+        .expect("pdf generation contract should be valid");
+
+        assert!(generated.signature_blocks_preserved);
+        assert_eq!(generated.signature_blocks.len(), 2);
+        assert_eq!(generated.signature_blocks[0].role, "driver");
+        assert_eq!(generated.signature_blocks[0].label, "Driver Signature");
+        assert!(generated.signature_blocks[0].required);
+        assert_eq!(generated.signature_blocks[1].role, "customer");
+        assert_eq!(
+            generated.signature_blocks[1].label,
+            "Customer Acknowledgement"
+        );
+        assert!(!generated.signature_blocks[1].required);
+    }
+
+    #[test]
+    fn document_template_output_file_names_include_load_type_customer_and_date() {
+        let file_name = document_template_output_file_name(
+            " SBR/555 ",
+            "Rate Confirmation",
+            " ACME Foods, Inc. ",
+            "2026-05-31T14:15:00Z",
+            "pdf",
+            &[],
+        );
+
+        assert_eq!(
+            file_name,
+            "SBR-555-rate-confirmation-ACME-Foods-Inc-2026-05-31.pdf"
+        );
+    }
+
+    #[test]
+    fn document_template_output_file_names_remove_unsafe_characters_and_avoid_collisions() {
+        let existing = vec![
+            "SBR-555-invoice-ACME-Foods-2026-05-31.pdf".to_string(),
+            "SBR-555-invoice-ACME-Foods-2026-05-31-2.pdf".to_string(),
+        ];
+
+        let file_name = document_template_output_file_name(
+            "SBR:555",
+            "invoice",
+            "ACME/Foods?",
+            "2026-05-31",
+            ".pdf",
+            &existing,
+        );
+
+        assert_eq!(file_name, "SBR-555-invoice-ACME-Foods-2026-05-31-3.pdf");
+        assert!(!file_name.contains(':'));
+        assert!(!file_name.contains('/'));
+        assert!(!file_name.contains('?'));
+    }
+
+    #[test]
+    fn document_template_localization_formats_dates_times_currency_and_addresses() {
+        let context = DocumentTemplateLocalizationContext {
+            timezone: "America/Chicago".to_string(),
+            currency: "USD".to_string(),
+        };
+
+        assert_eq!(
+            document_template_format_localized_value(
+                "document.generated_at",
+                "2026-05-31T14:15:00Z",
+                &context
+            ),
+            "2026-05-31 09:15 CDT"
+        );
+        assert_eq!(
+            document_template_format_localized_value("pricing.total_rate", "1250.5", &context),
+            "$1,250.50"
+        );
+        assert_eq!(
+            document_template_format_localized_value(
+                "company.address",
+                "100 Main St\n Chicago, IL 60601",
+                &context
+            ),
+            "100 Main St, Chicago, IL 60601"
+        );
+    }
+
+    #[test]
+    fn document_template_preview_uses_load_customer_or_company_timezone_rules() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("custom".to_string()),
+            template_body:
+                "Generated {{document.generated_at}} total {{pricing.total_rate}} remit {{company.address}}"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T14:15:00Z".to_string(),
+            ),
+            ("pricing.total_rate".to_string(), "1250.5".to_string()),
+            (
+                "company.address".to_string(),
+                "100 Main St\nChicago, IL 60601".to_string(),
+            ),
+            ("load.timezone".to_string(), "America/New_York".to_string()),
+            (
+                "customer.timezone".to_string(),
+                "America/Chicago".to_string(),
+            ),
+            ("company.timezone".to_string(), "UTC".to_string()),
+            ("customer.currency".to_string(), "USD".to_string()),
+        ]);
+
+        let preview = render_document_template_preview("tmpl-1", "load-1", &draft, &load_data);
+
+        assert_eq!(
+            preview.rendered_body,
+            "Generated 2026-05-31 10:15 EDT total $1,250.50 remit 100 Main St, Chicago, IL 60601"
+        );
     }
 
     #[test]
@@ -3354,7 +4595,8 @@ mod tests {
                 "tmpl-1",
                 Uuid::from_u128(5),
                 &draft,
-                &load_data
+                &load_data,
+                &[]
             )
             .unwrap_err(),
             "document_template_pdf_missing_data"
@@ -3371,11 +4613,28 @@ mod tests {
             terms: "Legal terms stay editable.".to_string(),
             ..DocumentTemplateEditorDraft::default()
         };
+        let load_data = HashMap::from([
+            ("load.number".to_string(), "SBR-888".to_string()),
+            ("customer.name".to_string(), "Acme Foods".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+        ]);
 
-        let export = document_template_docx_export_contract("tmpl-1", Uuid::from_u128(8), &draft)
-            .expect("docx export contract should be valid");
+        let export = document_template_docx_export_contract(
+            "tmpl-1",
+            Uuid::from_u128(8),
+            &draft,
+            &load_data,
+            &[],
+        )
+        .expect("docx export contract should be valid");
 
-        assert_eq!(export.file_name, "tmpl-1-custom.docx");
+        assert_eq!(
+            export.file_name,
+            "SBR-888-custom-Acme-Foods-2026-05-31.docx"
+        );
         assert_eq!(
             export.content_type,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -3397,8 +4656,14 @@ mod tests {
         };
 
         assert_eq!(
-            document_template_docx_export_contract("tmpl-1", Uuid::from_u128(8), &draft)
-                .unwrap_err(),
+            document_template_docx_export_contract(
+                "tmpl-1",
+                Uuid::from_u128(8),
+                &draft,
+                &HashMap::new(),
+                &[]
+            )
+            .unwrap_err(),
             "document_template_docx_export_not_permitted"
         );
     }
@@ -4013,6 +5278,120 @@ mod tests {
         assert_eq!(
             validate_document_template_action_permission(&missing, "publish"),
             Err("document_template_permission_forbidden")
+        );
+    }
+
+    #[test]
+    fn document_template_audit_event_covers_required_mutation_operations() {
+        let actor = crate::api::auth::AuthUser {
+            id: Uuid::nil(),
+            email: "ops@sabertms.com".to_string(),
+            display_name: "Ops User".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![],
+        };
+
+        let operations = [
+            (
+                "create",
+                "POST /api/document-templates",
+                "document_template_created",
+            ),
+            (
+                "edit",
+                "PUT /api/document-templates/:template_id/editor",
+                "document_template_edited",
+            ),
+            (
+                "approve",
+                "POST /api/document-templates/:template_id/approval",
+                "document_template_approved",
+            ),
+            (
+                "publish",
+                "POST /api/document-templates/:template_id/state",
+                "document_template_published",
+            ),
+            (
+                "archive",
+                "POST /api/document-templates/:template_id/state",
+                "document_template_archived",
+            ),
+            (
+                "generate",
+                "POST /api/document-templates/:template_id/generate/pdf",
+                "document_template_generated",
+            ),
+            (
+                "download",
+                "POST /api/document-templates/:template_id/export/docx",
+                "document_template_downloaded",
+            ),
+            (
+                "delete",
+                "DELETE /api/document-templates/:template_id",
+                "document_template_deleted",
+            ),
+        ];
+
+        for (action, route, operation) in operations {
+            let event = document_template_audit_event(
+                &actor,
+                action,
+                "tmpl-1",
+                Some("v7"),
+                Some("req-123"),
+                serde_json::json!({"note": "safe"}),
+            )
+            .expect("audit event should build");
+
+            assert_eq!(event.route, route);
+            assert_eq!(event.operation, operation);
+            assert_eq!(event.result_type.as_deref(), Some("document_template"));
+            assert_eq!(event.record_id.as_deref(), Some("tmpl-1"));
+            assert_eq!(event.correlation_id.as_deref(), Some("req-123"));
+            assert_eq!(event.filters["actor"], "ops@sabertms.com");
+            assert_eq!(event.filters["template_id"], "tmpl-1");
+            assert_eq!(event.filters["template_version"], "v7");
+            assert_eq!(event.filters["timestamp"], "pending_persisted_timestamp");
+            assert_eq!(event.filters["details"]["note"], "safe");
+        }
+    }
+
+    #[test]
+    fn document_template_audit_event_redacts_sensitive_details() {
+        let actor = crate::api::auth::AuthUser {
+            id: Uuid::nil(),
+            email: "ops@sabertms.com".to_string(),
+            display_name: "Ops User".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![],
+        };
+
+        let event = document_template_audit_event(
+            &actor,
+            "edit",
+            "tmpl-1",
+            Some("v2"),
+            Some("req-123"),
+            serde_json::json!({
+                "password": "do-not-store",
+                "api_token": "do-not-store",
+                "nested": {"credential": "do-not-store"},
+                "template_body": "Body {{customer.name}}"
+            }),
+        )
+        .expect("audit event should build");
+
+        assert_eq!(event.filters["details"]["password"], "[redacted]");
+        assert_eq!(event.filters["details"]["api_token"], "[redacted]");
+        assert_eq!(
+            event.filters["details"]["nested"]["credential"],
+            "[redacted]"
+        );
+        assert_eq!(
+            event.filters["details"]["template_body"],
+            "Body {{customer.name}}"
         );
     }
 }

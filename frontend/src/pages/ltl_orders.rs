@@ -15,6 +15,7 @@ const LTL_ORDER_ROUTING_GUIDE_ROUTE_SUFFIX: &str = "routing-guide";
 const LTL_ORDER_ETA_ROUTE_SUFFIX: &str = "eta";
 const LTL_ORDER_TRACKING_EVENTS_ROUTE_SUFFIX: &str = "tracking-events";
 const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
+const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
 const LTL_TRACKING_EVENT_STATUSES: &[&str] = &[
     "pickup",
     "in_transit",
@@ -35,6 +36,15 @@ const LTL_EXCEPTION_TYPES: &[&str] = &[
     "refusal",
     "appointment_issue",
     "carrier_delay",
+];
+const LTL_DOCUMENT_TYPES: &[&str] = &[
+    "bol",
+    "pod",
+    "delivery_receipt",
+    "invoice",
+    "claim_document",
+    "photo",
+    "carrier_document",
 ];
 const LTL_VALID_FREIGHT_CLASSES: &[&str] = &[
     "50", "55", "60", "65", "70", "77.5", "85", "92.5", "100", "110", "125", "150", "175", "200",
@@ -106,6 +116,8 @@ struct LtlOrderIntakeDraft {
     tracking_events: Vec<LtlTrackingEvent>,
     #[serde(default)]
     exceptions: Vec<LtlException>,
+    #[serde(default)]
+    document_management: Option<LtlDocumentManagementState>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -246,6 +258,38 @@ struct LtlDocumentGenerationDraft {
     documents: Vec<LtlGeneratedDocument>,
     actor: String,
     generated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlManagedDocumentInput {
+    document_id: String,
+    document_type: String,
+    label: String,
+    scan_state: String,
+    permission: String,
+    source: String,
+    uploaded_by: String,
+    uploaded_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlManagedDocument {
+    document_id: String,
+    document_type: String,
+    label: String,
+    scan_state: String,
+    permission: String,
+    source: String,
+    uploaded_by: String,
+    uploaded_at: String,
+    release_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDocumentManagementState {
+    order_id: String,
+    documents: Vec<LtlManagedDocument>,
+    missing_required_documents: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -677,6 +721,30 @@ fn ltl_order_document_regeneration_route(order_id: &str, document_id: &str) -> S
     format!(
         "/api/ltl/orders/{}/documents/{}/regenerate",
         order_id.trim_matches('/'),
+        document_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_documents_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_document_link_route(order_id: &str, document_id: &str) -> String {
+    format!(
+        "{}/{}/link",
+        ltl_order_documents_route(order_id),
+        document_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_document_scan_route(order_id: &str, document_id: &str) -> String {
+    format!(
+        "{}/{}/scan",
+        ltl_order_documents_route(order_id),
         document_id.trim_matches('/')
     )
 }
@@ -1325,6 +1393,93 @@ fn ltl_document_regeneration_audit_event(document: &LtlGeneratedDocument) -> Str
     )
 }
 
+fn ltl_valid_document_types() -> Vec<&'static str> {
+    LTL_DOCUMENT_TYPES.to_vec()
+}
+
+fn ltl_managed_document_release_state(
+    document: &LtlManagedDocumentInput,
+    permissions: &[&str],
+) -> String {
+    if document.scan_state.trim() != "clean" {
+        format!("blocked_scan_{}", document.scan_state.trim())
+    } else if !permissions
+        .iter()
+        .any(|permission| *permission == document.permission.trim())
+    {
+        "restricted".to_string()
+    } else {
+        "available".to_string()
+    }
+}
+
+fn ltl_manage_documents(
+    order_id: &str,
+    documents: &[LtlManagedDocumentInput],
+    permissions: &[&str],
+    required_documents: &[&str],
+) -> Result<LtlDocumentManagementState, &'static str> {
+    let normalized_order_id = order_id.trim();
+    if normalized_order_id.is_empty() {
+        return Err("ltl_document_order_required");
+    }
+
+    let mut managed = Vec::with_capacity(documents.len());
+    for document in documents {
+        let document_type = document.document_type.trim();
+        if !LTL_DOCUMENT_TYPES.contains(&document_type) {
+            return Err("ltl_document_type_invalid");
+        }
+        if document.document_id.trim().is_empty() {
+            return Err("ltl_document_id_required");
+        }
+        if document.scan_state.trim().is_empty() {
+            return Err("ltl_document_scan_state_required");
+        }
+        managed.push(LtlManagedDocument {
+            document_id: document.document_id.trim().to_string(),
+            document_type: document_type.to_string(),
+            label: document.label.trim().to_string(),
+            scan_state: document.scan_state.trim().to_string(),
+            permission: document.permission.trim().to_string(),
+            source: document.source.trim().to_string(),
+            uploaded_by: document.uploaded_by.trim().to_string(),
+            uploaded_at: document.uploaded_at.trim().to_string(),
+            release_state: ltl_managed_document_release_state(document, permissions),
+        });
+    }
+
+    let missing_required_documents = required_documents
+        .iter()
+        .copied()
+        .filter(|required| {
+            !managed
+                .iter()
+                .any(|document| document.document_type == required.trim())
+        })
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+
+    Ok(LtlDocumentManagementState {
+        order_id: normalized_order_id.to_string(),
+        documents: managed,
+        missing_required_documents,
+    })
+}
+
+fn ltl_document_management_audit_event(
+    management: &LtlDocumentManagementState,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_documents_managed:{}:{}:{}:{}",
+        management.order_id,
+        management.documents.len(),
+        management.missing_required_documents.len(),
+        actor.trim()
+    )
+}
+
 fn ltl_valid_pickup_window(window: &str) -> bool {
     let Some((start, end)) = window.trim().split_once('-') else {
         return false;
@@ -1960,6 +2115,7 @@ fn ltl_order_intake_draft_is_empty(draft: &LtlOrderIntakeDraft) -> bool {
         && draft.carrier_selection.is_none()
         && draft.tender.is_none()
         && draft.document_generation.is_none()
+        && draft.document_management.is_none()
         && draft.pickup_schedule.is_none()
         && draft.consolidation_candidates.is_empty()
         && draft.routing_guide_result.is_none()
@@ -2352,6 +2508,56 @@ fn ltl_order_intake_generate_documents_signal(draft: RwSignal<LtlOrderIntakeDraf
             "2026-05-28T00:00:00Z",
         ) {
             draft.document_generation = Some(generation);
+        }
+    });
+}
+
+fn ltl_order_intake_manage_documents_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let Some(generation) = draft.document_generation.as_ref() else {
+            return;
+        };
+        let mut documents = generation
+            .documents
+            .iter()
+            .map(|document| LtlManagedDocumentInput {
+                document_id: document.document_id.clone(),
+                document_type: document.document_type.clone(),
+                label: document.label.clone(),
+                scan_state: "clean".to_string(),
+                permission: "ltl.documents.view".to_string(),
+                source: "generated".to_string(),
+                uploaded_by: document.actor.clone(),
+                uploaded_at: document.generated_at.clone(),
+            })
+            .collect::<Vec<_>>();
+        documents.push(LtlManagedDocumentInput {
+            document_id: "draft-pod-pending".to_string(),
+            document_type: "pod".to_string(),
+            label: "Proof of Delivery".to_string(),
+            scan_state: "pending".to_string(),
+            permission: "ltl.documents.view".to_string(),
+            source: "carrier_portal".to_string(),
+            uploaded_by: "carrier@saber.example".to_string(),
+            uploaded_at: generation.generated_at.clone(),
+        });
+        documents.push(LtlManagedDocumentInput {
+            document_id: "draft-carrier-invoice".to_string(),
+            document_type: "invoice".to_string(),
+            label: "Carrier Invoice".to_string(),
+            scan_state: "clean".to_string(),
+            permission: "ltl.documents.financial".to_string(),
+            source: "email".to_string(),
+            uploaded_by: "billing@saber.example".to_string(),
+            uploaded_at: generation.generated_at.clone(),
+        });
+        if let Ok(management) = ltl_manage_documents(
+            &generation.order_id,
+            &documents,
+            &["ltl.documents.view"],
+            &["bol", "pod", "delivery_receipt"],
+        ) {
+            draft.document_management = Some(management);
         }
     });
 }
@@ -3042,10 +3248,27 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                                                 }).collect_view()}
                                                 <button
                                                     type="button"
+                                                    on:click=move |_| ltl_order_intake_manage_documents_signal(draft)
+                                                >
+                                                    "Manage Docs"
+                                                </button>
+                                                <button
+                                                    type="button"
                                                     on:click=move |_| ltl_order_intake_schedule_pickup_signal(draft)
                                                 >
                                                     "Schedule Pickup"
                                                 </button>
+                                            </div>
+                                        })
+                                    }}
+                                    {move || {
+                                        draft.get().document_management.map(|management| view! {
+                                            <div class="ltl-document-management-summary" aria-label="LTL document management">
+                                                <span>{format!("Docs: {}", management.documents.len())}</span>
+                                                <span>{format!("Missing: {}", management.missing_required_documents.len())}</span>
+                                                {management.documents.into_iter().map(|document| view! {
+                                                    <span>{format!("{}: {}", document.label, document.release_state)}</span>
+                                                }).collect_view()}
                                             </div>
                                         })
                                     }}
@@ -4547,6 +4770,106 @@ mod tests {
         assert_eq!(
             ltl_exception_audit_event(&resolved, "resolved", "operator@saber.example"),
             "ltl_exception_resolved:ltl-101-damage:damage:claims@saber.example:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_document_management_links_documents_enforces_permissions_scan_and_missing_required() {
+        assert_eq!(
+            ltl_order_documents_route(":order_id"),
+            "/api/ltl/orders/:order_id/documents"
+        );
+        assert_eq!(
+            ltl_order_document_link_route(":order_id", ":document_id"),
+            "/api/ltl/orders/:order_id/documents/:document_id/link"
+        );
+        assert_eq!(
+            ltl_order_document_scan_route(":order_id", ":document_id"),
+            "/api/ltl/orders/:order_id/documents/:document_id/scan"
+        );
+        assert_eq!(
+            ltl_valid_document_types(),
+            vec![
+                "bol",
+                "pod",
+                "delivery_receipt",
+                "invoice",
+                "claim_document",
+                "photo",
+                "carrier_document"
+            ]
+        );
+
+        let documents = vec![
+            LtlManagedDocumentInput {
+                document_id: "doc-bol-1".to_string(),
+                document_type: "bol".to_string(),
+                label: "Bill of Lading".to_string(),
+                scan_state: "clean".to_string(),
+                permission: "ltl.documents.view".to_string(),
+                source: "generated".to_string(),
+                uploaded_by: "operator@saber.example".to_string(),
+                uploaded_at: "2026-07-07T18:00:00Z".to_string(),
+            },
+            LtlManagedDocumentInput {
+                document_id: "doc-pod-1".to_string(),
+                document_type: "pod".to_string(),
+                label: "Proof of Delivery".to_string(),
+                scan_state: "pending".to_string(),
+                permission: "ltl.documents.view".to_string(),
+                source: "carrier_portal".to_string(),
+                uploaded_by: "carrier@saber.example".to_string(),
+                uploaded_at: "2026-07-07T19:00:00Z".to_string(),
+            },
+            LtlManagedDocumentInput {
+                document_id: "doc-invoice-1".to_string(),
+                document_type: "invoice".to_string(),
+                label: "Carrier Invoice".to_string(),
+                scan_state: "clean".to_string(),
+                permission: "ltl.documents.financial".to_string(),
+                source: "email".to_string(),
+                uploaded_by: "billing@saber.example".to_string(),
+                uploaded_at: "2026-07-07T20:00:00Z".to_string(),
+            },
+        ];
+
+        let management = ltl_manage_documents(
+            "ltl-101",
+            &documents,
+            &["ltl.documents.view"],
+            &["bol", "pod", "delivery_receipt"],
+        )
+        .expect("document management should validate");
+        assert_eq!(management.order_id, "ltl-101");
+        assert_eq!(management.documents.len(), 3);
+        assert_eq!(management.documents[0].release_state, "available");
+        assert_eq!(
+            management.documents[1].release_state,
+            "blocked_scan_pending"
+        );
+        assert_eq!(management.documents[2].release_state, "restricted");
+        assert_eq!(
+            management.missing_required_documents,
+            vec!["delivery_receipt"]
+        );
+
+        let invalid_type = LtlManagedDocumentInput {
+            document_type: "packing_slip".to_string(),
+            ..documents[0].clone()
+        };
+        assert_eq!(
+            ltl_manage_documents(
+                "ltl-101",
+                &[invalid_type],
+                &["ltl.documents.view"],
+                &["bol"]
+            )
+            .unwrap_err(),
+            "ltl_document_type_invalid"
+        );
+        assert_eq!(
+            ltl_document_management_audit_event(&management, "operator@saber.example"),
+            "ltl_documents_managed:ltl-101:3:1:operator@saber.example"
         );
     }
 }

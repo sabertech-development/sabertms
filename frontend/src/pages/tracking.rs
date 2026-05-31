@@ -9,8 +9,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 const TRACKING_LOADS_ROUTE: &str =
-    "/api/loadboard/loads?archive_scope=all&sort=updated_desc&limit=50";
+    "/api/loadboard/loads?archive_scope=active&sort=updated_desc&limit=50";
 const TRACKING_SESSION_ROUTE: &str = "/api/auth/session";
+const TRACKING_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
 const TRACKING_COLUMNS: usize = 21;
 const TRACKING_DEFAULT_VIEW: &str = "active";
 const TRACKING_CUSTOM_VIEW_LIMIT: usize = 12;
@@ -22,37 +23,37 @@ const TRACKING_BUILT_IN_VIEWS: &[TrackingSavedView] = &[
     TrackingSavedView {
         id: "active",
         label: "Active Tracking",
-        query: "archive_scope=all&sort=updated_desc&limit=50",
+        query: "archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "needs_update",
         label: "Needs Update",
-        query: "tracking_state=missing&archive_scope=all&sort=updated_desc&limit=50",
+        query: "tracking_state=missing&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "late_pickup",
         label: "Late Pickup Risk",
-        query: "tracking_state=late_pickup&archive_scope=all&sort=updated_desc&limit=50",
+        query: "tracking_state=late_pickup&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "late_delivery",
         label: "Late Delivery Risk",
-        query: "tracking_state=late_delivery&archive_scope=all&sort=updated_desc&limit=50",
+        query: "tracking_state=late_delivery&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "no_gps",
         label: "No GPS",
-        query: "tracking_state=no_gps&archive_scope=all&sort=updated_desc&limit=50",
+        query: "tracking_state=no_gps&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "check_call_due",
         label: "Check Call Due",
-        query: "tracking_state=check_call&archive_scope=all&sort=updated_desc&limit=50",
+        query: "tracking_state=check_call&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "in_transit",
         label: "In Transit",
-        query: "status=in_transit&archive_scope=all&sort=updated_desc&limit=50",
+        query: "status=in_transit&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "delivered_today",
@@ -62,12 +63,12 @@ const TRACKING_BUILT_IN_VIEWS: &[TrackingSavedView] = &[
     TrackingSavedView {
         id: "customer_escalations",
         label: "Customer Escalations",
-        query: "tracking_state=customer&archive_scope=all&sort=updated_desc&limit=50",
+        query: "tracking_state=customer&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
         id: "stloads_visibility",
         label: "STLoads Visibility Issues",
-        query: "stloads_state=failed&archive_scope=all&sort=updated_desc&limit=50",
+        query: "stloads_state=failed&archive_scope=active&sort=updated_desc&limit=50",
     },
 ];
 
@@ -568,6 +569,16 @@ struct TrackingNextStopRisk {
     stop_sequence: u32,
     filter_value: &'static str,
     reason: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingFeatureDegradation {
+    dependency: &'static str,
+    machine_state: &'static str,
+    operator_state: &'static str,
+    unavailable_section: &'static str,
+    retry_label: &'static str,
+    keeps_usable: &'static [&'static str],
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1424,6 +1435,30 @@ struct TrackingTableState {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct TrackingPreferenceApplyResult {
+    selected_view: String,
+    custom_views: Vec<TrackingCustomView>,
+    filters: TrackingCommandFilters,
+    map_panel_collapsed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct TrackingUserPreferences {
+    column_visibility: Vec<String>,
+    density: String,
+    selected_view: String,
+    filters: TrackingCommandFilters,
+    inspector_width_px: u16,
+    map_panel_collapsed: bool,
+    custom_views: Vec<TrackingCustomView>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct TrackingPreferenceEnvelope {
+    tracking: Option<TrackingUserPreferences>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 struct TrackingCommandFilters {
     query: String,
     status: String,
@@ -1492,21 +1527,25 @@ pub fn TrackingPage() -> impl IntoView {
     let refresh_key = create_rw_signal(0_u64);
     let selected_view_key = create_rw_signal(tracking_selected_view_storage_key(None));
     let custom_views_key = create_rw_signal(tracking_custom_views_storage_key(None));
+    let preferences_key = create_rw_signal(tracking_preferences_storage_key(None));
     let initial_query = query_map.get_untracked().to_query_string();
-    let selected_view = create_rw_signal(
-        tracking_view_from_query_string(&initial_query).unwrap_or_else(|| {
-            tracking_normalized_view_id(
-                read_tracking_selected_view(&selected_view_key.get_untracked()).as_deref(),
-            )
-        }),
+    let initial_preferences = read_tracking_user_preferences(&preferences_key.get_untracked());
+    let initial_apply = tracking_apply_user_preferences(
+        initial_preferences.as_ref(),
+        &initial_query,
+        Vec::new(),
+        read_tracking_selected_view(&selected_view_key.get_untracked()),
+        read_tracking_custom_views(&custom_views_key.get_untracked()),
     );
-    let custom_views = create_rw_signal(read_tracking_custom_views(
-        &custom_views_key.get_untracked(),
-    ));
+    let selected_view = create_rw_signal(
+        tracking_view_from_query_string(&initial_query)
+            .unwrap_or_else(|| initial_apply.selected_view.clone()),
+    );
+    let custom_views = create_rw_signal(initial_apply.custom_views.clone());
     let permissions = create_rw_signal(Vec::<String>::new());
-    let command_filters = create_rw_signal(tracking_filters_from_query_string(&initial_query));
+    let command_filters = create_rw_signal(initial_apply.filters.clone());
     let custom_view_name = create_rw_signal(String::new());
-    let map_collapsed = create_rw_signal(false);
+    let map_collapsed = create_rw_signal(initial_apply.map_panel_collapsed);
     let navigation_token = create_rw_signal(0_u64);
     let tracking_state = create_resource(
         move || {
@@ -1585,18 +1624,50 @@ pub fn TrackingPage() -> impl IntoView {
         let user_email = session.user.as_ref().map(|user| user.email.as_str());
         let user_selected_key = tracking_selected_view_storage_key(user_email);
         let user_custom_key = tracking_custom_views_storage_key(user_email);
+        let user_preferences_key = tracking_preferences_storage_key(user_email);
         let stored_selected = read_tracking_selected_view(&user_selected_key);
         let stored_custom = read_tracking_custom_views(&user_custom_key);
+        let local_preferences = read_tracking_user_preferences(&user_preferences_key);
+        let backend_preferences = load_tracking_user_preferences().await;
+        let effective_preferences = backend_preferences.or(local_preferences);
+        if let Some(preferences) = effective_preferences.as_ref() {
+            write_tracking_user_preferences(&user_preferences_key, preferences);
+        }
 
         let _ = selected_view_key.try_set(user_selected_key);
         let _ = custom_views_key.try_set(user_custom_key);
+        let _ = preferences_key.try_set(user_preferences_key);
         if let Some(user) = session.user {
             permissions.set(user.permissions);
         }
-        if tracking_view_from_query_string(&query_map.get_untracked().to_query_string()).is_none() {
-            let _ = selected_view.try_set(tracking_normalized_view_id(stored_selected.as_deref()));
+        let query = query_map.get_untracked().to_query_string();
+        let applied = tracking_apply_user_preferences(
+            effective_preferences.as_ref(),
+            &query,
+            custom_views.get_untracked(),
+            stored_selected,
+            stored_custom,
+        );
+        if tracking_view_from_query_string(&query).is_none() {
+            let _ = selected_view.try_set(applied.selected_view);
         }
-        let _ = custom_views.try_set(stored_custom);
+        let _ = custom_views.try_set(applied.custom_views);
+        let _ = command_filters.try_set(applied.filters);
+        let _ = map_collapsed.try_set(applied.map_panel_collapsed);
+    });
+
+    create_effect(move |_| {
+        let preferences = tracking_preferences_from_state(
+            &selected_view.get(),
+            &custom_views.get(),
+            &command_filters.get(),
+            map_collapsed.get(),
+        );
+        let key = preferences_key.get();
+        write_tracking_user_preferences(&key, &preferences);
+        spawn_local(async move {
+            let _ = save_tracking_user_preferences(&preferences).await;
+        });
     });
 
     view! {
@@ -1980,6 +2051,7 @@ pub fn TrackingPage() -> impl IntoView {
                         <button
                             type="button"
                             class="secondary-action"
+                            aria-label="Refresh tracking results"
                             on:click=move |_| refresh_key.update(|key| *key = key.saturating_add(1))
                         >
                             "Refresh"
@@ -1988,6 +2060,7 @@ pub fn TrackingPage() -> impl IntoView {
                             class="tracking-command-link"
                             class:disabled-action=move || !tracking_command_permissions(&permissions.get()).can_export
                             aria-disabled=move || (!tracking_command_permissions(&permissions.get()).can_export).to_string()
+                            aria-label="Export tracking results"
                             href=move || {
                                 if tracking_command_permissions(&permissions.get()).can_export {
                                     tracking_export_route(&selected_view.get(), &custom_views.get(), &command_filters.get())
@@ -2002,6 +2075,7 @@ pub fn TrackingPage() -> impl IntoView {
                             class="tracking-command-link tracking-command-primary"
                             class:disabled-action=move || !tracking_command_permissions(&permissions.get()).can_create
                             aria-disabled=move || (!tracking_command_permissions(&permissions.get()).can_create).to_string()
+                            aria-label="Create tracking task"
                             href=move || {
                                 if tracking_command_permissions(&permissions.get()).can_create {
                                     "/tasks?type=tracking_check".to_string()
@@ -2033,6 +2107,7 @@ pub fn TrackingPage() -> impl IntoView {
                                             type="button"
                                             class="tracking-filter-chip"
                                             title="Clear filter"
+                                            aria-label=format!("Clear tracking filter {chip_label}: {chip_value}")
                                             on:click=move |_| {
                                                 let mut next = command_filters.get_untracked();
                                                 tracking_clear_filter(&mut next, chip_key);
@@ -2054,6 +2129,7 @@ pub fn TrackingPage() -> impl IntoView {
                         {TRACKING_BUILT_IN_VIEWS.iter().map(|saved_view| {
                             let view_id = saved_view.id.to_string();
                             let active_view_id = view_id.clone();
+                            let pressed_view_id = view_id.clone();
                             let click_view_id = view_id.clone();
                             let view_label = saved_view.label;
                             let navigate = navigate.clone();
@@ -2061,6 +2137,8 @@ pub fn TrackingPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class:active=move || selected_view.get() == active_view_id
+                                    aria-pressed=move || selected_view.get() == pressed_view_id
+                                    aria-label=format!("Open tracking view {view_label}")
                                     on:click=move |_| {
                                         selected_view.set(click_view_id.clone());
                                         write_tracking_selected_view(&selected_view_key.get_untracked(), &click_view_id);
@@ -2076,6 +2154,7 @@ pub fn TrackingPage() -> impl IntoView {
                         move || custom_views.get().into_iter().map(|saved_view| {
                             let view_id = saved_view.id.clone();
                             let active_view_id = view_id.clone();
+                            let pressed_view_id = view_id.clone();
                             let click_view_id = view_id.clone();
                             let label = saved_view.label.clone();
                             let navigate = custom_view_navigate.clone();
@@ -2083,6 +2162,8 @@ pub fn TrackingPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class:active=move || selected_view.get() == active_view_id
+                                    aria-pressed=move || selected_view.get() == pressed_view_id
+                                    aria-label=format!("Open tracking view {}", label.clone())
                                     on:click=move |_| {
                                         selected_view.set(click_view_id.clone());
                                         write_tracking_selected_view(&selected_view_key.get_untracked(), &click_view_id);
@@ -2105,6 +2186,7 @@ pub fn TrackingPage() -> impl IntoView {
                         <button
                             type="button"
                             class="tracking-save-view-button"
+                            aria-label="Save tracking view"
                             on:click=move |_| {
                                 let label = custom_view_name.get_untracked();
                                 let Some(next) = tracking_custom_view_from_label(&label, &selected_view.get_untracked()) else {
@@ -2116,6 +2198,25 @@ pub fn TrackingPage() -> impl IntoView {
                             }
                         >
                             "Save"
+                        </button>
+                        <button
+                            type="button"
+                            class="tracking-save-view-button"
+                            aria-label="Reset tracking preferences"
+                            on:click={
+                                let navigate = navigate.clone();
+                                move |_| {
+                                    let defaults = tracking_default_user_preferences();
+                                    remove_tracking_user_preferences(&preferences_key.get_untracked());
+                                    selected_view.set(defaults.selected_view.clone());
+                                    custom_views.set(defaults.custom_views.clone());
+                                    command_filters.set(defaults.filters.clone());
+                                    map_collapsed.set(defaults.map_panel_collapsed);
+                                    navigate("/tracking", Default::default());
+                                }
+                            }
+                        >
+                            "Reset"
                         </button>
                     </div>
 
@@ -2210,31 +2311,32 @@ pub fn TrackingPage() -> impl IntoView {
                         }
                     }}
 
-                    <div class="tracking-table-scroll">
+                    <div class="tracking-table-scroll" tabindex="0" aria-label="Tracking table horizontal scroll">
                         <table class="tracking-table">
+                            <caption class="sr-only">"Tracking records"</caption>
                             <thead>
                                 <tr>
-                                    <th>"Load"</th>
-                                    <th>"Status"</th>
-                                    <th>"Customer"</th>
-                                    <th>"Carrier"</th>
-                                    <th>"Driver"</th>
-                                    <th>"Origin"</th>
-                                    <th>"Destination"</th>
-                                    <th>"Stops"</th>
-                                    <th>"Pickup"</th>
-                                    <th>"Delivery"</th>
-                                    <th>"Location"</th>
-                                    <th>"Last Update"</th>
-                                    <th>"ETA"</th>
-                                    <th>"Confidence"</th>
-                                    <th>"Next Call"</th>
-                                    <th>"GPS"</th>
-                                    <th>"Exception"</th>
-                                    <th>"Temp"</th>
-                                    <th>"Tracking"</th>
-                                    <th>"Owner"</th>
-                                    <th>"Updated By"</th>
+                                    <th scope="col">"Load"</th>
+                                    <th scope="col">"Status"</th>
+                                    <th scope="col">"Customer"</th>
+                                    <th scope="col">"Carrier"</th>
+                                    <th scope="col">"Driver"</th>
+                                    <th scope="col">"Origin"</th>
+                                    <th scope="col">"Destination"</th>
+                                    <th scope="col">"Stops"</th>
+                                    <th scope="col">"Pickup"</th>
+                                    <th scope="col">"Delivery"</th>
+                                    <th scope="col">"Location"</th>
+                                    <th scope="col">"Last Update"</th>
+                                    <th scope="col">"ETA"</th>
+                                    <th scope="col">"Confidence"</th>
+                                    <th scope="col">"Next Call"</th>
+                                    <th scope="col">"GPS"</th>
+                                    <th scope="col">"Exception"</th>
+                                    <th scope="col">"Temp"</th>
+                                    <th scope="col">"Tracking"</th>
+                                    <th scope="col">"Owner"</th>
+                                    <th scope="col">"Updated By"</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -2439,6 +2541,7 @@ fn tracking_row(
             class:tracking-row-selected=is_selected
             tabindex="0"
             aria-selected=is_selected.to_string()
+            aria-label=tracking_row_aria_label(&load)
             on:click={
                 let on_select = on_select.clone();
                 move |_| on_select()
@@ -2499,6 +2602,18 @@ fn tracking_row(
             <td data-label="Updated By">{operator_text(load.last_updated_by.as_deref())}</td>
         </tr>
     }
+}
+
+fn tracking_row_aria_label(load: &TrackingLoadRecord) -> String {
+    format!(
+        "Tracking load {}, status {}, from {}, to {}, carrier {}, tracking {}",
+        operator_text(Some(&load.load_number)),
+        operator_text(Some(&load.status)),
+        operator_text(load.origin.as_deref()),
+        operator_text(load.destination.as_deref()),
+        operator_text(load.carrier.as_deref()),
+        tracking_state_label(load.tracking.as_deref())
+    )
 }
 
 fn tracking_inspector(
@@ -3439,10 +3554,14 @@ fn tracking_error_state_model(message: &str, has_existing_rows: bool) -> Trackin
             can_retry: true,
             operator_safe: true,
         }
-    } else if normalized.contains("stale") || normalized.contains("changed") {
+    } else if normalized.contains("load_updated_by_another_user")
+        || normalized.contains("updated by another user")
+        || normalized.contains("stale")
+        || normalized.contains("changed")
+    {
         TrackingErrorStateModel {
             title: "Data changed",
-            detail: "Refresh to get the latest tracking record.",
+            detail: "Updated by another user. Refresh.",
             aria_label: "Tracking stale data error",
             severity_class: "tracking-error-stale",
             retry_label: Some("Refresh"),
@@ -3936,6 +4055,155 @@ fn tracking_custom_views_storage_key(user_email: Option<&str>) -> String {
     )
 }
 
+fn tracking_preferences_storage_key(user_email: Option<&str>) -> String {
+    format!(
+        "sabertms.tracking.preferences.{}",
+        tracking_storage_user(user_email)
+    )
+}
+
+fn tracking_default_columns() -> Vec<String> {
+    [
+        "load",
+        "status",
+        "customer",
+        "carrier",
+        "driver",
+        "origin",
+        "destination",
+        "stops",
+        "pickup",
+        "delivery",
+        "location",
+        "last_update",
+        "eta",
+        "confidence",
+        "next_call",
+        "gps",
+        "exception",
+        "temperature",
+        "tracking",
+        "owner",
+        "updated_by",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+fn tracking_default_user_preferences() -> TrackingUserPreferences {
+    TrackingUserPreferences {
+        column_visibility: tracking_default_columns(),
+        density: "compact".to_string(),
+        selected_view: TRACKING_DEFAULT_VIEW.to_string(),
+        filters: TrackingCommandFilters {
+            sort: "updated_desc".to_string(),
+            limit: "50".to_string(),
+            ..TrackingCommandFilters::default()
+        },
+        inspector_width_px: 360,
+        map_panel_collapsed: false,
+        custom_views: Vec::new(),
+    }
+}
+
+fn tracking_preferences_from_state(
+    selected_view: &str,
+    custom_views: &[TrackingCustomView],
+    filters: &TrackingCommandFilters,
+    map_panel_collapsed: bool,
+) -> TrackingUserPreferences {
+    let mut preferences = tracking_default_user_preferences();
+    preferences.selected_view = tracking_normalized_view_id(Some(selected_view));
+    preferences.custom_views = custom_views.to_vec();
+    preferences.filters = tracking_persisted_filters(filters);
+    preferences.map_panel_collapsed = map_panel_collapsed;
+    preferences
+}
+
+fn tracking_persisted_filters(filters: &TrackingCommandFilters) -> TrackingCommandFilters {
+    let mut persisted = filters.clone();
+    persisted.sort = tracking_sort_token(&persisted.sort);
+    persisted.limit = tracking_limit_token(&persisted.limit);
+    persisted.cursor.clear();
+    persisted.selected_id.clear();
+    persisted
+}
+
+fn tracking_query_has_state(query: &str) -> bool {
+    !query.trim().trim_start_matches('?').trim().is_empty()
+}
+
+fn tracking_apply_user_preferences(
+    preferences: Option<&TrackingUserPreferences>,
+    query: &str,
+    current_custom_views: Vec<TrackingCustomView>,
+    legacy_selected_view: Option<String>,
+    legacy_custom_views: Vec<TrackingCustomView>,
+) -> TrackingPreferenceApplyResult {
+    if tracking_query_has_state(query) {
+        return TrackingPreferenceApplyResult {
+            selected_view: tracking_view_from_query_string(query)
+                .unwrap_or_else(|| tracking_normalized_view_id(legacy_selected_view.as_deref())),
+            custom_views: current_custom_views
+                .into_iter()
+                .chain(legacy_custom_views)
+                .take(TRACKING_CUSTOM_VIEW_LIMIT)
+                .collect(),
+            filters: tracking_filters_from_query_string(query),
+            map_panel_collapsed: preferences
+                .map(|preferences| preferences.map_panel_collapsed)
+                .unwrap_or(false),
+        };
+    }
+
+    let Some(preferences) = preferences else {
+        return TrackingPreferenceApplyResult {
+            selected_view: tracking_normalized_view_id(legacy_selected_view.as_deref()),
+            custom_views: legacy_custom_views,
+            filters: TrackingCommandFilters {
+                sort: "updated_desc".to_string(),
+                limit: "50".to_string(),
+                ..TrackingCommandFilters::default()
+            },
+            map_panel_collapsed: false,
+        };
+    };
+
+    TrackingPreferenceApplyResult {
+        selected_view: tracking_normalized_view_id(Some(&preferences.selected_view)),
+        custom_views: preferences.custom_views.clone(),
+        filters: tracking_persisted_filters(&preferences.filters),
+        map_panel_collapsed: preferences.map_panel_collapsed,
+    }
+}
+
+async fn load_tracking_user_preferences() -> Option<TrackingUserPreferences> {
+    let response = Request::get(TRACKING_PREFERENCES_ROUTE).send().await.ok()?;
+    if !response.ok() || response.status() == 204 {
+        return None;
+    }
+    response
+        .json::<TrackingPreferenceEnvelope>()
+        .await
+        .ok()
+        .and_then(|envelope| envelope.tracking)
+}
+
+async fn save_tracking_user_preferences(preferences: &TrackingUserPreferences) -> Result<(), ()> {
+    let envelope = TrackingPreferenceEnvelope {
+        tracking: Some(preferences.clone()),
+    };
+    let request = Request::put(TRACKING_PREFERENCES_ROUTE)
+        .header(TRACKING_CSRF_HEADER.0, TRACKING_CSRF_HEADER.1)
+        .json(&envelope)
+        .map_err(|_| ())?;
+    match request.send().await {
+        Ok(response) if response.ok() || response.status() == 204 => Ok(()),
+        _ => Err(()),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn read_tracking_selected_view(key: &str) -> Option<String> {
     web_sys::window()
@@ -3988,6 +4256,46 @@ fn write_tracking_custom_views(key: &str, views: &[TrackingCustomView]) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_tracking_custom_views(_key: &str, _views: &[TrackingCustomView]) {}
+
+#[cfg(target_arch = "wasm32")]
+fn read_tracking_user_preferences(key: &str) -> Option<TrackingUserPreferences> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .and_then(|value| serde_json::from_str::<TrackingUserPreferences>(&value).ok())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_tracking_user_preferences(_key: &str) -> Option<TrackingUserPreferences> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_tracking_user_preferences(key: &str, preferences: &TrackingUserPreferences) {
+    let Ok(value) = serde_json::to_string(preferences) else {
+        return;
+    };
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, &value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_tracking_user_preferences(_key: &str, _preferences: &TrackingUserPreferences) {}
+
+#[cfg(target_arch = "wasm32")]
+fn remove_tracking_user_preferences(key: &str) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.remove_item(key);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_tracking_user_preferences(_key: &str) {}
 
 fn tracking_state_label(value: Option<&str>) -> String {
     let value = operator_text(value);
@@ -4546,6 +4854,120 @@ fn tracking_current_location_rows(
             tracking_location_signal(load.location_service_state.as_deref()),
         ),
     ]
+}
+
+fn tracking_feature_degradation_policy(
+    load: &TrackingLoadRecord,
+) -> Vec<TrackingFeatureDegradation> {
+    let _policy = "Keep unaffected tracking workflows usable";
+    let mut states = Vec::new();
+
+    if tracking_dependency_unavailable(load.location_service_state.as_deref())
+        || tracking_dependency_unavailable(load.gps_status.as_deref())
+    {
+        states.push(TrackingFeatureDegradation {
+            dependency: "GPS provider",
+            machine_state: "gps_provider_unavailable",
+            operator_state: "GPS provider unavailable",
+            unavailable_section: "GPS",
+            retry_label: "Retry GPS",
+            keeps_usable: &[
+                "list",
+                "detail",
+                "check calls",
+                "ETA",
+                "customer updates",
+                "export",
+            ],
+        });
+    }
+
+    if tracking_dependency_unavailable(load.current_location_freshness.as_deref())
+        || tracking_dependency_unavailable(load.current_location_confidence.as_deref())
+        || load
+            .current_location_latitude
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            == "-"
+        || load
+            .current_location_longitude
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            == "-"
+    {
+        states.push(TrackingFeatureDegradation {
+            dependency: "Map service",
+            machine_state: "map_service_unavailable",
+            operator_state: "Map unavailable",
+            unavailable_section: "Map",
+            retry_label: "Retry map",
+            keeps_usable: &[
+                "list",
+                "detail",
+                "events",
+                "check calls",
+                "customer updates",
+                "export",
+            ],
+        });
+    }
+
+    if tracking_dependency_unavailable(load.customer_update_state.as_deref())
+        || load.integration_failures.iter().any(|failure| {
+            failure
+                .failure_type
+                .to_ascii_lowercase()
+                .contains("customer")
+        })
+    {
+        states.push(TrackingFeatureDegradation {
+            dependency: "Customer update delivery",
+            machine_state: "customer_update_delivery_unavailable",
+            operator_state: "Customer update delivery unavailable",
+            unavailable_section: "Customer updates",
+            retry_label: "Retry customer update",
+            keeps_usable: &["list", "detail", "GPS", "map", "check calls", "export"],
+        });
+    }
+
+    states
+}
+
+fn tracking_degradation_rows(load: &TrackingLoadRecord) -> Vec<(String, String)> {
+    let states = tracking_feature_degradation_policy(load);
+    if states.is_empty() {
+        return vec![("State".to_string(), "Normal".to_string())];
+    }
+
+    states
+        .into_iter()
+        .map(|state| {
+            (
+                state.dependency.to_string(),
+                format!(
+                    "{} | {} | {}",
+                    state.operator_state,
+                    state.retry_label,
+                    state.keeps_usable.join(", ")
+                ),
+            )
+        })
+        .collect()
+}
+
+fn tracking_dependency_unavailable(value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let normalized = value.to_ascii_lowercase();
+    normalized.contains("unavailable")
+        || normalized.contains("provider failed")
+        || normalized.contains("provider failure")
+        || normalized.contains("delivery failed")
+        || normalized.contains("failed")
+        || normalized.contains("offline")
 }
 
 fn tracking_location_display(load: &TrackingLoadRecord) -> String {
@@ -10183,6 +10605,95 @@ mod tests {
     }
 
     #[test]
+    fn tracking_responsive_layout_keeps_dense_table_sheet_and_documented_routes() {
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".tracking-layout",
+            "grid-template-columns: minmax(0, 1fr) minmax(300px, 360px)",
+            ".tracking-table-scroll",
+            "overflow-x: auto",
+            "min-width: 2380px",
+            "@media (max-width: 1100px)",
+            ".tracking-command-bar > *",
+            "@media (max-width: 760px)",
+            "min-height: calc(100dvh - 96px)",
+            "max-height: none",
+            "overscroll-behavior: contain",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing responsive Tracking CSS contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Tracking responsive layout:",
+            "/tracking",
+            "No new backend route is required",
+            "horizontal scroll",
+            "full-height inspector sheet",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing responsive Tracking route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_accessibility_contract_covers_table_controls_focus_and_docs() {
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "aria-label=\"Tracking table horizontal scroll\"",
+            "tabindex=\"0\"",
+            "<caption class=\"sr-only\">\"Tracking records\"</caption>",
+            "scope=\"col\"",
+            "aria-label=tracking_row_aria_label(&load)",
+            "aria-pressed=move || selected_view.get() == pressed_view_id",
+            "aria-label=format!(\"Clear tracking filter {chip_label}: {chip_value}\")",
+            "aria-label=\"Export tracking results\"",
+            "aria-label=\"Create tracking task\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tracking accessibility source contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".tracking-page button:focus-visible",
+            ".tracking-table-scroll:focus-visible",
+            ".tracking-row:focus-visible td",
+            "outline: 2px solid #72c7ee",
+            "color: #a9bdca",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tracking accessibility style contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Tracking accessibility coverage:",
+            "/tracking",
+            "native table semantics",
+            "focus-visible",
+            "WCAG 2.2 AA",
+            "No new backend route is required",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tracking accessibility route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn tracking_state_labels_are_operator_facing() {
         assert_eq!(tracking_state_label(Some("missing")), "Missing");
         assert_eq!(tracking_state_label(Some("tracking_gap")), "Tracking gap");
@@ -12412,7 +12923,7 @@ mod tests {
         );
         assert_eq!(
             tracking_view_route("customer_escalations", &[]),
-            "/api/loadboard/loads?tracking_state=customer&archive_scope=all&sort=updated_desc&limit=50"
+            "/api/loadboard/loads?tracking_state=customer&archive_scope=active&sort=updated_desc&limit=50"
         );
 
         let rows = tracking_customer_escalation_rows(&load);
@@ -12547,7 +13058,7 @@ mod tests {
 
         assert_eq!(
             tracking_view_route("stloads_visibility", &[]),
-            "/api/loadboard/loads?stloads_state=failed&archive_scope=all&sort=updated_desc&limit=50"
+            "/api/loadboard/loads?stloads_state=failed&archive_scope=active&sort=updated_desc&limit=50"
         );
 
         let rows = tracking_stloads_visibility_issue_rows(&load);
@@ -14538,7 +15049,7 @@ mod tests {
     fn tracking_route_uses_real_load_backend() {
         assert_eq!(
             TRACKING_LOADS_ROUTE,
-            "/api/loadboard/loads?archive_scope=all&sort=updated_desc&limit=50"
+            "/api/loadboard/loads?archive_scope=active&sort=updated_desc&limit=50"
         );
     }
 
@@ -14569,7 +15080,7 @@ mod tests {
     fn tracking_view_routes_use_existing_load_endpoint() {
         assert_eq!(
             tracking_view_route("no_gps", &[]),
-            "/api/loadboard/loads?tracking_state=no_gps&archive_scope=all&sort=updated_desc&limit=50"
+            "/api/loadboard/loads?tracking_state=no_gps&archive_scope=active&sort=updated_desc&limit=50"
         );
         assert_eq!(tracking_view_route("unknown", &[]), TRACKING_LOADS_ROUTE);
     }
@@ -14634,7 +15145,7 @@ mod tests {
         );
         assert_eq!(
             tracking_view_data_route("active", &[], &filters),
-            "/api/loadboard/loads?archive_scope=all&sort=updated_desc&limit=100&cursor=5000"
+            "/api/loadboard/loads?archive_scope=active&sort=updated_desc&limit=100&cursor=5000"
         );
     }
 
@@ -14909,14 +15420,71 @@ mod tests {
 
         let stale = tracking_error_state_model("stale data", true);
         assert_eq!(stale.title, "Data changed");
+        assert_eq!(stale.detail, "Updated by another user. Refresh.");
         assert_eq!(stale.retry_label, Some("Refresh"));
         assert!(stale.preserve_existing_rows);
+
+        let conflict = tracking_error_state_model("load_updated_by_another_user", true);
+        assert_eq!(conflict.title, "Data changed");
+        assert_eq!(conflict.detail, "Updated by another user. Refresh.");
+        assert_eq!(conflict.retry_label, Some("Refresh"));
+        assert!(conflict.preserve_existing_rows);
+        assert!(!conflict.blocks_table);
 
         let unknown = tracking_error_state_model("sqlx stack trace secret", false);
         assert_eq!(unknown.title, "Tracking unavailable");
         assert_eq!(unknown.detail, "Try again or contact support.");
         assert!(!unknown.detail.contains("sqlx"));
         assert!(unknown.operator_safe);
+    }
+
+    #[test]
+    fn tracking_feature_degradation_keeps_unaffected_workflows_usable() {
+        let mut degraded = tracking_test_load();
+        degraded.location_service_state = Some("provider unavailable".to_string());
+        degraded.gps_status = Some("provider failed".to_string());
+        degraded.current_location_freshness = Some("map unavailable".to_string());
+        degraded.current_location_confidence = Some("unavailable".to_string());
+        degraded.customer_update_state = Some("delivery failed".to_string());
+
+        let states = tracking_feature_degradation_policy(&degraded);
+        assert_eq!(
+            states
+                .iter()
+                .map(|state| state.machine_state)
+                .collect::<Vec<_>>(),
+            vec![
+                "gps_provider_unavailable",
+                "map_service_unavailable",
+                "customer_update_delivery_unavailable"
+            ]
+        );
+        assert!(states.iter().all(|state| !state.keeps_usable.is_empty()));
+        assert!(states
+            .iter()
+            .any(|state| state.keeps_usable.contains(&"check calls")));
+        assert!(states
+            .iter()
+            .any(|state| state.keeps_usable.contains(&"export")));
+
+        let rows = tracking_degradation_rows(&degraded);
+        for expected in [
+            "GPS provider unavailable",
+            "Map unavailable",
+            "Customer update delivery unavailable",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.1.contains(expected)),
+                "missing degradation row {expected}"
+            );
+        }
+
+        let healthy = tracking_test_load();
+        assert!(tracking_feature_degradation_policy(&healthy).is_empty());
+        assert_eq!(
+            tracking_degradation_rows(&healthy),
+            vec![("State".to_string(), "Normal".to_string())]
+        );
     }
 
     #[test]
@@ -14937,7 +15505,7 @@ mod tests {
 
         assert_eq!(
             tracking_view_data_route("active", &[], &filters),
-            "/api/loadboard/loads?archive_scope=all&sort=next_check_call_asc&limit=50&q=SBR&customer=Acme&carrier=Blue%20Line&owner=ops%40saber.test&stloads_state=failed&tracking_state=no_gps"
+            "/api/loadboard/loads?archive_scope=active&sort=next_check_call_asc&limit=50&q=SBR&customer=Acme&carrier=Blue%20Line&owner=ops%40saber.test&stloads_state=failed&tracking_state=no_gps"
         );
     }
 
@@ -14983,7 +15551,7 @@ mod tests {
         );
         assert_eq!(
             tracking_view_data_route("active", &[], &valid),
-            "/api/loadboard/loads?archive_scope=all&sort=updated_desc&limit=50&q=SB"
+            "/api/loadboard/loads?archive_scope=active&sort=updated_desc&limit=50&q=SB"
         );
     }
 
@@ -15058,7 +15626,7 @@ mod tests {
         upsert_tracking_custom_view(&mut views, custom);
         assert_eq!(
             tracking_view_route("custom_night_shift", &views),
-            "/api/loadboard/loads?tracking_state=late_delivery&archive_scope=all&sort=updated_desc&limit=50"
+            "/api/loadboard/loads?tracking_state=late_delivery&archive_scope=active&sort=updated_desc&limit=50"
         );
     }
 
@@ -15072,6 +15640,90 @@ mod tests {
             tracking_custom_views_storage_key(None),
             "sabertms.tracking.custom-views.workspace"
         );
+        assert_eq!(
+            tracking_preferences_storage_key(Some("Ops@Saber.Test")),
+            "sabertms.tracking.preferences.ops@saber.test"
+        );
+    }
+
+    #[test]
+    fn tracking_user_preferences_restore_fallback_reset_and_routes_are_documented() {
+        let mut filters = TrackingCommandFilters {
+            query: "SBR".to_string(),
+            customer: "Acme".to_string(),
+            sort: "eta_desc".to_string(),
+            limit: "75".to_string(),
+            cursor: "200".to_string(),
+            selected_id: "load-1".to_string(),
+            ..TrackingCommandFilters::default()
+        };
+        let custom =
+            tracking_custom_view_from_label("Night Shift", "late_delivery").expect("custom view");
+        let preferences =
+            tracking_preferences_from_state("late_delivery", &[custom.clone()], &filters, true);
+
+        assert_eq!(preferences.column_visibility.len(), TRACKING_COLUMNS);
+        assert_eq!(preferences.density, "compact");
+        assert_eq!(preferences.selected_view, "late_delivery");
+        assert_eq!(preferences.filters.sort, "eta_desc");
+        assert_eq!(preferences.filters.limit, "75");
+        assert!(preferences.filters.cursor.is_empty());
+        assert!(preferences.filters.selected_id.is_empty());
+        assert!(preferences.map_panel_collapsed);
+        assert_eq!(preferences.inspector_width_px, 360);
+
+        let restored =
+            tracking_apply_user_preferences(Some(&preferences), "", Vec::new(), None, Vec::new());
+        assert_eq!(restored.selected_view, "late_delivery");
+        assert_eq!(restored.custom_views, vec![custom]);
+        assert_eq!(restored.filters.query, "SBR");
+        assert_eq!(restored.filters.customer, "Acme");
+        assert!(restored.map_panel_collapsed);
+
+        filters.sort = "updated_asc".to_string();
+        let linked = tracking_apply_user_preferences(
+            Some(&preferences),
+            "view=no_gps&q=linked&sort=updated_asc",
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        assert_eq!(linked.selected_view, "no_gps");
+        assert_eq!(linked.filters.query, "linked");
+        assert_eq!(linked.filters.sort, "updated_asc");
+
+        let defaults = tracking_default_user_preferences();
+        assert_eq!(defaults.selected_view, TRACKING_DEFAULT_VIEW);
+        assert_eq!(defaults.filters.sort, "updated_desc");
+        assert_eq!(defaults.filters.limit, "50");
+        assert!(!defaults.map_panel_collapsed);
+
+        let source = include_str!("tracking.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "const TRACKING_PREFERENCES_ROUTE: &str = \"/api/loadboard/loads/preferences\"",
+            "load_tracking_user_preferences().await",
+            "save_tracking_user_preferences(&preferences).await",
+            "remove_tracking_user_preferences(&preferences_key.get_untracked())",
+            "aria-label=\"Reset tracking preferences\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tracking preference source contract {expected}"
+            );
+        }
+        for expected in [
+            "Tracking user preferences:",
+            "GET /api/loadboard/loads/preferences",
+            "PUT /api/loadboard/loads/preferences",
+            "backend/migrations/0080_load_user_preferences.sql",
+            "falls back to user-scoped local storage",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tracking preference route documentation {expected}"
+            );
+        }
     }
 
     fn tracking_test_load() -> TrackingLoadRecord {
