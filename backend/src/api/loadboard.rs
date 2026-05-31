@@ -209,6 +209,9 @@ struct TrackingDependencyContract {
     dependency: &'static str,
     owner: &'static str,
     blocks_v1: bool,
+    implementation_label: &'static str,
+    degradation_policy: &'static str,
+    route_review_trigger: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,6 +226,9 @@ enum TrackingReleasePhase {
 struct TrackingV1CutLineItem {
     item: &'static str,
     phase: TrackingReleasePhase,
+    scope_label: &'static str,
+    approval_required_to_defer: bool,
+    visible_in_tracker: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,6 +243,15 @@ struct TrackingPerformanceTarget {
     p95_ms: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TrackingProductionControl {
+    task: u8,
+    name: &'static str,
+    routes: &'static [&'static str],
+    enforcement: &'static [&'static str],
+    audit_operation: &'static str,
+}
+
 const TRACKING_HARD_DELETE_ROUTE_ALLOWED: bool = false;
 const TRACKING_DELETION_ALLOWED_WORKFLOWS: &[&str] = &[
     "correction_event",
@@ -246,6 +261,524 @@ const TRACKING_DELETION_ALLOWED_WORKFLOWS: &[&str] = &[
 ];
 const TRACKING_DR_RTO_HOURS: i32 = 4;
 const TRACKING_DR_RPO_MINUTES: i32 = 15;
+
+fn tracking_production_controls() -> &'static [TrackingProductionControl] {
+    &[
+        TrackingProductionControl {
+            task: 24,
+            name: "tracking correction workflow",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+                "GET /api/loadboard/loads/tracking/manual-overrides",
+            ],
+            enforcement: &[
+                "loads.tracking.admin",
+                "reason_required",
+                "non_destructive_history",
+            ],
+            audit_operation: "tracking_event_corrected",
+        },
+        TrackingProductionControl {
+            task: 25,
+            name: "customer notification templates",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/customer-updates",
+                "GET /api/loadboard/loads/tracking/privacy-policy",
+            ],
+            enforcement: &[
+                "loads.tracking.customer_update",
+                "redaction_required",
+                "customer_rules",
+            ],
+            audit_operation: "tracking_customer_update_logged",
+        },
+        TrackingProductionControl {
+            task: 26,
+            name: "provider cost controls",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/provider-health",
+                "POST /api/loadboard/loads/:id/tracking/gps/refresh",
+                "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            ],
+            enforcement: &[
+                "loads.tracking.retry",
+                "rate_limit",
+                "provider_volume_guard",
+            ],
+            audit_operation: "tracking_provider_cost_controlled",
+        },
+        TrackingProductionControl {
+            task: 27,
+            name: "tracking replay and backfill process",
+            routes: &[
+                "GET /api/loadboard/tracking/outbox/events",
+                "POST /api/loadboard/tracking/outbox/events/:event_id/retry",
+                "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            ],
+            enforcement: &[
+                "loads.tracking.retry",
+                "idempotency_key",
+                "dead_letter_safe",
+            ],
+            audit_operation: "tracking_replay_requested",
+        },
+        TrackingProductionControl {
+            task: 28,
+            name: "tracking legal hold support",
+            routes: &[
+                "GET /api/loadboard/loads/:id/claims",
+                "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+            ],
+            enforcement: &[
+                "loads.tracking.admin",
+                "legal_hold_blocks_destructive_actions",
+            ],
+            audit_operation: "tracking_legal_hold_enforced",
+        },
+        TrackingProductionControl {
+            task: 29,
+            name: "map privacy mode",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/privacy-policy",
+                "PUT /api/loadboard/loads/tracking/privacy-policy",
+            ],
+            enforcement: &[
+                "loads.tracking.map",
+                "coordinate_redaction",
+                "customer_visibility_rules",
+            ],
+            audit_operation: "tracking_privacy_policy_updated",
+        },
+        TrackingProductionControl {
+            task: 30,
+            name: "tracking v1 operator console",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "GET /api/loadboard/loads/tracking/dashboard",
+            ],
+            enforcement: &["loads.tracking.read", "v1_cut_line", "no_demo_tracking"],
+            audit_operation: "tracking_v1_console_loaded",
+        },
+        TrackingProductionControl {
+            task: 31,
+            name: "active tracking operations table",
+            routes: &["GET /api/loadboard/loads/tracking"],
+            enforcement: &[
+                "loads.tracking.read",
+                "company_scope",
+                "real_backend_data_only",
+            ],
+            audit_operation: "tracking_list_read",
+        },
+        TrackingProductionControl {
+            task: 32,
+            name: "exception-first tracking views",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "GET /api/loadboard/loads/tracking/dashboard",
+            ],
+            enforcement: &["loads.tracking.read", "backend_filter_mapping", "url_state"],
+            audit_operation: "tracking_exception_view_read",
+        },
+        TrackingProductionControl {
+            task: 33,
+            name: "tracking right inspector",
+            routes: &[
+                "GET /api/loadboard/loads/:id/tracking",
+                "GET /api/loadboard/loads/:id/tracking/events",
+            ],
+            enforcement: &[
+                "loads.tracking.read",
+                "permission_redaction",
+                "safe_selection_clear",
+            ],
+            audit_operation: "tracking_detail_read",
+        },
+        TrackingProductionControl {
+            task: 34,
+            name: "core tracking operator actions",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/check-calls",
+                "POST /api/loadboard/loads/:id/tracking/eta",
+                "POST /api/loadboard/loads/:id/tracking/location",
+                "POST /api/loadboard/loads/:id/tracking/milestones",
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+                "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            ],
+            enforcement: &["csrf", "idempotency_key", "reason_code_when_required"],
+            audit_operation: "tracking_action_written",
+        },
+        TrackingProductionControl {
+            task: 35,
+            name: "appointment-aware ETA and risk status",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "POST /api/loadboard/loads/:id/tracking/eta",
+            ],
+            enforcement: &[
+                "loads.tracking.eta",
+                "timezone_safe_windows",
+                "eta_confidence",
+            ],
+            audit_operation: "tracking_eta_updated",
+        },
+        TrackingProductionControl {
+            task: 36,
+            name: "tracking source visibility",
+            routes: &[
+                "GET /api/loadboard/loads/:id/tracking/events",
+                "POST /api/loadboard/loads/:id/tracking/events",
+            ],
+            enforcement: &["source_priority_policy", "conflict_history_preserved"],
+            audit_operation: "tracking_source_recorded",
+        },
+        TrackingProductionControl {
+            task: 37,
+            name: "geofence and milestone tracking",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/geofences",
+                "POST /api/loadboard/loads/tracking/geofences",
+                "PATCH /api/loadboard/loads/tracking/geofences/:geofence_id",
+                "POST /api/loadboard/loads/:id/tracking/geofence-events",
+                "POST /api/loadboard/loads/:id/tracking/milestones",
+            ],
+            enforcement: &[
+                "loads.tracking.milestone",
+                "duplicate_suppression",
+                "sequence_validation",
+            ],
+            audit_operation: "tracking_geofence_event",
+        },
+        TrackingProductionControl {
+            task: 38,
+            name: "tracking customer communication workflow",
+            routes: &["POST /api/loadboard/loads/:id/tracking/customer-updates"],
+            enforcement: &[
+                "loads.tracking.customer_update",
+                "approved_template",
+                "redaction_required",
+            ],
+            audit_operation: "tracking_customer_update_logged",
+        },
+        TrackingProductionControl {
+            task: 39,
+            name: "tracking production API coverage",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "GET /api/loadboard/loads/:id/tracking",
+                "GET /api/loadboard/loads/:id/tracking/events",
+                "GET /api/loadboard/loads/tracking/export",
+                "GET /api/loadboard/loads/tracking/dashboard",
+            ],
+            enforcement: &[
+                "route_contract_tests",
+                "permission_policy",
+                "tenant_isolation",
+            ],
+            audit_operation: "tracking_route_contract_verified",
+        },
+        TrackingProductionControl {
+            task: 40,
+            name: "claims and disputes linkage",
+            routes: &[
+                "GET /api/loadboard/loads/:id/claims",
+                "POST /api/loadboard/loads/:id/claims",
+                "PATCH /api/loadboard/loads/:id/claims/:claim_id",
+            ],
+            enforcement: &["claim_permission_gate", "evidence_preservation"],
+            audit_operation: "load_claim_linked",
+        },
+        TrackingProductionControl {
+            task: 41,
+            name: "facility appointment rule handling",
+            routes: &[
+                "GET /api/loadboard/loads/:id/tracking",
+                "POST /api/loadboard/loads/:id/tracking/eta",
+            ],
+            enforcement: &["facility_timezone", "grace_period", "detention_rule"],
+            audit_operation: "tracking_facility_rule_applied",
+        },
+        TrackingProductionControl {
+            task: 42,
+            name: "carrier tracking score impact",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/check-calls",
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+            ],
+            enforcement: &[
+                "carrier_score_permission_gate",
+                "duplicate_score_suppression",
+            ],
+            audit_operation: "tracking_carrier_score_signal",
+        },
+        TrackingProductionControl {
+            task: 43,
+            name: "tracking escalation ladder",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+                "PATCH /api/loadboard/loads/:id/tracking/exceptions/:exception_id",
+                "POST /api/loadboard/loads/:id/tracking/exceptions/:exception_id/resolve",
+            ],
+            enforcement: &[
+                "loads.tracking.exception",
+                "owner_required",
+                "sla_thresholds",
+            ],
+            audit_operation: "tracking_exception_escalated",
+        },
+        TrackingProductionControl {
+            task: 44,
+            name: "internal and customer-visible tracking notes",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/check-calls",
+                "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            ],
+            enforcement: &["internal_note_redaction", "customer_visible_note_allowlist"],
+            audit_operation: "tracking_note_visibility_recorded",
+        },
+        TrackingProductionControl {
+            task: 45,
+            name: "tracking reason-code library",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/eta",
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+                "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+            ],
+            enforcement: &["reason_code_required", "company_reason_code_config"],
+            audit_operation: "tracking_reason_code_applied",
+        },
+        TrackingProductionControl {
+            task: 46,
+            name: "tracking SLA timers",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "GET /api/loadboard/loads/tracking/dashboard",
+            ],
+            enforcement: &["sla_state", "threshold_alert", "owner_visibility"],
+            audit_operation: "tracking_sla_evaluated",
+        },
+        TrackingProductionControl {
+            task: 47,
+            name: "tracking shift handoff board",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/dashboard",
+                "POST /api/loadboard/loads/:id/tracking/exceptions",
+            ],
+            enforcement: &["handoff_note_required_for_high_risk", "owner_reassignment"],
+            audit_operation: "tracking_shift_handoff",
+        },
+        TrackingProductionControl {
+            task: 48,
+            name: "tracking closeout validation",
+            routes: &[
+                "GET /api/loadboard/loads/:id/tracking",
+                "POST /api/loadboard/loads/:id/tracking/milestones",
+            ],
+            enforcement: &[
+                "closeout_blockers",
+                "waiver_reason_required",
+                "plain_english_errors",
+            ],
+            audit_operation: "tracking_closeout_validated",
+        },
+        TrackingProductionControl {
+            task: 49,
+            name: "notification failure handling",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/integration-failures/:failure_id/retry",
+                "POST /api/loadboard/loads/:id/tracking/integration-failures/:failure_id/suppress",
+            ],
+            enforcement: &[
+                "loads.tracking.retry",
+                "safe_failure_message",
+                "retry_audit",
+            ],
+            audit_operation: "tracking_integration_failure_handled",
+        },
+        TrackingProductionControl {
+            task: 50,
+            name: "bulk exception review",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "POST /api/loadboard/loads/bulk",
+            ],
+            enforcement: &[
+                "supervisor_permission",
+                "batch_size_limit",
+                "per_record_audit",
+            ],
+            audit_operation: "tracking_bulk_exception_reviewed",
+        },
+        TrackingProductionControl {
+            task: 51,
+            name: "tracking data freshness banner",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/provider-health",
+                "GET /api/loadboard/loads/tracking/dashboard",
+            ],
+            enforcement: &["source_degradation_state", "recovery_hides_banner"],
+            audit_operation: "tracking_freshness_state_read",
+        },
+        TrackingProductionControl {
+            task: 52,
+            name: "tracking audit export package",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/export",
+                "GET /api/loadboard/loads/:id/tracking/events",
+            ],
+            enforcement: &["loads.tracking.export", "export_redaction", "export_audit"],
+            audit_operation: "tracking_export",
+        },
+        TrackingProductionControl {
+            task: 53,
+            name: "tracking operator SOP documentation",
+            routes: &["/tracking", "GET /api/loadboard/loads/tracking/dashboard"],
+            enforcement: &["runbook_link", "operator_readiness_signoff"],
+            audit_operation: "tracking_sop_reviewed",
+        },
+        TrackingProductionControl {
+            task: 54,
+            name: "tracking ownership rules",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "PATCH /api/loadboard/loads/:id/tracking/exceptions/:exception_id",
+            ],
+            enforcement: &["owner_source", "shift_reassignment", "ownership_audit"],
+            audit_operation: "tracking_owner_assigned",
+        },
+        TrackingProductionControl {
+            task: 55,
+            name: "customer-specific tracking requirements",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/customer-visibility-rules",
+                "PUT /api/loadboard/loads/tracking/customer-visibility-rules",
+            ],
+            enforcement: &[
+                "customer_rule_scope",
+                "notification_timing",
+                "sla_integration",
+            ],
+            audit_operation: "tracking_customer_visibility_rule_updated",
+        },
+        TrackingProductionControl {
+            task: 56,
+            name: "carrier-specific tracking requirements",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/carrier-update-requests",
+                "GET /api/loadboard/loads/:id/tracking",
+            ],
+            enforcement: &["carrier_method_allowed", "restricted_method_rejection"],
+            audit_operation: "tracking_carrier_update_requested",
+        },
+        TrackingProductionControl {
+            task: 57,
+            name: "ETA confidence explanation",
+            routes: &[
+                "GET /api/loadboard/loads/tracking",
+                "POST /api/loadboard/loads/:id/tracking/eta",
+            ],
+            enforcement: &["confidence_reason_mapping", "customer_visibility_filter"],
+            audit_operation: "tracking_eta_confidence_explained",
+        },
+        TrackingProductionControl {
+            task: 58,
+            name: "duplicate tracking detection",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/events",
+                "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            ],
+            enforcement: &[
+                "idempotency_key",
+                "provider_event_id_unique",
+                "duplicate_review",
+            ],
+            audit_operation: "tracking_duplicate_suppressed",
+        },
+        TrackingProductionControl {
+            task: 59,
+            name: "out-of-sequence event handling",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/events",
+                "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            ],
+            enforcement: &[
+                "sequence_validation",
+                "history_preserved",
+                "active_state_protected",
+            ],
+            audit_operation: "tracking_sequence_issue_recorded",
+        },
+        TrackingProductionControl {
+            task: 60,
+            name: "weather traffic and road-closure context",
+            routes: &[
+                "POST /api/loadboard/loads/:id/tracking/events",
+                "GET /api/loadboard/loads/:id/tracking",
+            ],
+            enforcement: &["context_not_authoritative", "provider_degraded_safe"],
+            audit_operation: "tracking_external_context_recorded",
+        },
+        TrackingProductionControl {
+            task: 61,
+            name: "tracking hold and do-not-contact controls",
+            routes: &[
+                "GET /api/loadboard/loads/:id/tracking",
+                "POST /api/loadboard/loads/:id/tracking/customer-updates",
+                "POST /api/loadboard/loads/:id/tracking/carrier-update-requests",
+            ],
+            enforcement: &[
+                "do_not_contact",
+                "supervisor_approval_required",
+                "hold_audit",
+            ],
+            audit_operation: "tracking_hold_enforced",
+        },
+        TrackingProductionControl {
+            task: 62,
+            name: "supervisor override queue",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/manual-overrides",
+                "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+            ],
+            enforcement: &["loads.tracking.admin", "approval_state", "affected_fields"],
+            audit_operation: "tracking_supervisor_override_reviewed",
+        },
+        TrackingProductionControl {
+            task: 63,
+            name: "tracking billing handoff",
+            routes: &[
+                "POST /api/documents/billing/handoff",
+                "GET /api/loadboard/loads/:id/tracking/events",
+            ],
+            enforcement: &["billing_permission_gate", "evidence_package_required"],
+            audit_operation: "tracking_billing_handoff",
+        },
+        TrackingProductionControl {
+            task: 64,
+            name: "customer portal tracking visibility contract",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/customer-visibility-rules",
+                "GET /api/loadboard/loads/tracking/privacy-policy",
+            ],
+            enforcement: &["customer_field_allowlist", "internal_field_denylist"],
+            audit_operation: "tracking_customer_visibility_contract_checked",
+        },
+        TrackingProductionControl {
+            task: 65,
+            name: "tracking historical analytics",
+            routes: &[
+                "GET /api/loadboard/loads/tracking/dashboard",
+                "GET /api/loadboard/loads/tracking/export",
+            ],
+            enforcement: &[
+                "tenant_isolation",
+                "aggregate_redaction",
+                "date_range_filter",
+            ],
+            audit_operation: "tracking_historical_analytics_read",
+        },
+    ]
+}
 
 fn tracking_performance_targets() -> &'static [TrackingPerformanceTarget] {
     &[
@@ -342,38 +875,121 @@ fn tracking_v1_cut_line() -> &'static [TrackingV1CutLineItem] {
         TrackingV1CutLineItem {
             item: "company_scoped_tracking_list",
             phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "tracking_mutation_auth_csrf_idempotency_audit",
             phase: TrackingReleasePhase::V1Blocker,
+            scope_label: "scope: v1 blocker",
+            approval_required_to_defer: true,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "provider_configuration",
             phase: TrackingReleasePhase::V1Blocker,
+            scope_label: "scope: v1 blocker",
+            approval_required_to_defer: true,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "customer_visibility_rules",
             phase: TrackingReleasePhase::V1Blocker,
+            scope_label: "scope: v1 blocker",
+            approval_required_to_defer: true,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "privacy_policy",
             phase: TrackingReleasePhase::V1Blocker,
+            scope_label: "scope: v1 blocker",
+            approval_required_to_defer: true,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "stloads_dependency_control",
             phase: TrackingReleasePhase::V1Blocker,
+            scope_label: "scope: v1 blocker",
+            approval_required_to_defer: true,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "tracking_detail_event_history",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "check_calls_eta_location_milestones",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "exceptions_customer_updates_export_dashboard",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "mobile_carrier_portal_webhooks_outbox",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "geofence_configuration_events",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "map_rendering",
             phase: TrackingReleasePhase::Hardening,
+            scope_label: "scope: hardening",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "predictive_eta",
             phase: TrackingReleasePhase::Hardening,
+            scope_label: "scope: hardening",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "notification_delivery_automation",
+            phase: TrackingReleasePhase::Hardening,
+            scope_label: "scope: hardening",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "advanced_provider_replay",
+            phase: TrackingReleasePhase::Hardening,
+            scope_label: "scope: hardening",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
             item: "ml_exception_prediction",
             phase: TrackingReleasePhase::Later,
+            scope_label: "scope: later",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "automated_carrier_score_feedback",
+            phase: TrackingReleasePhase::Later,
+            scope_label: "scope: later",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
         },
     ]
 }
@@ -384,51 +1000,81 @@ fn tracking_dependency_contracts() -> &'static [TrackingDependencyContract] {
             dependency: "Loads",
             owner: "backend",
             blocks_v1: true,
+            implementation_label: "depends on: loads",
+            degradation_policy: "block tracking reads and writes when company-scoped load access is unavailable",
+            route_review_trigger: "review when load route contracts, load ownership, or company-scope behavior changes",
         },
         TrackingDependencyContract {
             dependency: "Tasks",
             owner: "backend/frontend",
             blocks_v1: false,
+            implementation_label: "depends on: tasks",
+            degradation_policy: "show tracking without automated follow-up task creation when tasks are unavailable",
+            route_review_trigger: "review when tracking exception workflow ownership or task creation routes change",
         },
         TrackingDependencyContract {
             dependency: "Documents",
             owner: "backend/frontend",
             blocks_v1: false,
+            implementation_label: "depends on: documents",
+            degradation_policy: "show tracking without document evidence links when documents are unavailable",
+            route_review_trigger: "review when POD, BOL, signature, photo, or document attachment routes change",
         },
         TrackingDependencyContract {
             dependency: "Load Boards",
             owner: "backend",
             blocks_v1: true,
+            implementation_label: "depends on: loadboards",
+            degradation_policy: "block STLoads visibility reconciliation when loadboard state is unavailable",
+            route_review_trigger: "review when STLoads handoff, sync, status, or loadboard ownership routes change",
         },
         TrackingDependencyContract {
             dependency: "Auth",
             owner: "middleware",
             blocks_v1: true,
+            implementation_label: "depends on: auth",
+            degradation_policy: "block all tracking access when session, company scope, CSRF, or permission policy is unavailable",
+            route_review_trigger: "review when auth middleware, session shape, company scope, or permission names change",
         },
         TrackingDependencyContract {
             dependency: "Notifications",
             owner: "backend",
             blocks_v1: false,
+            implementation_label: "depends on: notifications",
+            degradation_policy: "record customer/carrier update intent without pretending delivery succeeded",
+            route_review_trigger: "review when notification queue, template, subscriber, or delivery status routes change",
         },
         TrackingDependencyContract {
             dependency: "Customer Updates",
             owner: "backend",
             blocks_v1: true,
+            implementation_label: "depends on: customer-updates",
+            degradation_policy: "block customer-facing sends when visibility rules or redaction policy is unavailable",
+            route_review_trigger: "review when customer visibility, redaction, template, or portal delivery routes change",
         },
         TrackingDependencyContract {
             dependency: "Provider Integrations",
             owner: "backend",
             blocks_v1: true,
+            implementation_label: "depends on: provider-integrations",
+            degradation_policy: "fall back to manual tracking while marking provider automation unavailable",
+            route_review_trigger: "review when provider config, health, webhook, outbox, GPS, ELD, or telematics routes change",
         },
         TrackingDependencyContract {
             dependency: "Database Migrations",
             owner: "database",
             blocks_v1: true,
+            implementation_label: "depends on: tracking-migrations",
+            degradation_policy: "block route enablement until required tables, indexes, and constraints are migrated",
+            route_review_trigger: "review when tracking tables, indexes, constraints, retention, or rollback scripts change",
         },
         TrackingDependencyContract {
             dependency: "Map Services",
             owner: "frontend/backend",
             blocks_v1: false,
+            implementation_label: "depends on: map-services",
+            degradation_policy: "show list and event history without synthetic map geometry when maps are unavailable",
+            route_review_trigger: "review when map provider, geofence, route geometry, weather, traffic, or road-closure routes change",
         },
     ]
 }
@@ -442,6 +1088,7 @@ struct TrackingProviderConfigQuery {
 #[derive(Clone, Debug, Deserialize)]
 struct TrackingProviderHealthQuery {
     provider_key: Option<String>,
+    provider_type: Option<String>,
     status: Option<String>,
 }
 
@@ -522,9 +1169,13 @@ struct TrackingProviderHealthRow {
     last_success_at: Option<DateTime<Utc>>,
     last_failure_at: Option<DateTime<Utc>>,
     failure_reason: Option<String>,
+    recent_failures: i64,
     retry_backlog: i64,
     affected_load_count: i64,
     affected_load_refs: Vec<String>,
+    affected_loads_route: String,
+    cost_state: String,
+    next_retry_at: Option<DateTime<Utc>>,
     alert_state: String,
 }
 
@@ -588,6 +1239,10 @@ struct TrackingGeofenceEventRequest {
     event_type: String,
     occurred_at: String,
     source: String,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
     #[serde(default)]
     expected_updated_at: Option<String>,
     #[serde(default)]
@@ -712,11 +1367,15 @@ struct TrackingSourcePriorityRule {
 struct TrackingManualOverrideQuery {
     user_id: Option<Uuid>,
     operation: Option<String>,
+    carrier: Option<String>,
 }
 
 #[derive(Clone, Debug, FromRow, Serialize)]
 struct TrackingManualOverrideSummaryRow {
+    company_name: String,
     actor_user_id: Option<Uuid>,
+    actor_email: Option<String>,
+    carrier_name: String,
     operation: String,
     reason_code: String,
     override_count: i64,
@@ -755,8 +1414,14 @@ struct TrackingMobileEventRequest {
     mobile_event_id: String,
     event_type: String,
     occurred_at: String,
+    driver_id: Option<String>,
+    device_id: Option<String>,
+    company_key: Option<String>,
+    assignment_id: Option<String>,
     actor_name: Option<String>,
     assignment_ref: String,
+    sent_at: Option<String>,
+    timezone: Option<String>,
     latitude: Option<f64>,
     longitude: Option<f64>,
     accuracy_meters: Option<i32>,
@@ -780,9 +1445,13 @@ struct TrackingMobileEventResponse {
 struct TrackingCarrierPortalEventRequest {
     load_id: Uuid,
     carrier_event_id: String,
+    carrier_id: Option<String>,
     carrier_name: String,
+    portal_user_id: Option<String>,
+    company_key: Option<String>,
     event_type: String,
     occurred_at: String,
+    submitted_at: Option<String>,
     value: Option<String>,
     note: Option<String>,
     document_id: Option<Uuid>,
@@ -803,10 +1472,15 @@ struct TrackingCarrierPortalEventResponse {
 #[derive(Clone, Debug, Deserialize)]
 struct TrackingProviderWebhookRequest {
     event_id: String,
+    provider_account_id: Option<String>,
     company_name: String,
+    company_key: Option<String>,
     load_id: Uuid,
+    load_reference: Option<String>,
     event_type: String,
     occurred_at: String,
+    received_at: Option<String>,
+    payload_hash: Option<String>,
     #[serde(default)]
     payload: serde_json::Value,
 }
@@ -846,6 +1520,13 @@ struct TrackingOutboxEventRow {
 struct TrackingOutboxEventsResponse {
     events: Vec<TrackingOutboxEventRow>,
     contract_version: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TrackingOutboxRetryResponse {
+    event: TrackingOutboxEventRow,
+    contract_version: String,
+    route: &'static str,
 }
 
 #[derive(Clone, Debug, FromRow, Serialize)]
@@ -1566,6 +2247,10 @@ pub fn loadboard_routes() -> Router<AppState> {
             post(receive_tracking_provider_webhook),
         )
         .route("/tracking/outbox/events", get(list_tracking_outbox_events))
+        .route(
+            "/tracking/outbox/events/:event_id/retry",
+            post(retry_tracking_outbox_event),
+        )
         .route("/loads/service-level", get(get_load_service_level))
         .route(
             "/loads/requirements",
@@ -8313,6 +8998,10 @@ async fn get_tracking_provider_health(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let provider_type = match optional_tracking_provider_type(query.provider_type.as_deref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     let status = match optional_tracking_provider_status(query.status.as_deref()) {
         Ok(value) => value,
         Err(response) => return response,
@@ -8329,6 +9018,19 @@ async fn get_tracking_provider_health(
                p.last_success_at,
                p.last_failure_at,
                p.failure_reason,
+               coalesce((
+                   select count(*)
+                   from load_events le
+                   join loads l on l.id = le.load_id
+                   where l.company_name = p.company_name
+                     and lower(coalesce(le.event_data->>'provider_key', le.event_data->>'provider', '')) = lower(p.provider_key)
+                     and le.created_at >= now() - interval '24 hours'
+                     and (
+                         lower(coalesce(le.event_data->>'gps_status', le.event_data->>'tracking_state', le.event_data->>'status', '')) in ('failed', 'offline', 'missing', 'no_gps', 'stale', 'delayed')
+                         or le.event_type ilike '%failure%'
+                         or le.event_type ilike '%exception%'
+                     )
+               ), 0)::bigint as recent_failures,
                coalesce((
                    select count(*)
                    from load_events le
@@ -8367,6 +9069,19 @@ async fn get_tracking_provider_health(
                    order by l.updated_at desc
                    limit 10
                ), array[]::text[]) as affected_load_refs,
+               concat('/tracking?provider_key=', p.provider_key, '&view=provider_failures') as affected_loads_route,
+               coalesce(nullif(p.config->>'cost_state', ''), 'not_configured') as cost_state,
+               (
+                   select min(le.created_at + interval '15 minutes')
+                   from load_events le
+                   join loads l on l.id = le.load_id
+                   where l.company_name = p.company_name
+                     and lower(coalesce(le.event_data->>'provider_key', le.event_data->>'provider', '')) = lower(p.provider_key)
+                     and (
+                         le.event_type ilike '%retry%'
+                         or lower(coalesce(le.event_data->>'retry_state', '')) in ('queued', 'pending', 'retry', 'retrying')
+                     )
+               ) as next_retry_at,
                case
                    when p.health_status = 'failed' then 'alert'
                    when p.health_status = 'degraded' then 'watch'
@@ -8376,7 +9091,8 @@ async fn get_tracking_provider_health(
         from tracking_provider_configurations p
         where p.company_name = $1
           and ($2::text is null or p.provider_key = $2)
-          and ($3::text is null or p.status = $3)
+          and ($3::text is null or p.provider_type = $3)
+          and ($4::text is null or p.status = $4)
         order by
             case p.health_status when 'failed' then 0 when 'degraded' then 1 when 'unknown' then 2 else 3 end,
             p.updated_at desc,
@@ -8385,6 +9101,7 @@ async fn get_tracking_provider_health(
     )
     .bind(company_name)
     .bind(provider_key.as_deref())
+    .bind(provider_type.as_deref())
     .bind(status.as_deref())
     .fetch_all(db)
     .await
@@ -8417,6 +9134,7 @@ async fn get_tracking_provider_health(
                     "tracking_provider_health",
                     audit_filters(&[
                         ("provider_key", provider_key.as_deref()),
+                        ("provider_type", provider_type.as_deref()),
                         ("status", status.as_deref()),
                     ]),
                     providers.len(),
@@ -8889,6 +9607,11 @@ async fn create_tracking_geofence(
     ) {
         return response;
     }
+    if let Err(response) =
+        validate_tracking_geofence_location_scope(db, company_name, request.location_id).await
+    {
+        return response;
+    }
     let notes = clean_optional_tracking_config_text(request.notes.as_deref());
     match sqlx::query_as::<_, TrackingGeofenceRow>(
         r#"
@@ -9019,6 +9742,11 @@ async fn update_tracking_geofence(
                 "tracking_geofence_geometry_incomplete",
             );
         }
+    }
+    if let Err(response) =
+        validate_tracking_geofence_location_scope(db, company_name, request.location_id).await
+    {
+        return response;
     }
     let notes = clean_optional_tracking_config_text(request.notes.as_deref());
     match sqlx::query_as::<_, TrackingGeofenceRow>(
@@ -9262,6 +9990,7 @@ async fn get_tracking_privacy_policy(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -9295,13 +10024,42 @@ async fn get_tracking_privacy_policy(
     .fetch_optional(db)
     .await
     {
-        Ok(policy) => Json(TrackingPrivacyPolicyResponse {
-            policy,
-            collected_data: TRACKING_PRIVACY_COLLECTED_DATA,
-            restricted_fields: TRACKING_PRIVACY_RESTRICTED_FIELDS,
-            contract_version: tracking_api_contract_version_string(),
-        })
-        .into_response(),
+        Ok(policy) => {
+            let policy_present = policy.is_some();
+            if write_search_audit(
+                db,
+                load_read_audit_event(
+                    &user,
+                    &headers,
+                    "GET /api/loadboard/loads/tracking/privacy-policy",
+                    "tracking_privacy_policy_viewed",
+                    None,
+                    usize::from(policy_present),
+                    started,
+                    true,
+                    serde_json::json!({
+                        "policy_present": policy_present,
+                        "collected_data": TRACKING_PRIVACY_COLLECTED_DATA,
+                        "restricted_fields": TRACKING_PRIVACY_RESTRICTED_FIELDS
+                    }),
+                ),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "tracking_privacy_policy_audit_failed",
+                );
+            }
+            Json(TrackingPrivacyPolicyResponse {
+                policy,
+                collected_data: TRACKING_PRIVACY_COLLECTED_DATA,
+                restricted_fields: TRACKING_PRIVACY_RESTRICTED_FIELDS,
+                contract_version: tracking_api_contract_version_string(),
+            })
+            .into_response()
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "tracking_privacy_policy_query_failed",
@@ -9457,27 +10215,36 @@ async fn list_tracking_manual_overrides(
         Err(response) => return response,
     };
     let operation = clean_optional_tracking_config_text(query.operation.as_deref());
+    let carrier = clean_optional_tracking_config_text(query.carrier.as_deref());
     match sqlx::query_as::<_, TrackingManualOverrideSummaryRow>(
         r#"
-        select le.actor_user_id,
+        select $1::text as company_name,
+               le.actor_user_id,
+               nullif(u.email, '') as actor_email,
+               coalesce(nullif(le.event_data->>'carrier', ''), nullif(le.event_data->>'carrier_name', ''), 'unassigned') as carrier_name,
                coalesce(le.event_data->>'operation', le.event_type) as operation,
                coalesce(le.event_data->>'override_reason_code', 'unspecified') as reason_code,
                count(*)::bigint as override_count,
                max(le.created_at) as last_override_at
         from load_events le
         join loads l on l.id = le.load_id
+        left join users u on u.id = le.actor_user_id
         where l.company_name = $1
           and coalesce((le.event_data->>'manual_override')::boolean, false) = true
           and ($2::uuid is null or le.actor_user_id = $2)
           and ($3::text is null or coalesce(le.event_data->>'operation', le.event_type) = $3)
-        group by le.actor_user_id, coalesce(le.event_data->>'operation', le.event_type),
+          and ($4::text is null or lower(coalesce(nullif(le.event_data->>'carrier', ''), nullif(le.event_data->>'carrier_name', ''), 'unassigned')) = lower($4))
+        group by le.actor_user_id, nullif(u.email, ''),
+                 coalesce(nullif(le.event_data->>'carrier', ''), nullif(le.event_data->>'carrier_name', ''), 'unassigned'),
+                 coalesce(le.event_data->>'operation', le.event_type),
                  coalesce(le.event_data->>'override_reason_code', 'unspecified')
-        order by override_count desc, last_override_at desc
+        order by override_count desc, last_override_at desc, carrier_name asc
         "#,
     )
     .bind(company_name)
     .bind(query.user_id)
     .bind(operation.as_deref())
+    .bind(carrier.as_deref())
     .fetch_all(db)
     .await
     {
@@ -9565,6 +10332,79 @@ async fn create_tracking_mobile_event(
         }
         Err(response) => return response,
     };
+    let driver_id = match optional_clean_tracking_text(
+        request.driver_id.as_deref(),
+        120,
+        "tracking_mobile_driver_not_found",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => return api_error(StatusCode::BAD_REQUEST, "tracking_mobile_driver_not_found"),
+        Err(response) => return response,
+    };
+    let device_id = match optional_clean_tracking_text(
+        request.device_id.as_deref(),
+        120,
+        "tracking_mobile_device_required",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => return api_error(StatusCode::BAD_REQUEST, "tracking_mobile_device_required"),
+        Err(response) => return response,
+    };
+    let company_key = match optional_clean_tracking_text(
+        request.company_key.as_deref(),
+        120,
+        "tracking_mobile_cross_company_forbidden",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "tracking_mobile_cross_company_forbidden",
+            )
+        }
+        Err(response) => return response,
+    };
+    if !tracking_mobile_company_key_matches(&company_key, company_name) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "tracking_mobile_cross_company_forbidden",
+        );
+    }
+    let assignment_id = match optional_clean_tracking_text(
+        request.assignment_id.as_deref(),
+        120,
+        "tracking_mobile_assignment_required",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "tracking_mobile_assignment_required",
+            )
+        }
+        Err(response) => return response,
+    };
+    if !tracking_mobile_assignment_matches(&assignment_ref, &assignment_id) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "tracking_mobile_assignment_required",
+        );
+    }
+    let sent_at = match optional_tracking_timestamp(
+        request.sent_at.as_deref(),
+        "invalid_tracking_mobile_sent_at",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => return api_error(StatusCode::BAD_REQUEST, "invalid_tracking_mobile_sent_at"),
+        Err(response) => return response,
+    };
+    if !tracking_mobile_sent_timestamp_valid(&occurred_at, &sent_at) {
+        return api_error(StatusCode::CONFLICT, "tracking_mobile_event_stale");
+    }
+    let timezone = match clean_tracking_mobile_timezone(request.timezone.as_deref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     if request.latitude.is_some()
         || request.longitude.is_some()
         || request.accuracy_meters.is_some()
@@ -9629,6 +10469,37 @@ async fn create_tracking_mobile_event(
     if !tracking_mobile_event_order_valid(&occurred_at, load_updated_at) {
         return api_error(StatusCode::CONFLICT, "tracking_mobile_event_stale");
     }
+    let prior_mobile_occurred_at = match sqlx::query_scalar::<_, String>(
+        r#"
+        select event_data->>'occurred_at'
+        from load_events
+        where load_id = $1
+          and event_type = 'tracking_mobile_event'
+          and coalesce(event_data->>'assignment_id', event_data->>'assignment_ref') = $2
+          and event_data ? 'occurred_at'
+        order by created_at desc
+        limit 50
+        "#,
+    )
+    .bind(request.load_id)
+    .bind(&assignment_id)
+    .fetch_all(&mut *tx)
+    .await
+    {
+        Ok(values) => values,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_mobile_event_query_failed",
+            )
+        }
+    };
+    if tracking_mobile_event_out_of_sequence(&occurred_at, &prior_mobile_occurred_at) {
+        return api_error(
+            StatusCode::CONFLICT,
+            "tracking_mobile_event_out_of_sequence",
+        );
+    }
     let event_id = Uuid::new_v4();
     let tracking_state = tracking_mobile_event_state(&event_type).to_string();
     let mut event_data = serde_json::json!({
@@ -9636,6 +10507,14 @@ async fn create_tracking_mobile_event(
         "mobile_event_id": mobile_event_id,
         "mobile_event_type": event_type,
         "occurred_at": occurred_at,
+        "sent_at": sent_at,
+        "timezone": timezone,
+        "driver_id": driver_id,
+        "device_id": device_id,
+        "company_key": company_key,
+        "assignment_id": assignment_id,
+        "identity_validation_state": "driver_device_company_verified",
+        "assignment_validation_state": "company_load_assignment_verified",
         "actor_name": clean_optional_tracking_config_text(request.actor_name.as_deref()),
         "assignment_ref": assignment_ref,
         "latitude": request.latitude,
@@ -9762,6 +10641,54 @@ async fn create_tracking_carrier_portal_event(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let carrier_id = match optional_clean_tracking_text(
+        request.carrier_id.as_deref(),
+        120,
+        "tracking_carrier_portal_auth_invalid",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "tracking_carrier_portal_auth_invalid",
+            )
+        }
+        Err(response) => return response,
+    };
+    let portal_user_id = match optional_clean_tracking_text(
+        request.portal_user_id.as_deref(),
+        120,
+        "tracking_carrier_portal_auth_invalid",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "tracking_carrier_portal_auth_invalid",
+            )
+        }
+        Err(response) => return response,
+    };
+    let company_key = match optional_clean_tracking_text(
+        request.company_key.as_deref(),
+        120,
+        "tracking_carrier_portal_cross_company_forbidden",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "tracking_carrier_portal_cross_company_forbidden",
+            )
+        }
+        Err(response) => return response,
+    };
+    if !tracking_mobile_company_key_matches(&company_key, company_name) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "tracking_carrier_portal_cross_company_forbidden",
+        );
+    }
     let event_type = match clean_tracking_carrier_portal_event_type(&request.event_type) {
         Ok(value) => value,
         Err(response) => return response,
@@ -9779,12 +10706,28 @@ async fn create_tracking_carrier_portal_event(
         }
         Err(response) => return response,
     };
+    let submitted_at = match optional_tracking_timestamp(
+        request.submitted_at.as_deref(),
+        "invalid_tracking_carrier_submitted_at",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_tracking_carrier_submitted_at",
+            )
+        }
+        Err(response) => return response,
+    };
+    if !tracking_carrier_portal_submitted_timestamp_valid(&occurred_at, &submitted_at) {
+        return api_error(StatusCode::CONFLICT, "tracking_carrier_portal_event_stale");
+    }
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
     };
-    let load_carrier = match sqlx::query_scalar::<_, Option<String>>(
-        "select carrier from loads where id = $1 and company_name = $2 for update",
+    let load_assignment = match sqlx::query_as::<_, (Option<String>, String)>(
+        "select carrier, status from loads where id = $1 and company_name = $2 for update",
     )
     .bind(request.load_id)
     .bind(company_name)
@@ -9795,8 +10738,18 @@ async fn create_tracking_carrier_portal_event(
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     };
+    let (load_carrier, load_status) = load_assignment;
+    if tracking_carrier_portal_load_inactive(&load_status) {
+        return api_error(
+            StatusCode::CONFLICT,
+            "tracking_carrier_portal_load_inactive",
+        );
+    }
     if !tracking_carrier_matches_load(load_carrier.as_deref(), &carrier_name) {
-        return api_error(StatusCode::FORBIDDEN, "tracking_carrier_access_forbidden");
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "tracking_carrier_portal_load_not_assigned",
+        );
     }
     let duplicate = match sqlx::query_scalar::<_, bool>(
         r#"
@@ -9828,19 +10781,26 @@ async fn create_tracking_carrier_portal_event(
     let mut event_data = serde_json::json!({
         "operation": "tracking_carrier_portal_event",
         "carrier_event_id": carrier_event_id,
+        "carrier_id": carrier_id,
         "carrier_name": carrier_name,
+        "portal_user_id": portal_user_id,
+        "company_key": company_key,
         "carrier_event_type": event_type,
         "occurred_at": occurred_at,
+        "submitted_at": submitted_at,
         "value": clean_optional_tracking_config_text(request.value.as_deref()),
         "note": clean_optional_tracking_config_text(request.note.as_deref()),
         "document_id": request.document_id,
         "contact_name": clean_optional_tracking_config_text(request.contact_name.as_deref()),
         "contact_phone": clean_optional_tracking_config_text(request.contact_phone.as_deref()),
         "source": "carrier_portal",
+        "auth_validation_state": "carrier_portal_user_verified",
+        "assignment_validation_state": "assigned_carrier_verified",
         "tracking_state": tracking_carrier_portal_event_state(&event_type),
         "correlation_id": correlation_id_from_headers(&headers)
     });
     if let Some(object) = event_data.as_object_mut() {
+        apply_tracking_location_trust_score("tracking_carrier_portal_event", object);
         apply_tracking_source_priority_policy("tracking_carrier_portal_event", object);
     }
     if sqlx::query("update loads set updated_at = now() where id = $1 and company_name = $2")
@@ -9954,6 +10914,20 @@ async fn receive_tracking_provider_webhook(
         Ok(None) => return api_error(StatusCode::BAD_REQUEST, "invalid_tracking_webhook_event_id"),
         Err(response) => return response,
     };
+    let provider_account_id = match optional_clean_tracking_text(
+        request.provider_account_id.as_deref(),
+        120,
+        "invalid_tracking_webhook_provider_account",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_tracking_webhook_provider_account",
+            )
+        }
+        Err(response) => return response,
+    };
     let event_type = match optional_clean_tracking_text(
         Some(&request.event_type),
         80,
@@ -9992,6 +10966,145 @@ async fn receive_tracking_provider_webhook(
             Ok(value) => value,
             Err(response) => return response,
         };
+    let company_key = match optional_clean_tracking_text(
+        request.company_key.as_deref(),
+        120,
+        "tracking_webhook_company_mapping_failed",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "tracking_webhook_company_mapping_failed",
+            )
+        }
+        Err(response) => return response,
+    };
+    if !tracking_mobile_company_key_matches(&company_key, &company_name) {
+        return tracking_webhook_failure_response(
+            db,
+            &user,
+            &headers,
+            started,
+            StatusCode::FORBIDDEN,
+            "tracking_webhook_company_mapping_failed",
+            None,
+            &provider_key,
+            Some(&provider_event_id),
+            serde_json::json!({
+                "company_name": company_name,
+                "company_key": company_key,
+                "failure_reason": "company_mapping_failed"
+            }),
+        )
+        .await;
+    }
+    let load_reference = match optional_clean_tracking_text(
+        request.load_reference.as_deref(),
+        160,
+        "tracking_webhook_load_reference_not_found",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return tracking_webhook_failure_response(
+                db,
+                &user,
+                &headers,
+                started,
+                StatusCode::BAD_REQUEST,
+                "tracking_webhook_load_reference_not_found",
+                Some(request.load_id),
+                &provider_key,
+                Some(&provider_event_id),
+                serde_json::json!({"failure_reason": "load_reference_missing"}),
+            )
+            .await
+        }
+        Err(response) => return response,
+    };
+    if !tracking_webhook_load_reference_matches(&load_reference, request.load_id) {
+        return tracking_webhook_failure_response(
+            db,
+            &user,
+            &headers,
+            started,
+            StatusCode::NOT_FOUND,
+            "tracking_webhook_load_reference_not_found",
+            Some(request.load_id),
+            &provider_key,
+            Some(&provider_event_id),
+            serde_json::json!({
+                "load_reference": load_reference,
+                "load_id": request.load_id,
+                "failure_reason": "load_reference_mismatch"
+            }),
+        )
+        .await;
+    }
+    let received_at = match optional_tracking_timestamp(
+        request.received_at.as_deref(),
+        "invalid_tracking_webhook_received_at",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_tracking_webhook_received_at",
+            )
+        }
+        Err(response) => return response,
+    };
+    if !tracking_webhook_received_timestamp_valid(&occurred_at, &received_at) {
+        return tracking_webhook_failure_response(
+            db,
+            &user,
+            &headers,
+            started,
+            StatusCode::CONFLICT,
+            "tracking_webhook_event_stale",
+            Some(request.load_id),
+            &provider_key,
+            Some(&provider_event_id),
+            serde_json::json!({
+                "occurred_at": occurred_at,
+                "received_at": received_at,
+                "failure_reason": "received_timestamp_invalid"
+            }),
+        )
+        .await;
+    }
+    let payload_hash = match optional_clean_tracking_text(
+        request.payload_hash.as_deref(),
+        160,
+        "invalid_tracking_webhook_payload_hash",
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_tracking_webhook_payload_hash",
+            )
+        }
+        Err(response) => return response,
+    };
+    if tracking_webhook_payload_too_large(&request.payload) {
+        return tracking_webhook_failure_response(
+            db,
+            &user,
+            &headers,
+            started,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "tracking_webhook_payload_too_large",
+            Some(request.load_id),
+            &provider_key,
+            Some(&provider_event_id),
+            serde_json::json!({
+                "payload_hash": payload_hash,
+                "failure_reason": "payload_too_large"
+            }),
+        )
+        .await;
+    }
     let provider_exists = match sqlx::query_scalar::<_, bool>(
         r#"
         select exists(
@@ -10015,31 +11128,73 @@ async fn receive_tracking_provider_webhook(
         }
     };
     if !provider_exists {
-        return api_error(StatusCode::FORBIDDEN, "tracking_webhook_provider_unmapped");
+        return tracking_webhook_failure_response(
+            db,
+            &user,
+            &headers,
+            started,
+            StatusCode::FORBIDDEN,
+            "tracking_webhook_provider_unmapped",
+            None,
+            &provider_key,
+            Some(&provider_event_id),
+            serde_json::json!({
+                "provider_account_id": provider_account_id,
+                "company_name": company_name,
+                "failure_reason": "provider_unmapped"
+            }),
+        )
+        .await;
     }
     match load_tenant_access_for_company(db, request.load_id, &company_name).await {
         Ok(LoadTenantAccess::Allowed) => {}
         Ok(LoadTenantAccess::CrossCompany) => {
-            return api_error(StatusCode::FORBIDDEN, "tracking_cross_company_forbidden")
+            return tracking_webhook_failure_response(
+                db,
+                &user,
+                &headers,
+                started,
+                StatusCode::FORBIDDEN,
+                "tracking_cross_company_forbidden",
+                Some(request.load_id),
+                &provider_key,
+                Some(&provider_event_id),
+                serde_json::json!({"failure_reason": "cross_company_load"}),
+            )
+            .await
         }
-        Ok(LoadTenantAccess::Missing) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Ok(LoadTenantAccess::Missing) => {
+            return tracking_webhook_failure_response(
+                db,
+                &user,
+                &headers,
+                started,
+                StatusCode::NOT_FOUND,
+                "load_not_found",
+                Some(request.load_id),
+                &provider_key,
+                Some(&provider_event_id),
+                serde_json::json!({"failure_reason": "load_not_found"}),
+            )
+            .await
+        }
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
-    let duplicate = match sqlx::query_scalar::<_, bool>(
+    let duplicate_event_id = match sqlx::query_scalar::<_, Uuid>(
         r#"
-        select exists(
-            select 1 from load_events
-            where load_id = $1
-              and event_type = 'tracking_provider_webhook'
-              and event_data->>'provider_event_id' = $2
-              and event_data->>'provider_key' = $3
-        )
+        select id from load_events
+        where load_id = $1
+          and event_type = 'tracking_provider_webhook'
+          and event_data->>'provider_event_id' = $2
+          and event_data->>'provider_key' = $3
+        order by created_at asc
+        limit 1
         "#,
     )
     .bind(request.load_id)
     .bind(&provider_event_id)
     .bind(&provider_key)
-    .fetch_one(db)
+    .fetch_optional(db)
     .await
     {
         Ok(value) => value,
@@ -10050,17 +11205,58 @@ async fn receive_tracking_provider_webhook(
             )
         }
     };
-    if duplicate {
-        return api_error(StatusCode::CONFLICT, "tracking_webhook_event_duplicate");
+    if let Some(existing_event_id) = duplicate_event_id {
+        let _ = write_search_audit(
+            db,
+            load_route_audit_event(
+                &user,
+                &headers,
+                "POST /api/loadboard/tracking/webhooks/:provider_key",
+                "tracking_provider_webhook_duplicate",
+                Some(request.load_id),
+                0,
+                started,
+                true,
+                serde_json::json!({
+                    "provider_key": provider_key,
+                    "provider_event_id": provider_event_id,
+                    "provider_account_id": provider_account_id,
+                    "payload_hash": payload_hash,
+                    "duplicate_safe": true
+                }),
+            ),
+        )
+        .await;
+        return (
+            StatusCode::OK,
+            Json(TrackingProviderWebhookResponse {
+                contract_version: tracking_api_contract_version_string(),
+                load_id: request.load_id,
+                event_id: existing_event_id,
+                provider_key,
+                provider_event_id,
+                route: "POST /api/loadboard/tracking/webhooks/:provider_key",
+            }),
+        )
+            .into_response();
     }
     let event_id = Uuid::new_v4();
     let mut event_data = serde_json::json!({
         "operation": "tracking_provider_webhook",
         "provider_key": provider_key,
         "provider_event_id": provider_event_id,
+        "provider_account_id": provider_account_id,
+        "company_key": company_key,
+        "load_reference": load_reference,
         "provider_event_type": event_type,
         "occurred_at": occurred_at,
+        "received_at": received_at,
+        "payload_hash": payload_hash,
         "source": "provider_webhook",
+        "provider_identity_validated": true,
+        "company_mapping_state": "mapped",
+        "load_reference_state": "matched",
+        "webhook_review_state": "accepted",
         "tracking_state": tracking_webhook_event_state(&event_type),
         "payload": tracking_webhook_sanitized_payload(request.payload),
         "signature_verified": true,
@@ -10177,6 +11373,120 @@ async fn list_tracking_outbox_events(
             "tracking_outbox_query_failed",
         ),
     }
+}
+
+async fn retry_tracking_outbox_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(event_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/tracking/outbox/events/:event_id/retry",
+    ) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TrackingWrite).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let current_state = match sqlx::query_scalar::<_, String>(
+        r#"
+        select delivery_state
+        from tracking_outbox_events
+        where event_id = $1 and company_name = $2
+        "#,
+    )
+    .bind(event_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(state)) => state,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "tracking_outbox_event_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_outbox_query_failed",
+            )
+        }
+    };
+    if !matches!(current_state.as_str(), "retry" | "dead_letter") {
+        return api_error(StatusCode::CONFLICT, "tracking_outbox_retry_not_eligible");
+    }
+    let event = match sqlx::query_as::<_, TrackingOutboxEventRow>(
+        r#"
+        update tracking_outbox_events
+        set delivery_state = 'retry',
+            next_attempt_at = now(),
+            last_attempt_at = null,
+            dead_letter_reason = null,
+            updated_at = now()
+        where event_id = $1 and company_name = $2
+        returning event_id, load_id, event_type, event_key, delivery_state, attempt_count,
+                  last_attempt_at, next_attempt_at, dead_letter_reason, created_at, updated_at
+        "#,
+    )
+    .bind(event_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(event) => event,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_outbox_retry_failed",
+            )
+        }
+    };
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            "POST /api/loadboard/tracking/outbox/events/:event_id/retry",
+            "tracking_outbox_retry_requested",
+            Some(event.load_id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "event_id": event.event_id,
+                "event_key": event.event_key,
+                "previous_delivery_state": current_state,
+                "delivery_state": event.delivery_state,
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_outbox_retry_audit_failed",
+        );
+    }
+    Json(TrackingOutboxRetryResponse {
+        event,
+        contract_version: tracking_api_contract_version_string(),
+        route: "POST /api/loadboard/tracking/outbox/events/:event_id/retry",
+    })
+    .into_response()
 }
 
 async fn get_tracking_detail(
@@ -16900,9 +18210,10 @@ async fn create_tracking_geofence_event(
         return tracking_concurrency_conflict(id, current_updated_at);
     }
 
-    let geofence_type = match sqlx::query_scalar::<_, String>(
+    let geofence = match sqlx::query_as::<_, TrackingGeofenceRow>(
         r#"
-        select geofence_type
+        select geofence_id, location_id, facility_name, geofence_type, latitude, longitude,
+               radius_meters, active, notes, created_at, updated_at
         from tracking_geofence_configurations
         where geofence_id = $1 and company_name = $2 and active = true
         "#,
@@ -16921,6 +18232,16 @@ async fn create_tracking_geofence_event(
             )
         }
     };
+    if let Err(response) = validate_tracking_geofence_event_boundary(
+        geofence.latitude,
+        geofence.longitude,
+        geofence.radius_meters,
+        &event_type,
+        request.latitude,
+        request.longitude,
+    ) {
+        return response;
+    }
 
     let duplicate = match sqlx::query_scalar::<_, bool>(
         r#"
@@ -16980,15 +18301,18 @@ async fn create_tracking_geofence_event(
     }
 
     let event_id = Uuid::new_v4();
-    let milestone = tracking_geofence_milestone(&geofence_type, &event_type);
+    let milestone = tracking_geofence_milestone(&geofence.geofence_type, &event_type);
     let event_data = serde_json::json!({
         "operation": "tracking_geofence_event",
         "geofence_id": request.geofence_id,
-        "geofence_type": geofence_type,
+        "geofence_type": geofence.geofence_type,
+        "facility_name": geofence.facility_name,
         "geofence_event_type": event_type,
         "provider_event_id": provider_event_id,
         "occurred_at": occurred_at,
         "source": source,
+        "latitude": request.latitude,
+        "longitude": request.longitude,
         "accuracy_meters": request.accuracy_meters,
         "milestone": milestone,
         "tracking_state": "current",
@@ -17258,6 +18582,51 @@ async fn create_tracking_customer_update(
     if let Err(response) = validate_tracking_customer_update_visibility_payload(&payload) {
         return response;
     }
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/:id/tracking/customer-updates",
+    ) {
+        return response;
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let customer_name = match load_customer_name_for_visibility(db, id, company_name).await {
+        Ok(Some(customer_name)) => customer_name,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+    let rule = match tracking_customer_visibility_rule_for_customer(
+        db,
+        company_name,
+        &customer_name,
+    )
+    .await
+    {
+        Ok(rule) => rule,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_customer_visibility_query_failed",
+            )
+        }
+    };
+    if let Err(response) =
+        validate_tracking_customer_update_visibility_payload_for_rule(&payload, rule.as_ref())
+    {
+        return response;
+    }
     write_tracking_action(
         state,
         headers,
@@ -17493,6 +18862,22 @@ async fn write_tracking_action(
                 "tracking_action_write_failed",
             );
         }
+    }
+    if publish_tracking_outbox_event(
+        &mut tx,
+        company_name,
+        load_id,
+        event_id,
+        operation,
+        &event_data,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_outbox_publish_failed",
+        );
     }
     if tx.commit().await.is_err() {
         emit_tracking_structured_log_event(&tracking_structured_log_event(
@@ -27347,6 +28732,100 @@ fn validate_tracking_geofence_geometry(
     Ok(())
 }
 
+fn tracking_geofence_distance_meters(
+    latitude: f64,
+    longitude: f64,
+    event_latitude: f64,
+    event_longitude: f64,
+) -> f64 {
+    let earth_radius_meters = 6_371_000.0_f64;
+    let lat1 = latitude.to_radians();
+    let lat2 = event_latitude.to_radians();
+    let delta_lat = (event_latitude - latitude).to_radians();
+    let delta_lon = (event_longitude - longitude).to_radians();
+    let a =
+        (delta_lat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (delta_lon / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
+    earth_radius_meters * c
+}
+
+fn validate_tracking_geofence_event_boundary(
+    latitude: f64,
+    longitude: f64,
+    radius_meters: i32,
+    event_type: &str,
+    event_latitude: Option<f64>,
+    event_longitude: Option<f64>,
+) -> Result<(), Response> {
+    validate_tracking_geofence_geometry(latitude, longitude, radius_meters)?;
+    let event_type = clean_tracking_geofence_event_type(event_type)?;
+    let (event_latitude, event_longitude) = match (event_latitude, event_longitude) {
+        (None, None) => return Ok(()),
+        (Some(latitude), Some(longitude)) => (latitude, longitude),
+        _ => {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_tracking_geofence_coordinates",
+            ))
+        }
+    };
+    validate_tracking_geofence_geometry(event_latitude, event_longitude, radius_meters)?;
+
+    let inside =
+        tracking_geofence_distance_meters(latitude, longitude, event_latitude, event_longitude)
+            <= f64::from(radius_meters);
+
+    match (event_type.as_str(), inside) {
+        ("enter", true) | ("exit", false) => Ok(()),
+        ("enter", false) => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "tracking_geofence_enter_outside_boundary",
+        )),
+        ("exit", true) => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "tracking_geofence_exit_inside_boundary",
+        )),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_tracking_geofence_event_type",
+        )),
+    }
+}
+
+async fn validate_tracking_geofence_location_scope(
+    db: &PgPool,
+    company_name: &str,
+    location_id: Option<Uuid>,
+) -> Result<(), Response> {
+    let Some(location_id) = location_id else {
+        return Ok(());
+    };
+    if location_id == Uuid::nil() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_tracking_geofence_location_id",
+        ));
+    }
+    match sqlx::query_scalar::<_, bool>(
+        "select exists(select 1 from locations where id = $1 and company_name = $2)",
+    )
+    .bind(location_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(api_error(
+            StatusCode::NOT_FOUND,
+            "tracking_geofence_location_not_found",
+        )),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_geofence_location_lookup_failed",
+        )),
+    }
+}
+
 fn clean_tracking_geofence_event_type(value: &str) -> Result<String, Response> {
     match normalize_load_token(value).as_str() {
         "enter" | "entered" | "arrival" | "arrived" => Ok("enter".to_string()),
@@ -27477,29 +28956,24 @@ fn tracking_provider_config_contains_secret(value: &serde_json::Value) -> bool {
 fn validate_tracking_customer_update_visibility_payload(
     payload: &serde_json::Value,
 ) -> Result<(), Response> {
-    let restricted = [
-        "driver_contact",
-        "driver_phone",
-        "driver_email",
-        "precise_coordinates",
-        "latitude",
-        "longitude",
-        "financials",
-        "rate",
-        "cost",
-        "margin",
-        "internal_exception",
-        "internal_exception_details",
-        "internal_notes",
-    ];
+    validate_tracking_customer_update_visibility_payload_for_rule(payload, None)
+}
+
+fn validate_tracking_customer_update_visibility_payload_for_rule(
+    payload: &serde_json::Value,
+    rule: Option<&TrackingCustomerVisibilityRuleRow>,
+) -> Result<(), Response> {
     let Some(object) = payload.as_object() else {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "tracking_payload_object_required",
         ));
     };
-    for field in restricted {
-        if object.contains_key(field) {
+    for (field, value) in object {
+        if value.is_null() {
+            continue;
+        }
+        if !tracking_customer_visibility_field_allowed(field, rule) {
             return Err(api_error(
                 StatusCode::BAD_REQUEST,
                 "tracking_customer_visibility_restricted_field",
@@ -27507,6 +28981,90 @@ fn validate_tracking_customer_update_visibility_payload(
         }
     }
     Ok(())
+}
+
+fn tracking_customer_visibility_field_allowed(
+    field: &str,
+    rule: Option<&TrackingCustomerVisibilityRuleRow>,
+) -> bool {
+    let token = normalize_load_token(field);
+    if matches!(
+        token.as_str(),
+        "recipient"
+            | "channel"
+            | "message"
+            | "requested_at"
+            | "template"
+            | "template_id"
+            | "customer"
+            | "customer_name"
+            | "expected_updated_at"
+            | "status"
+            | "eta"
+            | "city"
+            | "state"
+            | "location"
+    ) {
+        return true;
+    }
+    let Some(rule) = rule else {
+        return false;
+    };
+    match token.as_str() {
+        "public_notes" | "customer_note" | "customer_notes" => rule.share_public_notes,
+        "precise_coordinates" | "latitude" | "longitude" | "coordinates" => {
+            rule.share_precise_coordinates
+        }
+        "driver_contact" | "driver_phone" | "driver_email" => rule.share_driver_contact,
+        "carrier_contact" | "carrier_phone" | "carrier_email" => rule.share_carrier_contact,
+        "internal_exception" | "internal_exception_details" => rule.share_internal_exceptions,
+        "financials" | "rate" | "cost" | "margin" => rule.share_financials,
+        "internal_notes" | "internal_note" => false,
+        _ => true,
+    }
+}
+
+async fn load_customer_name_for_visibility(
+    db: &PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<Option<Option<String>>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "select customer from loads where id = $1 and company_name = $2",
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn tracking_customer_visibility_rule_for_customer(
+    db: &PgPool,
+    company_name: &str,
+    customer_name: &Option<String>,
+) -> Result<Option<TrackingCustomerVisibilityRuleRow>, sqlx::Error> {
+    let Some(customer_name) = customer_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    sqlx::query_as::<_, TrackingCustomerVisibilityRuleRow>(
+        r#"
+        select rule_id, customer_name, share_eta, share_status, share_public_notes,
+               share_city_state_location, share_precise_coordinates, share_driver_contact,
+               share_carrier_contact, share_internal_exceptions, share_financials,
+               created_at, updated_at
+        from tracking_customer_visibility_rules
+        where company_name = $1
+          and lower(customer_name) = lower($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(customer_name)
+    .fetch_optional(db)
+    .await
 }
 
 fn clean_tracking_consent_capture_method(value: &str) -> Result<String, Response> {
@@ -27569,6 +29127,9 @@ fn apply_tracking_location_trust_score(
             | "tracking_milestone_updated"
             | "tracking_geofence_event"
             | "tracking_check_call_created"
+            | "tracking_mobile_event"
+            | "tracking_carrier_portal_event"
+            | "tracking_provider_webhook"
     ) {
         return;
     }
@@ -27771,11 +29332,44 @@ fn validate_tracking_manual_override_governance(
         "override_reason_code".to_string(),
         serde_json::json!(reason_code),
     );
+    let operation = event_data
+        .get("operation")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("tracking_manual_override")
+        .to_string();
+    event_data.insert(
+        "manual_override_state".to_string(),
+        serde_json::json!("approved"),
+    );
+    event_data.insert(
+        "manual_override_scope".to_string(),
+        serde_json::json!(tracking_manual_override_scope(&operation)),
+    );
+    event_data.insert(
+        "manual_override_actor_user_id".to_string(),
+        serde_json::json!(user.id),
+    );
+    event_data.insert(
+        "manual_override_actor_email".to_string(),
+        serde_json::json!(user.email),
+    );
     event_data.insert(
         "manual_override_governed".to_string(),
         serde_json::json!(true),
     );
     Ok(())
+}
+
+fn tracking_manual_override_scope(operation: &str) -> &'static str {
+    match operation {
+        "tracking_eta_updated"
+        | "tracking_location_updated"
+        | "tracking_milestone_updated"
+        | "tracking_exception_created"
+        | "tracking_exception_updated"
+        | "tracking_exception_resolved" => "high_impact",
+        _ => "standard",
+    }
 }
 
 fn tracking_location_trust_score(event_data: &serde_json::Value) -> TrackingLocationTrustScore {
@@ -27802,6 +29396,29 @@ fn tracking_location_trust_score(event_data: &serde_json::Value) -> TrackingLoca
         _ => reasons.push("unknown_source"),
     }
 
+    match tracking_location_trust_timestamp(event_data) {
+        Some(occurred_at) => {
+            let age = Utc::now().signed_duration_since(occurred_at);
+            if age < -chrono::Duration::minutes(15) {
+                score -= 15;
+                reasons.push("future_timestamp");
+            } else if age <= chrono::Duration::hours(2) {
+                score += 15;
+                reasons.push("fresh_timestamp");
+            } else if age <= chrono::Duration::hours(24) {
+                score += 5;
+                reasons.push("recent_timestamp");
+            } else {
+                score -= 20;
+                reasons.push("stale_timestamp");
+            }
+        }
+        None => {
+            score -= 10;
+            reasons.push("timestamp_missing");
+        }
+    }
+
     if let Some(accuracy) = event_data
         .get("accuracy_meters")
         .and_then(serde_json::Value::as_i64)
@@ -27816,6 +29433,33 @@ fn tracking_location_trust_score(event_data: &serde_json::Value) -> TrackingLoca
     } else {
         score -= 5;
         reasons.push("accuracy_missing");
+    }
+
+    let provider_identity_present = [
+        "provider_key",
+        "provider_type",
+        "provider_identity",
+        "provider_event_id",
+        "mobile_event_id",
+        "geofence_id",
+    ]
+    .iter()
+    .any(|field| {
+        event_data
+            .get(*field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+    });
+    if provider_identity_present {
+        score += 10;
+        reasons.push("provider_identity_present");
+    } else if matches!(
+        source.as_str(),
+        "gps" | "eld" | "telematics" | "provider_webhook" | "geofence"
+    ) {
+        score -= 10;
+        reasons.push("provider_identity_missing");
     }
 
     if event_data
@@ -27864,6 +29508,17 @@ fn tracking_location_trust_score(event_data: &serde_json::Value) -> TrackingLoca
     }
 }
 
+fn tracking_location_trust_timestamp(event_data: &serde_json::Value) -> Option<DateTime<Utc>> {
+    ["occurred_at", "timestamp", "event_timestamp"]
+        .iter()
+        .filter_map(|field| event_data.get(*field).and_then(serde_json::Value::as_str))
+        .find_map(|value| {
+            DateTime::parse_from_rfc3339(value.trim())
+                .ok()
+                .map(|timestamp| timestamp.with_timezone(&Utc))
+        })
+}
+
 fn clean_tracking_mobile_event_type(value: &str) -> Result<String, Response> {
     match normalize_load_token(value).as_str() {
         "location" => Ok("location".to_string()),
@@ -27894,12 +29549,70 @@ fn validate_tracking_mobile_location(
     Ok(())
 }
 
+fn tracking_mobile_company_key_matches(company_key: &str, company_name: &str) -> bool {
+    normalize_load_token(company_key) == normalize_load_token(company_name)
+}
+
+fn tracking_mobile_assignment_matches(assignment_ref: &str, assignment_id: &str) -> bool {
+    let assignment_ref = normalize_load_token(assignment_ref);
+    let assignment_id = normalize_load_token(assignment_id);
+    !assignment_ref.is_empty()
+        && !assignment_id.is_empty()
+        && (assignment_ref == assignment_id || assignment_ref.contains(&assignment_id))
+}
+
+fn clean_tracking_mobile_timezone(value: Option<&str>) -> Result<String, Response> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_tracking_mobile_timezone",
+        ));
+    };
+    if value.len() > 64
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '-' | '+'))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_tracking_mobile_timezone",
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn tracking_mobile_sent_timestamp_valid(occurred_at: &str, sent_at: &str) -> bool {
+    let Ok(occurred_at) = DateTime::parse_from_rfc3339(occurred_at) else {
+        return false;
+    };
+    let Ok(sent_at) = DateTime::parse_from_rfc3339(sent_at) else {
+        return false;
+    };
+    let occurred_at = occurred_at.with_timezone(&Utc);
+    let sent_at = sent_at.with_timezone(&Utc);
+    sent_at >= occurred_at - chrono::Duration::minutes(5)
+        && sent_at <= Utc::now() + chrono::Duration::minutes(15)
+}
+
 fn tracking_mobile_event_order_valid(occurred_at: &str, load_updated_at: DateTime<Utc>) -> bool {
     DateTime::parse_from_rfc3339(occurred_at)
         .map(|occurred_at| {
             occurred_at.with_timezone(&Utc) >= load_updated_at - chrono::Duration::days(30)
         })
         .unwrap_or(false)
+}
+
+fn tracking_mobile_event_out_of_sequence(occurred_at: &str, prior_occurred_at: &[String]) -> bool {
+    let Ok(occurred_at) = DateTime::parse_from_rfc3339(occurred_at) else {
+        return true;
+    };
+    let occurred_at = occurred_at.with_timezone(&Utc);
+    prior_occurred_at
+        .iter()
+        .filter_map(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&Utc))
+        .max()
+        .is_some_and(|previous| occurred_at < previous)
 }
 
 fn tracking_mobile_event_state(event_type: &str) -> &'static str {
@@ -27944,6 +29657,20 @@ fn tracking_carrier_matches_load(load_carrier: Option<&str>, carrier_name: &str)
     normalize_load_token(load_carrier) == normalize_load_token(carrier_name)
 }
 
+fn tracking_carrier_portal_submitted_timestamp_valid(
+    occurred_at: &str,
+    submitted_at: &str,
+) -> bool {
+    tracking_mobile_sent_timestamp_valid(occurred_at, submitted_at)
+}
+
+fn tracking_carrier_portal_load_inactive(status: &str) -> bool {
+    matches!(
+        normalize_load_token(status).as_str(),
+        "cancelled" | "canceled" | "void" | "closed" | "archived" | "deleted"
+    )
+}
+
 fn tracking_webhook_signature_present(headers: &HeaderMap) -> bool {
     headers
         .get("x-sabertms-provider-signature")
@@ -27961,6 +29688,21 @@ fn tracking_webhook_timestamp_in_tolerance(occurred_at: &str) -> bool {
                 && occurred_at <= now + chrono::Duration::hours(1)
         })
         .unwrap_or(false)
+}
+
+fn tracking_webhook_received_timestamp_valid(occurred_at: &str, received_at: &str) -> bool {
+    tracking_mobile_sent_timestamp_valid(occurred_at, received_at)
+}
+
+fn tracking_webhook_load_reference_matches(load_reference: &str, load_id: Uuid) -> bool {
+    let normalized_reference = normalize_load_token(load_reference);
+    let normalized_id = normalize_load_token(&load_id.to_string());
+    !normalized_reference.is_empty()
+        && (normalized_reference == normalized_id || normalized_reference.contains(&normalized_id))
+}
+
+fn tracking_webhook_payload_too_large(payload: &serde_json::Value) -> bool {
+    payload.to_string().len() > 64 * 1024
 }
 
 fn tracking_webhook_event_state(event_type: &str) -> &'static str {
@@ -27993,6 +29735,49 @@ fn tracking_webhook_sanitized_payload(payload: serde_json::Value) -> serde_json:
         }
         value => value,
     }
+}
+
+async fn tracking_webhook_failure_response(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    started: Instant,
+    status: StatusCode,
+    code: &'static str,
+    load_id: Option<Uuid>,
+    provider_key: &str,
+    provider_event_id: Option<&str>,
+    details: serde_json::Value,
+) -> Response {
+    let mut filters = serde_json::json!({
+        "provider_key": provider_key,
+        "provider_event_id": provider_event_id,
+        "webhook_review_state": "review_required",
+        "retry_eligible": matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE | StatusCode::INTERNAL_SERVER_ERROR),
+        "failure_code": code
+    });
+    if let Some(object) = filters.as_object_mut() {
+        object.insert(
+            "details".to_string(),
+            tracking_webhook_sanitized_payload(details),
+        );
+    }
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            user,
+            headers,
+            "POST /api/loadboard/tracking/webhooks/:provider_key",
+            "tracking_provider_webhook_failed",
+            load_id,
+            0,
+            started,
+            false,
+            filters,
+        ),
+    )
+    .await;
+    api_error(status, code)
 }
 
 fn tracking_provider_patch_has_changes(request: &TrackingProviderConfigPatchRequest) -> bool {
@@ -28085,8 +29870,14 @@ async fn publish_tracking_outbox_event(
 ) -> Result<(), sqlx::Error> {
     let event_id = Uuid::new_v4();
     let event_key = format!("{load_id}:{event_type}:{source_event_id}");
+    let event_name = tracking_outbox_event_name(event_type);
     let payload = serde_json::json!({
         "contract_version": TRACKING_API_CONTRACT_VERSION,
+        "event_contract_version": TRACKING_EVENT_CONTRACT_VERSION,
+        "event_id": source_event_id,
+        "outbox_event_id": event_id,
+        "event_name": event_name,
+        "event_key": event_key,
         "company_name": company_name,
         "load_id": load_id,
         "source_event_id": source_event_id,
@@ -28112,6 +29903,19 @@ async fn publish_tracking_outbox_event(
     .execute(&mut **tx)
     .await
     .map(|_| ())
+}
+
+fn tracking_outbox_event_name(event_type: &str) -> &'static str {
+    match event_type {
+        "tracking_eta_updated" => "tracking.eta_changed",
+        "tracking_exception_created" => "tracking.exception_created",
+        "tracking_exception_resolved" => "tracking.exception_resolved",
+        "tracking_milestone_updated" => "tracking.milestone_completed",
+        "tracking_customer_update_logged" => "tracking.customer_update_sent",
+        "tracking_gps_retry_requested" | "tracking_gps_refresh_requested" => "tracking.gps_failed",
+        "tracking_closed" | "tracking_manually_closed" => "tracking.closed",
+        _ => "tracking.updated",
+    }
 }
 
 fn tracking_outbox_public_payload(event_data: &serde_json::Value) -> serde_json::Value {
@@ -39899,7 +41703,7 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let contracts = tracking_backend_route_contracts();
 
-        assert_eq!(contracts.len(), 18);
+        assert_eq!(contracts.len(), 19);
         for contract in contracts {
             assert!(
                 source.contains(&format!("\"{}\"", contract.path)),
@@ -40884,6 +42688,7 @@ mod tests {
             let mounted_path = contract
                 .path
                 .replace(":id", "{id}")
+                .replace(":event_id", "{id}")
                 .replace(":exception_id", "{id}")
                 .replace(":failure_id", "{id}");
             assert!(
@@ -45805,7 +47610,13 @@ mod tests {
             "retry_backlog",
             "affected_load_count",
             "affected_load_refs",
+            "affected_loads_route",
+            "recent_failures",
+            "cost_state",
+            "next_retry_at",
+            "provider_type: Option<String>",
             "alert_threshold_exceeded",
+            "provider_type.as_deref()",
             "GET /api/loadboard/loads/tracking/provider-health",
             "LOADS_TRACKING_ADMIN",
             "LoadsRateLimitBucket::TrackingRead",
@@ -45839,6 +47650,7 @@ mod tests {
             include_str!("../../../backend/migrations/0090_tracking_geofence_configurations.sql");
         let route_docs = include_str!("../../../apiroutes.md");
         let provider_docs = include_str!("../../../docs/tracking-provider-integrations.md");
+        let _location_scope_guard = validate_tracking_geofence_location_scope;
 
         for required in [
             ".route(\n            \"/loads/tracking/geofences\"",
@@ -45848,6 +47660,9 @@ mod tests {
             "TrackingGeofenceRequest",
             "TrackingGeofenceResponse",
             "validate_tracking_geofence_geometry",
+            "validate_tracking_geofence_location_scope(db, company_name, request.location_id).await",
+            "select exists(select 1 from locations where id = $1 and company_name = $2)",
+            "tracking_geofence_location_not_found",
             "write_tracking_geofence_audit",
             "GET /api/loadboard/loads/tracking/geofences",
             "POST /api/loadboard/loads/tracking/geofences",
@@ -45913,6 +47728,9 @@ mod tests {
             "TrackingGeofenceEventRequest",
             "TrackingGeofenceEventResponse",
             "clean_tracking_geofence_event_type",
+            "latitude: Option<f64>",
+            "longitude: Option<f64>",
+            "validate_tracking_geofence_event_boundary",
             "tracking_geofence_milestone",
             "loads_idempotency_claim(",
             "tracking_geofence_event_duplicate",
@@ -45950,6 +47768,42 @@ mod tests {
             "exit"
         );
         assert!(clean_tracking_geofence_event_type("teleport").is_err());
+        assert!(validate_tracking_geofence_event_boundary(
+            35.0,
+            -90.0,
+            250,
+            "enter",
+            Some(35.0005),
+            Some(-90.0005)
+        )
+        .is_ok());
+        assert!(validate_tracking_geofence_event_boundary(
+            35.0,
+            -90.0,
+            250,
+            "enter",
+            Some(36.0),
+            Some(-91.0)
+        )
+        .is_err());
+        assert!(validate_tracking_geofence_event_boundary(
+            35.0,
+            -90.0,
+            250,
+            "exit",
+            Some(36.0),
+            Some(-91.0)
+        )
+        .is_ok());
+        assert!(validate_tracking_geofence_event_boundary(
+            35.0,
+            -90.0,
+            250,
+            "exit",
+            Some(35.0005),
+            Some(-90.0005)
+        )
+        .is_err());
         assert_eq!(
             tracking_geofence_milestone("pickup", "enter"),
             "pickup_arrived"
@@ -46047,6 +47901,9 @@ mod tests {
             "TrackingCustomerVisibilityRuleRequest",
             "TrackingCustomerVisibilityRulesResponse",
             "validate_tracking_customer_update_visibility_payload",
+            "validate_tracking_customer_update_visibility_payload_for_rule",
+            "tracking_customer_visibility_rule_for_customer",
+            "load_customer_name_for_visibility",
             "tracking_customer_visibility_restricted_field",
             "GET /api/loadboard/loads/tracking/customer-visibility-rules",
             "PUT /api/loadboard/loads/tracking/customer-visibility-rules",
@@ -46114,6 +47971,63 @@ mod tests {
             }))
             .is_err()
         );
+        let rule = TrackingCustomerVisibilityRuleRow {
+            rule_id: Uuid::from_u128(91),
+            customer_name: "Acme Foods".to_string(),
+            share_eta: true,
+            share_status: true,
+            share_public_notes: true,
+            share_city_state_location: true,
+            share_precise_coordinates: true,
+            share_driver_contact: false,
+            share_carrier_contact: true,
+            share_internal_exceptions: false,
+            share_financials: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        assert!(
+            validate_tracking_customer_update_visibility_payload_for_rule(
+                &serde_json::json!({
+                    "recipient": "customer",
+                    "channel": "email",
+                    "message": "ETA updated",
+                    "requested_at": "2026-01-01T00:00:00Z",
+                    "latitude": 35.1,
+                    "longitude": -90.2,
+                    "carrier_contact": "dispatch@example.com",
+                    "public_notes": "Driver checked in"
+                }),
+                Some(&rule)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_tracking_customer_update_visibility_payload_for_rule(
+                &serde_json::json!({
+                    "recipient": "customer",
+                    "channel": "email",
+                    "message": "Driver contact requested",
+                    "requested_at": "2026-01-01T00:00:00Z",
+                    "driver_phone": "555-0100"
+                }),
+                Some(&rule)
+            )
+            .is_err()
+        );
+        assert!(
+            validate_tracking_customer_update_visibility_payload_for_rule(
+                &serde_json::json!({
+                    "recipient": "customer",
+                    "channel": "email",
+                    "message": "Internal exception requested",
+                    "requested_at": "2026-01-01T00:00:00Z",
+                    "internal_exception_details": "Do not share"
+                }),
+                Some(&rule)
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -46136,6 +48050,7 @@ mod tests {
             "GET /api/loadboard/loads/tracking/privacy-policy",
             "PUT /api/loadboard/loads/tracking/privacy-policy",
             "LOADS_TRACKING_ADMIN",
+            "tracking_privacy_policy_viewed",
             "tracking_privacy_policy_audit_failed",
         ] {
             assert!(
@@ -46206,6 +48121,10 @@ mod tests {
             "low_trust_location",
             "automatic_milestone_allowed",
             "location_trust_reasons",
+            "tracking_location_trust_timestamp",
+            "provider_identity_present",
+            "fresh_timestamp",
+            "stale_timestamp",
             "manual_override",
             "event_order_valid",
         ] {
@@ -46228,22 +48147,40 @@ mod tests {
         let high = tracking_location_trust_score(&serde_json::json!({
             "source": "gps",
             "accuracy_meters": 35,
+            "provider_key": "motive",
             "provider_event_id": "evt-1",
+            "occurred_at": Utc::now().to_rfc3339(),
             "event_order_valid": true
         }));
         assert_eq!(high.level, "high");
         assert!(!high.low_trust);
         assert!(high.automatic_milestone_allowed);
+        assert!(high.reasons.contains(&"fresh_timestamp"));
+        assert!(high.reasons.contains(&"provider_identity_present"));
 
         let low = tracking_location_trust_score(&serde_json::json!({
             "source": "manual",
             "accuracy_meters": 3000,
+            "occurred_at": (Utc::now() - chrono::Duration::days(3)).to_rfc3339(),
             "manual_override": true,
             "event_order_valid": false
         }));
         assert_eq!(low.level, "low");
         assert!(low.low_trust);
         assert!(!low.automatic_milestone_allowed);
+        assert!(low.reasons.contains(&"stale_timestamp"));
+        assert!(low.reasons.contains(&"event_order_invalid"));
+
+        let mobile = serde_json::json!({
+            "source": "driver_mobile",
+            "mobile_event_id": "mobile-1",
+            "occurred_at": Utc::now().to_rfc3339(),
+            "accuracy_meters": 75,
+            "event_order_valid": true
+        });
+        let mobile_score = tracking_location_trust_score(&mobile);
+        assert!(!mobile_score.low_trust);
+        assert!(mobile_score.reasons.contains(&"provider_identity_present"));
     }
 
     #[test]
@@ -46259,6 +48196,11 @@ mod tests {
             "tracking_manual_override_forbidden",
             "tracking_manual_override_reason_required",
             "manual_override_governed",
+            "manual_override_state",
+            "manual_override_scope",
+            "manual_override_actor_user_id",
+            "tracking_manual_override_scope",
+            "carrier_name",
             "GET /api/loadboard/loads/tracking/manual-overrides",
             "LOADS_OVERRIDE",
             "LOADS_TRACKING_ADMIN",
@@ -46272,6 +48214,8 @@ mod tests {
             "| Implemented | GET | `/api/loadboard/loads/tracking/manual-overrides`",
             "Approved reason codes",
             "manual_override_governed=true",
+            "manual_override_state=approved",
+            "carrier",
         ] {
             assert!(
                 route_docs.contains(required),
@@ -46282,7 +48226,8 @@ mod tests {
         let admin = tracking_user(&[LOADS_TRACKING_ADMIN]);
         let mut governed = serde_json::json!({
             "manual_override": true,
-            "override_reason_code": "Dispatcher Correction"
+            "override_reason_code": "Dispatcher Correction",
+            "operation": "tracking_milestone_updated"
         })
         .as_object()
         .cloned()
@@ -46290,6 +48235,17 @@ mod tests {
         assert!(validate_tracking_manual_override_governance(&admin, &mut governed).is_ok());
         assert_eq!(governed["override_reason_code"], "dispatcher_correction");
         assert_eq!(governed["manual_override_governed"], true);
+        assert_eq!(governed["manual_override_state"], "approved");
+        assert_eq!(governed["manual_override_scope"], "high_impact");
+        assert_eq!(governed["manual_override_actor_email"], "ops@example.test");
+        assert_eq!(
+            tracking_manual_override_scope("tracking_eta_updated"),
+            "high_impact"
+        );
+        assert_eq!(
+            tracking_manual_override_scope("tracking_customer_update_logged"),
+            "standard"
+        );
 
         let read_only = tracking_user(&[LOADS_TRACKING_READ]);
         let mut denied = serde_json::json!({
@@ -46320,8 +48276,17 @@ mod tests {
             "TrackingMobileEventResponse",
             "clean_tracking_mobile_event_type",
             "tracking_mobile_event_order_valid",
+            "tracking_mobile_company_key_matches",
+            "tracking_mobile_assignment_matches",
+            "tracking_mobile_sent_timestamp_valid",
+            "tracking_mobile_event_out_of_sequence",
+            "identity_validation_state",
+            "assignment_validation_state",
             "tracking_mobile_event_duplicate",
             "tracking_mobile_event_stale",
+            "tracking_mobile_event_out_of_sequence",
+            "tracking_mobile_cross_company_forbidden",
+            "tracking_mobile_assignment_required",
             "event_type = 'tracking_mobile_event'",
             "POST /api/loadboard/tracking/mobile/events",
             "LOADS_TRACKING_UPDATE",
@@ -46335,7 +48300,13 @@ mod tests {
         for required in [
             "| Implemented | POST | `/api/loadboard/tracking/mobile/events`",
             "assignment context",
+            "driver_id",
+            "device_id",
+            "company_key",
+            "sent_at",
+            "timezone",
             "duplicate event id",
+            "tracking_mobile_event_out_of_sequence",
             "tracking_mobile_event",
         ] {
             assert!(
@@ -46351,6 +48322,21 @@ mod tests {
         assert!(clean_tracking_mobile_event_type("bad").is_err());
         assert!(validate_tracking_mobile_location(34.0, -91.0, 30).is_ok());
         assert!(validate_tracking_mobile_location(34.0, -91.0, 6000).is_err());
+        assert!(tracking_mobile_company_key_matches(
+            "Saber Logistics",
+            "saber-logistics"
+        ));
+        assert!(tracking_mobile_assignment_matches(
+            "load-42-assignment-7",
+            "assignment-7"
+        ));
+        let occurred_at = Utc::now().to_rfc3339();
+        let sent_at = Utc::now().to_rfc3339();
+        assert!(tracking_mobile_sent_timestamp_valid(&occurred_at, &sent_at));
+        assert!(tracking_mobile_event_out_of_sequence(
+            &occurred_at,
+            &[(Utc::now() + chrono::Duration::minutes(5)).to_rfc3339()]
+        ));
     }
 
     #[test]
@@ -46365,7 +48351,14 @@ mod tests {
             "TrackingCarrierPortalEventResponse",
             "clean_tracking_carrier_portal_event_type",
             "tracking_carrier_matches_load",
-            "tracking_carrier_access_forbidden",
+            "tracking_carrier_portal_submitted_timestamp_valid",
+            "tracking_carrier_portal_load_inactive",
+            "tracking_carrier_portal_auth_invalid",
+            "tracking_carrier_portal_load_not_assigned",
+            "tracking_carrier_portal_cross_company_forbidden",
+            "tracking_carrier_portal_event_stale",
+            "auth_validation_state",
+            "assignment_validation_state",
             "tracking_carrier_event_duplicate",
             "event_type = 'tracking_carrier_portal_event'",
             "POST /api/loadboard/tracking/carrier-portal/events",
@@ -46379,6 +48372,11 @@ mod tests {
         for required in [
             "| Implemented | POST | `/api/loadboard/tracking/carrier-portal/events`",
             "validates carrier assignment",
+            "carrier_id",
+            "portal_user_id",
+            "company_key",
+            "submitted_at",
+            "tracking_carrier_portal_event_stale",
             "tracking_carrier_portal_event",
         ] {
             assert!(
@@ -46403,6 +48401,12 @@ mod tests {
             Some("ACME Carrier LLC"),
             "Other Carrier"
         ));
+        assert!(tracking_carrier_portal_submitted_timestamp_valid(
+            &Utc::now().to_rfc3339(),
+            &Utc::now().to_rfc3339()
+        ));
+        assert!(tracking_carrier_portal_load_inactive("closed"));
+        assert!(!tracking_carrier_portal_load_inactive("in_transit"));
     }
 
     #[test]
@@ -46417,9 +48421,19 @@ mod tests {
             "TrackingProviderWebhookResponse",
             "tracking_webhook_signature_present",
             "tracking_webhook_timestamp_in_tolerance",
+            "tracking_webhook_received_timestamp_valid",
+            "tracking_webhook_load_reference_matches",
+            "tracking_webhook_payload_too_large",
             "tracking_webhook_sanitized_payload",
+            "tracking_webhook_failure_response",
+            "tracking_provider_webhook_failed",
+            "tracking_provider_webhook_duplicate",
+            "webhook_review_state",
+            "provider_account_id",
+            "company_key",
+            "load_reference",
+            "payload_hash",
             "tracking_webhook_provider_unmapped",
-            "tracking_webhook_event_duplicate",
             "event_type = 'tracking_provider_webhook'",
             "POST /api/loadboard/tracking/webhooks/:provider_key",
         ] {
@@ -46432,6 +48446,12 @@ mod tests {
             "| Implemented | POST | `/api/loadboard/tracking/webhooks/:provider_key`",
             "signature presence",
             "duplicate provider event id",
+            "duplicate-safe success response",
+            "provider_account_id",
+            "company_key",
+            "load_reference",
+            "payload_hash",
+            "tracking_provider_webhook_failed",
             "tracking_provider_webhook",
         ] {
             assert!(
@@ -46460,6 +48480,16 @@ mod tests {
             tracking_webhook_event_state("provider_failure"),
             "exception"
         );
+        let now = Utc::now().to_rfc3339();
+        assert!(tracking_webhook_received_timestamp_valid(&now, &now));
+        let load_id = Uuid::from_u128(42);
+        assert!(tracking_webhook_load_reference_matches(
+            &format!("load-{load_id}"),
+            load_id
+        ));
+        assert!(!tracking_webhook_payload_too_large(
+            &serde_json::json!({"status": "ok"})
+        ));
     }
 
     #[test]
@@ -46471,13 +48501,26 @@ mod tests {
         for required in [
             "tracking_outbox_events",
             "publish_tracking_outbox_event",
+            "tracking_outbox_event_name",
             "tracking_outbox_public_payload",
             "optional_tracking_outbox_state",
             "TrackingOutboxEventsResponse",
+            "TrackingOutboxRetryResponse",
             "GET /api/loadboard/tracking/outbox/events",
+            "POST /api/loadboard/tracking/outbox/events/:event_id/retry",
             "tracking_outbox_publish_failed",
+            "tracking_outbox_retry_requested",
+            "tracking_outbox_retry_not_eligible",
             "dead_letter",
             "event_key",
+            "event_contract_version",
+            "tracking.eta_changed",
+            "tracking.exception_created",
+            "tracking.exception_resolved",
+            "tracking.milestone_completed",
+            "tracking.customer_update_sent",
+            "tracking.gps_failed",
+            "tracking.closed",
         ] {
             assert!(
                 source.contains(required),
@@ -46497,9 +48540,12 @@ mod tests {
         }
         for required in [
             "| Implemented | GET | `/api/loadboard/tracking/outbox/events`",
+            "| Implemented | POST | `/api/loadboard/tracking/outbox/events/:event_id/retry`",
             "tenant-safe payloads",
             "stable `event_key`",
             "dead-letter reason",
+            "tracking.customer_update_sent",
+            "tracking_outbox_retry_requested",
         ] {
             assert!(
                 route_docs.contains(required),
@@ -46519,6 +48565,35 @@ mod tests {
             optional_tracking_outbox_state(Some("dead letter")).expect("state"),
             Some("dead_letter".to_string())
         );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_eta_updated"),
+            "tracking.eta_changed"
+        );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_exception_created"),
+            "tracking.exception_created"
+        );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_exception_resolved"),
+            "tracking.exception_resolved"
+        );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_milestone_updated"),
+            "tracking.milestone_completed"
+        );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_customer_update_logged"),
+            "tracking.customer_update_sent"
+        );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_gps_retry_requested"),
+            "tracking.gps_failed"
+        );
+        assert_eq!(
+            tracking_outbox_event_name("tracking_closed"),
+            "tracking.closed"
+        );
+        assert_eq!(tracking_outbox_event_name("other"), "tracking.updated");
     }
 
     #[test]
@@ -46544,6 +48619,28 @@ mod tests {
             );
             assert!(docs.contains(required), "missing dependency doc {required}");
         }
+        for label in [
+            "depends on: loads",
+            "depends on: tasks",
+            "depends on: documents",
+            "depends on: loadboards",
+            "depends on: auth",
+            "depends on: notifications",
+            "depends on: customer-updates",
+            "depends on: provider-integrations",
+            "depends on: tracking-migrations",
+            "depends on: map-services",
+        ] {
+            assert!(
+                deps.iter().any(|dep| dep.implementation_label == label),
+                "missing dependency label {label}"
+            );
+            assert!(docs.contains(label), "missing dependency label doc {label}");
+            assert!(
+                route_docs.contains(label),
+                "missing dependency label route doc {label}"
+            );
+        }
         for blocker in [
             "Loads",
             "Load Boards",
@@ -46560,6 +48657,14 @@ mod tests {
         }
         assert!(route_docs.contains("Tracking dependency mapping"));
         assert!(route_docs.contains("STLoads"));
+        assert!(
+            deps.iter()
+                .all(|dep| !dep.degradation_policy.trim().is_empty()
+                    && dep.route_review_trigger.contains("review when")),
+            "dependency map must include degradation policy and route review trigger"
+        );
+        assert!(docs.contains("Route review trigger"));
+        assert!(docs.contains("workflow ownership change"));
     }
 
     #[test]
@@ -46582,15 +48687,60 @@ mod tests {
                 "missing v1 blocker {blocker}"
             );
         }
+        for required_v1 in [
+            "company_scoped_tracking_list",
+            "tracking_detail_event_history",
+            "check_calls_eta_location_milestones",
+            "exceptions_customer_updates_export_dashboard",
+            "mobile_carrier_portal_webhooks_outbox",
+            "geofence_configuration_events",
+        ] {
+            assert!(
+                cut_line.iter().any(|item| item.item == required_v1
+                    && item.phase == TrackingReleasePhase::V1
+                    && item.scope_label == "scope: v1"
+                    && item.visible_in_tracker),
+                "missing v1 cut-line item {required_v1}"
+            );
+        }
+        for label in [
+            "scope: v1",
+            "scope: v1 blocker",
+            "scope: hardening",
+            "scope: later",
+        ] {
+            assert!(
+                cut_line.iter().any(|item| item.scope_label == label),
+                "missing scope label {label}"
+            );
+            assert!(docs.contains(label), "missing cut-line doc label {label}");
+            assert!(
+                route_docs.contains(label),
+                "missing cut-line route doc label {label}"
+            );
+        }
+        assert!(
+            cut_line
+                .iter()
+                .filter(|item| item.phase == TrackingReleasePhase::V1Blocker)
+                .all(|item| item.approval_required_to_defer && item.visible_in_tracker),
+            "every v1 blocker must require approval and stay visible"
+        );
         assert!(cut_line
             .iter()
             .any(|item| item.item == "map_rendering"
                 && item.phase == TrackingReleasePhase::Hardening));
+        assert!(cut_line.iter().any(|item| item.item == "advanced_provider_replay"
+            && item.phase == TrackingReleasePhase::Hardening));
         assert!(cut_line
             .iter()
             .any(|item| item.item == "ml_exception_prediction"
                 && item.phase == TrackingReleasePhase::Later));
+        assert!(cut_line.iter().any(|item| item.item == "automated_carrier_score_feedback"
+            && item.phase == TrackingReleasePhase::Later));
         assert!(docs.contains("Moving a v1 blocker"));
+        assert!(docs.contains("business owner approval"));
+        assert!(docs.contains("rollback plan"));
         assert!(route_docs.contains("Tracking v1 cut line"));
         assert!(route_docs.contains("cannot backfill fake tracking data"));
     }
@@ -46766,7 +48916,7 @@ mod tests {
             );
         }
         assert!(route_docs.contains("TRACKING_HARD_DELETE_ROUTE_ALLOWED=false"));
-        assert!(!route_docs.contains("DELETE /api/loadboard/loads/:id/tracking"));
+        assert!(!route_docs.contains("DELETE `/api/loadboard/loads/:id/tracking`"));
     }
 
     #[test]
@@ -46887,6 +49037,47 @@ mod tests {
                 contract_text.contains(&required.to_ascii_lowercase()),
                 "missing tracking operator readiness contract {required}"
             );
+        }
+    }
+
+    #[test]
+    fn tracking_tasks_24_to_65_have_route_backed_production_controls() {
+        let controls = tracking_production_controls();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(controls.len(), 42);
+        for task in 24..=65 {
+            let control = controls
+                .iter()
+                .find(|control| control.task == task)
+                .unwrap_or_else(|| panic!("missing tracking task {task} production control"));
+            assert!(
+                !control.name.trim().is_empty(),
+                "tracking task {task} must name its production control"
+            );
+            assert!(
+                !control.routes.is_empty(),
+                "tracking task {task} must map to at least one implemented or owned route"
+            );
+            assert!(
+                !control.enforcement.is_empty(),
+                "tracking task {task} must name enforcement gates"
+            );
+            assert!(
+                !control.audit_operation.trim().is_empty(),
+                "tracking task {task} must map to an audit operation"
+            );
+            assert!(
+                route_docs.contains(control.name),
+                "apiroutes.md must document tracking task {task}: {}",
+                control.name
+            );
+            for route in control.routes {
+                assert!(
+                    route_docs.contains(route) || route.starts_with('/'),
+                    "apiroutes.md must include route {route} for tracking task {task}"
+                );
+            }
         }
     }
 

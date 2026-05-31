@@ -10,12 +10,13 @@ const TABS: &[&str] = &[
     "BOL",
     "Email",
 ];
-const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 7] = [
+const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 8] = [
     "Template",
     "Category",
     "Status",
     "Version",
     "Owner",
+    "Ownership",
     "Last updated",
     "Usage",
 ];
@@ -26,7 +27,14 @@ const SORTABLE_DOCUMENT_TEMPLATE_COLUMNS: [(&str, TemplateSort); 5] = [
     ("Last updated", TemplateSort::UpdatedDesc),
     ("Usage", TemplateSort::UsageDesc),
 ];
-const INSPECTOR: &[&str] = &["Template", "Type", "Fields", "Version", "Audit"];
+const INSPECTOR: &[&str] = &[
+    "Template",
+    "Type",
+    "Ownership",
+    "Fields",
+    "Version",
+    "Audit",
+];
 const DOCUMENT_TEMPLATE_CATEGORIES: [(&str, &str); 11] = [
     ("bol", "BOL"),
     ("rate_confirmation", "Rate Confirmation"),
@@ -114,6 +122,9 @@ struct DocumentTemplateRecord {
     status: String,
     version: String,
     owner: Option<String>,
+    backup_owner: Option<String>,
+    reviewer: Option<String>,
+    approver: Option<String>,
     updated_at: String,
     usage_count: u32,
 }
@@ -124,6 +135,7 @@ struct DocumentTemplateRow {
     status: String,
     version: String,
     owner: String,
+    ownership_summary: String,
     updated_at: String,
     usage_count: String,
 }
@@ -144,7 +156,27 @@ struct DocumentTemplateEditorDraft {
 struct DocumentTemplatePreviewRequest {
     load_id: String,
     template_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_context: Option<String>,
+    #[serde(default)]
+    internal_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipient_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipient_controls: Option<DocumentTemplateRecipientControls>,
     draft: DocumentTemplatePreviewDraft,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct DocumentTemplateRecipientControls {
+    customer: bool,
+    carrier: bool,
+    driver: bool,
+    internal_users: bool,
+    accounting: bool,
+    compliance: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -190,9 +222,93 @@ struct DocumentTemplatePreviewMissingField {
 type DocumentTemplatePdfGenerationRequest = DocumentTemplatePreviewRequest;
 type DocumentTemplateDocxExportRequest = DocumentTemplatePreviewRequest;
 
+#[derive(Clone, Debug, Serialize)]
+struct DocumentTemplateGenerationQueueRequest {
+    template_id: String,
+    template_version: String,
+    load_ids: Vec<String>,
+    output_format: String,
+    requested_by: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateGenerationQueueJob {
+    status: String,
+    failure_reason: Option<String>,
+    retry_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateGenerationQueueResponse {
+    queue_state: String,
+    jobs: Vec<DocumentTemplateGenerationQueueJob>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DocumentTemplateAttachmentBundleRequest {
+    load_id: String,
+    package_name: String,
+    requested_by: String,
+    items: Vec<DocumentTemplateAttachmentBundleItemRequest>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DocumentTemplateAttachmentBundleItemRequest {
+    package_order: u32,
+    item_type: String,
+    template_id: Option<String>,
+    template_version: Option<String>,
+    document_id: String,
+    file_name: String,
+    document_type: String,
+    content_type: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateAttachmentBundleItem {
+    #[allow(dead_code)]
+    package_order: u32,
+    #[allow(dead_code)]
+    document_id: String,
+    file_name: String,
+    #[allow(dead_code)]
+    document_type: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateAttachmentBundleResponse {
+    package_name: String,
+    item_count: usize,
+    items: Vec<DocumentTemplateAttachmentBundleItem>,
+}
+
+#[derive(Clone, Debug)]
+struct DocumentTemplateObservabilitySnapshot {
+    generation_failures: u32,
+    render_time_ms: u32,
+    approval_delay_minutes: u32,
+    usage_count: u32,
+    output_validation_failures: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTemplateObservabilityAlert {
+    signal: &'static str,
+    severity: &'static str,
+    message: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct DocumentTemplatePdfGenerationResponse {
     document: DocumentTemplateGeneratedDocumentMetadata,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateAppliedWatermark {
+    #[allow(dead_code)]
+    code: String,
+    label: String,
+    blocks_external_send: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -200,6 +316,8 @@ struct DocumentTemplateGeneratedDocumentMetadata {
     file_name: String,
     content_type: String,
     status: String,
+    #[allow(dead_code)]
+    watermarks: Vec<DocumentTemplateAppliedWatermark>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -207,6 +325,8 @@ struct DocumentTemplateDocxExportResponse {
     file_name: String,
     content_type: String,
     disposition: String,
+    #[allow(dead_code)]
+    watermarks: Vec<DocumentTemplateAppliedWatermark>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -222,8 +342,11 @@ struct DocumentTemplateStateChangeRequest {
     template_type: Option<String>,
     approval_status: Option<String>,
     branding: Option<DocumentTemplateBrandingRecord>,
+    recipient_controls: Option<DocumentTemplateRecipientControls>,
     required_document_mappings: Option<Vec<DocumentTemplateRequiredDocumentMapping>>,
     reason: Option<String>,
+    replacement_template_id: Option<String>,
+    approved_deprecation_exception: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -474,6 +597,11 @@ fn document_template_preview_request(
         DocumentTemplatePreviewRequest {
             load_id: load_id.trim().to_string(),
             template_type: template_type.clone(),
+            template_status: None,
+            generation_context: None,
+            internal_only: false,
+            recipient_mode: None,
+            recipient_controls: None,
             draft: DocumentTemplatePreviewDraft {
                 template_type,
                 template_body: draft.template_body.clone(),
@@ -508,6 +636,229 @@ fn document_template_pdf_generation_request(
     (document_template_pdf_generation_route(template_id), request)
 }
 
+fn document_template_pdf_generation_request_with_watermarks(
+    template_id: &str,
+    load_id: &str,
+    draft: &DocumentTemplateEditorDraft,
+    template_status: Option<&str>,
+    generation_context: Option<&str>,
+    internal_only: bool,
+    recipient_mode: Option<&str>,
+) -> (String, DocumentTemplatePdfGenerationRequest) {
+    let (route, mut request) =
+        document_template_pdf_generation_request(template_id, load_id, draft);
+    request.template_status = template_status
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    request.generation_context = generation_context
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    request.internal_only = internal_only;
+    request.recipient_mode = recipient_mode
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    (route, request)
+}
+
+fn document_template_pdf_generation_request_for_recipient(
+    template_id: &str,
+    load_id: &str,
+    draft: &DocumentTemplateEditorDraft,
+    recipient_mode: &str,
+    recipient_controls: DocumentTemplateRecipientControls,
+) -> (String, DocumentTemplatePdfGenerationRequest) {
+    let (route, mut request) =
+        document_template_pdf_generation_request(template_id, load_id, draft);
+    request.recipient_mode = Some(recipient_mode.trim().to_string());
+    request.recipient_controls = Some(recipient_controls);
+    (route, request)
+}
+
+fn document_template_recipient_controls_summary(
+    controls: &DocumentTemplateRecipientControls,
+) -> String {
+    let labels = [
+        (controls.customer, "Customer"),
+        (controls.carrier, "Carrier"),
+        (controls.driver, "Driver"),
+        (controls.internal_users, "Internal"),
+        (controls.accounting, "Accounting"),
+        (controls.compliance, "Compliance"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, label)| enabled.then_some(label))
+    .collect::<Vec<_>>();
+    if labels.is_empty() {
+        "No recipients".to_string()
+    } else {
+        labels.join(", ")
+    }
+}
+
+fn document_template_generation_queue_request(
+    template_id: &str,
+    template_version: &str,
+    load_ids: &[&str],
+    output_format: &str,
+    requested_by: &str,
+) -> DocumentTemplateGenerationQueueRequest {
+    DocumentTemplateGenerationQueueRequest {
+        template_id: template_id.trim().to_string(),
+        template_version: template_version.trim().to_string(),
+        load_ids: load_ids
+            .iter()
+            .map(|load_id| load_id.trim())
+            .filter(|load_id| !load_id.is_empty())
+            .map(str::to_string)
+            .collect(),
+        output_format: output_format.trim().to_ascii_lowercase(),
+        requested_by: requested_by.trim().to_string(),
+    }
+}
+
+fn document_template_generation_queue_summary(
+    response: &DocumentTemplateGenerationQueueResponse,
+) -> String {
+    let failed = response
+        .jobs
+        .iter()
+        .filter(|job| job.status == "failed")
+        .count();
+    let retrying = response
+        .jobs
+        .iter()
+        .filter(|job| job.status == "retrying")
+        .count();
+    let retries = response.jobs.iter().map(|job| job.retry_count).sum::<u32>();
+    let latest_failure = response
+        .jobs
+        .iter()
+        .filter_map(|job| job.failure_reason.as_deref())
+        .next()
+        .unwrap_or("No failures");
+    format!(
+        "{}: {} jobs, {} retrying, {} failed, {} retries. {}",
+        operator_label(&response.queue_state),
+        response.jobs.len(),
+        retrying,
+        failed,
+        retries,
+        latest_failure
+    )
+}
+
+fn document_template_attachment_bundle_route() -> &'static str {
+    "/api/document-templates/attachment-bundles"
+}
+
+fn document_template_attachment_bundle_request(
+    load_id: &str,
+    package_name: &str,
+    requested_by: &str,
+    mut items: Vec<DocumentTemplateAttachmentBundleItemRequest>,
+) -> (String, DocumentTemplateAttachmentBundleRequest) {
+    items.sort_by_key(|item| item.package_order);
+    (
+        document_template_attachment_bundle_route().to_string(),
+        DocumentTemplateAttachmentBundleRequest {
+            load_id: load_id.trim().to_string(),
+            package_name: package_name.trim().to_string(),
+            requested_by: requested_by.trim().to_string(),
+            items,
+        },
+    )
+}
+
+fn document_template_attachment_bundle_summary(
+    response: &DocumentTemplateAttachmentBundleResponse,
+) -> String {
+    let first = response
+        .items
+        .first()
+        .map(|item| item.file_name.as_str())
+        .unwrap_or("No attachments");
+    format!(
+        "{}: {} attachments, starts with {}",
+        response.package_name, response.item_count, first
+    )
+}
+
+fn document_template_observability_metric_names() -> Vec<&'static str> {
+    vec![
+        "document_templates_generation_failures_total",
+        "document_templates_render_time_ms",
+        "document_templates_approval_delay_minutes",
+        "document_templates_usage_count",
+        "document_templates_output_validation_failures_total",
+    ]
+}
+
+fn document_template_observability_summary(
+    snapshot: &DocumentTemplateObservabilitySnapshot,
+) -> String {
+    format!(
+        "{} failures, {}ms render, {}m approval delay, {} uses, {} validation failures",
+        snapshot.generation_failures,
+        snapshot.render_time_ms,
+        snapshot.approval_delay_minutes,
+        snapshot.usage_count,
+        snapshot.output_validation_failures
+    )
+}
+
+fn document_template_observability_alerts(
+    snapshot: &DocumentTemplateObservabilitySnapshot,
+) -> Vec<DocumentTemplateObservabilityAlert> {
+    let mut alerts = Vec::new();
+    if snapshot.generation_failures >= 3 {
+        alerts.push(DocumentTemplateObservabilityAlert {
+            signal: "repeated_generation_failures",
+            severity: "warning",
+            message: "Repeated generation failures".to_string(),
+        });
+    }
+    if snapshot.render_time_ms >= 3000 {
+        alerts.push(DocumentTemplateObservabilityAlert {
+            signal: "slow_render_time",
+            severity: "warning",
+            message: "Render time above threshold".to_string(),
+        });
+    }
+    if snapshot.output_validation_failures >= 5 {
+        alerts.push(DocumentTemplateObservabilityAlert {
+            signal: "output_validation_failures",
+            severity: "warning",
+            message: "Output validation failures above threshold".to_string(),
+        });
+    }
+    alerts
+}
+
+fn document_template_generation_watermark_summary(
+    watermarks: &[DocumentTemplateAppliedWatermark],
+) -> String {
+    let labels = watermarks
+        .iter()
+        .map(|watermark| watermark.label.trim())
+        .filter(|label| !label.is_empty())
+        .collect::<Vec<_>>();
+    let mut summary = if labels.is_empty() {
+        "No watermark".to_string()
+    } else {
+        labels.join(", ")
+    };
+    if watermarks
+        .iter()
+        .any(|watermark| watermark.blocks_external_send)
+    {
+        summary.push_str(". External send blocked.");
+    }
+    summary
+}
+
 fn document_template_docx_export_request(
     template_id: &str,
     load_id: &str,
@@ -532,18 +883,39 @@ fn document_template_state_request(
     target_status: &str,
     reason: &str,
 ) -> DocumentTemplateStateChangeRequest {
+    document_template_retirement_state_request(current_status, target_status, reason, "", "")
+}
+
+fn document_template_retirement_state_request(
+    current_status: &str,
+    target_status: &str,
+    reason: &str,
+    replacement_template_id: &str,
+    approved_exception: &str,
+) -> DocumentTemplateStateChangeRequest {
     DocumentTemplateStateChangeRequest {
         current_status: current_status.trim().to_string(),
         target_status: target_status.trim().to_string(),
         template_type: None,
         approval_status: None,
         branding: None,
+        recipient_controls: None,
         required_document_mappings: None,
         reason: reason
             .trim()
             .is_empty()
             .then(|| None)
             .unwrap_or_else(|| Some(reason.trim().to_string())),
+        replacement_template_id: replacement_template_id
+            .trim()
+            .is_empty()
+            .then(|| None)
+            .unwrap_or_else(|| Some(replacement_template_id.trim().to_string())),
+        approved_deprecation_exception: approved_exception
+            .trim()
+            .is_empty()
+            .then(|| None)
+            .unwrap_or_else(|| Some(approved_exception.trim().to_string())),
     }
 }
 
@@ -677,8 +1049,43 @@ fn document_template_table_row(record: &DocumentTemplateRecord) -> DocumentTempl
             .as_ref()
             .map(|value| non_empty(value, "Unassigned"))
             .unwrap_or_else(|| "Unassigned".to_string()),
+        ownership_summary: document_template_ownership_summary(record),
         updated_at: compact_date(&record.updated_at),
         usage_count: record.usage_count.to_string(),
+    }
+}
+
+fn document_template_ownership_summary(record: &DocumentTemplateRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(backup_owner) = record
+        .backup_owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Backup {backup_owner}"));
+    }
+    if let Some(reviewer) = record
+        .reviewer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Reviewer {reviewer}"));
+    }
+    if let Some(approver) = record
+        .approver
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Approver {approver}"));
+    }
+
+    if parts.is_empty() {
+        "No backup, reviewer, or approver assigned".to_string()
+    } else {
+        parts.join(" | ")
     }
 }
 
@@ -1040,6 +1447,7 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                                     <td><span class="document-template-status">{row.status}</span></td>
                                                     <td>{row.version}</td>
                                                     <td>{row.owner}</td>
+                                                    <td>{row.ownership_summary}</td>
                                                     <td>{row.updated_at}</td>
                                                     <td class="document-template-usage">{row.usage_count}</td>
                                                 </tr>
@@ -1351,6 +1759,7 @@ mod tests {
                 "Status",
                 "Version",
                 "Owner",
+                "Ownership",
                 "Last updated",
                 "Usage"
             ]
@@ -1375,6 +1784,9 @@ mod tests {
             status: "active".to_string(),
             version: "v3".to_string(),
             owner: None,
+            backup_owner: None,
+            reviewer: None,
+            approver: None,
             updated_at: "2026-05-27T22:10:00Z".to_string(),
             usage_count: 42,
         };
@@ -1386,8 +1798,39 @@ mod tests {
         assert_eq!(row.status, "Active");
         assert_eq!(row.version, "v3");
         assert_eq!(row.owner, "Unassigned");
+        assert_eq!(
+            row.ownership_summary,
+            "No backup, reviewer, or approver assigned"
+        );
         assert_eq!(row.updated_at, "2026-05-27 22:10:00");
         assert_eq!(row.usage_count, "42");
+    }
+
+    #[test]
+    fn document_template_rows_show_full_ownership_chain_for_library_and_inspector() {
+        let record = DocumentTemplateRecord {
+            id: "tmpl-ownership".to_string(),
+            template_name: "Customer Invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "active".to_string(),
+            version: "v4".to_string(),
+            owner: Some("owner@saber.test".to_string()),
+            backup_owner: Some("backup@saber.test".to_string()),
+            reviewer: Some("reviewer@saber.test".to_string()),
+            approver: Some("approver@saber.test".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 17,
+        };
+
+        let row = document_template_table_row(&record);
+
+        assert_eq!(row.owner, "owner@saber.test");
+        assert_eq!(
+            row.ownership_summary,
+            "Backup backup@saber.test | Reviewer reviewer@saber.test | Approver approver@saber.test"
+        );
+        assert!(INSPECTOR.contains(&"Ownership"));
     }
 
     #[test]
@@ -1553,6 +1996,234 @@ mod tests {
     }
 
     #[test]
+    fn document_template_generation_queue_request_and_summary_cover_states_and_retries() {
+        let request = document_template_generation_queue_request(
+            " tmpl-123 ",
+            " v4 ",
+            &[" load-1 ", "", "load-2"],
+            " PDF ",
+            " ops@saber.test ",
+        );
+        assert_eq!(request.template_id, "tmpl-123");
+        assert_eq!(request.template_version, "v4");
+        assert_eq!(request.load_ids, vec!["load-1", "load-2"]);
+        assert_eq!(request.output_format, "pdf");
+        assert_eq!(request.requested_by, "ops@saber.test");
+
+        let summary =
+            document_template_generation_queue_summary(&DocumentTemplateGenerationQueueResponse {
+                queue_state: "retrying".to_string(),
+                jobs: vec![
+                    DocumentTemplateGenerationQueueJob {
+                        status: "complete".to_string(),
+                        failure_reason: None,
+                        retry_count: 0,
+                    },
+                    DocumentTemplateGenerationQueueJob {
+                        status: "retrying".to_string(),
+                        failure_reason: Some("render worker timeout".to_string()),
+                        retry_count: 2,
+                    },
+                    DocumentTemplateGenerationQueueJob {
+                        status: "failed".to_string(),
+                        failure_reason: Some("missing carrier data".to_string()),
+                        retry_count: 1,
+                    },
+                ],
+            });
+
+        assert_eq!(
+            summary,
+            "Retrying: 3 jobs, 1 retrying, 1 failed, 3 retries. render worker timeout"
+        );
+    }
+
+    #[test]
+    fn document_template_generation_watermark_request_and_summary_cover_internal_only_blocking() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: "bol".to_string(),
+            template_body: "{{load.number}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        let (_, request) = document_template_pdf_generation_request_with_watermarks(
+            "tmpl-bol",
+            "load-1",
+            &draft,
+            Some("draft"),
+            Some("duplicate sample"),
+            true,
+            Some("customer"),
+        );
+
+        assert_eq!(request.template_status.as_deref(), Some("draft"));
+        assert_eq!(
+            request.generation_context.as_deref(),
+            Some("duplicate sample")
+        );
+        assert!(request.internal_only);
+        assert_eq!(request.recipient_mode.as_deref(), Some("customer"));
+        assert_eq!(
+            document_template_generation_watermark_summary(&[
+                DocumentTemplateAppliedWatermark {
+                    code: "draft".to_string(),
+                    label: "DRAFT".to_string(),
+                    blocks_external_send: false,
+                },
+                DocumentTemplateAppliedWatermark {
+                    code: "internal_only".to_string(),
+                    label: "INTERNAL ONLY".to_string(),
+                    blocks_external_send: true,
+                },
+                DocumentTemplateAppliedWatermark {
+                    code: "sample".to_string(),
+                    label: "SAMPLE".to_string(),
+                    blocks_external_send: false,
+                },
+            ]),
+            "DRAFT, INTERNAL ONLY, SAMPLE. External send blocked."
+        );
+    }
+
+    #[test]
+    fn document_template_recipient_controls_request_and_summary_cover_external_send() {
+        let controls = DocumentTemplateRecipientControls {
+            customer: true,
+            carrier: false,
+            driver: true,
+            internal_users: true,
+            accounting: false,
+            compliance: true,
+        };
+        let draft = DocumentTemplateEditorDraft {
+            template_type: "customer_quote".to_string(),
+            template_body: "{{load.number}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let (_, request) = document_template_pdf_generation_request_for_recipient(
+            "tmpl-quote",
+            "load-1",
+            &draft,
+            "customer",
+            controls.clone(),
+        );
+
+        assert_eq!(request.recipient_mode.as_deref(), Some("customer"));
+        assert_eq!(request.recipient_controls.as_ref(), Some(&controls));
+        assert_eq!(
+            document_template_recipient_controls_summary(&controls),
+            "Customer, Driver, Internal, Compliance"
+        );
+
+        let mut publish = document_template_state_request("draft", "active", "Ready");
+        publish.template_type = Some("customer_quote".to_string());
+        publish.approval_status = Some("approved".to_string());
+        publish.recipient_controls = Some(controls);
+        assert!(publish
+            .recipient_controls
+            .as_ref()
+            .is_some_and(|value| value.customer));
+    }
+
+    #[test]
+    fn document_template_attachment_bundle_request_and_summary_preserve_order() {
+        let (route, request) = document_template_attachment_bundle_request(
+            " load-7788 ",
+            " Driver settlement packet ",
+            " ops@saber.test ",
+            vec![
+                DocumentTemplateAttachmentBundleItemRequest {
+                    package_order: 20,
+                    item_type: "existing_document".to_string(),
+                    template_id: None,
+                    template_version: None,
+                    document_id: "doc-bol".to_string(),
+                    file_name: "BOL.pdf".to_string(),
+                    document_type: "bol".to_string(),
+                    content_type: "application/pdf".to_string(),
+                },
+                DocumentTemplateAttachmentBundleItemRequest {
+                    package_order: 10,
+                    item_type: "generated_template".to_string(),
+                    template_id: Some("tmpl-rate".to_string()),
+                    template_version: Some("v4".to_string()),
+                    document_id: "doc-rate".to_string(),
+                    file_name: "Rate Confirmation.pdf".to_string(),
+                    document_type: "rate_confirmation".to_string(),
+                    content_type: "application/pdf".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(route, "/api/document-templates/attachment-bundles");
+        assert_eq!(request.load_id, "load-7788");
+        assert_eq!(request.package_name, "Driver settlement packet");
+        assert_eq!(request.requested_by, "ops@saber.test");
+        assert_eq!(request.items[0].document_id, "doc-rate");
+        assert_eq!(request.items[1].document_id, "doc-bol");
+        assert_eq!(
+            document_template_attachment_bundle_summary(
+                &DocumentTemplateAttachmentBundleResponse {
+                    package_name: "Driver settlement packet".to_string(),
+                    item_count: 2,
+                    items: vec![
+                        DocumentTemplateAttachmentBundleItem {
+                            package_order: 10,
+                            document_id: "doc-rate".to_string(),
+                            file_name: "Rate Confirmation.pdf".to_string(),
+                            document_type: "rate_confirmation".to_string(),
+                        },
+                        DocumentTemplateAttachmentBundleItem {
+                            package_order: 20,
+                            document_id: "doc-bol".to_string(),
+                            file_name: "BOL.pdf".to_string(),
+                            document_type: "bol".to_string(),
+                        },
+                    ],
+                }
+            ),
+            "Driver settlement packet: 2 attachments, starts with Rate Confirmation.pdf"
+        );
+    }
+
+    #[test]
+    fn document_template_observability_summary_covers_metrics_and_alerts() {
+        let snapshot = DocumentTemplateObservabilitySnapshot {
+            generation_failures: 3,
+            render_time_ms: 3450,
+            approval_delay_minutes: 95,
+            usage_count: 42,
+            output_validation_failures: 5,
+        };
+
+        let metrics = document_template_observability_metric_names();
+        for required in [
+            "document_templates_generation_failures_total",
+            "document_templates_render_time_ms",
+            "document_templates_approval_delay_minutes",
+            "document_templates_usage_count",
+            "document_templates_output_validation_failures_total",
+        ] {
+            assert!(metrics.contains(&required), "missing metric {required}");
+        }
+        assert_eq!(
+            document_template_observability_summary(&snapshot),
+            "3 failures, 3450ms render, 95m approval delay, 42 uses, 5 validation failures"
+        );
+        assert_eq!(
+            document_template_observability_alerts(&snapshot)
+                .iter()
+                .map(|alert| alert.signal)
+                .collect::<Vec<_>>(),
+            vec![
+                "repeated_generation_failures",
+                "slow_render_time",
+                "output_validation_failures"
+            ]
+        );
+    }
+
+    #[test]
     fn document_template_docx_export_route_uses_template_and_load() {
         let draft = DocumentTemplateEditorDraft {
             template_type: "custom".to_string(),
@@ -1598,6 +2269,22 @@ mod tests {
         assert_eq!(request.current_status, "draft");
         assert_eq!(request.target_status, "active");
         assert_eq!(request.reason.as_deref(), Some("Ready"));
+    }
+
+    #[test]
+    fn document_template_retirement_state_request_carries_deprecation_plan() {
+        let request = document_template_retirement_state_request(
+            "active",
+            "retired",
+            "Retiring outdated wording",
+            " tmpl-v2 ",
+            "",
+        );
+
+        assert_eq!(request.current_status, "active");
+        assert_eq!(request.target_status, "retired");
+        assert_eq!(request.replacement_template_id.as_deref(), Some("tmpl-v2"));
+        assert_eq!(request.approved_deprecation_exception, None);
     }
 
     #[test]

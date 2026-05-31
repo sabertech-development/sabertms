@@ -323,7 +323,31 @@ mod route_integration_tests {
                     r#"{"entity_type":"carrier","entity_id":"00000000-0000-0000-0000-000000000001","document_ids":["00000000-0000-0000-0000-000000000011"],"required_document_types":["insurance"]}"#,
                 ),
             ),
+            (
+                Method::POST,
+                "/api/documents/bulk".to_string(),
+                Some(
+                    r#"{"action":"approve","document_ids":["00000000-0000-0000-0000-000000000011"]}"#,
+                ),
+            ),
             (Method::GET, format!("/api/documents/{id}"), None),
+            (Method::GET, format!("/api/documents/{id}/notes"), None),
+            (Method::GET, format!("/api/documents/{id}/audit"), None),
+            (
+                Method::POST,
+                format!("/api/documents/{id}/notes"),
+                Some(r#"{"note":"Review before billing","visibility":"review"}"#),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/documents/{id}/notes/{id}"),
+                Some(r#"{"note":"Updated review note","reason":"Corrected note"}"#),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/documents/{id}/notes/{id}"),
+                Some(r#"{"reason":"No longer relevant"}"#),
+            ),
             (
                 Method::GET,
                 "/api/document-templates?sort=updated_desc".to_string(),
@@ -528,6 +552,13 @@ mod route_integration_tests {
                 Method::GET,
                 format!("/api/loadboard/loads/{id}/tracking/events"),
                 None,
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/events/{id}/corrections"),
+                Some(
+                    r#"{"reason":"Corrected value","field_name":"eta","original_value":"old","corrected_value":"new","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
             ),
             (
                 Method::POST,

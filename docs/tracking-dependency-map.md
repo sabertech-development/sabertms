@@ -2,22 +2,22 @@
 
 Tracking v1 depends on these production surfaces:
 
-| Dependency | Owner | Blocks v1 | Route impact |
-| --- | --- | --- | --- |
-| Loads | backend | yes | All tracking routes require company-scoped load access. |
-| Tasks | backend/frontend | no | Tracking exceptions and follow-up work can create tasks after v1. |
-| Documents | backend/frontend | no | Mobile photos, signatures, BOL, POD, and rate confirmation evidence link by document id. |
-| Load Boards | backend | yes | STLoads remains the loadboard of record. |
-| Auth | middleware | yes | Every route requires authenticated company scope and permission policy. |
-| Notifications | backend | no | Customer and carrier updates can queue notifications after core tracking writes. |
-| Customer Updates | backend | yes | Customer-safe visibility policy applies before customer update payloads are accepted. |
-| Provider Integrations | backend | yes | Provider configuration, health, webhooks, and outbox routes are required for production visibility. |
-| Database Migrations | database | yes | Tracking indexes, providers, geofences, visibility, privacy, and outbox tables must be migrated. |
-| Map Services | frontend/backend | no | Map display must not invent route geometry or fake location points. |
+| Dependency | Owner | Blocks v1 | Implementation label | Degradation policy | Route review trigger |
+| --- | --- | --- | --- | --- | --- |
+| Loads | backend | yes | `depends on: loads` | Block tracking reads and writes when company-scoped load access is unavailable. | Review when load route contracts, load ownership, or company-scope behavior changes. |
+| Tasks | backend/frontend | no | `depends on: tasks` | Show tracking without automated follow-up task creation when tasks are unavailable. | Review when tracking exception workflow ownership or task creation routes change. |
+| Documents | backend/frontend | no | `depends on: documents` | Show tracking without document evidence links when documents are unavailable. | Review when POD, BOL, signature, photo, or document attachment routes change. |
+| Load Boards | backend | yes | `depends on: loadboards` | Block STLoads visibility reconciliation when loadboard state is unavailable. | Review when STLoads handoff, sync, status, or loadboard ownership routes change. |
+| Auth | middleware | yes | `depends on: auth` | Block all tracking access when session, company scope, CSRF, or permission policy is unavailable. | Review when auth middleware, session shape, company scope, or permission names change. |
+| Notifications | backend | no | `depends on: notifications` | Record customer/carrier update intent without pretending delivery succeeded. | Review when notification queue, template, subscriber, or delivery status routes change. |
+| Customer Updates | backend | yes | `depends on: customer-updates` | Block customer-facing sends when visibility rules or redaction policy is unavailable. | Review when customer visibility, redaction, template, or portal delivery routes change. |
+| Provider Integrations | backend | yes | `depends on: provider-integrations` | Fall back to manual tracking while marking provider automation unavailable. | Review when provider config, health, webhook, outbox, GPS, ELD, or telematics routes change. |
+| Database Migrations | database | yes | `depends on: tracking-migrations` | Block route enablement until required tables, indexes, and constraints are migrated. | Review when tracking tables, indexes, constraints, retention, or rollback scripts change. |
+| Map Services | frontend/backend | no | `depends on: map-services` | Show list and event history without synthetic map geometry when maps are unavailable. | Review when map provider, geofence, route geometry, weather, traffic, or road-closure routes change. |
 
 Release blockers:
 
 - Auth, load scope, provider configuration, customer visibility, privacy, and database migrations are v1 blockers.
 - STLoads remains the loadboard of record for loadboard publication state.
 - Map services, task automation, document automation, and notification delivery can degrade without blocking core tracking when routes return safe empty or unavailable states.
-- Any dependency change must update `apiroutes.md` and the backend `tracking_dependency_contracts` test.
+- Any dependency, route contract, or workflow ownership change must update `apiroutes.md`, this document, and the backend `tracking_dependency_contracts` test.

@@ -2,18 +2,19 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
-    api::permissions::{require_permission, SEARCH_DOCUMENTS},
+    api::permissions::{has_permission, SEARCH_DOCUMENTS},
     search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
     state::AppState,
 };
@@ -28,7 +29,17 @@ pub fn document_routes() -> Router<AppState> {
             "/compliance/handoff",
             post(create_document_compliance_handoff),
         )
+        .route("/bulk", post(bulk_document_action))
         .route("/duplicates/validate", post(validate_document_duplicate))
+        .route(
+            "/:id/notes",
+            get(list_document_notes).post(create_document_note),
+        )
+        .route(
+            "/:id/notes/:note_id",
+            patch(update_document_note).delete(delete_document_note),
+        )
+        .route("/:id/audit", get(get_document_audit))
         .route("/:id", get(get_document))
         .route("/:id/duplicates/mark", post(mark_document_duplicate))
         .route("/:id/archive", post(archive_document))
@@ -63,6 +74,39 @@ pub fn document_routes() -> Router<AppState> {
 const DEFAULT_DOCUMENT_LIST_LIMIT: i64 = 50;
 const MAX_DOCUMENT_LIST_LIMIT: i64 = 100;
 const MAX_DOCUMENT_UPLOAD_BYTES: i64 = 50 * 1024 * 1024;
+
+const DOCUMENT_PERMISSION_VIEW: &str = "documents.view";
+const DOCUMENT_PERMISSION_UPLOAD: &str = "documents.upload";
+const DOCUMENT_PERMISSION_PREVIEW: &str = "documents.preview";
+const DOCUMENT_PERMISSION_DOWNLOAD: &str = "documents.download";
+const DOCUMENT_PERMISSION_APPROVE: &str = "documents.approve";
+const DOCUMENT_PERMISSION_REJECT: &str = "documents.reject";
+const DOCUMENT_PERMISSION_DELETE: &str = "documents.delete";
+const DOCUMENT_PERMISSION_ARCHIVE: &str = "documents.archive";
+const DOCUMENT_PERMISSION_RESTORE: &str = "documents.restore";
+const DOCUMENT_PERMISSION_PURGE: &str = "documents.purge";
+const DOCUMENT_PERMISSION_OCR: &str = "documents.ocr";
+const DOCUMENT_PERMISSION_LINK: &str = "documents.link";
+const DOCUMENT_PERMISSION_EXPORT: &str = "documents.export";
+const DOCUMENT_PERMISSION_ADMIN: &str = "documents.admin";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DocumentPermission {
+    View,
+    Upload,
+    Preview,
+    Download,
+    Approve,
+    Reject,
+    Delete,
+    Archive,
+    Restore,
+    Purge,
+    Ocr,
+    Link,
+    Export,
+    Admin,
+}
 
 #[derive(Debug, Deserialize)]
 struct DocumentListQuery {
@@ -224,6 +268,33 @@ pub struct DocumentLegalHoldRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentNoteRequest {
+    pub note: String,
+    pub visibility: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentNoteUpdateRequest {
+    pub note: Option<String>,
+    pub visibility: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentNoteDeleteRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentBulkActionRequest {
+    pub action: String,
+    pub document_ids: Vec<Uuid>,
+    pub reason: Option<String>,
+    pub owner_user_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentLifecycleRequest {
     pub reason: String,
 }
@@ -375,6 +446,43 @@ struct NormalizedDocumentLegalHold {
     reason: Option<String>,
     release_reason: Option<String>,
     hold_type: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentNote {
+    note: String,
+    redacted_note: String,
+    visibility: String,
+    external_visible: bool,
+    reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentNoteUpdate {
+    note: Option<String>,
+    redacted_note: Option<String>,
+    visibility: Option<String>,
+    external_visible: Option<bool>,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentBulkAction {
+    Approve,
+    Reject,
+    RequestCorrection,
+    AssignOwner,
+    Download,
+    Archive,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentBulkAction {
+    action: DocumentBulkAction,
+    action_token: &'static str,
+    document_ids: Vec<Uuid>,
+    reason: Option<String>,
+    owner_user_id: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -684,6 +792,88 @@ pub struct DocumentLegalHoldResponse {
     pub legal_hold: DocumentLegalHoldRecord,
 }
 
+#[derive(Debug, Serialize, FromRow)]
+pub struct DocumentNoteRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub note_text: String,
+    pub redacted_note_text: String,
+    pub visibility: String,
+    pub external_visible: bool,
+    pub created_by_email: String,
+    pub updated_by_email: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentNotesResponse {
+    pub notes: Vec<DocumentNoteRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentNoteResponse {
+    pub note: DocumentNoteRecord,
+    pub action: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentBulkActionResponse {
+    pub action: &'static str,
+    pub requested_count: usize,
+    pub success_count: usize,
+    pub failure_count: usize,
+    pub results: Vec<DocumentBulkActionResult>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentBulkActionResult {
+    pub document_id: Uuid,
+    pub success: bool,
+    pub action: &'static str,
+    pub status: Option<String>,
+    pub error: Option<&'static str>,
+    pub document: Option<DocumentRecord>,
+    pub download: Option<DocumentDownloadResponse>,
+    pub owner_user_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct DocumentAuditRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub actor_user_id: Option<Uuid>,
+    pub route: String,
+    pub operation: String,
+    pub result_type: Option<String>,
+    pub record_id: Option<String>,
+    pub linked_record_type: Option<String>,
+    pub linked_record_id: Option<String>,
+    pub correlation_id: Option<String>,
+    pub details: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentAuditTrailResponse {
+    pub document_id: Uuid,
+    pub audit: Vec<DocumentAuditRecord>,
+}
+
+#[derive(Debug, FromRow)]
+struct DocumentAuditLogRow {
+    id: Uuid,
+    user_id: Option<Uuid>,
+    route: String,
+    operation: String,
+    result_type: Option<String>,
+    record_id: Option<String>,
+    correlation_id: Option<String>,
+    filters: serde_json::Value,
+    created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentLifecycleResponse {
     pub document: DocumentRecord,
@@ -703,7 +893,7 @@ async fn list_documents(
     headers: HeaderMap,
     Query(query): Query<DocumentListQuery>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -846,7 +1036,7 @@ async fn upload_document(
     headers: HeaderMap,
     Json(request): Json<DocumentUploadRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -884,7 +1074,7 @@ async fn upload_document(
     }
 
     let id = Uuid::new_v4();
-    match sqlx::query_as::<_, DocumentRecord>(
+    let document = match sqlx::query_as::<_, DocumentRecord>(
         r#"
         insert into documents (
             id, entity_type, entity_id, file_name, document_type, status,
@@ -914,18 +1104,30 @@ async fn upload_document(
     .fetch_one(db)
     .await
     {
-        Ok(document) => (
-            StatusCode::CREATED,
-            Json(DocumentUploadResponse {
-                document,
-                upload_state: "received",
-                progress_percent: 100,
-                failure: None,
-            }),
-        )
-            .into_response(),
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_upload_failed"),
+        Ok(document) => document,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_upload_failed"),
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit =
+        document_upload_audit_event(&user, company_name, &document, correlation_id.as_deref());
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_upload_audit_failed",
+        );
     }
+
+    (
+        StatusCode::CREATED,
+        Json(DocumentUploadResponse {
+            document,
+            upload_state: "received",
+            progress_percent: 100,
+            failure: None,
+        }),
+    )
+        .into_response()
 }
 
 async fn ingest_email_documents(
@@ -933,7 +1135,7 @@ async fn ingest_email_documents(
     headers: HeaderMap,
     Json(request): Json<DocumentEmailIngestionRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1179,7 +1381,7 @@ async fn sync_stloads_documents(
     headers: HeaderMap,
     Json(request): Json<DocumentStloadsSyncRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1415,7 +1617,7 @@ async fn create_document_billing_handoff(
     headers: HeaderMap,
     Json(request): Json<DocumentBillingHandoffRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1574,7 +1776,7 @@ async fn create_document_compliance_handoff(
     headers: HeaderMap,
     Json(request): Json<DocumentComplianceHandoffRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1756,7 +1958,7 @@ async fn validate_document_duplicate(
     headers: HeaderMap,
     Json(request): Json<DocumentUploadRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1797,13 +1999,9 @@ async fn get_document(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    let user = match require_user(&state, &headers).await {
-        Ok(user) => user,
+    match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(_) => {}
         Err(response) => return response,
-    };
-
-    if let Err(response) = require_permission(&user, SEARCH_DOCUMENTS) {
-        return response;
     }
 
     let Some(db) = &state.db else {
@@ -1838,7 +2036,7 @@ async fn mark_document_duplicate(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentDuplicateMarkRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -1998,7 +2196,7 @@ async fn extract_document_text(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentTextExtractionRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Ocr).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -2160,7 +2358,7 @@ async fn update_document_expiration(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentExpirationRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -2363,7 +2561,7 @@ async fn update_document_retention(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentRetentionRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -2530,7 +2728,7 @@ async fn update_document_legal_hold(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentLegalHoldRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -2637,6 +2835,538 @@ async fn update_document_legal_hold(
     Json(DocumentLegalHoldResponse { legal_hold: record }).into_response()
 }
 
+async fn list_document_notes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_notes_query_failed",
+            )
+        }
+    }
+
+    match sqlx::query_as::<_, DocumentNoteRecord>(
+        r#"
+        select id, document_id, note_text, redacted_note_text, visibility,
+               external_visible, created_by_email, updated_by_email, created_at,
+               updated_at, deleted_at
+        from document_notes
+        where company_name = $1
+          and document_id = $2
+          and deleted_at is null
+        order by created_at desc, id
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(notes) => Json(DocumentNotesResponse { notes }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_notes_query_failed",
+        ),
+    }
+}
+
+async fn create_document_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentNoteRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let note = match validate_document_note_request(&request) {
+        Ok(note) => note,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_note_create_failed",
+            )
+        }
+    }
+
+    let note_id = Uuid::new_v4();
+    let record = match sqlx::query_as::<_, DocumentNoteRecord>(
+        r#"
+        insert into document_notes (
+            id, company_name, document_id, note_text, redacted_note_text,
+            visibility, external_visible, created_by_user_id, created_by_email
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        returning id, document_id, note_text, redacted_note_text, visibility,
+                  external_visible, created_by_email, updated_by_email, created_at,
+                  updated_at, deleted_at
+        "#,
+    )
+    .bind(note_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&note.note)
+    .bind(&note.redacted_note)
+    .bind(&note.visibility)
+    .bind(note.external_visible)
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+    {
+        Ok(record) => record,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_note_create_failed",
+            )
+        }
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_note_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_note_created",
+        &record.visibility,
+        record.external_visible,
+        note.reason.as_deref(),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_note_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(DocumentNoteResponse {
+            note: record,
+            action: "created",
+        }),
+    )
+        .into_response()
+}
+
+async fn update_document_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, note_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<DocumentNoteUpdateRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let (current_visibility, current_note_text) = match sqlx::query_as::<_, (String, String)>(
+        r#"
+        select visibility, note_text
+        from document_notes
+        where company_name = $1
+          and document_id = $2
+          and id = $3
+          and deleted_at is null
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .bind(note_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(note)) => note,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_note_update_failed",
+            )
+        }
+    };
+
+    let note = match validate_document_note_update_request(
+        &request,
+        &current_visibility,
+        &current_note_text,
+    ) {
+        Ok(note) => note,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let record = match sqlx::query_as::<_, DocumentNoteRecord>(
+        r#"
+        update document_notes
+        set note_text = coalesce($1, note_text),
+            redacted_note_text = coalesce($2, redacted_note_text),
+            visibility = coalesce($3, visibility),
+            external_visible = coalesce($4, external_visible),
+            updated_by_user_id = $5,
+            updated_by_email = $6,
+            updated_at = now()
+        where company_name = $7
+          and document_id = $8
+          and id = $9
+          and deleted_at is null
+        returning id, document_id, note_text, redacted_note_text, visibility,
+                  external_visible, created_by_email, updated_by_email, created_at,
+                  updated_at, deleted_at
+        "#,
+    )
+    .bind(note.note.as_deref())
+    .bind(note.redacted_note.as_deref())
+    .bind(note.visibility.as_deref())
+    .bind(note.external_visible)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(company_name)
+    .bind(id)
+    .bind(note_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_note_update_failed",
+            )
+        }
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_note_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_note_updated",
+        &record.visibility,
+        record.external_visible,
+        Some(&note.reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_note_audit_failed",
+        );
+    }
+
+    Json(DocumentNoteResponse {
+        note: record,
+        action: "updated",
+    })
+    .into_response()
+}
+
+async fn delete_document_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, note_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<DocumentNoteDeleteRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let reason = match normalize_document_note_reason(
+        Some(request.reason.as_str()),
+        "document_note_delete_reason_required",
+    ) {
+        Ok(reason) => reason,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let record = match sqlx::query_as::<_, DocumentNoteRecord>(
+        r#"
+        update document_notes
+        set external_visible = false,
+            updated_by_user_id = $1,
+            updated_by_email = $2,
+            deleted_by_user_id = $1,
+            deleted_by_email = $2,
+            delete_reason = $3,
+            updated_at = now(),
+            deleted_at = now()
+        where company_name = $4
+          and document_id = $5
+          and id = $6
+          and deleted_at is null
+        returning id, document_id, note_text, redacted_note_text, visibility,
+                  external_visible, created_by_email, updated_by_email, created_at,
+                  updated_at, deleted_at
+        "#,
+    )
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(&reason)
+    .bind(company_name)
+    .bind(id)
+    .bind(note_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_note_delete_failed",
+            )
+        }
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_note_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_note_deleted",
+        &record.visibility,
+        record.external_visible,
+        Some(&reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_note_audit_failed",
+        );
+    }
+
+    Json(DocumentNoteResponse {
+        note: record,
+        action: "deleted",
+    })
+    .into_response()
+}
+
+async fn get_document_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_audit_query_failed",
+            )
+        }
+    }
+
+    let document_id = id.to_string();
+    let rows = match sqlx::query_as::<_, DocumentAuditLogRow>(
+        r#"
+        select id, user_id, route, operation, result_type, record_id,
+               correlation_id, filters, created_at
+        from search_audit_log
+        where company_name = $1
+          and scope = 'documents'
+          and (
+              record_id = $2
+              or filters @> jsonb_build_object('document_id', $2::text)
+              or filters @> jsonb_build_object('document_ids', jsonb_build_array($2::text))
+              or filters @> jsonb_build_object('successful_document_ids', jsonb_build_array($2::text))
+              or filters @> jsonb_build_object('failed_document_ids', jsonb_build_array($2::text))
+              or filters @> jsonb_build_object('duplicate_of_document_id', $2::text)
+          )
+        order by created_at desc, id desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .bind(&document_id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_audit_query_failed",
+            )
+        }
+    };
+
+    let audit = rows
+        .into_iter()
+        .map(|row| document_audit_record_from_row(id, row))
+        .collect::<Vec<_>>();
+
+    Json(DocumentAuditTrailResponse {
+        document_id: id,
+        audit,
+    })
+    .into_response()
+}
+
+async fn bulk_document_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentBulkActionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let bulk = match validate_document_bulk_request(&request) {
+        Ok(bulk) => bulk,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    if let Err(response) =
+        require_document_permission(&user, document_bulk_permission(bulk.action_token))
+    {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Some(owner_user_id) = bulk.owner_user_id {
+        match document_bulk_owner_exists(db, company_name, owner_user_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "document_bulk_owner_not_found")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_bulk_owner_lookup_failed",
+                )
+            }
+        }
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let mut results = Vec::with_capacity(bulk.document_ids.len());
+    for document_id in &bulk.document_ids {
+        results.push(
+            apply_document_bulk_action(
+                db,
+                company_name,
+                &user,
+                &bulk,
+                *document_id,
+                correlation_id.as_deref(),
+            )
+            .await,
+        );
+    }
+
+    let success_count = results.iter().filter(|result| result.success).count();
+    let failure_count = results.len().saturating_sub(success_count);
+    let audit = document_bulk_audit_event(
+        &user,
+        company_name,
+        &bulk,
+        &results,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_bulk_audit_failed",
+        );
+    }
+
+    Json(DocumentBulkActionResponse {
+        action: bulk.action_token,
+        requested_count: results.len(),
+        success_count,
+        failure_count,
+        results,
+    })
+    .into_response()
+}
+
 async fn archive_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2671,10 +3401,13 @@ async fn document_lifecycle_action(
     request: DocumentLifecycleRequest,
     action: &'static str,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
-        Ok(user) => user,
-        Err(response) => return response,
-    };
+    let user =
+        match require_document_user_for(&state, &headers, document_lifecycle_permission(action))
+            .await
+        {
+            Ok(user) => user,
+            Err(response) => return response,
+        };
 
     let company_name = match required_document_company_scope(&user) {
         Ok(company_name) => company_name,
@@ -2813,7 +3546,8 @@ async fn preview_document(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Preview).await
+    {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -2850,7 +3584,23 @@ async fn preview_document(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_preview_failed"),
     };
 
-    Json(document_preview_response(&record)).into_response()
+    let response = document_preview_response(&record);
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_preview_audit_event(
+        &user,
+        company_name,
+        &record,
+        &response,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_preview_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
 }
 
 async fn download_document(
@@ -2858,7 +3608,8 @@ async fn download_document(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Download).await
+    {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -2929,7 +3680,7 @@ async fn link_document(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentLinkRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Link).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -3037,7 +3788,7 @@ async fn unlink_document(
     headers: HeaderMap,
     Path((id, link_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Link).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -3212,7 +3963,7 @@ async fn create_document_version(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentVersionRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -3412,7 +4163,7 @@ async fn review_document(
     Path(id): Path<Uuid>,
     Json(request): Json<DocumentReviewRequest>,
 ) -> Response {
-    let user = match require_document_user(&state, &headers).await {
+    let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -3426,6 +4177,11 @@ async fn review_document(
         Ok(decision) => decision,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
     };
+
+    if let Err(response) = require_document_permission(&user, document_review_permission(&decision))
+    {
+        return response;
+    }
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -3491,6 +4247,356 @@ async fn document_exists(
     .bind(document_id)
     .fetch_one(db)
     .await
+}
+
+async fn fetch_document_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        select id, entity_type, entity_id, file_name, document_type, status,
+               coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
+               coalesce(nullif(source, ''), 'upload') as source,
+               external_source_id,
+               coalesce(received_at, created_at) as received_at,
+               created_at, updated_at
+        from documents
+        where id = $1
+          and company_name = $2
+        "#,
+    )
+    .bind(document_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn document_bulk_owner_exists(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    owner_user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from users
+            where id = $1
+              and company_name = $2
+        )
+        "#,
+    )
+    .bind(owner_user_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+}
+
+async fn apply_document_bulk_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    bulk: &NormalizedDocumentBulkAction,
+    document_id: Uuid,
+    correlation_id: Option<&str>,
+) -> DocumentBulkActionResult {
+    let current = match fetch_document_record(db, company_name, document_id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return document_bulk_failure(document_id, bulk.action_token, "not_found"),
+        Err(_) => {
+            return document_bulk_failure(
+                document_id,
+                bulk.action_token,
+                "document_bulk_document_query_failed",
+            )
+        }
+    };
+
+    match bulk.action {
+        DocumentBulkAction::Approve
+        | DocumentBulkAction::Reject
+        | DocumentBulkAction::RequestCorrection => {
+            apply_document_bulk_review_action(
+                db,
+                company_name,
+                user,
+                bulk,
+                document_id,
+                correlation_id,
+            )
+            .await
+        }
+        DocumentBulkAction::Download => {
+            apply_document_bulk_download_action(
+                db,
+                company_name,
+                user,
+                bulk,
+                current,
+                correlation_id,
+            )
+            .await
+        }
+        DocumentBulkAction::Archive => {
+            apply_document_bulk_archive_action(
+                db,
+                company_name,
+                user,
+                bulk,
+                current,
+                correlation_id,
+            )
+            .await
+        }
+        DocumentBulkAction::AssignOwner => {
+            apply_document_bulk_assign_owner_action(db, company_name, bulk, current).await
+        }
+    }
+}
+
+async fn apply_document_bulk_review_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    bulk: &NormalizedDocumentBulkAction,
+    document_id: Uuid,
+    correlation_id: Option<&str>,
+) -> DocumentBulkActionResult {
+    let decision = document_bulk_review_decision(bulk);
+    let document = sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        update documents
+        set status = $1,
+            updated_at = now()
+        where id = $2
+          and company_name = $3
+        returning id, entity_type, entity_id, file_name, document_type, status,
+                  coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
+                  coalesce(nullif(source, ''), 'upload') as source,
+                  external_source_id,
+                  coalesce(received_at, created_at) as received_at,
+                  created_at, updated_at
+        "#,
+    )
+    .bind(decision.status)
+    .bind(document_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await;
+
+    let document = match document {
+        Ok(Some(document)) => document,
+        Ok(None) => return document_bulk_failure(document_id, bulk.action_token, "not_found"),
+        Err(_) => {
+            return document_bulk_failure(
+                document_id,
+                bulk.action_token,
+                "document_bulk_review_failed",
+            )
+        }
+    };
+
+    let audit =
+        document_review_audit_event(user, company_name, document_id, &decision, correlation_id);
+    if write_search_audit(db, audit).await.is_err() {
+        return document_bulk_failure(
+            document_id,
+            bulk.action_token,
+            "document_bulk_item_audit_failed",
+        );
+    }
+
+    document_bulk_success(
+        document_id,
+        bulk.action_token,
+        Some(document.status.clone()),
+        Some(document),
+        None,
+        None,
+    )
+}
+
+async fn apply_document_bulk_download_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    bulk: &NormalizedDocumentBulkAction,
+    document: DocumentRecord,
+    correlation_id: Option<&str>,
+) -> DocumentBulkActionResult {
+    let download = match document_download_response(&document) {
+        Ok(response) => response,
+        Err(error) => return document_bulk_failure(document.id, bulk.action_token, error),
+    };
+    let audit = document_download_audit_event(
+        user,
+        company_name,
+        document.id,
+        &document.file_name,
+        correlation_id,
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return document_bulk_failure(
+            document.id,
+            bulk.action_token,
+            "document_bulk_item_audit_failed",
+        );
+    }
+
+    document_bulk_success(
+        document.id,
+        bulk.action_token,
+        Some(document.status.clone()),
+        Some(document),
+        Some(download),
+        None,
+    )
+}
+
+async fn apply_document_bulk_archive_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    bulk: &NormalizedDocumentBulkAction,
+    current: DocumentRecord,
+    correlation_id: Option<&str>,
+) -> DocumentBulkActionResult {
+    let lifecycle = NormalizedDocumentLifecycleAction {
+        action: "archive",
+        status: "archived",
+        operation: "document_archived",
+        reason: bulk.reason.clone().unwrap_or_default(),
+    };
+    if let Err(error) = document_lifecycle_policy(db, company_name, &current, &lifecycle).await {
+        return document_bulk_failure(current.id, bulk.action_token, error);
+    }
+    let document = match sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        update documents
+        set status = 'archived',
+            updated_at = now()
+        where id = $1
+          and company_name = $2
+        returning id, entity_type, entity_id, file_name, document_type, status,
+                  coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
+                  coalesce(nullif(source, ''), 'upload') as source,
+                  external_source_id,
+                  coalesce(received_at, created_at) as received_at,
+                  created_at, updated_at
+        "#,
+    )
+    .bind(current.id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(document) => document,
+        Err(_) => {
+            return document_bulk_failure(
+                current.id,
+                bulk.action_token,
+                "document_bulk_archive_failed",
+            )
+        }
+    };
+    if insert_document_lifecycle_action(
+        db,
+        company_name,
+        current.id,
+        "archive",
+        &current.status,
+        "archived",
+        &lifecycle.reason,
+        user,
+    )
+    .await
+    .is_err()
+    {
+        return document_bulk_failure(
+            current.id,
+            bulk.action_token,
+            "document_bulk_lifecycle_action_failed",
+        );
+    }
+    let audit = document_lifecycle_audit_event(
+        user,
+        company_name,
+        &current,
+        &document,
+        &lifecycle,
+        correlation_id,
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return document_bulk_failure(
+            current.id,
+            bulk.action_token,
+            "document_bulk_item_audit_failed",
+        );
+    }
+
+    document_bulk_success(
+        document.id,
+        bulk.action_token,
+        Some(document.status.clone()),
+        Some(document),
+        None,
+        None,
+    )
+}
+
+async fn apply_document_bulk_assign_owner_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    bulk: &NormalizedDocumentBulkAction,
+    document: DocumentRecord,
+) -> DocumentBulkActionResult {
+    let Some(owner_user_id) = bulk.owner_user_id else {
+        return document_bulk_failure(
+            document.id,
+            bulk.action_token,
+            "document_bulk_owner_required",
+        );
+    };
+    if normalize_document_token(&document.entity_type) != "load" || document.entity_id.is_none() {
+        return document_bulk_failure(
+            document.id,
+            bulk.action_token,
+            "document_bulk_assign_owner_load_required",
+        );
+    }
+    let load_id = document.entity_id.expect("checked load entity id");
+    match sqlx::query(
+        r#"
+        update loads
+        set assigned_user_id = $1,
+            updated_at = now()
+        where company_name = $2
+          and id = $3
+        "#,
+    )
+    .bind(owner_user_id)
+    .bind(company_name)
+    .bind(load_id)
+    .execute(db)
+    .await
+    {
+        Ok(result) if result.rows_affected() == 1 => document_bulk_success(
+            document.id,
+            bulk.action_token,
+            Some(document.status.clone()),
+            Some(document),
+            None,
+            Some(owner_user_id),
+        ),
+        Ok(_) => document_bulk_failure(document.id, bulk.action_token, "linked_record_not_found"),
+        Err(_) => document_bulk_failure(
+            document.id,
+            bulk.action_token,
+            "document_bulk_assign_owner_failed",
+        ),
+    }
 }
 
 async fn ensure_base_document_version(
@@ -3612,9 +4718,81 @@ async fn require_document_user(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AuthUser, Response> {
+    require_document_user_for(state, headers, DocumentPermission::View).await
+}
+
+async fn require_document_user_for(
+    state: &AppState,
+    headers: &HeaderMap,
+    permission: DocumentPermission,
+) -> Result<AuthUser, Response> {
     let user = require_user(state, headers).await?;
-    require_permission(&user, SEARCH_DOCUMENTS)?;
+    require_document_permission(&user, permission)?;
     Ok(user)
+}
+
+fn require_document_permission(
+    user: &AuthUser,
+    permission: DocumentPermission,
+) -> Result<(), Response> {
+    document_user_has_permission(user, permission)
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden"))
+}
+
+fn document_user_has_permission(user: &AuthUser, permission: DocumentPermission) -> bool {
+    has_permission(user, DOCUMENT_PERMISSION_ADMIN)
+        || has_permission(user, "search.admin")
+        || has_permission(user, document_permission_name(permission))
+        || (permission == DocumentPermission::View && has_permission(user, SEARCH_DOCUMENTS))
+}
+
+fn document_permission_name(permission: DocumentPermission) -> &'static str {
+    match permission {
+        DocumentPermission::View => DOCUMENT_PERMISSION_VIEW,
+        DocumentPermission::Upload => DOCUMENT_PERMISSION_UPLOAD,
+        DocumentPermission::Preview => DOCUMENT_PERMISSION_PREVIEW,
+        DocumentPermission::Download => DOCUMENT_PERMISSION_DOWNLOAD,
+        DocumentPermission::Approve => DOCUMENT_PERMISSION_APPROVE,
+        DocumentPermission::Reject => DOCUMENT_PERMISSION_REJECT,
+        DocumentPermission::Delete => DOCUMENT_PERMISSION_DELETE,
+        DocumentPermission::Archive => DOCUMENT_PERMISSION_ARCHIVE,
+        DocumentPermission::Restore => DOCUMENT_PERMISSION_RESTORE,
+        DocumentPermission::Purge => DOCUMENT_PERMISSION_PURGE,
+        DocumentPermission::Ocr => DOCUMENT_PERMISSION_OCR,
+        DocumentPermission::Link => DOCUMENT_PERMISSION_LINK,
+        DocumentPermission::Export => DOCUMENT_PERMISSION_EXPORT,
+        DocumentPermission::Admin => DOCUMENT_PERMISSION_ADMIN,
+    }
+}
+
+fn document_review_permission(decision: &NormalizedDocumentReviewDecision) -> DocumentPermission {
+    match decision.action {
+        "approve" => DocumentPermission::Approve,
+        "reject" | "request_correction" | "mark_duplicate" => DocumentPermission::Reject,
+        _ => DocumentPermission::Admin,
+    }
+}
+
+fn document_lifecycle_permission(action: &str) -> DocumentPermission {
+    match action {
+        "archive" => DocumentPermission::Archive,
+        "delete" => DocumentPermission::Delete,
+        "restore" => DocumentPermission::Restore,
+        "purge" => DocumentPermission::Purge,
+        _ => DocumentPermission::Admin,
+    }
+}
+
+fn document_bulk_permission(action: &str) -> DocumentPermission {
+    match action {
+        "approve" => DocumentPermission::Approve,
+        "reject" | "request_correction" => DocumentPermission::Reject,
+        "download" => DocumentPermission::Download,
+        "archive" => DocumentPermission::Archive,
+        "assign_owner" => DocumentPermission::Admin,
+        _ => DocumentPermission::Admin,
+    }
 }
 
 fn required_document_company_scope(user: &AuthUser) -> Result<&str, Response> {
@@ -3847,6 +5025,268 @@ fn validate_document_review_request(
     })
 }
 
+fn validate_document_bulk_request(
+    request: &DocumentBulkActionRequest,
+) -> Result<NormalizedDocumentBulkAction, &'static str> {
+    let (action, action_token) = match normalize_document_token(&request.action).as_str() {
+        "approve" | "approved" => (DocumentBulkAction::Approve, "approve"),
+        "reject" | "rejected" => (DocumentBulkAction::Reject, "reject"),
+        "request_correction" | "correction" | "correction_requested" => {
+            (DocumentBulkAction::RequestCorrection, "request_correction")
+        }
+        "assign_owner" | "assign" | "owner_assignment" => {
+            (DocumentBulkAction::AssignOwner, "assign_owner")
+        }
+        "download" => (DocumentBulkAction::Download, "download"),
+        "archive" => (DocumentBulkAction::Archive, "archive"),
+        _ => return Err("invalid_document_bulk_action"),
+    };
+    if request.document_ids.is_empty() {
+        return Err("document_bulk_document_required");
+    }
+    if request.document_ids.len() > 100 {
+        return Err("document_bulk_document_limit_exceeded");
+    }
+    let mut seen = HashSet::with_capacity(request.document_ids.len());
+    for document_id in &request.document_ids {
+        if !seen.insert(*document_id) {
+            return Err("document_bulk_duplicate_document");
+        }
+    }
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    if matches!(
+        action,
+        DocumentBulkAction::Reject
+            | DocumentBulkAction::RequestCorrection
+            | DocumentBulkAction::Archive
+            | DocumentBulkAction::AssignOwner
+    ) && reason.is_none()
+    {
+        return Err("document_bulk_reason_required");
+    }
+    if action == DocumentBulkAction::AssignOwner && request.owner_user_id.is_none() {
+        return Err("document_bulk_owner_required");
+    }
+
+    Ok(NormalizedDocumentBulkAction {
+        action,
+        action_token,
+        document_ids: request.document_ids.clone(),
+        reason,
+        owner_user_id: request.owner_user_id,
+    })
+}
+
+fn document_bulk_review_decision(
+    bulk: &NormalizedDocumentBulkAction,
+) -> NormalizedDocumentReviewDecision {
+    match bulk.action {
+        DocumentBulkAction::Approve => NormalizedDocumentReviewDecision {
+            action: "approve",
+            status: "approved",
+            operation: "document_review_approved",
+            reason: bulk.reason.clone(),
+        },
+        DocumentBulkAction::Reject => NormalizedDocumentReviewDecision {
+            action: "reject",
+            status: "rejected",
+            operation: "document_review_rejected",
+            reason: bulk.reason.clone(),
+        },
+        DocumentBulkAction::RequestCorrection => NormalizedDocumentReviewDecision {
+            action: "request_correction",
+            status: "correction_requested",
+            operation: "document_review_correction_requested",
+            reason: bulk.reason.clone(),
+        },
+        _ => NormalizedDocumentReviewDecision {
+            action: "approve",
+            status: "approved",
+            operation: "document_review_approved",
+            reason: None,
+        },
+    }
+}
+
+fn document_bulk_success(
+    document_id: Uuid,
+    action: &'static str,
+    status: Option<String>,
+    document: Option<DocumentRecord>,
+    download: Option<DocumentDownloadResponse>,
+    owner_user_id: Option<Uuid>,
+) -> DocumentBulkActionResult {
+    DocumentBulkActionResult {
+        document_id,
+        success: true,
+        action,
+        status,
+        error: None,
+        document,
+        download,
+        owner_user_id,
+    }
+}
+
+fn document_bulk_failure(
+    document_id: Uuid,
+    action: &'static str,
+    error: &'static str,
+) -> DocumentBulkActionResult {
+    DocumentBulkActionResult {
+        document_id,
+        success: false,
+        action,
+        status: None,
+        error: Some(error),
+        document: None,
+        download: None,
+        owner_user_id: None,
+    }
+}
+
+fn document_audit_record_from_row(
+    document_id: Uuid,
+    row: DocumentAuditLogRow,
+) -> DocumentAuditRecord {
+    let linked_record_type = row
+        .filters
+        .get("linked_record_type")
+        .and_then(|value| value.as_str())
+        .map(ToString::to_string);
+    let linked_record_id = row
+        .filters
+        .get("linked_record_id")
+        .or_else(|| row.filters.get("duplicate_of_document_id"))
+        .and_then(|value| value.as_str())
+        .map(ToString::to_string);
+
+    DocumentAuditRecord {
+        id: row.id,
+        document_id,
+        actor_user_id: row.user_id,
+        route: row.route,
+        operation: row.operation,
+        result_type: row.result_type,
+        record_id: row.record_id,
+        linked_record_type,
+        linked_record_id,
+        correlation_id: row.correlation_id,
+        details: document_audit_redact_value(row.filters),
+        created_at: row.created_at,
+    }
+}
+
+fn document_audit_record_from_event(
+    audit_id: Uuid,
+    document_id: Uuid,
+    event: &SearchAuditEvent,
+    created_at: DateTime<Utc>,
+) -> DocumentAuditRecord {
+    document_audit_record_from_row(
+        document_id,
+        DocumentAuditLogRow {
+            id: audit_id,
+            user_id: event.user_id,
+            route: event.route.clone(),
+            operation: event.operation.clone(),
+            result_type: event.result_type.clone(),
+            record_id: event.record_id.clone(),
+            correlation_id: event.correlation_id.clone(),
+            filters: event.filters.clone(),
+            created_at,
+        },
+    )
+}
+
+fn document_audit_event_matches_document(event: &SearchAuditEvent, document_id: Uuid) -> bool {
+    let document_id = document_id.to_string();
+    event.record_id.as_deref() == Some(document_id.as_str())
+        || document_audit_value_contains_document_id(&event.filters, &document_id)
+}
+
+fn document_audit_value_contains_document_id(value: &serde_json::Value, document_id: &str) -> bool {
+    match value {
+        serde_json::Value::String(value) => value == document_id,
+        serde_json::Value::Array(values) => values
+            .iter()
+            .any(|value| document_audit_value_contains_document_id(value, document_id)),
+        serde_json::Value::Object(values) => values
+            .iter()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "document_id"
+                        | "document_ids"
+                        | "successful_document_ids"
+                        | "failed_document_ids"
+                        | "duplicate_of_document_id"
+                )
+            })
+            .any(|(_, value)| document_audit_value_contains_document_id(value, document_id)),
+        _ => false,
+    }
+}
+
+fn document_audit_redact_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(value) => {
+            serde_json::Value::String(redact_document_sensitive_text(&value))
+        }
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values
+                .into_iter()
+                .map(document_audit_redact_value)
+                .collect(),
+        ),
+        serde_json::Value::Object(values) => serde_json::Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| (key, document_audit_redact_value(value)))
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
+fn document_upload_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document: &DocumentRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("upload"),
+        "documents",
+        json!({
+            "action": "upload",
+            "document_id": document.id,
+            "document_type": document.document_type.as_str(),
+            "file_name": redact_document_sensitive_text(&document.file_name),
+            "linked_record_type": document.entity_type.as_str(),
+            "linked_record_id": document.entity_id.map(|value| value.to_string()),
+            "source": document.source.as_str(),
+            "external_source_id": document.external_source_id.as_deref().map(redact_document_sensitive_text),
+            "uploaded_by": user.email.as_str(),
+            "uploaded_at": Utc::now().to_rfc3339(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents")
+    .with_operation("document_uploaded")
+    .with_record(Some("document"), Some(&document.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_review_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -3931,6 +5371,40 @@ fn document_download_audit_event(
     .with_route("/api/documents/:id/download")
     .with_operation("document_download")
     .with_record(Some("document"), Some(&document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_preview_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document: &DocumentRecord,
+    preview: &DocumentPreviewResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("preview"),
+        "documents",
+        json!({
+            "action": "preview",
+            "document_id": document.id,
+            "document_type": document.document_type.as_str(),
+            "file_name": redact_document_sensitive_text(&document.file_name),
+            "preview_kind": preview.preview_kind,
+            "available": preview.available,
+            "unavailable_reason": preview.unavailable_reason,
+            "redaction_policy": preview.redaction.policy,
+            "previewed_by": user.email.as_str(),
+            "previewed_at": Utc::now().to_rfc3339(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/preview")
+    .with_operation("document_previewed")
+    .with_record(Some("document"), Some(&document.id.to_string()))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -4327,6 +5801,94 @@ fn document_legal_hold_audit_event(
     .with_route("/api/documents/:id/legal-hold")
     .with_operation(operation)
     .with_record(Some("document"), Some(&document.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn document_note_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document_id: Uuid,
+    note_id: Uuid,
+    operation: &'static str,
+    visibility: &str,
+    external_visible: bool,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let action = match operation {
+        "document_note_deleted" => "note_deleted",
+        "document_note_updated" => "note_updated",
+        _ => "note_created",
+    };
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some(action),
+        "documents",
+        json!({
+            "action": action,
+            "note_id": note_id,
+            "visibility": visibility,
+            "external_visible": external_visible,
+            "reason": reason.map(redact_document_sensitive_text),
+            "actor": user.email.as_str(),
+            "acted_at": Utc::now().to_rfc3339(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route(match operation {
+        "document_note_updated" | "document_note_deleted" => "/api/documents/:id/notes/:note_id",
+        _ => "/api/documents/:id/notes",
+    })
+    .with_operation(operation)
+    .with_record(Some("document"), Some(&document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_bulk_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    bulk: &NormalizedDocumentBulkAction,
+    results: &[DocumentBulkActionResult],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let successful_document_ids = results
+        .iter()
+        .filter(|result| result.success)
+        .map(|result| result.document_id)
+        .collect::<Vec<_>>();
+    let failed_document_ids = results
+        .iter()
+        .filter(|result| !result.success)
+        .map(|result| result.document_id)
+        .collect::<Vec<_>>();
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some(bulk.action_token),
+        "documents",
+        json!({
+            "action": bulk.action_token,
+            "document_ids": &bulk.document_ids,
+            "successful_document_ids": successful_document_ids,
+            "failed_document_ids": failed_document_ids,
+            "success_count": results.iter().filter(|result| result.success).count(),
+            "failure_count": results.iter().filter(|result| !result.success).count(),
+            "reason": bulk.reason.as_deref().map(redact_document_sensitive_text),
+            "owner_user_id": bulk.owner_user_id.map(|value| value.to_string()),
+            "actor": user.email.as_str(),
+            "acted_at": Utc::now().to_rfc3339(),
+        }),
+        results.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/bulk")
+    .with_operation("document_bulk_action")
+    .with_record(Some("document_bulk_action"), Some(bulk.action_token))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -5245,6 +6807,109 @@ fn validate_document_legal_hold_request(
         release_reason,
         hold_type,
     })
+}
+
+fn validate_document_note_request(
+    request: &DocumentNoteRequest,
+) -> Result<NormalizedDocumentNote, &'static str> {
+    let note = normalize_document_note_text(Some(&request.note), "document_note_required")?;
+    let visibility = normalize_document_note_visibility(request.visibility.as_deref())?;
+    if visibility == "external" && document_text_contains_sensitive_markers(&note) {
+        return Err("document_note_external_sensitive");
+    }
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentNote {
+        redacted_note: redact_document_sensitive_text(&note),
+        note,
+        external_visible: visibility == "external",
+        visibility,
+        reason,
+    })
+}
+
+fn validate_document_note_update_request(
+    request: &DocumentNoteUpdateRequest,
+    current_visibility: &str,
+    current_note_text: &str,
+) -> Result<NormalizedDocumentNoteUpdate, &'static str> {
+    let reason = normalize_document_note_reason(
+        request.reason.as_deref(),
+        "document_note_update_reason_required",
+    )?;
+    let note = match request.note.as_deref() {
+        Some(_) => Some(normalize_document_note_text(
+            request.note.as_deref(),
+            "document_note_required",
+        )?),
+        None => None,
+    };
+    let visibility = match request.visibility.as_deref() {
+        Some(_) => Some(normalize_document_note_visibility(
+            request.visibility.as_deref(),
+        )?),
+        None => None,
+    };
+    if note.is_none() && visibility.is_none() {
+        return Err("document_note_update_required");
+    }
+    let effective_visibility = visibility.as_deref().unwrap_or(current_visibility);
+    let effective_note = note.as_deref().unwrap_or(current_note_text);
+    if effective_visibility == "external"
+        && document_text_contains_sensitive_markers(effective_note)
+    {
+        return Err("document_note_external_sensitive");
+    }
+    let external_visible = visibility
+        .as_deref()
+        .map(|value| value == "external")
+        .or_else(|| note.as_deref().map(|_| effective_visibility == "external"));
+
+    Ok(NormalizedDocumentNoteUpdate {
+        redacted_note: note.as_deref().map(redact_document_sensitive_text),
+        note,
+        visibility,
+        external_visible,
+        reason,
+    })
+}
+
+fn normalize_document_note_text(
+    value: Option<&str>,
+    missing_error: &'static str,
+) -> Result<String, &'static str> {
+    let note = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or(missing_error)?;
+    Ok(note.chars().take(2_000).collect())
+}
+
+fn normalize_document_note_reason(
+    value: Option<&str>,
+    missing_error: &'static str,
+) -> Result<String, &'static str> {
+    let reason = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or(missing_error)?;
+    Ok(reason.chars().take(500).collect())
+}
+
+fn normalize_document_note_visibility(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("internal") => Ok("internal".to_string()),
+        Some("review") | Some("review_note") | Some("controlled_review") => {
+            Ok("review".to_string())
+        }
+        Some("external") | Some("customer_visible") | Some("public") => Ok("external".to_string()),
+        _ => Err("invalid_document_note_visibility"),
+    }
 }
 
 fn normalize_document_legal_hold_type(value: &str) -> Option<String> {
@@ -6328,6 +7993,80 @@ mod tests {
     }
 
     #[test]
+    fn document_permission_model_gates_view_upload_actions_and_admin_overrides() {
+        let view_user = AuthUser {
+            id: Uuid::from_u128(201),
+            email: "viewer@saber.example".to_string(),
+            display_name: "Viewer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_VIEW.to_string()],
+        };
+        let upload_user = AuthUser {
+            permissions: vec![DOCUMENT_PERMISSION_UPLOAD.to_string()],
+            ..view_user.clone()
+        };
+        let review_user = AuthUser {
+            permissions: vec![
+                DOCUMENT_PERMISSION_APPROVE.to_string(),
+                DOCUMENT_PERMISSION_REJECT.to_string(),
+            ],
+            ..view_user.clone()
+        };
+        let admin_user = AuthUser {
+            permissions: vec![DOCUMENT_PERMISSION_ADMIN.to_string()],
+            ..view_user.clone()
+        };
+
+        assert!(document_user_has_permission(
+            &view_user,
+            DocumentPermission::View
+        ));
+        assert!(!document_user_has_permission(
+            &view_user,
+            DocumentPermission::Upload
+        ));
+        assert!(document_user_has_permission(
+            &upload_user,
+            DocumentPermission::Upload
+        ));
+        assert!(document_user_has_permission(
+            &review_user,
+            DocumentPermission::Approve
+        ));
+        assert!(document_user_has_permission(
+            &review_user,
+            DocumentPermission::Reject
+        ));
+        assert!(document_user_has_permission(
+            &admin_user,
+            DocumentPermission::Delete
+        ));
+        assert!(document_user_has_permission(
+            &admin_user,
+            DocumentPermission::Purge
+        ));
+
+        let approve = validate_document_review_request(&DocumentReviewRequest {
+            action: "approve".to_string(),
+            reason: None,
+        })
+        .expect("approve");
+        assert_eq!(
+            document_review_permission(&approve),
+            DocumentPermission::Approve
+        );
+        let reject = validate_document_review_request(&DocumentReviewRequest {
+            action: "reject".to_string(),
+            reason: Some("Wrong document".to_string()),
+        })
+        .expect("reject");
+        assert_eq!(
+            document_review_permission(&reject),
+            DocumentPermission::Reject
+        );
+    }
+
+    #[test]
     fn document_link_request_allows_workflow_targets_and_records_audit_fields() {
         let document_id = Uuid::from_u128(42);
         let link_id = Uuid::from_u128(43);
@@ -6409,6 +8148,252 @@ mod tests {
         assert_eq!(unlink_audit.route, "/api/documents/:id/links/:link_id");
         assert_eq!(unlink_audit.operation, "document_link_removed");
         assert_eq!(unlink_audit.filters["action"], "unlink");
+    }
+
+    #[test]
+    fn document_notes_validate_visibility_and_block_external_sensitive_text() {
+        let document_id = Uuid::from_u128(80);
+        let note_id = Uuid::from_u128(81);
+        let actor_id = Uuid::from_u128(82);
+        let actor = AuthUser {
+            id: actor_id,
+            email: "notes@saber.example".to_string(),
+            display_name: "Document Notes".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+
+        let review_note = validate_document_note_request(&DocumentNoteRequest {
+            note: " Carrier called with revised appointment ".to_string(),
+            visibility: Some("controlled review".to_string()),
+            reason: None,
+        })
+        .expect("review note");
+        assert_eq!(review_note.visibility, "review");
+        assert!(!review_note.external_visible);
+
+        let external_note = validate_document_note_request(&DocumentNoteRequest {
+            note: "Customer-safe delivery note".to_string(),
+            visibility: Some("external".to_string()),
+            reason: Some("Customer requested status".to_string()),
+        })
+        .expect("external note");
+        assert!(external_note.external_visible);
+        assert_eq!(external_note.redacted_note, "Customer-safe delivery note");
+
+        assert_eq!(
+            validate_document_note_request(&DocumentNoteRequest {
+                note: "internal note: do not share with customer".to_string(),
+                visibility: Some("external".to_string()),
+                reason: None,
+            })
+            .unwrap_err(),
+            "document_note_external_sensitive"
+        );
+
+        let update = validate_document_note_update_request(
+            &DocumentNoteUpdateRequest {
+                note: Some("Updated customer-safe note".to_string()),
+                visibility: None,
+                reason: Some("Corrected note".to_string()),
+            },
+            "external",
+            "Customer-safe delivery note",
+        )
+        .expect("note update");
+        assert_eq!(update.reason, "Corrected note");
+        assert_eq!(update.external_visible, Some(true));
+
+        assert_eq!(
+            validate_document_note_update_request(
+                &DocumentNoteUpdateRequest {
+                    note: Some("internal note: dispatcher only".to_string()),
+                    visibility: None,
+                    reason: Some("Corrected note".to_string()),
+                },
+                "external",
+                "Customer-safe delivery note",
+            )
+            .unwrap_err(),
+            "document_note_external_sensitive"
+        );
+        assert_eq!(
+            validate_document_note_update_request(
+                &DocumentNoteUpdateRequest {
+                    note: None,
+                    visibility: Some("external".to_string()),
+                    reason: Some("Publishing note".to_string()),
+                },
+                "internal",
+                "internal note: dispatcher only",
+            )
+            .unwrap_err(),
+            "document_note_external_sensitive"
+        );
+        assert_eq!(
+            validate_document_note_update_request(
+                &DocumentNoteUpdateRequest {
+                    note: Some("Updated note".to_string()),
+                    visibility: None,
+                    reason: None,
+                },
+                "internal",
+                "Existing internal note",
+            )
+            .unwrap_err(),
+            "document_note_update_reason_required"
+        );
+        assert_eq!(
+            normalize_document_note_reason(Some(" "), "document_note_delete_reason_required")
+                .unwrap_err(),
+            "document_note_delete_reason_required"
+        );
+
+        let audit = document_note_audit_event(
+            &actor,
+            "Saber Logistics",
+            document_id,
+            note_id,
+            "document_note_created",
+            &review_note.visibility,
+            review_note.external_visible,
+            review_note.reason.as_deref(),
+            Some("corr-note"),
+        );
+        assert_eq!(audit.user_id, Some(actor_id));
+        assert_eq!(audit.company_name.as_deref(), Some("Saber Logistics"));
+        assert_eq!(audit.route, "/api/documents/:id/notes");
+        assert_eq!(audit.operation, "document_note_created");
+        assert_eq!(audit.filters["note_id"], note_id.to_string());
+        assert_eq!(audit.filters["visibility"], "review");
+        assert_eq!(audit.filters["external_visible"], false);
+        assert_eq!(audit.filters["actor"], "notes@saber.example");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-note"));
+    }
+
+    #[test]
+    fn document_bulk_request_validates_actions_reasons_owner_and_duplicates() {
+        let first = Uuid::from_u128(91);
+        let second = Uuid::from_u128(92);
+        let owner = Uuid::from_u128(93);
+
+        let approve = validate_document_bulk_request(&DocumentBulkActionRequest {
+            action: "approve".to_string(),
+            document_ids: vec![first, second],
+            reason: None,
+            owner_user_id: None,
+        })
+        .expect("approve bulk");
+        assert_eq!(approve.action, DocumentBulkAction::Approve);
+        assert_eq!(approve.document_ids, vec![first, second]);
+
+        let archive = validate_document_bulk_request(&DocumentBulkActionRequest {
+            action: "archive".to_string(),
+            document_ids: vec![first],
+            reason: Some("No longer active".to_string()),
+            owner_user_id: None,
+        })
+        .expect("archive bulk");
+        assert_eq!(archive.reason.as_deref(), Some("No longer active"));
+
+        let assign = validate_document_bulk_request(&DocumentBulkActionRequest {
+            action: "assign_owner".to_string(),
+            document_ids: vec![first],
+            reason: Some("Queue cleanup".to_string()),
+            owner_user_id: Some(owner),
+        })
+        .expect("assign bulk");
+        assert_eq!(assign.owner_user_id, Some(owner));
+
+        assert_eq!(
+            validate_document_bulk_request(&DocumentBulkActionRequest {
+                action: "request_correction".to_string(),
+                document_ids: vec![first],
+                reason: None,
+                owner_user_id: None,
+            })
+            .unwrap_err(),
+            "document_bulk_reason_required"
+        );
+        assert_eq!(
+            validate_document_bulk_request(&DocumentBulkActionRequest {
+                action: "assign_owner".to_string(),
+                document_ids: vec![first],
+                reason: Some("Queue cleanup".to_string()),
+                owner_user_id: None,
+            })
+            .unwrap_err(),
+            "document_bulk_owner_required"
+        );
+        assert_eq!(
+            validate_document_bulk_request(&DocumentBulkActionRequest {
+                action: "approve".to_string(),
+                document_ids: vec![first, first],
+                reason: None,
+                owner_user_id: None,
+            })
+            .unwrap_err(),
+            "document_bulk_duplicate_document"
+        );
+        assert_eq!(
+            validate_document_bulk_request(&DocumentBulkActionRequest {
+                action: "purge".to_string(),
+                document_ids: vec![first],
+                reason: Some("Bad action".to_string()),
+                owner_user_id: None,
+            })
+            .unwrap_err(),
+            "invalid_document_bulk_action"
+        );
+    }
+
+    #[test]
+    fn document_audit_records_redact_sensitive_filters_and_match_document_evidence() {
+        let document_id = Uuid::from_u128(101);
+        let audit_id = Uuid::from_u128(102);
+        let actor_id = Uuid::from_u128(103);
+        let event = SearchAuditEvent::new(
+            Some(actor_id),
+            Some("download"),
+            "documents",
+            json!({
+                "document_id": document_id,
+                "file_name": "internal note: do not share",
+                "linked_record_type": "load",
+                "linked_record_id": Uuid::from_u128(104),
+                "reason": "password ABC123",
+                "actor": "ops@saber.example"
+            }),
+            1,
+            0,
+        )
+        .for_company(Some("Saber Logistics"))
+        .with_route("/api/documents/:id/download")
+        .with_operation("document_download")
+        .with_record(Some("document"), Some(&document_id.to_string()))
+        .with_source("saber_tms")
+        .with_correlation_id(Some("corr-audit"));
+
+        assert!(document_audit_event_matches_document(&event, document_id));
+        let record = document_audit_record_from_event(
+            audit_id,
+            document_id,
+            &event,
+            Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+        );
+        assert_eq!(record.id, audit_id);
+        assert_eq!(record.document_id, document_id);
+        assert_eq!(record.route, "/api/documents/:id/download");
+        assert_eq!(record.operation, "document_download");
+        assert_eq!(record.actor_user_id, Some(actor_id));
+        assert_eq!(record.correlation_id.as_deref(), Some("corr-audit"));
+        assert_eq!(record.linked_record_type.as_deref(), Some("load"));
+        assert_eq!(
+            record.linked_record_id.as_deref(),
+            Some(Uuid::from_u128(104).to_string().as_str())
+        );
+        assert_eq!(record.details["file_name"], "[redacted-internal-note]");
+        assert_eq!(record.details["reason"], "[redacted]");
     }
 
     #[test]

@@ -39,11 +39,11 @@ All implemented Tracking routes are mounted under `/api/loadboard`, require an a
 | Implemented | GET/POST | `/api/loadboard/loads/tracking/geofences` | Facility geofence configuration. |
 | Implemented | PATCH | `/api/loadboard/loads/tracking/geofences/:geofence_id` | Update geofence radius, coordinates, type, and active state. |
 | Implemented | POST | `/api/loadboard/loads/:id/tracking/geofence-events` | Geofence enter/exit event intake and milestone linking. |
-| Planned | POST | `/api/loadboard/tracking/mobile/events` | Driver mobile tracking event intake. |
-| Planned | POST | `/api/loadboard/tracking/carrier-portal/events` | Carrier portal tracking event intake. |
-| Planned | POST | `/api/loadboard/tracking/webhooks/:provider_key` | External provider webhook intake. |
-| Planned | GET | `/api/loadboard/tracking/outbox/events` | Outbound tracking event delivery history. |
-| Planned | POST | `/api/loadboard/tracking/outbox/events/:event_id/retry` | Retry outbound event delivery. |
+| Implemented | POST | `/api/loadboard/tracking/mobile/events` | Driver mobile tracking event intake. |
+| Implemented | POST | `/api/loadboard/tracking/carrier-portal/events` | Carrier portal tracking event intake. |
+| Implemented | POST | `/api/loadboard/tracking/webhooks/:provider_key` | External provider webhook intake with signature, company mapping, load reference, idempotency, and failed-event review evidence. |
+| Implemented | GET | `/api/loadboard/tracking/outbox/events` | Outbound tracking event delivery history. |
+| Implemented | POST | `/api/loadboard/tracking/outbox/events/:event_id/retry` | Retry outbound retry/dead-letter delivery records. |
 | Planned | POST | `/api/loadboard/tracking/replay-runs` | Start approved replay or backfill run. |
 | Planned | GET | `/api/loadboard/tracking/replay-runs/:run_id` | Replay/backfill status and audit evidence. |
 | Planned | GET | `/api/loadboard/loads/:id/tracking/context` | Weather, traffic, and road-closure context. |
@@ -104,7 +104,7 @@ Stable errors:
 
 ## Provider Health Dashboard
 
-The provider health dashboard is planned at `GET /api/loadboard/loads/tracking/provider-health`. It must show production provider state without exposing credentials.
+The provider health dashboard is implemented at `GET /api/loadboard/loads/tracking/provider-health`. It shows production provider state without exposing credentials.
 
 Required response fields:
 
@@ -120,9 +120,11 @@ Required response fields:
 - `providers[].recent_failures`
 - `providers[].retry_backlog`
 - `providers[].affected_load_count`
+- `providers[].affected_load_refs`
 - `providers[].affected_loads_route`
 - `providers[].cost_state`
 - `providers[].next_retry_at`
+- `providers[].alert_state`
 
 Operators must be able to filter by provider, status, provider type, and company scope. Provider failures must link to affected tracking records and integration failure actions where permitted. Alerts fire when failure rate, stale backlog, retry backlog, or cost thresholds exceed company policy.
 
@@ -135,21 +137,22 @@ Stable errors:
 
 ## Geofence Configuration
 
-Geofence configuration supports pickup, delivery, yard, cross-dock, carrier terminal, and customer facility geofences. It is planned under `/api/loadboard/loads/tracking/geofences`.
+Geofence configuration supports pickup, delivery, yard, cross-dock, carrier terminal, and customer facility geofences. It is implemented under `/api/loadboard/loads/tracking/geofences`.
+
+Route contract: GET/POST /api/loadboard/loads/tracking/geofences.
 
 Required geofence fields:
 
 - `geofence_id`
 - `company_name`
-- `facility_id`
-- `facility_type`
-- `name`
+- `location_id`
+- `geofence_type`
+- `facility_name`
 - `latitude`
 - `longitude`
 - `radius_meters`
-- `timezone`
 - `active`
-- `source`
+- `notes`
 - `created_by`, `created_at`, `updated_by`, `updated_at`
 
 Validation rules:
@@ -157,13 +160,15 @@ Validation rules:
 - Latitude must be from `-90` through `90`.
 - Longitude must be from `-180` through `180`.
 - Radius must be company-configured and bounded; default production range is 50 through 5000 meters unless an approved facility rule overrides it.
-- Facility ownership must be verified inside the authenticated company.
+- Optional `location_id` must exist inside the authenticated company before create or update succeeds.
 - Geofences may not be created from map clicks without an explicit operator save and audit reason.
 - Updates to coordinates, radius, active state, or facility mapping require audit evidence.
 
 Stable errors:
 
 - `tracking_geofence_not_found`
+- `tracking_geofence_location_not_found`
+- `tracking_geofence_location_lookup_failed`
 - `tracking_geofence_facility_required`
 - `tracking_geofence_coordinates_invalid`
 - `tracking_geofence_radius_invalid`
@@ -173,7 +178,7 @@ Stable errors:
 
 ## Geofence Event Detection
 
-Geofence event detection is planned at `POST /api/loadboard/loads/:id/tracking/geofence-events`. The detector converts provider, mobile, or trusted GPS points into enter/exit events and route milestone candidates.
+Geofence event detection is implemented at `POST /api/loadboard/loads/:id/tracking/geofence-events`. The detector converts provider, mobile, or trusted GPS points into enter/exit events and route milestone candidates.
 
 Required event fields:
 
@@ -195,12 +200,17 @@ Detection rules:
 - Enter and exit events must be linked to a company-scoped load and configured geofence.
 - Pickup arrival, pickup departure, delivery arrival, delivery departure, dwell start, dwell end, detention start, route deviation, and stop sequence mismatch are derived only after order validation.
 - Duplicate events do not change active state twice.
+- When latitude and longitude are supplied, enter events must be inside the configured geofence radius and exit events must be outside it.
+- Supplying only one coordinate is rejected with `invalid_tracking_geofence_coordinates`.
 - Impossible movement, bad coordinates, stale timestamps, unassigned carriers, and cross-company load references are preserved for review but do not corrupt active tracking state.
 - Multi-stop loads use stop sequence and facility type before milestone completion.
 
 Stable errors:
 
 - `tracking_geofence_event_duplicate`
+- `invalid_tracking_geofence_coordinates`
+- `tracking_geofence_enter_outside_boundary`
+- `tracking_geofence_exit_inside_boundary`
 - `tracking_geofence_event_stale`
 - `tracking_geofence_event_out_of_sequence`
 - `tracking_geofence_event_impossible_movement`
@@ -210,83 +220,83 @@ Stable errors:
 
 ## Driver Mobile Integration Contract
 
-Driver mobile integration is planned at `POST /api/loadboard/tracking/mobile/events`. It accepts driver-origin tracking facts from approved mobile tools.
+Driver mobile integration is implemented at `POST /api/loadboard/tracking/mobile/events`. It accepts driver-origin tracking facts from approved mobile tools and stores only structured tracking evidence, never binary payloads.
 
 Accepted event types:
 
-- `driver_location`
-- `pickup_arrived`
-- `pickup_departed`
-- `delivery_arrived`
-- `delivery_departed`
-- `photo_uploaded`
-- `signature_captured`
-- `note_added`
-- `exception_reported`
+- `location`
+- `arrival`
+- `departure`
+- `photo`
+- `signature`
+- `note`
 
 Required request fields:
 
-- `event_id`
-- `driver_id`
-- `device_id`
-- `company_key`
+- `mobile_event_id`
 - `load_id`
-- `assignment_id`
 - `event_type`
 - `occurred_at`
 - `sent_at`
 - `timezone`
-- `idempotency_key`
-- event-specific payload
+- `driver_id`
+- `device_id`
+- `company_key`
+- `assignment_id`
+- `assignment_ref`
+- optional event-specific payload: coordinates, accuracy, note, photo document id, or signature document id
 
 Validation requirements:
 
-- Verify driver identity, device trust where configured, company mapping, and active load assignment.
-- Reject cross-company, unassigned, stale, duplicate, malformed, or out-of-sequence events.
+- Verify driver identity, device identity, company mapping, company-scoped load access, and assignment context before writing `load_events`.
+- Reject cross-company, unassigned, stale, duplicate, malformed, incomplete location, or out-of-sequence events.
 - Driver-submitted precise coordinates are masked or withheld according to privacy and consent policy before customer visibility.
 - Photos and signatures are linked through Documents; no binary payload is stored directly in tracking event rows.
 
 Stable errors:
 
-- `tracking_mobile_signature_invalid`
 - `tracking_mobile_driver_not_found`
+- `tracking_mobile_device_required`
 - `tracking_mobile_assignment_required`
 - `tracking_mobile_cross_company_forbidden`
 - `tracking_mobile_event_duplicate`
 - `tracking_mobile_event_stale`
 - `tracking_mobile_event_out_of_sequence`
-- `tracking_mobile_payload_invalid`
+- `tracking_mobile_location_incomplete`
+- `invalid_tracking_mobile_sent_at`
+- `invalid_tracking_mobile_timezone`
+- `tracking_mobile_event_audit_failed`
 
 ## Carrier Portal Tracking Contract
 
-Carrier portal integration is planned at `POST /api/loadboard/tracking/carrier-portal/events`. It accepts carrier-origin ETA, location, check-call, document, exception, and contact update facts.
+Carrier portal integration is implemented at `POST /api/loadboard/tracking/carrier-portal/events`. It accepts carrier-origin ETA, location, check-call, document, exception, and contact update facts.
 
 Accepted event types:
 
-- `carrier_eta`
-- `carrier_location`
-- `carrier_check_call`
-- `carrier_document`
-- `carrier_exception`
-- `carrier_contact_update`
+- `eta`
+- `location`
+- `check_call`
+- `document`
+- `exception`
+- `contact_update`
 
 Required request fields:
 
-- `event_id`
+- `carrier_event_id`
 - `carrier_id`
+- `carrier_name`
 - `portal_user_id`
 - `company_key`
 - `load_id`
 - `event_type`
 - `occurred_at`
 - `submitted_at`
-- `idempotency_key`
 - event-specific payload
 
 Validation requirements:
 
-- Verify carrier access to the related load and company.
-- Reject cross-company updates, unassigned carrier updates, inactive loads, stale events, and duplicate event ids.
+- Verify carrier portal user identity, carrier access to the related load, assigned carrier name, company key mapping, and authenticated company scope.
+- Reject cross-company updates, unassigned carrier updates, inactive loads, stale events, malformed timestamps, and duplicate event ids.
 - Carrier notes are internal by default unless explicitly submitted through a customer-visible field.
 - Documents are routed through the Documents contract and linked to the tracking timeline after scan state allows viewing.
 
@@ -297,16 +307,19 @@ Stable errors:
 - `tracking_carrier_portal_cross_company_forbidden`
 - `tracking_carrier_portal_event_duplicate`
 - `tracking_carrier_portal_event_stale`
+- `tracking_carrier_portal_load_inactive`
+- `invalid_tracking_carrier_submitted_at`
 - `tracking_carrier_portal_payload_invalid`
 - `tracking_carrier_portal_audit_failed`
 
 ## Inbound Webhook Tracking Contract
 
-Inbound provider webhooks are planned at `POST /api/loadboard/tracking/webhooks/:provider_key`.
+Inbound provider webhooks are implemented at `POST /api/loadboard/tracking/webhooks/:provider_key`.
 
 Required headers:
 
 - `content-type: application/json`
+- `x-sabertms-provider-signature`
 - provider signature header configured for the provider
 - provider timestamp header configured for the provider
 - provider event id header when supplied by provider
@@ -314,40 +327,45 @@ Required headers:
 Required body fields after provider normalization:
 
 - `event_id`
-- `provider_key`
 - `provider_account_id`
+- `company_name`
 - `company_key` or configured company mapping
+- `load_id`
 - `load_reference`
 - `event_type`
 - `occurred_at`
 - `received_at`
 - `payload_hash`
-- event-specific payload
+- event-specific `payload`
 
 Processing requirements:
 
-- Verify provider identity, signature, timestamp tolerance, payload size, replay window, event id, company mapping, and load reference.
+- Verify provider identity, signature presence, timestamp tolerance, payload size, replay window, event id, company mapping, load reference, company/load scope, and payload hash.
 - Store raw payload only in approved restricted storage when required for support; route logs receive a redacted summary.
-- Handle provider retries idempotently. Duplicate delivery returns a duplicate-safe success response and writes no duplicate active-state change.
-- Record failed webhook events for review with provider, company mapping result, failure reason, redacted payload hash, correlation id, and retry eligibility.
+- Handle provider retries idempotently. Duplicate delivery returns a duplicate-safe success response with the existing event id, writes `tracking_provider_webhook_duplicate` audit evidence, and writes no duplicate active-state change.
+- Record failed webhook events for review with provider, company mapping result, failure reason, redacted payload hash, correlation id, retry eligibility, and the `tracking_provider_webhook_failed` audit operation.
 
 Stable errors:
 
-- `tracking_webhook_provider_unknown`
-- `tracking_webhook_signature_invalid`
-- `tracking_webhook_timestamp_out_of_tolerance`
-- `tracking_webhook_replay_blocked`
+- `tracking_webhook_provider_unmapped`
+- `tracking_webhook_signature_required`
+- `tracking_webhook_timestamp_out_of_range`
 - `tracking_webhook_payload_too_large`
-- `tracking_webhook_payload_malformed`
 - `tracking_webhook_company_mapping_failed`
 - `tracking_webhook_load_reference_not_found`
-- `tracking_webhook_event_duplicate`
 - `tracking_webhook_event_stale`
-- `tracking_webhook_write_failed`
+- `invalid_tracking_webhook_event_id`
+- `invalid_tracking_webhook_provider_account`
+- `invalid_tracking_webhook_event_type`
+- `invalid_tracking_webhook_occurred_at`
+- `invalid_tracking_webhook_received_at`
+- `invalid_tracking_webhook_payload_hash`
+- `tracking_webhook_event_write_failed`
+- `tracking_webhook_audit_failed`
 
 ## Outbound Tracking Event Publishing
 
-Outbound publishing sends tenant-safe tracking events to customer systems, carrier systems, notification services, analytics, and internal consumers. It is planned under `/api/loadboard/tracking/outbox/events`.
+Outbound publishing sends tenant-safe tracking events to customer systems, carrier systems, notification services, analytics, and internal consumers. Operators inspect delivery state under `GET /api/loadboard/tracking/outbox/events` and retry eligible rows under `POST /api/loadboard/tracking/outbox/events/:event_id/retry`.
 
 Published event names:
 
@@ -363,7 +381,10 @@ Published event names:
 Required event envelope:
 
 - `event_id`
-- `contract_version`: `tracking.events.v1`
+- `event_contract_version`: `tracking.events.v1`
+- `contract_version`: `tracking.v1`
+- `event_key`
+- `outbox_event_id`
 - `company_name`
 - `event_name`
 - `occurred_at`
@@ -382,6 +403,7 @@ Publishing requirements:
 - Payloads must be company scoped and redacted before enqueue.
 - Consumers must treat `event_id` and `idempotency_key` as idempotency keys.
 - Failed deliveries move through retry with backoff, then dead-letter with operator review.
+- Retry requests are company scoped, require tracking retry permission and CSRF, only accept `retry` or `dead_letter` rows, clear the dead-letter reason, schedule immediate next attempt, and write `tracking_outbox_retry_requested` audit evidence.
 - Outbound delivery attempts must be auditable by event id, subscriber, company, status, response code, retry count, and failure reason.
 
 Stable errors:
@@ -391,6 +413,8 @@ Stable errors:
 - `tracking_outbox_payload_redaction_failed`
 - `tracking_outbox_delivery_failed`
 - `tracking_outbox_retry_not_eligible`
+- `tracking_outbox_retry_failed`
+- `tracking_outbox_retry_audit_failed`
 - `tracking_outbox_dead_lettered`
 
 ## Tracking Dependency Map
@@ -412,6 +436,19 @@ Tracking production readiness depends on these systems:
 | Map service | Visual route and geofence display | No unless map is required by release scope |
 | Database migrations | Durable provider, geofence, event, outbox, replay, and audit storage | Yes when related route is enabled |
 | Customer visibility rules | Customer-safe payloads, exports, portal responses | Yes for customer-facing data |
+
+Implementation tracker labels must match the backend dependency contract:
+
+- `depends on: loads`
+- `depends on: tasks`
+- `depends on: documents`
+- `depends on: loadboards`
+- `depends on: auth`
+- `depends on: notifications`
+- `depends on: customer-updates`
+- `depends on: provider-integrations`
+- `depends on: tracking-migrations`
+- `depends on: map-services`
 
 Any dependency outage must degrade only the affected function. Manual check calls, manual ETA updates, event history, exports, and company-scoped reads remain usable when optional provider automation is unavailable.
 
@@ -498,6 +535,9 @@ Rules:
 - Manual corrections require reason, actor, timestamp, original value, corrected value, and audit evidence.
 - Customer-facing state must use the customer visibility allowlist after priority resolution.
 - Event writes must persist `tracking_source`, `tracking_source_priority`, `tracking_source_confidence`, `active_state_allowed`, `conflicting_source_preserved`, and `source_priority_policy`.
+- Location-bearing writes also persist proof-of-location trust fields: `location_trust_score`, `location_trust_level`, `low_trust_location`, `automatic_milestone_allowed`, and `location_trust_reasons`.
+- Trust scoring uses source type, timestamp freshness, provider or device identity, GPS accuracy, manual override state, provider event id, and event-order validity.
+- Low-trust location writes stay in history for audit review but cannot drive automatic milestone completion unless a later policy-approved workflow explicitly promotes them.
 
 Stable errors:
 

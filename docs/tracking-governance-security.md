@@ -146,7 +146,7 @@ Restricted by default:
 
 Customer update and export rules:
 
-- `POST /api/loadboard/loads/:id/tracking/customer-updates` must resolve the customer policy before message generation.
+- `POST /api/loadboard/loads/:id/tracking/customer-updates` resolves the load customer, loads that customer's visibility rule, and rejects restricted fields before the tracking event is written.
 - `GET /api/loadboard/loads/tracking/export` must apply the requester's role, customer policy, archive scope, and map privacy mode.
 - Future customer portal responses must use the same policy engine as customer update and export responses.
 - Customer-specific contracts may only reduce visibility unless compliance and customer success approve an explicit expansion.
@@ -169,6 +169,7 @@ Privacy controls:
 - Show precise coordinates only to roles and customer policies approved for precise location.
 - Do not display personal device identifiers unless required for provider troubleshooting and allowed by security policy.
 - Audit sensitive data reads when precise coordinates, driver contact data, raw provider payloads, export data, or customer recipient lists are accessed.
+- Audit every privacy policy read as `tracking_privacy_policy_viewed` so access to collection, masking, consent, and retention controls is reviewable by company and correlation id.
 - Honor customer, carrier, driver, regulatory, and company consent restrictions before collecting or displaying location data.
 
 Consent blockers:
@@ -187,8 +188,8 @@ Governance rules:
 - Require `expected_updated_at` and idempotency key on mutation routes.
 - Restrict high-impact overrides to supervisor, admin, or compliance-approved roles.
 - Preserve original value, corrected value, actor, timestamp, reason code, route, idempotency key, and correlation id.
-- Display manual override state in the inspector and event history.
-- Report override frequency by user, company, carrier, customer, route, reason code, and affected load.
+- Display `manual_override_state=approved`, override scope, actor id, actor email, and reason code in the inspector and event history.
+- Report override frequency by user, company, carrier, customer, route, operation, reason code, and affected load.
 
 High-impact overrides:
 

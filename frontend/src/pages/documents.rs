@@ -74,8 +74,20 @@ const DOCUMENT_LINK_RECORD_TYPES: &[(&str, &str)] = &[
     ("claim", "Claim"),
     ("tracking_event", "Tracking event"),
 ];
-const INSPECTOR: &[&str] = &["Document", "Type", "Entity", "Status", "Audit"];
-
+const DOCUMENT_PERMISSION_VIEW: &str = "documents.view";
+const DOCUMENT_PERMISSION_UPLOAD: &str = "documents.upload";
+const DOCUMENT_PERMISSION_PREVIEW: &str = "documents.preview";
+const DOCUMENT_PERMISSION_DOWNLOAD: &str = "documents.download";
+const DOCUMENT_PERMISSION_APPROVE: &str = "documents.approve";
+const DOCUMENT_PERMISSION_REJECT: &str = "documents.reject";
+const DOCUMENT_PERMISSION_DELETE: &str = "documents.delete";
+const DOCUMENT_PERMISSION_ARCHIVE: &str = "documents.archive";
+const DOCUMENT_PERMISSION_RESTORE: &str = "documents.restore";
+const DOCUMENT_PERMISSION_PURGE: &str = "documents.purge";
+const DOCUMENT_PERMISSION_OCR: &str = "documents.ocr";
+const DOCUMENT_PERMISSION_LINK: &str = "documents.link";
+const DOCUMENT_PERMISSION_EXPORT: &str = "documents.export";
+const DOCUMENT_PERMISSION_ADMIN: &str = "documents.admin";
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct DocumentDetail {
@@ -115,7 +127,7 @@ struct DocumentPreviewResponse {
     redaction: DocumentRedactionSummary,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 struct DocumentVersionRecord {
     id: String,
     document_id: String,
@@ -235,6 +247,26 @@ struct DocumentLegalHoldResponse {
     legal_hold: DocumentLegalHoldRecord,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct DocumentNoteRecord {
+    id: String,
+    document_id: String,
+    note_text: String,
+    redacted_note_text: String,
+    visibility: String,
+    external_visible: bool,
+    created_by_email: String,
+    updated_by_email: Option<String>,
+    created_at: String,
+    updated_at: String,
+    deleted_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentNotesResponse {
+    notes: Vec<DocumentNoteRecord>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct DocumentRedactionSummary {
     required: bool,
@@ -280,6 +312,42 @@ struct DocumentLibraryRow {
     review_state: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentInspectorAction {
+    label: String,
+    route: String,
+    enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DocumentUiPermissions {
+    view: bool,
+    upload: bool,
+    preview: bool,
+    download: bool,
+    approve: bool,
+    reject: bool,
+    delete: bool,
+    archive: bool,
+    restore: bool,
+    purge: bool,
+    ocr: bool,
+    link: bool,
+    export: bool,
+    admin: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentSessionResponse {
+    user: Option<DocumentSessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentSessionUser {
+    email: Option<String>,
+    permissions: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DocumentReviewQueueFilters {
     q: String,
@@ -291,6 +359,15 @@ struct DocumentReviewQueueFilters {
     carrier: String,
     date: String,
     age: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentSavedView {
+    id: &'static str,
+    label: &'static str,
+    sort: &'static str,
+    review_mode: bool,
+    filters: DocumentReviewQueueFilters,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -558,7 +635,17 @@ pub fn DocumentsPage() -> impl IntoView {
             .map(|value| normalize_document_token(value) == "review")
             .unwrap_or(false)
     });
+    let selected_document_id: Memo<Option<String>> = create_memo(move |_| {
+        query
+            .get()
+            .get("selected_id")
+            .cloned()
+            .filter(|value| !value.trim().is_empty())
+    });
+    let permissions = create_rw_signal(Vec::<String>::new());
+    let user_email = create_rw_signal(String::new());
     let sort_navigate = navigate.clone();
+    let saved_view_navigate = navigate.clone();
     let documents = create_resource(
         move || (sort.get(), review_mode.get(), review_filters.get()),
         {
@@ -591,10 +678,70 @@ pub fn DocumentsPage() -> impl IntoView {
             }
         },
     );
+    let inspector_versions = create_resource(
+        move || selected_document_id.get(),
+        move |selected_id| async move {
+            let Some(id) = selected_id else {
+                return Vec::<DocumentVersionRecord>::new();
+            };
+            match Request::get(&document_versions_route(&id)).send().await {
+                Ok(response) if response.ok() => response
+                    .json::<DocumentVersionListResponse>()
+                    .await
+                    .map(|payload| payload.versions)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        },
+    );
+    let inspector_notes = create_resource(
+        move || selected_document_id.get(),
+        move |selected_id| async move {
+            let Some(id) = selected_id else {
+                return Vec::<DocumentNoteRecord>::new();
+            };
+            match Request::get(&document_notes_route(&id)).send().await {
+                Ok(response) if response.ok() => response
+                    .json::<DocumentNotesResponse>()
+                    .await
+                    .map(|payload| payload.notes)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        },
+    );
+    create_effect(move |_| {
+        spawn_local(async move {
+            if let Ok(response) = Request::get("/api/auth/session").send().await {
+                if response.ok() {
+                    if let Ok(session) = response.json::<DocumentSessionResponse>().await {
+                        permissions.try_set(
+                            session
+                                .user
+                                .as_ref()
+                                .map(|user| user.permissions.clone())
+                                .unwrap_or_default(),
+                        );
+                        user_email
+                            .try_set(session.user.and_then(|user| user.email).unwrap_or_default());
+                    }
+                }
+            }
+        });
+    });
     let submit_upload = {
         let upload_draft = upload_draft.clone();
         let upload_progress = upload_progress.clone();
+        let permissions = permissions.clone();
         move |_| {
+            if !document_ui_permissions(&permissions.get_untracked()).upload {
+                upload_progress.set(DocumentUploadProgress {
+                    percent: 0,
+                    state: DocumentUploadProgressState::Failed,
+                    error: Some("Document upload permission required".to_string()),
+                });
+                return;
+            }
             let draft = upload_draft.get_untracked();
             let errors = document_upload_draft_errors(&draft);
             if !errors.is_empty() {
@@ -704,7 +851,6 @@ pub fn DocumentsPage() -> impl IntoView {
             });
         }
     };
-
     view! {
         <section class="feature-page documents-page">
             <header class="feature-header">
@@ -726,6 +872,28 @@ pub fn DocumentsPage() -> impl IntoView {
                     <div class="grid-header">
                         <h2>{move || if review_mode.get() { "Document Review Queue" } else { "Document Library" }}</h2>
                         <div class="grid-tools">
+                            <select
+                                aria-label="Saved document view"
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    if let Some(saved_view) = document_saved_view_by_id(&value) {
+                                        let scope = user_email.get_untracked();
+                                        write_document_selected_saved_view(&scope, saved_view.id);
+                                        saved_view_navigate(&document_saved_view_browser_route(&saved_view), Default::default());
+                                    }
+                                }
+                            >
+                                {move || {
+                                    let current = document_saved_view_id_for_state(&sort.get(), review_mode.get(), &review_filters.get())
+                                        .map(ToString::to_string)
+                                        .or_else(|| read_document_selected_saved_view(&user_email.get()))
+                                        .unwrap_or_default();
+                                    document_builtin_saved_views().into_iter().map(|saved_view| {
+                                        let selected = saved_view.id == current;
+                                        view! { <option value=saved_view.id selected=selected>{saved_view.label}</option> }
+                                    }).collect_view()
+                                }}
+                            </select>
                             <select
                                 aria-label="Sort documents"
                                 on:change=move |event| {
@@ -945,7 +1113,7 @@ pub fn DocumentsPage() -> impl IntoView {
                             prop:value=move || upload_draft.get().received_at
                             on:input=move |event| update_document_upload_draft(upload_draft, "received_at", event_target_value(&event))
                         />
-                        <button type="button" on:click=submit_upload>"Upload"</button>
+                        <button type="button" disabled=move || !document_ui_permissions(&permissions.get()).upload on:click=submit_upload>"Upload"</button>
                         <span class="document-upload-progress">{move || document_upload_progress_label(&upload_progress.get())}</span>
                     </section>
                     <div class="table-wrap documents-table-wrap">
@@ -965,20 +1133,28 @@ pub fn DocumentsPage() -> impl IntoView {
                                     <th>"Scan"</th>
                                     <th>"External"</th>
                                     <th>"Review"</th>
+                                    <th>"Inspect"</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <Suspense fallback=move || view! {
-                                    <tr><td colspan="13" class="empty-row">"Loading"</td></tr>
+                                    <tr><td colspan="14" class="empty-row">"Loading"</td></tr>
                                 }>
                                     {move || match documents.get() {
                                         Some(Ok(records)) if records.is_empty() => view! {
-                                            <tr><td colspan="13" class="empty-row">"No documents"</td></tr>
+                                            <tr><td colspan="14" class="empty-row">"No documents"</td></tr>
                                         }.into_view(),
                                         Some(Ok(records)) => records.into_iter().map(|record| {
                                             let row = document_library_table_row(&record);
+                                            let selected = selected_document_id.get().as_deref() == Some(row.id.as_str());
+                                            let select_route = document_browser_route_with_selected(
+                                                &sort.get_untracked(),
+                                                review_mode.get_untracked(),
+                                                &review_filters.get_untracked(),
+                                                &row.id,
+                                            );
                                             view! {
-                                                <tr>
+                                                <tr class:selected-document-row=selected>
                                                     <td><a href=format!("/documents/{}", row.id)>{row.document_type}</a></td>
                                                     <td>{row.load}</td>
                                                     <td>{row.customer}</td>
@@ -992,14 +1168,22 @@ pub fn DocumentsPage() -> impl IntoView {
                                                     <td><span class=scan_state_class(&record.virus_scan_status)>{row.scan_status}</span></td>
                                                     <td>{row.external_action_state}</td>
                                                     <td>{row.review_state}</td>
+                                                    <td>
+                                                        <a
+                                                            aria-label=format!("Inspect {}", row.id)
+                                                            href=select_route
+                                                        >
+                                                            "Inspect"
+                                                        </a>
+                                                    </td>
                                                 </tr>
                                             }
                                         }).collect_view().into_view(),
                                         Some(Err(message)) => view! {
-                                            <tr><td colspan="13" class="empty-row">{message}</td></tr>
+                                            <tr><td colspan="14" class="empty-row">{message}</td></tr>
                                         }.into_view(),
                                         None => view! {
-                                            <tr><td colspan="13" class="empty-row">"Loading"</td></tr>
+                                            <tr><td colspan="14" class="empty-row">"Loading"</td></tr>
                                         }.into_view(),
                                     }}
                                 </Suspense>
@@ -1009,18 +1193,68 @@ pub fn DocumentsPage() -> impl IntoView {
                 </section>
 
                 <aside class="inspector">
-                    <div class="inspector-header">
-                        <p class="eyebrow">"Inspector"</p>
-                        <h2>"No selection"</h2>
-                    </div>
-                    <dl class="inspector-list">
-                        {INSPECTOR.iter().map(|field| view! {
-                            <div>
-                                <dt>{*field}</dt>
-                                <dd>"-"</dd>
+                    {move || {
+                        let selected_id = selected_document_id.get();
+                        let selected_record = documents
+                            .get()
+                            .and_then(Result::ok)
+                            .and_then(|records| {
+                                selected_id
+                                    .as_ref()
+                                    .and_then(|id| records.into_iter().find(|record| record.id == *id))
+                            });
+                        let versions = inspector_versions.get().unwrap_or_default();
+                        let notes = inspector_notes.get().unwrap_or_default();
+                        let rows = document_inspector_rows(
+                            selected_record.as_ref(),
+                            Some(versions.as_slice()),
+                            Some(notes.as_slice()),
+                        );
+                        let actions = document_inspector_actions(
+                            selected_record.as_ref(),
+                            &permissions.get(),
+                        );
+                        let title = selected_record
+                            .as_ref()
+                            .map(|record| document_type_label(&record.document_type).to_string())
+                            .unwrap_or_else(|| "No selection".to_string());
+                        view! {
+                            <div class="inspector-header">
+                                <p class="eyebrow">"Inspector"</p>
+                                <h2>{title}</h2>
                             </div>
-                        }).collect_view()}
-                    </dl>
+                            {if rows.is_empty() {
+                                view! { <div class="preview-message">"Select a document"</div> }.into_view()
+                            } else {
+                                view! {
+                                    <dl class="inspector-list">
+                                        {rows.into_iter().map(|(label, value)| view! {
+                                            <div>
+                                                <dt>{label}</dt>
+                                                <dd>{value}</dd>
+                                            </div>
+                                        }).collect_view()}
+                                    </dl>
+                                }.into_view()
+                            }}
+                            {if actions.is_empty() {
+                                view! { <div class="inspector-actions"></div> }.into_view()
+                            } else {
+                                view! {
+                                    <div class="inspector-actions">
+                                        {actions.into_iter().map(|action| view! {
+                                            <a
+                                                class=move || if action.enabled { "inspector-action" } else { "inspector-action disabled" }
+                                                href=if action.enabled { action.route } else { "#".to_string() }
+                                            >
+                                                {action.label}
+                                            </a>
+                                        }).collect_view()}
+                                    </div>
+                                }.into_view()
+                            }}
+                        }.into_view()
+                    }}
                 </aside>
             </section>
         </section>
@@ -2010,6 +2244,13 @@ fn document_versions_route(document_id: &str) -> String {
     )
 }
 
+fn document_notes_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/notes",
+        encode_document_path_segment(document_id)
+    )
+}
+
 fn document_version_route(document_id: &str, version_id: &str) -> String {
     format!(
         "/api/documents/{}/versions/{}",
@@ -2026,6 +2267,19 @@ fn document_browser_route(
     document_documents_api_route(sort, review_mode, filters).replace("/api/documents", "/documents")
 }
 
+fn document_browser_route_with_selected(
+    sort: &str,
+    review_mode: bool,
+    filters: &DocumentReviewQueueFilters,
+    selected_id: &str,
+) -> String {
+    format!(
+        "{}&selected_id={}",
+        document_browser_route(sort, review_mode, filters),
+        encode_document_query_value(selected_id)
+    )
+}
+
 fn document_review_browser_route(sort: &str, filters: &DocumentReviewQueueFilters) -> String {
     document_browser_route(sort, true, filters)
 }
@@ -2033,6 +2287,180 @@ fn document_review_browser_route(sort: &str, filters: &DocumentReviewQueueFilter
 fn document_review_queue_route(sort: &str, filters: &DocumentReviewQueueFilters) -> String {
     document_documents_api_route(sort, true, filters)
 }
+
+fn document_builtin_saved_views() -> Vec<DocumentSavedView> {
+    vec![
+        document_saved_view(
+            "missing_required",
+            "Missing Required",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "missing_required".to_string();
+            },
+        ),
+        document_saved_view(
+            "needs_review",
+            "Needs Review",
+            true,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "needs_review".to_string();
+            },
+        ),
+        document_saved_view("rejected", "Rejected", false, "uploaded_desc", |filters| {
+            filters.status = "rejected".to_string();
+        }),
+        document_saved_view("expiring", "Expiring", false, "uploaded_desc", |filters| {
+            filters.status = "expiring".to_string();
+        }),
+        document_saved_view(
+            "legal_hold",
+            "Legal Hold",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "legal_hold".to_string();
+            },
+        ),
+        document_saved_view(
+            "billing_ready",
+            "Billing Ready",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "billing_ready".to_string();
+            },
+        ),
+        document_saved_view(
+            "billing_hold",
+            "Billing Hold",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "billing_hold".to_string();
+            },
+        ),
+        document_saved_view("compliance", "Compliance", false, "type_asc", |filters| {
+            filters.q = "compliance".to_string();
+        }),
+        document_saved_view(
+            "stloads_sync",
+            "STLoads Sync",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.source = "stloads".to_string();
+            },
+        ),
+        document_saved_view(
+            "email_intake",
+            "Email Intake",
+            true,
+            "uploaded_desc",
+            |filters| {
+                filters.source = "email".to_string();
+            },
+        ),
+        document_saved_view("archived", "Archived", false, "uploaded_desc", |filters| {
+            filters.status = "archived".to_string();
+        }),
+    ]
+}
+
+fn document_saved_view(
+    id: &'static str,
+    label: &'static str,
+    review_mode: bool,
+    sort: &'static str,
+    apply: impl FnOnce(&mut DocumentReviewQueueFilters),
+) -> DocumentSavedView {
+    let mut filters = DocumentReviewQueueFilters::default();
+    apply(&mut filters);
+    DocumentSavedView {
+        id,
+        label,
+        sort,
+        review_mode,
+        filters,
+    }
+}
+
+fn document_saved_view_by_id(id: &str) -> Option<DocumentSavedView> {
+    let id = normalize_document_token(id);
+    document_builtin_saved_views()
+        .into_iter()
+        .find(|saved_view| saved_view.id == id)
+}
+
+fn document_saved_view_browser_route(saved_view: &DocumentSavedView) -> String {
+    document_browser_route(saved_view.sort, saved_view.review_mode, &saved_view.filters)
+}
+
+fn document_saved_view_api_route(saved_view: &DocumentSavedView) -> String {
+    document_documents_api_route(saved_view.sort, saved_view.review_mode, &saved_view.filters)
+}
+
+fn document_saved_view_id_for_state(
+    sort: &str,
+    review_mode: bool,
+    filters: &DocumentReviewQueueFilters,
+) -> Option<&'static str> {
+    let sort = normalize_document_library_sort(sort);
+    document_builtin_saved_views()
+        .into_iter()
+        .find(|saved_view| {
+            normalize_document_library_sort(saved_view.sort) == sort
+                && saved_view.review_mode == review_mode
+                && saved_view.filters == *filters
+        })
+        .map(|saved_view| saved_view.id)
+}
+
+fn document_saved_view_storage_key(user_email: &str) -> String {
+    let scope = user_email.trim().to_ascii_lowercase();
+    let scope = if scope.is_empty() {
+        "workspace".to_string()
+    } else {
+        scope
+    };
+    format!("sabertms.documents.selected-view.{scope}")
+}
+
+fn read_document_selected_saved_view(user_email: &str) -> Option<String> {
+    let value = read_document_local_storage_value(&document_saved_view_storage_key(user_email))?;
+    document_saved_view_by_id(&value).map(|saved_view| saved_view.id.to_string())
+}
+
+fn write_document_selected_saved_view(user_email: &str, view_id: &str) {
+    if document_saved_view_by_id(view_id).is_some() {
+        write_document_local_storage_value(&document_saved_view_storage_key(user_email), view_id);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_document_local_storage_value(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_document_local_storage_value(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_document_local_storage_value(key: &str, value: &str) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_document_local_storage_value(_key: &str, _value: &str) {}
 
 fn document_documents_api_route(
     sort: &str,
@@ -2447,6 +2875,144 @@ fn document_library_table_row(record: &DocumentLibraryRecord) -> DocumentLibrary
         external_action_state: document_external_action_state(&record.virus_scan_status)
             .to_string(),
         review_state: labelize(&record.review_state),
+    }
+}
+
+fn document_inspector_rows(
+    record: Option<&DocumentLibraryRecord>,
+    versions: Option<&[DocumentVersionRecord]>,
+    notes: Option<&[DocumentNoteRecord]>,
+) -> Vec<(String, String)> {
+    let Some(record) = record else {
+        return Vec::new();
+    };
+    let row = document_library_table_row(record);
+    vec![
+        ("Document".to_string(), row.document_type),
+        ("File".to_string(), row.id.clone()),
+        ("Status".to_string(), row.status),
+        ("Scan".to_string(), row.scan_status),
+        (
+            "Linked record".to_string(),
+            document_inspector_linked_record(record),
+        ),
+        ("Customer".to_string(), row.customer),
+        ("Carrier".to_string(), row.carrier),
+        ("Owner".to_string(), row.owner),
+        ("Source".to_string(), row.source),
+        ("External ID".to_string(), row.external_source),
+        ("Received".to_string(), row.received_at),
+        (
+            "Version history".to_string(),
+            document_inspector_version_summary(versions.unwrap_or_default()),
+        ),
+        (
+            "Review history".to_string(),
+            document_inspector_note_summary(notes.unwrap_or_default()),
+        ),
+        (
+            "Audit".to_string(),
+            format!("Updated {}", compact_date(&record.upload_time)),
+        ),
+    ]
+}
+
+fn document_inspector_actions(
+    record: Option<&DocumentLibraryRecord>,
+    permissions: &[String],
+) -> Vec<DocumentInspectorAction> {
+    let Some(record) = record else {
+        return Vec::new();
+    };
+    let permissions = document_ui_permissions(permissions);
+    if !permissions.view {
+        return Vec::new();
+    }
+    let mut actions = vec![DocumentInspectorAction {
+        label: "Open detail".to_string(),
+        route: format!("/documents/{}", encode_document_path_segment(&record.id)),
+        enabled: true,
+    }];
+    actions.push(DocumentInspectorAction {
+        label: "Review".to_string(),
+        route: document_review_decision_route(&record.id),
+        enabled: (permissions.approve || permissions.reject)
+            && !matches!(
+                normalize_document_token(&record.status).as_str(),
+                "archived" | "deleted" | "purged"
+            ),
+    });
+    actions.push(DocumentInspectorAction {
+        label: "Download".to_string(),
+        route: document_download_route(&record.id),
+        enabled: permissions.download
+            && document_scan_allows_external_action(&record.virus_scan_status),
+    });
+    actions.push(DocumentInspectorAction {
+        label: "Archive".to_string(),
+        route: document_lifecycle_route(&record.id, "archive"),
+        enabled: permissions.archive
+            && !matches!(
+                normalize_document_token(&record.status).as_str(),
+                "archived" | "deleted" | "purged"
+            ),
+    });
+    actions
+}
+
+fn document_inspector_linked_record(record: &DocumentLibraryRecord) -> String {
+    record
+        .load_number
+        .clone()
+        .or_else(|| record.load_id.clone())
+        .or_else(|| record.customer.clone())
+        .or_else(|| record.carrier.clone())
+        .unwrap_or_else(|| optional_value(None::<String>))
+}
+
+fn document_inspector_version_summary(versions: &[DocumentVersionRecord]) -> String {
+    match versions.len() {
+        0 => "No versions".to_string(),
+        1 => "1 version".to_string(),
+        count => format!("{count} versions"),
+    }
+}
+
+fn document_inspector_note_summary(notes: &[DocumentNoteRecord]) -> String {
+    match notes.len() {
+        0 => "No review notes".to_string(),
+        1 => "1 review note".to_string(),
+        count => format!("{count} review notes"),
+    }
+}
+
+fn document_has_permission(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|value| {
+        value.trim().eq_ignore_ascii_case(permission)
+            || (permission != "search.admin" && value.trim().eq_ignore_ascii_case("search.admin"))
+    })
+}
+
+fn document_ui_permissions(permissions: &[String]) -> DocumentUiPermissions {
+    let admin = document_has_permission(permissions, DOCUMENT_PERMISSION_ADMIN)
+        || document_has_permission(permissions, "search.admin");
+    let has = |permission| admin || document_has_permission(permissions, permission);
+    DocumentUiPermissions {
+        view: has(DOCUMENT_PERMISSION_VIEW)
+            || document_has_permission(permissions, "search.documents"),
+        upload: has(DOCUMENT_PERMISSION_UPLOAD),
+        preview: has(DOCUMENT_PERMISSION_PREVIEW),
+        download: has(DOCUMENT_PERMISSION_DOWNLOAD),
+        approve: has(DOCUMENT_PERMISSION_APPROVE),
+        reject: has(DOCUMENT_PERMISSION_REJECT),
+        delete: has(DOCUMENT_PERMISSION_DELETE),
+        archive: has(DOCUMENT_PERMISSION_ARCHIVE),
+        restore: has(DOCUMENT_PERMISSION_RESTORE),
+        purge: has(DOCUMENT_PERMISSION_PURGE),
+        ocr: has(DOCUMENT_PERMISSION_OCR),
+        link: has(DOCUMENT_PERMISSION_LINK),
+        export: has(DOCUMENT_PERMISSION_EXPORT),
+        admin,
     }
 }
 
@@ -3226,6 +3792,143 @@ mod tests {
     }
 
     #[test]
+    fn document_inspector_rows_include_metadata_relationships_history_and_permissioned_actions() {
+        let record = DocumentLibraryRecord {
+            id: "doc-123".to_string(),
+            document_type: "pod".to_string(),
+            load_id: Some("load-123".to_string()),
+            load_number: Some("SBR-1001".to_string()),
+            customer: Some("Acme Foods".to_string()),
+            carrier: Some("Blue Line".to_string()),
+            status: "needs_review".to_string(),
+            owner: Some("Ops Lead".to_string()),
+            uploaded_by: "ops@saber.example".to_string(),
+            upload_time: "2026-05-31T12:00:00Z".to_string(),
+            source: "email".to_string(),
+            external_source_id: Some("msg-1:pod.pdf".to_string()),
+            received_at: "2026-05-31T11:58:00Z".to_string(),
+            virus_scan_status: "clean".to_string(),
+            review_state: "needs_review".to_string(),
+        };
+        let versions = vec![DocumentVersionRecord {
+            id: "version-1".to_string(),
+            document_id: "doc-123".to_string(),
+            version_number: 1,
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "needs_review".to_string(),
+            content_type: "application/pdf".to_string(),
+            file_size_bytes: 2048,
+            source: "email".to_string(),
+            reason: Some("Initial upload".to_string()),
+            created_by_email: "ops@saber.example".to_string(),
+            created_at: "2026-05-31T12:00:00Z".to_string(),
+            is_current: true,
+        }];
+        let notes = vec![DocumentNoteRecord {
+            id: "note-1".to_string(),
+            document_id: "doc-123".to_string(),
+            note_text: "Review appointment".to_string(),
+            redacted_note_text: "Review appointment".to_string(),
+            visibility: "review".to_string(),
+            external_visible: false,
+            created_by_email: "reviewer@saber.example".to_string(),
+            updated_by_email: None,
+            created_at: "2026-05-31T12:05:00Z".to_string(),
+            updated_at: "2026-05-31T12:05:00Z".to_string(),
+            deleted_at: None,
+        }];
+
+        let rows = document_inspector_rows(Some(&record), Some(&versions), Some(&notes));
+        assert!(rows.contains(&("Document".to_string(), "POD".to_string())));
+        assert!(rows.contains(&("Linked record".to_string(), "SBR-1001".to_string())));
+        assert!(rows.contains(&("Version history".to_string(), "1 version".to_string())));
+        assert!(rows.contains(&("Review history".to_string(), "1 review note".to_string())));
+        assert!(rows.contains(&(
+            "Audit".to_string(),
+            "Updated 2026-05-31 12:00:00".to_string()
+        )));
+
+        let actions = document_inspector_actions(
+            Some(&record),
+            &[
+                DOCUMENT_PERMISSION_VIEW.to_string(),
+                DOCUMENT_PERMISSION_DOWNLOAD.to_string(),
+                DOCUMENT_PERMISSION_APPROVE.to_string(),
+                DOCUMENT_PERMISSION_ARCHIVE.to_string(),
+            ],
+        );
+        assert!(actions.contains(&DocumentInspectorAction {
+            label: "Open detail".to_string(),
+            route: "/documents/doc-123".to_string(),
+            enabled: true,
+        }));
+        assert!(actions
+            .iter()
+            .any(|action| action.label == "Download" && action.enabled));
+        assert!(document_inspector_actions(Some(&record), &[]).is_empty());
+        assert!(document_inspector_rows(None, None, None).is_empty());
+    }
+
+    #[test]
+    fn document_permission_model_gates_upload_and_inspector_actions() {
+        let view_only = document_ui_permissions(&[DOCUMENT_PERMISSION_VIEW.to_string()]);
+        assert!(view_only.view);
+        assert!(!view_only.upload);
+        assert!(!view_only.download);
+        assert!(!view_only.archive);
+
+        let admin = document_ui_permissions(&[DOCUMENT_PERMISSION_ADMIN.to_string()]);
+        assert!(admin.view);
+        assert!(admin.upload);
+        assert!(admin.preview);
+        assert!(admin.download);
+        assert!(admin.approve);
+        assert!(admin.reject);
+        assert!(admin.delete);
+        assert!(admin.archive);
+        assert!(admin.restore);
+        assert!(admin.purge);
+        assert!(admin.ocr);
+        assert!(admin.link);
+        assert!(admin.export);
+        assert!(admin.admin);
+
+        let legacy_view = document_ui_permissions(&["search.documents".to_string()]);
+        assert!(legacy_view.view);
+        assert!(!legacy_view.upload);
+
+        let record = DocumentLibraryRecord {
+            id: "doc-123".to_string(),
+            document_type: "pod".to_string(),
+            load_id: Some("load-123".to_string()),
+            load_number: Some("SBR-1001".to_string()),
+            customer: Some("Acme Foods".to_string()),
+            carrier: Some("Blue Line".to_string()),
+            status: "needs_review".to_string(),
+            owner: Some("Ops Lead".to_string()),
+            uploaded_by: "ops@saber.example".to_string(),
+            upload_time: "2026-05-31T12:00:00Z".to_string(),
+            source: "email".to_string(),
+            external_source_id: Some("msg-1:pod.pdf".to_string()),
+            received_at: "2026-05-31T11:58:00Z".to_string(),
+            virus_scan_status: "clean".to_string(),
+            review_state: "needs_review".to_string(),
+        };
+        let actions =
+            document_inspector_actions(Some(&record), &[DOCUMENT_PERMISSION_VIEW.to_string()]);
+        assert!(actions
+            .iter()
+            .any(|action| action.label == "Review" && !action.enabled));
+        assert!(actions
+            .iter()
+            .any(|action| action.label == "Download" && !action.enabled));
+        assert!(actions
+            .iter()
+            .any(|action| action.label == "Archive" && !action.enabled));
+    }
+
+    #[test]
     fn document_library_route_supports_required_sort_tokens() {
         let filters = DocumentReviewQueueFilters::default();
         assert_eq!(
@@ -3281,6 +3984,54 @@ mod tests {
             document_review_queue_route("unknown", &unsafe_filters),
             "/api/documents?sort=uploaded_desc&view=review"
         );
+    }
+
+    #[test]
+    fn document_saved_views_cover_required_queues_and_user_scoped_state() {
+        let views = document_builtin_saved_views();
+        let ids = views.iter().map(|view| view.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            vec![
+                "missing_required",
+                "needs_review",
+                "rejected",
+                "expiring",
+                "legal_hold",
+                "billing_ready",
+                "billing_hold",
+                "compliance",
+                "stloads_sync",
+                "email_intake",
+                "archived",
+            ]
+        );
+
+        let stloads = document_saved_view_by_id("stloads_sync").expect("stloads view");
+        assert_eq!(
+            document_saved_view_browser_route(&stloads),
+            "/documents?sort=uploaded_desc&source=stloads"
+        );
+        assert_eq!(
+            document_saved_view_api_route(&stloads),
+            "/api/documents?sort=uploaded_desc&source=stloads"
+        );
+
+        let needs_review = document_saved_view_by_id("needs_review").expect("review view");
+        assert_eq!(
+            document_saved_view_browser_route(&needs_review),
+            "/documents?sort=uploaded_desc&view=review&status=needs_review"
+        );
+
+        assert_eq!(
+            document_saved_view_storage_key("Ops@Saber.Example"),
+            "sabertms.documents.selected-view.ops@saber.example"
+        );
+        assert_eq!(
+            document_saved_view_storage_key(""),
+            "sabertms.documents.selected-view.workspace"
+        );
+        assert!(document_saved_view_by_id("demo").is_none());
     }
 
     #[test]

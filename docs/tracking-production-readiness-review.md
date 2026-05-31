@@ -24,6 +24,8 @@ The release review must verify these route families are documented, tested, auth
 
 ## No Demo Or Placeholder Data
 
+No demo data is allowed in the Tracking tab, Tracking API responses, map state, inspector state, exports, smoke fixtures used as production evidence, or customer-facing update workflows.
+
 Production readiness is blocked by demo data, fake map points, placeholder ETA values, synthetic GPS positions, fabricated tracking records, fake customer messages, fake contacts, or browser-invented tracking rows.
 
 The Tracking UI must use returned loadboard and tracking data only. Empty, loading, denied, degraded, stale, conflict, and error states must be explicit state views, not hidden fake rows.

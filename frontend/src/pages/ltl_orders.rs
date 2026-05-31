@@ -31,6 +31,12 @@ const LTL_ORDER_SAVED_VIEWS_ROUTE_SUFFIX: &str = "saved-views";
 const LTL_ORDER_BULK_ROUTE_SUFFIX: &str = "bulk";
 const LTL_ORDER_BULK_EXPORT_ROUTE_SUFFIX: &str = "bulk/export";
 const LTL_ORDER_BULK_PRINT_ROUTE_SUFFIX: &str = "bulk/print";
+const LTL_ORDER_TERMINAL_HISTORY_ROUTE_SUFFIX: &str = "terminal-history";
+const LTL_ORDER_INTERLINE_ROUTE_SUFFIX: &str = "interline-carriers";
+const LTL_ORDER_TARIFF_RULES_ROUTE_SUFFIX: &str = "tariff-rules";
+const LTL_ORDER_DIMENSIONAL_RATING_ROUTE_SUFFIX: &str = "dimensional-rating";
+const LTL_ORDER_LINEAR_FEET_ROUTE_SUFFIX: &str = "linear-feet";
+const LTL_ORDER_VOLUME_QUOTES_ROUTE_SUFFIX: &str = "volume-quotes";
 const LTL_REWEIGH_RECLASS_TYPES: &[&str] = &["reweigh", "reclass"];
 const LTL_REWEIGH_RECLASS_APPROVAL_STATES: &[&str] = &["pending", "approved", "rejected"];
 const LTL_REWEIGH_RECLASS_DISPUTE_STATES: &[&str] = &[
@@ -154,6 +160,24 @@ const LTL_TRACKING_EVENT_STATUSES: &[&str] = &[
     "exception",
     "refused",
 ];
+const LTL_TERMINAL_ROLES: &[&str] = &["origin", "destination", "intermediate"];
+const LTL_TERMINAL_EVENT_TYPES: &[&str] = &[
+    "terminal_arrival",
+    "terminal_departure",
+    "terminal_hold",
+    "terminal_transfer",
+    "terminal_exception",
+];
+const LTL_INTERLINE_HANDOFF_STATES: &[&str] =
+    &["planned", "tendered", "handed_off", "accepted", "exception"];
+const LTL_TARIFF_RULE_TYPES: &[&str] = &[
+    "tariff",
+    "deficit",
+    "minimum_charge",
+    "fak",
+    "class_exception",
+    "customer_pricing",
+];
 const LTL_EXCEPTION_TYPES: &[&str] = &[
     "missed_pickup",
     "osd",
@@ -253,6 +277,7 @@ const INSPECTOR: &[&str] = &[
     "PRO",
     "Margin",
     "Exception",
+    "Terminal history",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,6 +432,59 @@ struct LtlFreightLineItem {
     temperature: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDimensionalRatingInput {
+    order_id: String,
+    pieces: i64,
+    weight_lbs: i64,
+    length_in: i64,
+    width_in: i64,
+    height_in: i64,
+    entered_class: String,
+    dimensional_factor: i64,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct LtlDimensionalRating {
+    order_id: String,
+    cube_cubic_feet: f64,
+    density_pcf: f64,
+    dimensional_factor: i64,
+    dimensional_weight_lbs: i64,
+    billable_weight_lbs: i64,
+    suggested_class: String,
+    entered_class: String,
+    class_mismatch: bool,
+    review_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLinearFeetInput {
+    order_id: String,
+    pieces: i64,
+    length_in: i64,
+    width_in: i64,
+    height_in: i64,
+    stackable: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct LtlLinearFeetResult {
+    order_id: String,
+    linear_feet: f64,
+    trailer_width_in: i64,
+    lanes_across: i64,
+    effective_handling_units: i64,
+    stackable: bool,
+    volume_quote_required: bool,
+    partial_truckload_required: bool,
+    review_code: Option<String>,
+    rating_label: String,
+    inspector_row: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LtlFreightLineError {
     line_index: usize,
@@ -479,6 +557,91 @@ struct LtlRateComparisonRow {
     rate_id: String,
     expires_at: String,
     selection_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct LtlVolumeQuoteRequestInput {
+    order_id: String,
+    customer: String,
+    origin: String,
+    destination: String,
+    linear_feet: f64,
+    weight_lbs: i64,
+    freight_class: String,
+    requested_by: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlVolumeQuoteProviderResponseInput {
+    provider: String,
+    quoted_rate_cents: i64,
+    expires_at: String,
+    response_reference: String,
+    notes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct LtlVolumeQuoteWorkflow {
+    volume_quote_id: String,
+    order_id: String,
+    customer: String,
+    origin: String,
+    destination: String,
+    linear_feet: f64,
+    weight_lbs: i64,
+    freight_class: String,
+    request_state: String,
+    provider_response_state: String,
+    approval_state: String,
+    partial_truckload: bool,
+    requested_by: String,
+    reason: String,
+    provider: Option<String>,
+    quoted_rate_cents: Option<i64>,
+    expires_at: Option<String>,
+    response_reference: Option<String>,
+    decision_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTariffQuoteInput {
+    order_id: String,
+    customer: String,
+    carrier: String,
+    origin: String,
+    destination: String,
+    freight_class: String,
+    nmfc: String,
+    weight_lbs: i64,
+    base_rate_cents_per_cwt: i64,
+    fuel_cents: i64,
+    accessorial_cents: i64,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTariffRule {
+    rule_id: String,
+    rule_type: String,
+    description: String,
+    value: i64,
+    active: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTariffQuote {
+    order_id: String,
+    customer: String,
+    carrier: String,
+    rated_weight_lbs: i64,
+    rated_class: String,
+    linehaul_cents: i64,
+    fuel_cents: i64,
+    accessorial_cents: i64,
+    total_cents: i64,
+    applied_rule_ids: Vec<String>,
+    explanations: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -901,6 +1064,62 @@ struct LtlTrackingEvent {
     provider_event_id: Option<String>,
     source: String,
     note: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTerminalEventInput {
+    terminal_id: String,
+    terminal_name: String,
+    terminal_role: String,
+    event_type: String,
+    occurred_at: String,
+    source_id: String,
+    source: String,
+    notes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTerminalEvent {
+    terminal_id: String,
+    terminal_name: String,
+    terminal_role: String,
+    event_type: String,
+    label: String,
+    occurred_at: String,
+    source_id: String,
+    source: String,
+    notes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInterlineCarrierInput {
+    order_id: String,
+    interline_carrier: String,
+    handoff_point: String,
+    handoff_state: String,
+    interline_pro: String,
+    reference_mapping: Vec<(String, String)>,
+    liability_cents: i64,
+    handoff_events: Vec<String>,
+    documents: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInterlineCarrier {
+    interline_id: String,
+    order_id: String,
+    interline_carrier: String,
+    handoff_point: String,
+    handoff_state: String,
+    interline_pro: Option<String>,
+    reference_mapping: Vec<(String, String)>,
+    liability_cents: i64,
+    handoff_events: Vec<String>,
+    documents: Vec<String>,
+    actor: String,
+    handoff_note: Option<String>,
+    updated_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -1529,6 +1748,58 @@ fn ltl_order_rating_route() -> &'static str {
     LTL_ORDER_RATING_ROUTE
 }
 
+fn ltl_order_tariff_rules_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_TARIFF_RULES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_tariff_quote_route(order_id: &str) -> String {
+    format!("{}/quote", ltl_order_tariff_rules_route(order_id))
+}
+
+fn ltl_order_dimensional_rating_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DIMENSIONAL_RATING_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_linear_feet_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_LINEAR_FEET_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_volume_quotes_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_VOLUME_QUOTES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_volume_quote_response_route(order_id: &str, volume_quote_id: &str) -> String {
+    format!(
+        "{}/{}/response",
+        ltl_order_volume_quotes_route(order_id),
+        volume_quote_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_volume_quote_decision_route(order_id: &str, volume_quote_id: &str) -> String {
+    format!(
+        "{}/{}/decision",
+        ltl_order_volume_quotes_route(order_id),
+        volume_quote_id.trim_matches('/')
+    )
+}
+
 fn ltl_order_carrier_selection_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -1747,6 +2018,30 @@ fn ltl_order_bulk_print_route() -> String {
     format!("/api/ltl/orders/{LTL_ORDER_BULK_PRINT_ROUTE_SUFFIX}")
 }
 
+fn ltl_order_terminal_history_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_TERMINAL_HISTORY_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_interline_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_INTERLINE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_interline_handoff_route(order_id: &str, interline_id: &str) -> String {
+    format!(
+        "{}/{}/handoff",
+        ltl_order_interline_route(order_id),
+        interline_id.trim_matches('/')
+    )
+}
+
 fn ltl_order_pickup_schedule_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -1911,6 +2206,9 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "validation",
         "route_contract",
         "rating",
+        "dimensional_rating",
+        "linear_feet",
+        "volume_quote",
         "tendering",
         "exception",
         "billing",
@@ -1996,6 +2294,56 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "customer,shipper,consignee,pickup_date,delivery_date,freight_lines,accessorials,billing_terms",
             response_fields: "request_id,state,source_responses,quote_id,rate_id,expires_at",
             stable_errors: "ltl_rating_input_required,ltl_rating_source_unavailable,ltl_rating_provider_failed,ltl_rating_no_rates_available",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "dimensional_rating",
+            route: "/api/ltl/orders/:order_id/dimensional-rating",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,pieces,weight_lbs,length_in,width_in,height_in,entered_class,dimensional_factor,actor",
+            response_fields: "dimensional_rating,cube_cubic_feet,density_pcf,dimensional_weight_lbs,billable_weight_lbs,suggested_class,class_mismatch,review_code",
+            stable_errors: "ltl_dimensional_order_required,ltl_dimensional_pieces_required,ltl_dimensional_weight_required,ltl_dimensional_dimensions_required,ltl_dimensional_factor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "linear_feet",
+            route: "/api/ltl/orders/:order_id/linear-feet",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,pieces,length_in,width_in,height_in,stackable,actor",
+            response_fields: "linear_feet,trailer_width_in,lanes_across,effective_handling_units,volume_quote_required,partial_truckload_required,review_code,rating_label,inspector_row",
+            stable_errors: "ltl_linear_feet_order_required,ltl_linear_feet_pieces_required,ltl_linear_feet_dimensions_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "volume_quote",
+            route: "/api/ltl/orders/:order_id/volume-quotes",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,customer,origin,destination,linear_feet,weight_lbs,freight_class,requested_by,reason",
+            response_fields: "volume_quotes,volume_quote,request_state,provider_response_state,approval_state,expires_at",
+            stable_errors: "ltl_volume_quote_order_required,ltl_volume_quote_threshold_required,ltl_volume_quote_weight_required,ltl_volume_quote_reason_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "volume_quote",
+            route: "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/response",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,volume_quote_id,provider,quoted_rate_cents,expires_at,response_reference,notes",
+            response_fields: "volume_quote,provider_response_state,quoted_rate_cents,expires_at,response_reference",
+            stable_errors: "ltl_volume_quote_provider_required,ltl_volume_quote_rate_required,ltl_volume_quote_expiration_required,ltl_volume_quote_response_reference_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "volume_quote",
+            route: "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/decision",
+            methods: &["POST"],
+            permission: "ltl.orders.rate,ltl.orders.override",
+            request_fields: "order_id,volume_quote_id,approval_state,actor",
+            response_fields: "volume_quote,approval_state,decision_by",
+            stable_errors: "ltl_volume_quote_response_required,ltl_volume_quote_approval_state_invalid,ltl_volume_quote_actor_required",
             audit_required: true,
         },
         LtlRouteContract {
@@ -2429,6 +2777,240 @@ fn ltl_order_rating_response_state<'a>(
         .iter()
         .find(|response| response.source == source)
         .map(|response| response.state.as_str())
+}
+
+fn ltl_create_volume_quote_request(
+    input: &LtlVolumeQuoteRequestInput,
+) -> Result<LtlVolumeQuoteWorkflow, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_volume_quote_order_required");
+    }
+    if input.customer.trim().is_empty() {
+        return Err("ltl_volume_quote_customer_required");
+    }
+    if input.origin.trim().is_empty() || input.destination.trim().is_empty() {
+        return Err("ltl_volume_quote_lane_required");
+    }
+    if input.linear_feet < 12.0 {
+        return Err("ltl_volume_quote_threshold_required");
+    }
+    if input.weight_lbs <= 0 {
+        return Err("ltl_volume_quote_weight_required");
+    }
+    if input.requested_by.trim().is_empty() {
+        return Err("ltl_volume_quote_actor_required");
+    }
+    if input.reason.trim().is_empty() {
+        return Err("ltl_volume_quote_reason_required");
+    }
+
+    Ok(LtlVolumeQuoteWorkflow {
+        volume_quote_id: format!("{}-volume-quote", order_id),
+        order_id: order_id.to_string(),
+        customer: input.customer.trim().to_string(),
+        origin: input.origin.trim().to_string(),
+        destination: input.destination.trim().to_string(),
+        linear_feet: ltl_round_one(input.linear_feet),
+        weight_lbs: input.weight_lbs,
+        freight_class: input.freight_class.trim().to_string(),
+        request_state: "requested".to_string(),
+        provider_response_state: "pending".to_string(),
+        approval_state: "pending".to_string(),
+        partial_truckload: input.linear_feet >= 20.0,
+        requested_by: input.requested_by.trim().to_string(),
+        reason: input.reason.trim().to_string(),
+        provider: None,
+        quoted_rate_cents: None,
+        expires_at: None,
+        response_reference: None,
+        decision_by: None,
+    })
+}
+
+fn ltl_record_volume_quote_provider_response(
+    workflow: &LtlVolumeQuoteWorkflow,
+    response: &LtlVolumeQuoteProviderResponseInput,
+) -> Result<LtlVolumeQuoteWorkflow, &'static str> {
+    if response.provider.trim().is_empty() {
+        return Err("ltl_volume_quote_provider_required");
+    }
+    if response.quoted_rate_cents <= 0 {
+        return Err("ltl_volume_quote_rate_required");
+    }
+    if response.expires_at.trim().is_empty() {
+        return Err("ltl_volume_quote_expiration_required");
+    }
+    if response.response_reference.trim().is_empty() {
+        return Err("ltl_volume_quote_response_reference_required");
+    }
+
+    let mut next = workflow.clone();
+    next.provider_response_state = "quoted".to_string();
+    next.approval_state = "approval_required".to_string();
+    next.provider = Some(response.provider.trim().to_string());
+    next.quoted_rate_cents = Some(response.quoted_rate_cents);
+    next.expires_at = Some(response.expires_at.trim().to_string());
+    next.response_reference = Some(response.response_reference.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_valid_volume_quote_approval_state(state: &str) -> bool {
+    matches!(state.trim(), "approved" | "rejected" | "expired")
+}
+
+fn ltl_decide_volume_quote(
+    workflow: &LtlVolumeQuoteWorkflow,
+    approval_state: &str,
+    actor: &str,
+) -> Result<LtlVolumeQuoteWorkflow, &'static str> {
+    if workflow.provider_response_state != "quoted" || workflow.quoted_rate_cents.is_none() {
+        return Err("ltl_volume_quote_response_required");
+    }
+    if !ltl_valid_volume_quote_approval_state(approval_state) {
+        return Err("ltl_volume_quote_approval_state_invalid");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_volume_quote_actor_required");
+    }
+
+    let mut next = workflow.clone();
+    next.approval_state = approval_state.trim().to_string();
+    next.decision_by = Some(actor.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_volume_quote_audit_event(
+    workflow: &LtlVolumeQuoteWorkflow,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_volume_quote_{}:{}:{:.1}:{}:{}",
+        operation.trim(),
+        workflow.volume_quote_id,
+        workflow.linear_feet,
+        workflow.approval_state,
+        actor.trim()
+    )
+}
+
+fn ltl_volume_quote_decision_audit_event(workflow: &LtlVolumeQuoteWorkflow) -> String {
+    format!(
+        "ltl_volume_quote_decision:{}:{}:{}:{}:{}",
+        workflow.volume_quote_id,
+        workflow.approval_state,
+        workflow.decision_by.as_deref().unwrap_or(""),
+        workflow.quoted_rate_cents.unwrap_or_default(),
+        workflow.expires_at.as_deref().unwrap_or("")
+    )
+}
+
+fn ltl_money(cents: i64) -> String {
+    format!("${}.{:02}", cents / 100, cents.abs() % 100)
+}
+
+fn ltl_apply_tariff_rules(
+    input: &LtlTariffQuoteInput,
+    rules: &[LtlTariffRule],
+) -> Result<LtlTariffQuote, &'static str> {
+    if input.order_id.trim().is_empty() {
+        return Err("ltl_tariff_order_required");
+    }
+    if input.carrier.trim().is_empty() {
+        return Err("ltl_tariff_carrier_required");
+    }
+    if input.weight_lbs <= 0 {
+        return Err("ltl_tariff_weight_required");
+    }
+    if input.base_rate_cents_per_cwt <= 0 {
+        return Err("ltl_tariff_rate_required");
+    }
+
+    let mut rated_weight_lbs = input.weight_lbs;
+    let mut rated_class = input.freight_class.trim().to_string();
+    let mut customer_multiplier_percent = 100;
+    let mut minimum_charge_cents = 0;
+    let mut applied_rule_ids = Vec::new();
+    let mut explanations = Vec::new();
+
+    for rule in rules.iter().filter(|rule| rule.active) {
+        let rule_type = rule.rule_type.trim();
+        if !LTL_TARIFF_RULE_TYPES.contains(&rule_type) {
+            return Err("ltl_tariff_rule_type_invalid");
+        }
+        applied_rule_ids.push(rule.rule_id.trim().to_string());
+        match rule_type {
+            "tariff" => explanations.push(format!(
+                "Applied tariff {} for {}",
+                rule.rule_id.trim(),
+                input.carrier.trim()
+            )),
+            "deficit" => {
+                if rule.value > rated_weight_lbs {
+                    explanations.push(format!(
+                        "Deficit rated from {} lb to {} lb",
+                        rated_weight_lbs, rule.value
+                    ));
+                    rated_weight_lbs = rule.value;
+                }
+            }
+            "minimum_charge" => {
+                minimum_charge_cents = minimum_charge_cents.max(rule.value);
+                explanations.push(format!(
+                    "Minimum charge checked at {}",
+                    ltl_money(rule.value)
+                ));
+            }
+            "fak" => {
+                explanations.push(format!("FAK class {} rated as {}", rated_class, rule.value));
+                rated_class = rule.value.to_string();
+            }
+            "class_exception" => {
+                explanations.push(format!(
+                    "Class exception for NMFC {} rated as {}",
+                    input.nmfc.trim(),
+                    rule.value
+                ));
+                rated_class = rule.value.to_string();
+            }
+            "customer_pricing" => {
+                customer_multiplier_percent = rule.value;
+                explanations.push(format!("Customer pricing applied at {}%", rule.value));
+            }
+            _ => {}
+        }
+    }
+
+    let mut linehaul_cents = (rated_weight_lbs * input.base_rate_cents_per_cwt + 99) / 100;
+    linehaul_cents = linehaul_cents.max(minimum_charge_cents);
+    linehaul_cents = linehaul_cents * customer_multiplier_percent / 100;
+    let total_cents = linehaul_cents + input.fuel_cents + input.accessorial_cents;
+
+    Ok(LtlTariffQuote {
+        order_id: input.order_id.trim().to_string(),
+        customer: input.customer.trim().to_string(),
+        carrier: input.carrier.trim().to_string(),
+        rated_weight_lbs,
+        rated_class,
+        linehaul_cents,
+        fuel_cents: input.fuel_cents,
+        accessorial_cents: input.accessorial_cents,
+        total_cents,
+        applied_rule_ids,
+        explanations,
+    })
+}
+
+fn ltl_tariff_quote_audit_event(quote: &LtlTariffQuote, actor: &str) -> String {
+    format!(
+        "ltl_tariff_quote:{}:{}:{}:{}:{}",
+        quote.order_id,
+        quote.carrier,
+        quote.total_cents,
+        quote.applied_rule_ids.len(),
+        actor.trim()
+    )
 }
 
 fn ltl_compare_rate_options(
@@ -3996,6 +4578,269 @@ fn ltl_tracking_event_audit_event(event: &LtlTrackingEvent, actor: &str) -> Stri
     )
 }
 
+fn ltl_supported_terminal_roles() -> Vec<&'static str> {
+    LTL_TERMINAL_ROLES.to_vec()
+}
+
+fn ltl_supported_terminal_event_types() -> Vec<&'static str> {
+    LTL_TERMINAL_EVENT_TYPES.to_vec()
+}
+
+fn ltl_terminal_event_label(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "terminal_arrival" => Some("Terminal arrival"),
+        "terminal_departure" => Some("Terminal departure"),
+        "terminal_hold" => Some("Terminal hold"),
+        "terminal_transfer" => Some("Terminal transfer"),
+        "terminal_exception" => Some("Terminal exception"),
+        _ => None,
+    }
+}
+
+fn ltl_terminal_event_inspector_action(event_type: &str) -> &'static str {
+    match event_type {
+        "terminal_arrival" => "arrived",
+        "terminal_departure" => "departed",
+        "terminal_hold" => "hold",
+        "terminal_transfer" => "transfer",
+        "terminal_exception" => "exception",
+        _ => "event",
+    }
+}
+
+fn ltl_terminal_role_label(role: &str) -> &'static str {
+    match role {
+        "origin" => "Origin",
+        "destination" => "Destination",
+        "intermediate" => "Intermediate",
+        _ => "Terminal",
+    }
+}
+
+fn ltl_terminal_service_center_history(
+    events: &[LtlTerminalEventInput],
+) -> Result<Vec<LtlTerminalEvent>, &'static str> {
+    let mut history = Vec::with_capacity(events.len());
+    for event in events {
+        let terminal_id = event.terminal_id.trim();
+        let terminal_name = event.terminal_name.trim();
+        let terminal_role = event.terminal_role.trim();
+        let event_type = event.event_type.trim();
+        let label = ltl_terminal_event_label(event_type).ok_or("ltl_terminal_event_invalid")?;
+        if terminal_id.is_empty() {
+            return Err("ltl_terminal_id_required");
+        }
+        if terminal_name.is_empty() {
+            return Err("ltl_terminal_name_required");
+        }
+        if !LTL_TERMINAL_ROLES.contains(&terminal_role) {
+            return Err("ltl_terminal_role_invalid");
+        }
+        if event.occurred_at.trim().is_empty() {
+            return Err("ltl_terminal_occurred_at_required");
+        }
+        if event.source_id.trim().is_empty() {
+            return Err("ltl_terminal_source_id_required");
+        }
+        history.push(LtlTerminalEvent {
+            terminal_id: terminal_id.to_string(),
+            terminal_name: terminal_name.to_string(),
+            terminal_role: terminal_role.to_string(),
+            event_type: event_type.to_string(),
+            label: label.to_string(),
+            occurred_at: event.occurred_at.trim().to_string(),
+            source_id: event.source_id.trim().to_string(),
+            source: event.source.trim().to_string(),
+            notes: event.notes.trim().to_string(),
+        });
+    }
+    history.sort_by(|left, right| {
+        left.occurred_at
+            .cmp(&right.occurred_at)
+            .then_with(|| left.terminal_id.cmp(&right.terminal_id))
+            .then_with(|| left.event_type.cmp(&right.event_type))
+    });
+    Ok(history)
+}
+
+fn ltl_terminal_inspector_rows(history: &[LtlTerminalEvent]) -> Vec<String> {
+    history
+        .iter()
+        .map(|event| {
+            format!(
+                "{}: {} {} at {} via {}",
+                ltl_terminal_role_label(&event.terminal_role),
+                event.terminal_name,
+                ltl_terminal_event_inspector_action(&event.event_type),
+                event.occurred_at,
+                event.source_id
+            )
+        })
+        .collect()
+}
+
+fn ltl_terminal_history_audit_event(event: &LtlTerminalEvent, actor: &str) -> String {
+    format!(
+        "ltl_terminal_event:{}:{}:{}:{}:{}",
+        event.terminal_id,
+        event.terminal_role,
+        event.event_type,
+        event.source_id,
+        actor.trim()
+    )
+}
+
+fn ltl_supported_interline_handoff_states() -> Vec<&'static str> {
+    LTL_INTERLINE_HANDOFF_STATES.to_vec()
+}
+
+fn ltl_interline_slug(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn ltl_create_interline_carrier(
+    input: &LtlInterlineCarrierInput,
+) -> Result<LtlInterlineCarrier, &'static str> {
+    let order_id = input.order_id.trim();
+    let carrier = input.interline_carrier.trim();
+    let handoff_point = input.handoff_point.trim();
+    let handoff_state = input.handoff_state.trim();
+    if order_id.is_empty() {
+        return Err("ltl_interline_order_required");
+    }
+    if carrier.is_empty() {
+        return Err("ltl_interline_carrier_required");
+    }
+    if handoff_point.is_empty() {
+        return Err("ltl_interline_handoff_point_required");
+    }
+    if !LTL_INTERLINE_HANDOFF_STATES.contains(&handoff_state) {
+        return Err("ltl_interline_handoff_state_invalid");
+    }
+    if input.liability_cents < 0 {
+        return Err("ltl_interline_liability_invalid");
+    }
+    if input
+        .reference_mapping
+        .iter()
+        .any(|(key, value)| key.trim().is_empty() || value.trim().is_empty())
+    {
+        return Err("ltl_interline_reference_required");
+    }
+    if input
+        .handoff_events
+        .iter()
+        .all(|event| event.trim().is_empty())
+    {
+        return Err("ltl_interline_handoff_event_required");
+    }
+    if input
+        .documents
+        .iter()
+        .all(|document| document.trim().is_empty())
+    {
+        return Err("ltl_interline_document_required");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_interline_actor_required");
+    }
+
+    Ok(LtlInterlineCarrier {
+        interline_id: format!("{order_id}-interline-{}", ltl_interline_slug(carrier)),
+        order_id: order_id.to_string(),
+        interline_carrier: carrier.to_string(),
+        handoff_point: handoff_point.to_string(),
+        handoff_state: handoff_state.to_string(),
+        interline_pro: input
+            .interline_pro
+            .trim()
+            .is_empty()
+            .then(|| None)
+            .unwrap_or_else(|| Some(input.interline_pro.trim().to_string())),
+        reference_mapping: input
+            .reference_mapping
+            .iter()
+            .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
+            .collect(),
+        liability_cents: input.liability_cents,
+        handoff_events: input
+            .handoff_events
+            .iter()
+            .map(|event| event.trim().to_string())
+            .filter(|event| !event.is_empty())
+            .collect(),
+        documents: input
+            .documents
+            .iter()
+            .map(|document| document.trim().to_string())
+            .filter(|document| !document.is_empty())
+            .collect(),
+        actor: input.actor.trim().to_string(),
+        handoff_note: None,
+        updated_by: None,
+    })
+}
+
+fn ltl_interline_reference_value<'a>(
+    interline: &'a LtlInterlineCarrier,
+    key: &str,
+) -> Option<&'a str> {
+    interline
+        .reference_mapping
+        .iter()
+        .find(|(candidate, _)| candidate == key.trim())
+        .map(|(_, value)| value.as_str())
+}
+
+fn ltl_update_interline_handoff(
+    interline: &LtlInterlineCarrier,
+    handoff_state: &str,
+    note: &str,
+    actor: &str,
+) -> Result<LtlInterlineCarrier, &'static str> {
+    let handoff_state = handoff_state.trim();
+    if !LTL_INTERLINE_HANDOFF_STATES.contains(&handoff_state) {
+        return Err("ltl_interline_handoff_state_invalid");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_interline_actor_required");
+    }
+    let mut next = interline.clone();
+    next.handoff_state = handoff_state.to_string();
+    next.handoff_note = note
+        .trim()
+        .is_empty()
+        .then(|| None)
+        .unwrap_or_else(|| Some(note.trim().to_string()));
+    next.updated_by = Some(actor.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_interline_audit_event(
+    interline: &LtlInterlineCarrier,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_interline_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        interline.interline_id,
+        interline.interline_carrier,
+        interline.handoff_point,
+        interline.handoff_state,
+        actor.trim()
+    )
+}
+
 fn ltl_valid_exception_types() -> Vec<&'static str> {
     LTL_EXCEPTION_TYPES.to_vec()
 }
@@ -4292,6 +5137,10 @@ fn ltl_parse_positive_f64(value: &str) -> Option<f64> {
         .filter(|parsed| parsed.is_finite() && *parsed > 0.0)
 }
 
+fn ltl_round_one(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
 fn ltl_freight_cube_cubic_feet(line: &LtlFreightLineItem) -> Option<f64> {
     let length = ltl_parse_positive_f64(&line.length)?;
     let width = ltl_parse_positive_f64(&line.width)?;
@@ -4306,7 +5155,7 @@ fn ltl_freight_density_pcf(line: &LtlFreightLineItem) -> Option<f64> {
         return None;
     }
     let density = weight / cube;
-    Some((density * 10.0).round() / 10.0)
+    Some(ltl_round_one(density))
 }
 
 fn ltl_density_suggested_class(density: f64) -> Option<&'static str> {
@@ -4347,6 +5196,141 @@ fn ltl_density_suggested_class(density: f64) -> Option<&'static str> {
     } else {
         Some("500")
     }
+}
+
+fn ltl_calculate_dimensional_rating(
+    input: &LtlDimensionalRatingInput,
+) -> Result<LtlDimensionalRating, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_dimensional_order_required");
+    }
+    if input.pieces <= 0 {
+        return Err("ltl_dimensional_pieces_required");
+    }
+    if input.weight_lbs <= 0 {
+        return Err("ltl_dimensional_weight_required");
+    }
+    if input.length_in <= 0 || input.width_in <= 0 || input.height_in <= 0 {
+        return Err("ltl_dimensional_dimensions_required");
+    }
+    if input.dimensional_factor <= 0 {
+        return Err("ltl_dimensional_factor_required");
+    }
+
+    let cube_inches = (input.pieces as f64)
+        * (input.length_in as f64)
+        * (input.width_in as f64)
+        * (input.height_in as f64);
+    let cube_cubic_feet = ltl_round_one(cube_inches / 1728.0);
+    if cube_cubic_feet <= 0.0 {
+        return Err("ltl_dimensional_dimensions_required");
+    }
+
+    let density_pcf = ltl_round_one((input.weight_lbs as f64) / cube_cubic_feet);
+    let dimensional_weight_lbs = (cube_inches / (input.dimensional_factor as f64)).ceil() as i64;
+    let billable_weight_lbs = input.weight_lbs.max(dimensional_weight_lbs);
+    let suggested_class = ltl_density_suggested_class(density_pcf)
+        .unwrap_or_default()
+        .to_string();
+    let entered_class = input.entered_class.trim().to_string();
+    let class_mismatch = !entered_class.is_empty()
+        && !suggested_class.is_empty()
+        && entered_class != suggested_class;
+
+    Ok(LtlDimensionalRating {
+        order_id: order_id.to_string(),
+        cube_cubic_feet,
+        density_pcf,
+        dimensional_factor: input.dimensional_factor,
+        dimensional_weight_lbs,
+        billable_weight_lbs,
+        suggested_class,
+        entered_class,
+        class_mismatch,
+        review_code: class_mismatch.then(|| "class_density_mismatch".to_string()),
+    })
+}
+
+fn ltl_dimensional_rating_audit_event(rating: &LtlDimensionalRating, actor: &str) -> String {
+    format!(
+        "ltl_dimensional_rating:{}:{:.1}:{:.1}:{}:{}:{}",
+        rating.order_id,
+        rating.cube_cubic_feet,
+        rating.density_pcf,
+        rating.billable_weight_lbs,
+        rating.suggested_class,
+        actor.trim()
+    )
+}
+
+fn ltl_calculate_linear_feet(
+    input: &LtlLinearFeetInput,
+) -> Result<LtlLinearFeetResult, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_linear_feet_order_required");
+    }
+    if input.pieces <= 0 {
+        return Err("ltl_linear_feet_pieces_required");
+    }
+    if input.length_in <= 0 || input.width_in <= 0 || input.height_in <= 0 {
+        return Err("ltl_linear_feet_dimensions_required");
+    }
+
+    let trailer_width_in = 96;
+    let lanes_across = (trailer_width_in / input.width_in).max(1);
+    let effective_handling_units = if input.stackable {
+        (input.pieces + 1) / 2
+    } else {
+        input.pieces
+    };
+    let rows = (effective_handling_units + lanes_across - 1) / lanes_across;
+    let linear_feet = ltl_round_one((rows * input.length_in) as f64 / 12.0);
+    let partial_truckload_required = linear_feet >= 20.0;
+    let volume_quote_required = linear_feet >= 12.0;
+    let review_code = if partial_truckload_required {
+        Some("partial_truckload_review".to_string())
+    } else if volume_quote_required {
+        Some("volume_quote_review".to_string())
+    } else {
+        None
+    };
+    let rating_label = format!("Linear feet {:.1} ft", linear_feet);
+    let inspector_row = if let Some(code) = review_code.as_deref() {
+        format!(
+            "Linear feet: {:.1} ft ({})",
+            linear_feet,
+            code.replace('_', " ")
+        )
+    } else {
+        format!("Linear feet: {:.1} ft", linear_feet)
+    };
+
+    Ok(LtlLinearFeetResult {
+        order_id: order_id.to_string(),
+        linear_feet,
+        trailer_width_in,
+        lanes_across,
+        effective_handling_units,
+        stackable: input.stackable,
+        volume_quote_required,
+        partial_truckload_required,
+        review_code,
+        rating_label,
+        inspector_row,
+    })
+}
+
+fn ltl_linear_feet_audit_event(result: &LtlLinearFeetResult, actor: &str) -> String {
+    format!(
+        "ltl_linear_feet:{}:{:.1}:{}:{}:{}",
+        result.order_id,
+        result.linear_feet,
+        result.effective_handling_units,
+        result.review_code.as_deref().unwrap_or("none"),
+        actor.trim()
+    )
 }
 
 fn ltl_order_intake_add_freight_line(draft: &mut LtlOrderIntakeDraft) {
@@ -6471,6 +7455,236 @@ mod tests {
     }
 
     #[test]
+    fn ltl_dimensional_weight_calculator_returns_cube_factor_density_class_and_mismatch() {
+        let input = LtlDimensionalRatingInput {
+            order_id: "ltl-101".to_string(),
+            pieces: 2,
+            weight_lbs: 800,
+            length_in: 48,
+            width_in: 40,
+            height_in: 48,
+            entered_class: "85".to_string(),
+            dimensional_factor: 194,
+            actor: "pricing@saber.example".to_string(),
+        };
+
+        let rating = ltl_calculate_dimensional_rating(&input).expect("dimensional rating");
+
+        assert_eq!(
+            ltl_order_dimensional_rating_route(":order_id"),
+            "/api/ltl/orders/:order_id/dimensional-rating"
+        );
+        assert_eq!(rating.order_id, "ltl-101");
+        assert_eq!(rating.cube_cubic_feet, 106.7);
+        assert_eq!(rating.density_pcf, 7.5);
+        assert_eq!(rating.dimensional_factor, 194);
+        assert_eq!(rating.dimensional_weight_lbs, 951);
+        assert_eq!(rating.billable_weight_lbs, 951);
+        assert_eq!(rating.suggested_class, "110");
+        assert_eq!(rating.entered_class, "85");
+        assert!(rating.class_mismatch);
+        assert_eq!(
+            rating.review_code.as_deref(),
+            Some("class_density_mismatch")
+        );
+        assert_eq!(
+            ltl_dimensional_rating_audit_event(&rating, &input.actor),
+            "ltl_dimensional_rating:ltl-101:106.7:7.5:951:110:pricing@saber.example"
+        );
+
+        let invalid_factor = LtlDimensionalRatingInput {
+            dimensional_factor: 0,
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_calculate_dimensional_rating(&invalid_factor),
+            Err("ltl_dimensional_factor_required")
+        );
+
+        let invalid_weight = LtlDimensionalRatingInput {
+            weight_lbs: 0,
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_calculate_dimensional_rating(&invalid_weight),
+            Err("ltl_dimensional_weight_required")
+        );
+
+        let invalid_dimensions = LtlDimensionalRatingInput {
+            length_in: 0,
+            ..input
+        };
+        assert_eq!(
+            ltl_calculate_dimensional_rating(&invalid_dimensions),
+            Err("ltl_dimensional_dimensions_required")
+        );
+    }
+
+    #[test]
+    fn ltl_linear_feet_calculator_accounts_for_stackability_and_flags_volume_reviews() {
+        let input = LtlLinearFeetInput {
+            order_id: "ltl-101".to_string(),
+            pieces: 6,
+            length_in: 48,
+            width_in: 40,
+            height_in: 48,
+            stackable: false,
+            actor: "pricing@saber.example".to_string(),
+        };
+
+        let result = ltl_calculate_linear_feet(&input).expect("linear feet");
+
+        assert_eq!(
+            ltl_order_linear_feet_route(":order_id"),
+            "/api/ltl/orders/:order_id/linear-feet"
+        );
+        assert_eq!(result.order_id, "ltl-101");
+        assert_eq!(result.linear_feet, 12.0);
+        assert_eq!(result.trailer_width_in, 96);
+        assert_eq!(result.lanes_across, 2);
+        assert_eq!(result.effective_handling_units, 6);
+        assert!(result.volume_quote_required);
+        assert!(!result.partial_truckload_required);
+        assert_eq!(result.review_code.as_deref(), Some("volume_quote_review"));
+        assert_eq!(result.rating_label, "Linear feet 12.0 ft");
+        assert_eq!(
+            result.inspector_row,
+            "Linear feet: 12.0 ft (volume quote review)"
+        );
+        assert_eq!(
+            ltl_linear_feet_audit_event(&result, &input.actor),
+            "ltl_linear_feet:ltl-101:12.0:6:volume_quote_review:pricing@saber.example"
+        );
+
+        let stackable = LtlLinearFeetInput {
+            stackable: true,
+            ..input.clone()
+        };
+        let stackable_result =
+            ltl_calculate_linear_feet(&stackable).expect("stackable linear feet");
+        assert_eq!(stackable_result.effective_handling_units, 3);
+        assert_eq!(stackable_result.linear_feet, 8.0);
+        assert!(!stackable_result.volume_quote_required);
+        assert_eq!(stackable_result.review_code, None);
+        assert_eq!(stackable_result.inspector_row, "Linear feet: 8.0 ft");
+
+        let partial = LtlLinearFeetInput {
+            pieces: 12,
+            ..input.clone()
+        };
+        let partial_result = ltl_calculate_linear_feet(&partial).expect("partial truckload");
+        assert_eq!(partial_result.linear_feet, 24.0);
+        assert!(partial_result.volume_quote_required);
+        assert!(partial_result.partial_truckload_required);
+        assert_eq!(
+            partial_result.review_code.as_deref(),
+            Some("partial_truckload_review")
+        );
+
+        let invalid_pieces = LtlLinearFeetInput {
+            pieces: 0,
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_calculate_linear_feet(&invalid_pieces),
+            Err("ltl_linear_feet_pieces_required")
+        );
+
+        let invalid_dimensions = LtlLinearFeetInput {
+            width_in: 0,
+            ..input
+        };
+        assert_eq!(
+            ltl_calculate_linear_feet(&invalid_dimensions),
+            Err("ltl_linear_feet_dimensions_required")
+        );
+    }
+
+    #[test]
+    fn ltl_volume_quote_workflow_escalates_large_ltl_captures_provider_expiration_approval_and_audit(
+    ) {
+        assert_eq!(
+            ltl_order_volume_quotes_route(":order_id"),
+            "/api/ltl/orders/:order_id/volume-quotes"
+        );
+        assert_eq!(
+            ltl_order_volume_quote_response_route(":order_id", ":volume_quote_id"),
+            "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/response"
+        );
+        assert_eq!(
+            ltl_order_volume_quote_decision_route(":order_id", ":volume_quote_id"),
+            "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/decision"
+        );
+
+        let request = LtlVolumeQuoteRequestInput {
+            order_id: "ltl-101".to_string(),
+            customer: "Acme Foods".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Chicago, IL".to_string(),
+            linear_feet: 24.0,
+            weight_lbs: 9_200,
+            freight_class: "70".to_string(),
+            requested_by: "pricing@saber.example".to_string(),
+            reason: "partial truckload threshold".to_string(),
+        };
+
+        let workflow = ltl_create_volume_quote_request(&request).expect("volume quote request");
+        assert_eq!(workflow.volume_quote_id, "ltl-101-volume-quote");
+        assert_eq!(workflow.request_state, "requested");
+        assert_eq!(workflow.provider_response_state, "pending");
+        assert_eq!(workflow.approval_state, "pending");
+        assert!(workflow.partial_truckload);
+        assert_eq!(workflow.quoted_rate_cents, None);
+        assert_eq!(
+            ltl_volume_quote_audit_event(&workflow, "requested", &request.requested_by),
+            "ltl_volume_quote_requested:ltl-101-volume-quote:24.0:pending:pricing@saber.example"
+        );
+
+        let response = LtlVolumeQuoteProviderResponseInput {
+            provider: "Carrier Volume Desk".to_string(),
+            quoted_rate_cents: 125_000,
+            expires_at: "2026-06-15T18:00:00Z".to_string(),
+            response_reference: "VOL-7788".to_string(),
+            notes: "Linehaul approved as partial".to_string(),
+        };
+        let quoted =
+            ltl_record_volume_quote_provider_response(&workflow, &response).expect("response");
+        assert_eq!(quoted.provider_response_state, "quoted");
+        assert_eq!(quoted.approval_state, "approval_required");
+        assert_eq!(quoted.provider.as_deref(), Some("Carrier Volume Desk"));
+        assert_eq!(quoted.quoted_rate_cents, Some(125_000));
+        assert_eq!(quoted.expires_at.as_deref(), Some("2026-06-15T18:00:00Z"));
+        assert_eq!(quoted.response_reference.as_deref(), Some("VOL-7788"));
+
+        let approved =
+            ltl_decide_volume_quote(&quoted, "approved", "ops@saber.example").expect("approved");
+        assert_eq!(approved.approval_state, "approved");
+        assert_eq!(approved.decision_by.as_deref(), Some("ops@saber.example"));
+        assert_eq!(
+            ltl_volume_quote_decision_audit_event(&approved),
+            "ltl_volume_quote_decision:ltl-101-volume-quote:approved:ops@saber.example:125000:2026-06-15T18:00:00Z"
+        );
+
+        let too_small = LtlVolumeQuoteRequestInput {
+            linear_feet: 8.0,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_volume_quote_request(&too_small),
+            Err("ltl_volume_quote_threshold_required")
+        );
+
+        let missing_expiration = LtlVolumeQuoteProviderResponseInput {
+            expires_at: " ".to_string(),
+            ..response
+        };
+        assert_eq!(
+            ltl_record_volume_quote_provider_response(&workflow, &missing_expiration),
+            Err("ltl_volume_quote_expiration_required")
+        );
+    }
+
+    #[test]
     fn ltl_class_nmfc_density_validation_flags_invalid_values_and_boundaries() {
         let mut line = LtlFreightLineItem {
             pieces: "1".to_string(),
@@ -6654,6 +7868,128 @@ mod tests {
         assert_eq!(
             ltl_order_rating_response_state(&rating_request, "tariffs"),
             Some("failed")
+        );
+    }
+
+    #[test]
+    fn ltl_tariff_rules_engine_applies_deficit_minimum_fak_class_exception_and_customer_pricing() {
+        assert_eq!(
+            ltl_order_tariff_rules_route(":order_id"),
+            "/api/ltl/orders/:order_id/tariff-rules"
+        );
+        assert_eq!(
+            ltl_order_tariff_quote_route(":order_id"),
+            "/api/ltl/orders/:order_id/tariff-rules/quote"
+        );
+
+        let input = LtlTariffQuoteInput {
+            order_id: "ltl-101".to_string(),
+            customer: "Acme Foods".to_string(),
+            carrier: "Carrier A".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Chicago, IL".to_string(),
+            freight_class: "70".to_string(),
+            nmfc: "123456".to_string(),
+            weight_lbs: 940,
+            base_rate_cents_per_cwt: 2_100,
+            fuel_cents: 4_500,
+            accessorial_cents: 3_000,
+            actor: "pricing@saber.example".to_string(),
+        };
+        let rules = vec![
+            LtlTariffRule {
+                rule_id: "tariff-2026".to_string(),
+                rule_type: "tariff".to_string(),
+                description: "Carrier A 2026 lane tariff".to_string(),
+                value: 0,
+                active: true,
+            },
+            LtlTariffRule {
+                rule_id: "deficit-1000".to_string(),
+                rule_type: "deficit".to_string(),
+                description: "Deficit rate to 1000 lb break".to_string(),
+                value: 1000,
+                active: true,
+            },
+            LtlTariffRule {
+                rule_id: "minimum-25000".to_string(),
+                rule_type: "minimum_charge".to_string(),
+                description: "Lane minimum charge".to_string(),
+                value: 25_000,
+                active: true,
+            },
+            LtlTariffRule {
+                rule_id: "fak-70-55".to_string(),
+                rule_type: "fak".to_string(),
+                description: "Customer FAK class 70 rated as 55".to_string(),
+                value: 55,
+                active: true,
+            },
+            LtlTariffRule {
+                rule_id: "class-exception-123456".to_string(),
+                rule_type: "class_exception".to_string(),
+                description: "NMFC 123456 class exception to 60".to_string(),
+                value: 60,
+                active: true,
+            },
+            LtlTariffRule {
+                rule_id: "customer-acme-95".to_string(),
+                rule_type: "customer_pricing".to_string(),
+                description: "Acme customer pricing 95 percent".to_string(),
+                value: 95,
+                active: true,
+            },
+        ];
+
+        let quote = ltl_apply_tariff_rules(&input, &rules).expect("tariff quote validates");
+        assert_eq!(quote.order_id, "ltl-101");
+        assert_eq!(quote.rated_weight_lbs, 1000);
+        assert_eq!(quote.rated_class, "60");
+        assert_eq!(quote.linehaul_cents, 23_750);
+        assert_eq!(quote.total_cents, 31_250);
+        assert_eq!(
+            quote.applied_rule_ids,
+            vec![
+                "tariff-2026",
+                "deficit-1000",
+                "minimum-25000",
+                "fak-70-55",
+                "class-exception-123456",
+                "customer-acme-95"
+            ]
+        );
+        assert_eq!(
+            quote.explanations,
+            vec![
+                "Applied tariff tariff-2026 for Carrier A",
+                "Deficit rated from 940 lb to 1000 lb",
+                "Minimum charge checked at $250.00",
+                "FAK class 70 rated as 55",
+                "Class exception for NMFC 123456 rated as 60",
+                "Customer pricing applied at 95%"
+            ]
+        );
+        assert_eq!(
+            ltl_tariff_quote_audit_event(&quote, "pricing@saber.example"),
+            "ltl_tariff_quote:ltl-101:Carrier A:31250:6:pricing@saber.example"
+        );
+
+        let invalid_rule = LtlTariffRule {
+            rule_type: "spot_magic".to_string(),
+            ..rules[0].clone()
+        };
+        assert_eq!(
+            ltl_apply_tariff_rules(&input, &[invalid_rule]).unwrap_err(),
+            "ltl_tariff_rule_type_invalid"
+        );
+
+        let invalid_weight = LtlTariffQuoteInput {
+            weight_lbs: 0,
+            ..input
+        };
+        assert_eq!(
+            ltl_apply_tariff_rules(&invalid_weight, &rules).unwrap_err(),
+            "ltl_tariff_weight_required"
         );
     }
 
@@ -7458,6 +8794,233 @@ mod tests {
     }
 
     #[test]
+    fn ltl_terminal_service_center_history_tracks_roles_events_sources_and_inspector_rows() {
+        assert_eq!(
+            ltl_order_terminal_history_route(":order_id"),
+            "/api/ltl/orders/:order_id/terminal-history"
+        );
+        assert_eq!(
+            ltl_supported_terminal_roles(),
+            vec!["origin", "destination", "intermediate"]
+        );
+        assert_eq!(
+            ltl_supported_terminal_event_types(),
+            vec![
+                "terminal_arrival",
+                "terminal_departure",
+                "terminal_hold",
+                "terminal_transfer",
+                "terminal_exception"
+            ]
+        );
+
+        let events = vec![
+            LtlTerminalEventInput {
+                terminal_id: "svc-dal".to_string(),
+                terminal_name: "Dallas Service Center".to_string(),
+                terminal_role: "origin".to_string(),
+                event_type: "terminal_departure".to_string(),
+                occurred_at: "2026-07-02T18:30:00Z".to_string(),
+                source_id: "edi214-dal-departure".to_string(),
+                source: "edi_214".to_string(),
+                notes: "Linehaul departed".to_string(),
+            },
+            LtlTerminalEventInput {
+                terminal_id: "svc-mem".to_string(),
+                terminal_name: "Memphis Breakbulk".to_string(),
+                terminal_role: "intermediate".to_string(),
+                event_type: "terminal_hold".to_string(),
+                occurred_at: "2026-07-03T12:45:00Z".to_string(),
+                source_id: "carrier-hold-22".to_string(),
+                source: "carrier_api".to_string(),
+                notes: "Weather hold".to_string(),
+            },
+            LtlTerminalEventInput {
+                terminal_id: "svc-chi".to_string(),
+                terminal_name: "Chicago Service Center".to_string(),
+                terminal_role: "destination".to_string(),
+                event_type: "terminal_arrival".to_string(),
+                occurred_at: "2026-07-04T09:15:00Z".to_string(),
+                source_id: "provider-arrival-77".to_string(),
+                source: "carrier_api".to_string(),
+                notes: "Arrived destination terminal".to_string(),
+            },
+            LtlTerminalEventInput {
+                terminal_id: "svc-mem".to_string(),
+                terminal_name: "Memphis Breakbulk".to_string(),
+                terminal_role: "intermediate".to_string(),
+                event_type: "terminal_transfer".to_string(),
+                occurred_at: "2026-07-03T18:00:00Z".to_string(),
+                source_id: "transfer-55".to_string(),
+                source: "dock_scan".to_string(),
+                notes: "Transferred to outbound trailer".to_string(),
+            },
+            LtlTerminalEventInput {
+                terminal_id: "svc-mem".to_string(),
+                terminal_name: "Memphis Breakbulk".to_string(),
+                terminal_role: "intermediate".to_string(),
+                event_type: "terminal_exception".to_string(),
+                occurred_at: "2026-07-03T13:00:00Z".to_string(),
+                source_id: "exception-99".to_string(),
+                source: "operator".to_string(),
+                notes: "Short pallet count under review".to_string(),
+            },
+        ];
+
+        let history =
+            ltl_terminal_service_center_history(&events).expect("terminal history should validate");
+        assert_eq!(
+            history
+                .iter()
+                .map(|event| event.event_type.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "terminal_departure",
+                "terminal_hold",
+                "terminal_exception",
+                "terminal_transfer",
+                "terminal_arrival"
+            ]
+        );
+        assert_eq!(history[0].terminal_role, "origin");
+        assert_eq!(history[1].terminal_role, "intermediate");
+        assert_eq!(history[4].terminal_role, "destination");
+        assert_eq!(history[1].source_id, "carrier-hold-22");
+        assert_eq!(history[2].label, "Terminal exception");
+
+        let inspector_rows = ltl_terminal_inspector_rows(&history);
+        assert_eq!(
+            inspector_rows,
+            vec![
+                "Origin: Dallas Service Center departed at 2026-07-02T18:30:00Z via edi214-dal-departure",
+                "Intermediate: Memphis Breakbulk hold at 2026-07-03T12:45:00Z via carrier-hold-22",
+                "Intermediate: Memphis Breakbulk exception at 2026-07-03T13:00:00Z via exception-99",
+                "Intermediate: Memphis Breakbulk transfer at 2026-07-03T18:00:00Z via transfer-55",
+                "Destination: Chicago Service Center arrived at 2026-07-04T09:15:00Z via provider-arrival-77"
+            ]
+        );
+        assert_eq!(
+            ltl_terminal_history_audit_event(&history[1], "operator@saber.example"),
+            "ltl_terminal_event:svc-mem:intermediate:terminal_hold:carrier-hold-22:operator@saber.example"
+        );
+
+        let missing_source = LtlTerminalEventInput {
+            source_id: " ".to_string(),
+            ..events[0].clone()
+        };
+        assert_eq!(
+            ltl_terminal_service_center_history(&[missing_source]).unwrap_err(),
+            "ltl_terminal_source_id_required"
+        );
+
+        let invalid_role = LtlTerminalEventInput {
+            terminal_role: "crossdock".to_string(),
+            ..events[0].clone()
+        };
+        assert_eq!(
+            ltl_terminal_service_center_history(&[invalid_role]).unwrap_err(),
+            "ltl_terminal_role_invalid"
+        );
+    }
+
+    #[test]
+    fn ltl_interline_carrier_support_tracks_handoff_references_liability_documents_and_audit() {
+        assert_eq!(
+            ltl_order_interline_route(":order_id"),
+            "/api/ltl/orders/:order_id/interline-carriers"
+        );
+        assert_eq!(
+            ltl_order_interline_handoff_route(":order_id", ":interline_id"),
+            "/api/ltl/orders/:order_id/interline-carriers/:interline_id/handoff"
+        );
+        assert_eq!(
+            ltl_supported_interline_handoff_states(),
+            vec!["planned", "tendered", "handed_off", "accepted", "exception"]
+        );
+
+        let request = LtlInterlineCarrierInput {
+            order_id: "ltl-101".to_string(),
+            interline_carrier: "Regional Carrier B".to_string(),
+            handoff_point: "Memphis Breakbulk".to_string(),
+            handoff_state: "handed_off".to_string(),
+            interline_pro: "INT-PRO-7788".to_string(),
+            reference_mapping: vec![
+                ("primary_pro".to_string(), "PRO-1001".to_string()),
+                ("interline_pro".to_string(), "INT-PRO-7788".to_string()),
+                ("handoff_reference".to_string(), "MEM-DOCK-44".to_string()),
+            ],
+            liability_cents: 175_000,
+            handoff_events: vec!["terminal_departure:svc-mem".to_string()],
+            documents: vec![
+                "interline-bol-1".to_string(),
+                "handoff-receipt-1".to_string(),
+            ],
+            actor: "interline@saber.example".to_string(),
+        };
+
+        let interline =
+            ltl_create_interline_carrier(&request).expect("interline carrier should validate");
+        assert_eq!(
+            interline.interline_id,
+            "ltl-101-interline-regional-carrier-b"
+        );
+        assert_eq!(interline.interline_carrier, "Regional Carrier B");
+        assert_eq!(interline.handoff_point, "Memphis Breakbulk");
+        assert_eq!(interline.handoff_state, "handed_off");
+        assert_eq!(interline.interline_pro.as_deref(), Some("INT-PRO-7788"));
+        assert_eq!(interline.liability_cents, 175_000);
+        assert_eq!(interline.handoff_events, vec!["terminal_departure:svc-mem"]);
+        assert_eq!(
+            interline.documents,
+            vec!["interline-bol-1", "handoff-receipt-1"]
+        );
+        assert_eq!(
+            ltl_interline_reference_value(&interline, "handoff_reference"),
+            Some("MEM-DOCK-44")
+        );
+
+        let accepted = ltl_update_interline_handoff(
+            &interline,
+            "accepted",
+            "carrier accepted interline freight",
+            "carrier-rep@saber.example",
+        )
+        .expect("handoff update should validate");
+        assert_eq!(accepted.handoff_state, "accepted");
+        assert_eq!(
+            accepted.handoff_note.as_deref(),
+            Some("carrier accepted interline freight")
+        );
+        assert_eq!(
+            accepted.updated_by.as_deref(),
+            Some("carrier-rep@saber.example")
+        );
+
+        let missing_documents = LtlInterlineCarrierInput {
+            documents: vec![],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_interline_carrier(&missing_documents).unwrap_err(),
+            "ltl_interline_document_required"
+        );
+
+        let negative_liability = LtlInterlineCarrierInput {
+            liability_cents: -1,
+            ..request
+        };
+        assert_eq!(
+            ltl_create_interline_carrier(&negative_liability).unwrap_err(),
+            "ltl_interline_liability_invalid"
+        );
+
+        assert_eq!(
+            ltl_interline_audit_event(&accepted, "handoff", "carrier-rep@saber.example"),
+            "ltl_interline_handoff:ltl-101-interline-regional-carrier-b:Regional Carrier B:Memphis Breakbulk:accepted:carrier-rep@saber.example"
+        );
+    }
+
+    #[test]
     fn ltl_exception_management_requires_owner_reason_and_audits_lifecycle() {
         assert_eq!(
             ltl_order_exceptions_route(":order_id"),
@@ -8229,6 +9792,9 @@ mod tests {
                 "validation",
                 "route_contract",
                 "rating",
+                "dimensional_rating",
+                "linear_feet",
+                "volume_quote",
                 "tendering",
                 "exception",
                 "billing",
@@ -8254,6 +9820,11 @@ mod tests {
         for route in [
             "/api/ltl/orders",
             "/api/ltl/orders/rates",
+            "/api/ltl/orders/:order_id/dimensional-rating",
+            "/api/ltl/orders/:order_id/linear-feet",
+            "/api/ltl/orders/:order_id/volume-quotes",
+            "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/response",
+            "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/decision",
             "/api/ltl/orders/:order_id/tenders",
             "/api/ltl/orders/:order_id/documents/generate",
             "/api/ltl/orders/:order_id/pickup-schedule",
