@@ -46465,7 +46465,7 @@ mod tests {
     #[test]
     fn tracking_outbound_event_publishing_uses_tenant_safe_outbox_contract() {
         let source = include_str!("loadboard.rs");
-        let migration = include_str!("../../../backend/migrations/0093_tracking_outbox_events.sql");
+        let migration = include_str!("../../../backend/migrations/0097_tracking_outbox_events.sql");
         let route_docs = include_str!("../../../apiroutes.md");
 
         for required in [
