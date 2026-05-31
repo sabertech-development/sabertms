@@ -86,6 +86,9 @@ struct DocumentDetail {
     document_type: String,
     status: String,
     virus_scan_status: String,
+    source: String,
+    external_source_id: Option<String>,
+    received_at: String,
     created_at: String,
     updated_at: String,
 }
@@ -180,6 +183,59 @@ struct DocumentTextExtractionResponse {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentExpirationRecord {
+    document_id: String,
+    expiration_date: Option<String>,
+    expiration_status: String,
+    alert_days_before: i32,
+    task_required: bool,
+    task_created_id: Option<String>,
+    failure_reason: Option<String>,
+    updated_by_email: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentExpirationResponse {
+    expiration: DocumentExpirationRecord,
+    task_created: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentRetentionRecord {
+    document_id: String,
+    retention_class: String,
+    retention_until: String,
+    legal_hold: bool,
+    purge_allowed: bool,
+    purge_block_reason: Option<String>,
+    policy_reason: Option<String>,
+    updated_by_email: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentRetentionResponse {
+    retention: DocumentRetentionRecord,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentLegalHoldRecord {
+    document_id: String,
+    legal_hold: bool,
+    reason: Option<String>,
+    release_reason: Option<String>,
+    hold_type: String,
+    updated_by_email: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentLegalHoldResponse {
+    legal_hold: DocumentLegalHoldRecord,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct DocumentRedactionSummary {
     required: bool,
     policy: String,
@@ -199,6 +255,8 @@ struct DocumentLibraryRecord {
     uploaded_by: String,
     upload_time: String,
     source: String,
+    external_source_id: Option<String>,
+    received_at: String,
     virus_scan_status: String,
     review_state: String,
 }
@@ -215,6 +273,8 @@ struct DocumentLibraryRow {
     uploaded_by: String,
     upload_time: String,
     source: String,
+    external_source: String,
+    received_at: String,
     scan_status: String,
     external_action_state: String,
     review_state: String,
@@ -323,6 +383,114 @@ struct DocumentTextExtractionPayload {
     extraction_source: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentExpirationDraft {
+    expiration_date: String,
+    alert_days_before: String,
+    task_required: bool,
+    failure_reason: String,
+}
+
+impl Default for DocumentExpirationDraft {
+    fn default() -> Self {
+        Self {
+            expiration_date: String::new(),
+            alert_days_before: "30".to_string(),
+            task_required: false,
+            failure_reason: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentExpirationPayload {
+    expiration_date: Option<String>,
+    alert_days_before: Option<i32>,
+    task_required: bool,
+    failure_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentRetentionDraft {
+    retention_class: String,
+    retention_until: String,
+    legal_hold: bool,
+    policy_reason: String,
+}
+
+impl Default for DocumentRetentionDraft {
+    fn default() -> Self {
+        Self {
+            retention_class: "standard".to_string(),
+            retention_until: String::new(),
+            legal_hold: false,
+            policy_reason: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentRetentionPayload {
+    retention_class: Option<String>,
+    retention_until: Option<String>,
+    legal_hold: bool,
+    policy_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentLegalHoldDraft {
+    legal_hold: bool,
+    hold_type: String,
+    reason: String,
+    release_reason: String,
+}
+
+impl Default for DocumentLegalHoldDraft {
+    fn default() -> Self {
+        Self {
+            legal_hold: true,
+            hold_type: "legal".to_string(),
+            reason: String::new(),
+            release_reason: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentLegalHoldPayload {
+    legal_hold: bool,
+    reason: Option<String>,
+    release_reason: Option<String>,
+    hold_type: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentLifecycleDraft {
+    action: String,
+    reason: String,
+}
+
+impl Default for DocumentLifecycleDraft {
+    fn default() -> Self {
+        Self {
+            action: "archive".to_string(),
+            reason: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentLifecyclePayload {
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentLifecycleResponse {
+    document: DocumentDetail,
+    action: String,
+    reason: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct DocumentUploadDraft {
     document_type: String,
@@ -333,6 +501,8 @@ struct DocumentUploadDraft {
     file_size_bytes: String,
     file_hash: String,
     source: String,
+    external_source_id: String,
+    received_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,6 +624,8 @@ pub fn DocumentsPage() -> impl IntoView {
                     "file_size_bytes": draft.file_size_bytes.trim().parse::<i64>().unwrap_or_default(),
                     "file_hash": optional_document_file_hash(&draft.file_hash),
                     "source": draft.source.trim(),
+                    "external_source_id": non_empty_trimmed(&draft.external_source_id),
+                    "received_at": non_empty_trimmed(&draft.received_at),
                 });
 
                 match Request::post(document_duplicate_validate_route()).json(&body) {
@@ -759,7 +931,20 @@ pub fn DocumentsPage() -> impl IntoView {
                             <option value="carrier_portal">"Carrier portal"</option>
                             <option value="customer_portal">"Customer portal"</option>
                             <option value="api">"API"</option>
+                            <option value="generated_template">"Generated template"</option>
                         </select>
+                        <input
+                            aria-label="External source id"
+                            placeholder="External source ID"
+                            prop:value=move || upload_draft.get().external_source_id
+                            on:input=move |event| update_document_upload_draft(upload_draft, "external_source_id", event_target_value(&event))
+                        />
+                        <input
+                            aria-label="Received timestamp"
+                            placeholder="Received RFC3339"
+                            prop:value=move || upload_draft.get().received_at
+                            on:input=move |event| update_document_upload_draft(upload_draft, "received_at", event_target_value(&event))
+                        />
                         <button type="button" on:click=submit_upload>"Upload"</button>
                         <span class="document-upload-progress">{move || document_upload_progress_label(&upload_progress.get())}</span>
                     </section>
@@ -776,6 +961,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                     <th>"Uploaded by"</th>
                                     <th>{move || document_sort_link("Upload time", "uploaded", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
                                     <th>{move || document_sort_link("Source", "source", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>"External ID"</th>
                                     <th>"Scan"</th>
                                     <th>"External"</th>
                                     <th>"Review"</th>
@@ -783,11 +969,11 @@ pub fn DocumentsPage() -> impl IntoView {
                             </thead>
                             <tbody>
                                 <Suspense fallback=move || view! {
-                                    <tr><td colspan="12" class="empty-row">"Loading"</td></tr>
+                                    <tr><td colspan="13" class="empty-row">"Loading"</td></tr>
                                 }>
                                     {move || match documents.get() {
                                         Some(Ok(records)) if records.is_empty() => view! {
-                                            <tr><td colspan="12" class="empty-row">"No documents"</td></tr>
+                                            <tr><td colspan="13" class="empty-row">"No documents"</td></tr>
                                         }.into_view(),
                                         Some(Ok(records)) => records.into_iter().map(|record| {
                                             let row = document_library_table_row(&record);
@@ -802,6 +988,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                                     <td>{row.uploaded_by}</td>
                                                     <td>{row.upload_time}</td>
                                                     <td>{row.source}</td>
+                                                    <td>{row.external_source}</td>
                                                     <td><span class=scan_state_class(&record.virus_scan_status)>{row.scan_status}</span></td>
                                                     <td>{row.external_action_state}</td>
                                                     <td>{row.review_state}</td>
@@ -809,10 +996,10 @@ pub fn DocumentsPage() -> impl IntoView {
                                             }
                                         }).collect_view().into_view(),
                                         Some(Err(message)) => view! {
-                                            <tr><td colspan="12" class="empty-row">{message}</td></tr>
+                                            <tr><td colspan="13" class="empty-row">{message}</td></tr>
                                         }.into_view(),
                                         None => view! {
-                                            <tr><td colspan="12" class="empty-row">"Loading"</td></tr>
+                                            <tr><td colspan="13" class="empty-row">"Loading"</td></tr>
                                         }.into_view(),
                                     }}
                                 </Suspense>
@@ -855,6 +1042,9 @@ pub fn DocumentDetailPage() -> impl IntoView {
     let preview = create_rw_signal(None::<DocumentPreviewResponse>);
     let versions = create_rw_signal(Vec::<DocumentVersionRecord>::new());
     let text_extraction = create_rw_signal(None::<DocumentTextExtractionRecord>);
+    let expiration = create_rw_signal(None::<DocumentExpirationRecord>);
+    let retention = create_rw_signal(None::<DocumentRetentionRecord>);
+    let legal_hold = create_rw_signal(None::<DocumentLegalHoldRecord>);
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
     let download_feedback = create_rw_signal(None::<String>);
@@ -869,6 +1059,14 @@ pub fn DocumentDetailPage() -> impl IntoView {
     let version_feedback = create_rw_signal(None::<String>);
     let text_draft = create_rw_signal(DocumentTextExtractionDraft::default());
     let text_feedback = create_rw_signal(None::<String>);
+    let expiration_draft = create_rw_signal(DocumentExpirationDraft::default());
+    let expiration_feedback = create_rw_signal(None::<String>);
+    let retention_draft = create_rw_signal(DocumentRetentionDraft::default());
+    let retention_feedback = create_rw_signal(None::<String>);
+    let legal_hold_draft = create_rw_signal(DocumentLegalHoldDraft::default());
+    let legal_hold_feedback = create_rw_signal(None::<String>);
+    let lifecycle_draft = create_rw_signal(DocumentLifecycleDraft::default());
+    let lifecycle_feedback = create_rw_signal(None::<String>);
     let auth_navigate = navigate.clone();
 
     create_effect(move |_| {
@@ -879,10 +1077,17 @@ pub fn DocumentDetailPage() -> impl IntoView {
         preview.set(None);
         versions.set(Vec::new());
         text_extraction.set(None);
+        expiration.set(None);
+        retention.set(None);
+        legal_hold.set(None);
         download_feedback.set(None);
         link_feedback.set(None);
         version_feedback.set(None);
         text_feedback.set(None);
+        expiration_feedback.set(None);
+        retention_feedback.set(None);
+        legal_hold_feedback.set(None);
+        lifecycle_feedback.set(None);
         let auth_navigate = auth_navigate.clone();
 
         spawn_local(async move {
@@ -915,6 +1120,31 @@ pub fn DocumentDetailPage() -> impl IntoView {
                                 response.json::<DocumentTextExtractionResponse>().await
                             {
                                 text_extraction.set(Some(record.extraction));
+                            }
+                        }
+                        _ => {}
+                    }
+                    match Request::get(&document_expiration_route(&id)).send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(record) = response.json::<DocumentExpirationResponse>().await
+                            {
+                                expiration.set(Some(record.expiration));
+                            }
+                        }
+                        _ => {}
+                    }
+                    match Request::get(&document_retention_route(&id)).send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(record) = response.json::<DocumentRetentionResponse>().await {
+                                retention.set(Some(record.retention));
+                            }
+                        }
+                        _ => {}
+                    }
+                    match Request::get(&document_legal_hold_route(&id)).send().await {
+                        Ok(response) if response.ok() => {
+                            if let Ok(record) = response.json::<DocumentLegalHoldResponse>().await {
+                                legal_hold.set(Some(record.legal_hold));
                             }
                         }
                         _ => {}
@@ -1133,6 +1363,185 @@ pub fn DocumentDetailPage() -> impl IntoView {
             });
         }
     };
+    let submit_document_expiration = {
+        let expiration_draft = expiration_draft.clone();
+        let expiration_feedback = expiration_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = expiration_draft.get_untracked();
+            let errors = document_expiration_draft_errors(&draft);
+            if !errors.is_empty() {
+                expiration_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            expiration_feedback.set(Some("Saving expiration".to_string()));
+            let expiration = expiration.clone();
+            spawn_local(async move {
+                let route = document_expiration_route(&id);
+                let request = Request::post(&route).json(&document_expiration_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentExpirationResponse>().await {
+                                Ok(updated) => {
+                                    expiration.set(Some(updated.expiration));
+                                    expiration_feedback.set(Some(if updated.task_created {
+                                        "Expiration saved, task created".to_string()
+                                    } else {
+                                        "Expiration saved".to_string()
+                                    }));
+                                }
+                                Err(_) => expiration_feedback
+                                    .set(Some("Document expiration unavailable".to_string())),
+                            }
+                        }
+                        Ok(response) => expiration_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document expiration",
+                        ))),
+                        Err(_) => expiration_feedback
+                            .set(Some("Document expiration unavailable".to_string())),
+                    },
+                    Err(_) => {
+                        expiration_feedback.set(Some("Document expiration unavailable".to_string()))
+                    }
+                }
+            });
+        }
+    };
+    let submit_document_retention = {
+        let retention_draft = retention_draft.clone();
+        let retention_feedback = retention_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = retention_draft.get_untracked();
+            let errors = document_retention_draft_errors(&draft);
+            if !errors.is_empty() {
+                retention_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            retention_feedback.set(Some("Saving retention".to_string()));
+            let retention = retention.clone();
+            spawn_local(async move {
+                let route = document_retention_route(&id);
+                let request = Request::post(&route).json(&document_retention_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentRetentionResponse>().await {
+                                Ok(updated) => {
+                                    retention.set(Some(updated.retention));
+                                    retention_feedback.set(Some("Retention saved".to_string()));
+                                }
+                                Err(_) => retention_feedback
+                                    .set(Some("Document retention unavailable".to_string())),
+                            }
+                        }
+                        Ok(response) => retention_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document retention",
+                        ))),
+                        Err(_) => retention_feedback
+                            .set(Some("Document retention unavailable".to_string())),
+                    },
+                    Err(_) => {
+                        retention_feedback.set(Some("Document retention unavailable".to_string()))
+                    }
+                }
+            });
+        }
+    };
+    let submit_document_legal_hold = {
+        let legal_hold_draft = legal_hold_draft.clone();
+        let legal_hold_feedback = legal_hold_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = legal_hold_draft.get_untracked();
+            let errors = document_legal_hold_draft_errors(&draft);
+            if !errors.is_empty() {
+                legal_hold_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            legal_hold_feedback.set(Some("Saving legal hold".to_string()));
+            let legal_hold = legal_hold.clone();
+            spawn_local(async move {
+                let route = document_legal_hold_route(&id);
+                let request = Request::put(&route).json(&document_legal_hold_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentLegalHoldResponse>().await {
+                                Ok(updated) => {
+                                    legal_hold.set(Some(updated.legal_hold));
+                                    legal_hold_feedback.set(Some("Legal hold saved".to_string()));
+                                }
+                                Err(_) => legal_hold_feedback
+                                    .set(Some("Document legal hold unavailable".to_string())),
+                            }
+                        }
+                        Ok(response) => legal_hold_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document legal hold",
+                        ))),
+                        Err(_) => legal_hold_feedback
+                            .set(Some("Document legal hold unavailable".to_string())),
+                    },
+                    Err(_) => {
+                        legal_hold_feedback.set(Some("Document legal hold unavailable".to_string()))
+                    }
+                }
+            });
+        }
+    };
+    let submit_document_lifecycle = {
+        let lifecycle_draft = lifecycle_draft.clone();
+        let lifecycle_feedback = lifecycle_feedback.clone();
+        move |_| {
+            let id = document_id.get_untracked();
+            let draft = lifecycle_draft.get_untracked();
+            let errors = document_lifecycle_draft_errors(&draft);
+            if !errors.is_empty() {
+                lifecycle_feedback.set(Some(errors.join(", ")));
+                return;
+            }
+
+            lifecycle_feedback.set(Some("Saving lifecycle".to_string()));
+            let detail = detail.clone();
+            spawn_local(async move {
+                let route = document_lifecycle_route(&id, &draft.action);
+                let request = Request::post(&route).json(&document_lifecycle_payload(&draft));
+                match request {
+                    Ok(request) => match request.send().await {
+                        Ok(response) if response.ok() => {
+                            match response.json::<DocumentLifecycleResponse>().await {
+                                Ok(updated) => {
+                                    detail.set(Some(updated.document));
+                                    lifecycle_feedback.set(Some(format!(
+                                        "{} saved",
+                                        document_lifecycle_action_label(&updated.action)
+                                    )));
+                                }
+                                Err(_) => lifecycle_feedback
+                                    .set(Some("Document lifecycle unavailable".to_string())),
+                            }
+                        }
+                        Ok(response) => lifecycle_feedback.set(Some(detail_error_message(
+                            response.status(),
+                            "Document lifecycle",
+                        ))),
+                        Err(_) => lifecycle_feedback
+                            .set(Some("Document lifecycle unavailable".to_string())),
+                    },
+                    Err(_) => {
+                        lifecycle_feedback.set(Some("Document lifecycle unavailable".to_string()))
+                    }
+                }
+            });
+        }
+    };
 
     view! {
         <section class="feature-page">
@@ -1173,6 +1582,9 @@ pub fn DocumentDetailPage() -> impl IntoView {
                             ("Scan".to_string(), document_scan_label(&record.virus_scan_status).to_string()),
                             ("External".to_string(), document_external_action_state(&record.virus_scan_status).to_string()),
                             ("Download".to_string(), download_label),
+                            ("Source".to_string(), document_source_label(&record.source).to_string()),
+                            ("External ID".to_string(), optional_value(record.external_source_id)),
+                            ("Received".to_string(), compact_date(&record.received_at)),
                             ("Entity".to_string(), record.entity_type),
                             ("Entity ID".to_string(), optional_value(record.entity_id)),
                             ("Updated".to_string(), compact_date(&record.updated_at)),
@@ -1183,7 +1595,164 @@ pub fn DocumentDetailPage() -> impl IntoView {
                 <section class="document-download-panel" aria-label="Document download">
                     <span>{move || download_feedback.get().unwrap_or_default()}</span>
                 </section>
+                <section class="document-lifecycle-panel" aria-label="Document lifecycle">
+                    <select
+                        aria-label="Lifecycle action"
+                        prop:value=move || lifecycle_draft.get().action
+                        on:change=move |event| {
+                            lifecycle_draft.update(|draft| draft.action = event_target_value(&event));
+                        }
+                    >
+                        <option value="archive">"Archive"</option>
+                        <option value="delete">"Delete"</option>
+                        <option value="restore">"Restore"</option>
+                    </select>
+                    <input
+                        aria-label="Lifecycle reason"
+                        placeholder="Reason"
+                        prop:value=move || lifecycle_draft.get().reason
+                        on:input=move |event| {
+                            lifecycle_draft.update(|draft| draft.reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_lifecycle>"Save lifecycle"</button>
+                    <span>{move || lifecycle_feedback.get().unwrap_or_default()}</span>
+                </section>
                 {move || document_preview_panel(preview.get())}
+                <section class="document-legal-hold-panel" aria-label="Document legal hold">
+                    <select
+                        aria-label="Legal hold type"
+                        prop:value=move || legal_hold_draft.get().hold_type
+                        on:change=move |event| {
+                            legal_hold_draft.update(|draft| draft.hold_type = event_target_value(&event));
+                        }
+                    >
+                        <option value="legal">"Legal"</option>
+                        <option value="audit">"Audit"</option>
+                        <option value="claim">"Claim"</option>
+                        <option value="billing">"Billing"</option>
+                        <option value="customer_dispute">"Dispute"</option>
+                    </select>
+                    <label>
+                        <input
+                            type="checkbox"
+                            prop:checked=move || legal_hold_draft.get().legal_hold
+                            on:change=move |event| {
+                                legal_hold_draft.update(|draft| draft.legal_hold = event_target_checked(&event));
+                            }
+                        />
+                        <span>"Hold"</span>
+                    </label>
+                    <input
+                        aria-label="Legal hold reason"
+                        placeholder="Hold reason"
+                        prop:value=move || legal_hold_draft.get().reason
+                        on:input=move |event| {
+                            legal_hold_draft.update(|draft| draft.reason = event_target_value(&event));
+                        }
+                    />
+                    <input
+                        aria-label="Legal hold release reason"
+                        placeholder="Release reason"
+                        prop:value=move || legal_hold_draft.get().release_reason
+                        on:input=move |event| {
+                            legal_hold_draft.update(|draft| draft.release_reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_legal_hold>"Save hold"</button>
+                    <span>{move || legal_hold_feedback.get().unwrap_or_default()}</span>
+                    <div class="document-legal-hold-summary">
+                        {move || document_legal_hold_summary(legal_hold.get()).into_view()}
+                    </div>
+                </section>
+                <section class="document-expiration-panel" aria-label="Document expiration">
+                    <input
+                        aria-label="Expiration date"
+                        placeholder="YYYY-MM-DD"
+                        prop:value=move || expiration_draft.get().expiration_date
+                        on:input=move |event| {
+                            expiration_draft.update(|draft| draft.expiration_date = event_target_value(&event));
+                        }
+                    />
+                    <input
+                        aria-label="Expiration alert days"
+                        placeholder="Alert days"
+                        prop:value=move || expiration_draft.get().alert_days_before
+                        on:input=move |event| {
+                            expiration_draft.update(|draft| draft.alert_days_before = event_target_value(&event));
+                        }
+                    />
+                    <label>
+                        <input
+                            type="checkbox"
+                            prop:checked=move || expiration_draft.get().task_required
+                            on:change=move |event| {
+                                expiration_draft.update(|draft| draft.task_required = event_target_checked(&event));
+                            }
+                        />
+                        <span>"Task"</span>
+                    </label>
+                    <input
+                        aria-label="Expiration failure reason"
+                        placeholder="Missing/invalid reason"
+                        prop:value=move || expiration_draft.get().failure_reason
+                        on:input=move |event| {
+                            expiration_draft.update(|draft| draft.failure_reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_expiration>"Save expiration"</button>
+                    <span>{move || expiration_feedback.get().unwrap_or_default()}</span>
+                    <div class="document-expiration-summary">
+                        {move || document_expiration_summary(expiration.get()).into_view()}
+                    </div>
+                </section>
+                <section class="document-retention-panel" aria-label="Document retention">
+                    <select
+                        aria-label="Retention class"
+                        prop:value=move || retention_draft.get().retention_class
+                        on:change=move |event| {
+                            retention_draft.update(|draft| draft.retention_class = event_target_value(&event));
+                        }
+                    >
+                        <option value="standard">"Standard"</option>
+                        <option value="financial">"Financial"</option>
+                        <option value="compliance">"Compliance"</option>
+                        <option value="tax">"Tax"</option>
+                        <option value="claim">"Claim"</option>
+                        <option value="custom">"Custom"</option>
+                    </select>
+                    <input
+                        aria-label="Retention until"
+                        placeholder="YYYY-MM-DD"
+                        prop:value=move || retention_draft.get().retention_until
+                        on:input=move |event| {
+                            retention_draft.update(|draft| draft.retention_until = event_target_value(&event));
+                        }
+                    />
+                    <label>
+                        <input
+                            type="checkbox"
+                            prop:checked=move || retention_draft.get().legal_hold
+                            on:change=move |event| {
+                                retention_draft.update(|draft| draft.legal_hold = event_target_checked(&event));
+                            }
+                        />
+                        <span>"Hold"</span>
+                    </label>
+                    <input
+                        aria-label="Retention policy reason"
+                        placeholder="Policy reason"
+                        prop:value=move || retention_draft.get().policy_reason
+                        on:input=move |event| {
+                            retention_draft.update(|draft| draft.policy_reason = event_target_value(&event));
+                        }
+                    />
+                    <button type="button" on:click=submit_document_retention>"Save retention"</button>
+                    <span>{move || retention_feedback.get().unwrap_or_default()}</span>
+                    <div class="document-retention-summary">
+                        {move || document_retention_summary(retention.get()).into_view()}
+                    </div>
+                </section>
                 <section class="document-text-panel" aria-label="Document extracted text">
                     <textarea
                         aria-label="Extracted text"
@@ -1387,6 +1956,35 @@ fn document_text_extract_route(document_id: &str) -> String {
     format!(
         "/api/documents/{}/text/extract",
         encode_document_path_segment(document_id)
+    )
+}
+
+fn document_expiration_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/expiration",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_retention_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/retention",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_legal_hold_route(document_id: &str) -> String {
+    format!(
+        "/api/documents/{}/legal-hold",
+        encode_document_path_segment(document_id)
+    )
+}
+
+fn document_lifecycle_route(document_id: &str, action: &str) -> String {
+    format!(
+        "/api/documents/{}/{}",
+        encode_document_path_segment(document_id),
+        normalize_document_lifecycle_action(action).unwrap_or("archive")
     )
 }
 
@@ -1842,7 +2440,9 @@ fn document_library_table_row(record: &DocumentLibraryRecord) -> DocumentLibrary
             .unwrap_or_else(|| "Unassigned".to_string()),
         uploaded_by: record.uploaded_by.clone(),
         upload_time: compact_date(&record.upload_time),
-        source: labelize(&record.source),
+        source: document_source_label(&record.source).to_string(),
+        external_source: optional_value(record.external_source_id.clone()),
+        received_at: compact_date(&record.received_at),
         scan_status: document_scan_label(&record.virus_scan_status).to_string(),
         external_action_state: document_external_action_state(&record.virus_scan_status)
             .to_string(),
@@ -2116,6 +2716,16 @@ fn document_upload_draft_errors(draft: &DocumentUploadDraft) -> Vec<&'static str
     {
         errors.push("Invalid file hash");
     }
+    if !draft.external_source_id.trim().is_empty()
+        && !document_external_source_id_is_valid(&draft.external_source_id)
+    {
+        errors.push("Invalid external source ID");
+    }
+    if !draft.received_at.trim().is_empty()
+        && !document_rfc3339_timestamp_is_valid(&draft.received_at)
+    {
+        errors.push("Invalid received timestamp");
+    }
     let content_type = draft.content_type.trim().to_ascii_lowercase();
     if content_type.is_empty() {
         errors.push("File type required");
@@ -2138,6 +2748,24 @@ fn document_upload_draft_errors(draft: &DocumentUploadDraft) -> Vec<&'static str
         }
     }
     errors
+}
+
+fn document_external_source_id_is_valid(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.' | '/' | '#'))
+}
+
+fn document_rfc3339_timestamp_is_valid(value: &str) -> bool {
+    let value = value.trim();
+    value.len() >= 20
+        && value.contains('T')
+        && (value.ends_with('Z')
+            || value.contains('+')
+            || value.rfind('-').is_some_and(|idx| idx > 10))
 }
 
 fn document_upload_progress_label(progress: &DocumentUploadProgress) -> String {
@@ -2166,6 +2794,8 @@ fn update_document_upload_draft(
         "file_size_bytes" => draft.file_size_bytes = value,
         "file_hash" => draft.file_hash = value,
         "source" => draft.source = value,
+        "external_source_id" => draft.external_source_id = value,
+        "received_at" => draft.received_at = value,
         _ => {}
     });
 }
@@ -2274,6 +2904,265 @@ fn document_text_extraction_summary(extraction: Option<DocumentTextExtractionRec
             </div>
         }
         .into_view(),
+    }
+}
+
+fn document_expiration_payload(draft: &DocumentExpirationDraft) -> DocumentExpirationPayload {
+    DocumentExpirationPayload {
+        expiration_date: non_empty_trimmed(&draft.expiration_date),
+        alert_days_before: draft.alert_days_before.trim().parse::<i32>().ok(),
+        task_required: draft.task_required,
+        failure_reason: non_empty_trimmed(&draft.failure_reason),
+    }
+}
+
+fn document_expiration_draft_errors(draft: &DocumentExpirationDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let date = draft.expiration_date.trim();
+    if !date.is_empty() && !document_iso_date_is_valid(date) {
+        errors.push("Invalid expiration date");
+    }
+    match draft.alert_days_before.trim().parse::<i32>() {
+        Ok(value) if (0..=365).contains(&value) => {}
+        _ => errors.push("Invalid alert days"),
+    }
+    if date.is_empty() && draft.failure_reason.trim().is_empty() {
+        errors.push("Reason required");
+    }
+    errors
+}
+
+fn document_iso_date_is_valid(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let Some(year) = parts.next() else {
+        return false;
+    };
+    let Some(month) = parts.next() else {
+        return false;
+    };
+    let Some(day) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && year.len() == 4
+        && month.len() == 2
+        && day.len() == 2
+        && year.chars().all(|ch| ch.is_ascii_digit())
+        && month
+            .parse::<u8>()
+            .is_ok_and(|value| (1..=12).contains(&value))
+        && day
+            .parse::<u8>()
+            .is_ok_and(|value| (1..=31).contains(&value))
+}
+
+fn document_expiration_summary(expiration: Option<DocumentExpirationRecord>) -> View {
+    match expiration {
+        Some(expiration) => view! {
+            <div>
+                <strong>{document_expiration_status_label(&expiration.expiration_status)}</strong>
+                <p>{format!(
+                    "{} | alert {} days | task {}",
+                    optional_value(expiration.expiration_date),
+                    expiration.alert_days_before,
+                    optional_value(expiration.task_created_id),
+                )}</p>
+            </div>
+        }
+        .into_view(),
+        None => view! {
+            <div>
+                <strong>"Not tracked"</strong>
+                <p>"No expiration metadata"</p>
+            </div>
+        }
+        .into_view(),
+    }
+}
+
+fn document_expiration_status_label(value: &str) -> &'static str {
+    match normalize_document_token(value).as_str() {
+        "expired" => "Expired",
+        "expiring" => "Expiring soon",
+        "valid" => "Valid",
+        "missing" => "Missing expiration",
+        _ => "Unknown expiration",
+    }
+}
+
+fn document_retention_payload(draft: &DocumentRetentionDraft) -> DocumentRetentionPayload {
+    DocumentRetentionPayload {
+        retention_class: normalize_document_retention_class(&draft.retention_class)
+            .map(str::to_string),
+        retention_until: non_empty_trimmed(&draft.retention_until),
+        legal_hold: draft.legal_hold,
+        policy_reason: non_empty_trimmed(&draft.policy_reason),
+    }
+}
+
+fn document_retention_draft_errors(draft: &DocumentRetentionDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if normalize_document_retention_class(&draft.retention_class).is_none() {
+        errors.push("Invalid retention class");
+    }
+    let date = draft.retention_until.trim();
+    if !date.is_empty() && !document_iso_date_is_valid(date) {
+        errors.push("Invalid retention date");
+    }
+    if draft.legal_hold && draft.policy_reason.trim().is_empty() {
+        errors.push("Hold reason required");
+    }
+    errors
+}
+
+fn normalize_document_retention_class(value: &str) -> Option<&'static str> {
+    match normalize_document_token(value).as_str() {
+        "standard" => Some("standard"),
+        "financial" | "billing" | "accounting" => Some("financial"),
+        "compliance" | "authority" | "certificate" => Some("compliance"),
+        "tax" | "w_9" | "w9" => Some("tax"),
+        "claim" | "claims" | "claim_document" => Some("claim"),
+        "custom" => Some("custom"),
+        _ => None,
+    }
+}
+
+fn document_retention_summary(retention: Option<DocumentRetentionRecord>) -> View {
+    match retention {
+        Some(retention) => view! {
+            <div>
+                <strong>{document_retention_state_label(&retention)}</strong>
+                <p>{format!(
+                    "{} until {} | purge {}",
+                    labelize(&retention.retention_class),
+                    retention.retention_until,
+                    if retention.purge_allowed {
+                        "allowed".to_string()
+                    } else {
+                        optional_value(retention.purge_block_reason)
+                    },
+                )}</p>
+            </div>
+        }
+        .into_view(),
+        None => view! {
+            <div>
+                <strong>"Not tracked"</strong>
+                <p>"No retention policy"</p>
+            </div>
+        }
+        .into_view(),
+    }
+}
+
+fn document_retention_state_label(retention: &DocumentRetentionRecord) -> &'static str {
+    if retention.legal_hold {
+        "Legal hold"
+    } else if retention.purge_allowed {
+        "Retention satisfied"
+    } else {
+        "Retention active"
+    }
+}
+
+fn document_legal_hold_payload(draft: &DocumentLegalHoldDraft) -> DocumentLegalHoldPayload {
+    DocumentLegalHoldPayload {
+        legal_hold: draft.legal_hold,
+        reason: non_empty_trimmed(&draft.reason),
+        release_reason: non_empty_trimmed(&draft.release_reason),
+        hold_type: normalize_document_legal_hold_type(&draft.hold_type).map(str::to_string),
+    }
+}
+
+fn document_legal_hold_draft_errors(draft: &DocumentLegalHoldDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if normalize_document_legal_hold_type(&draft.hold_type).is_none() {
+        errors.push("Invalid hold type");
+    }
+    if draft.legal_hold && draft.reason.trim().is_empty() {
+        errors.push("Hold reason required");
+    }
+    if !draft.legal_hold && draft.release_reason.trim().is_empty() {
+        errors.push("Release reason required");
+    }
+    errors
+}
+
+fn normalize_document_legal_hold_type(value: &str) -> Option<&'static str> {
+    match normalize_document_token(value).as_str() {
+        "legal" | "litigation" | "lawsuit" => Some("legal"),
+        "audit" | "regulatory" | "compliance" => Some("audit"),
+        "claim" | "claims" => Some("claim"),
+        "billing" | "invoice" | "payment" => Some("billing"),
+        "customer_dispute" | "dispute" | "customer" => Some("customer_dispute"),
+        _ => None,
+    }
+}
+
+fn document_legal_hold_summary(legal_hold: Option<DocumentLegalHoldRecord>) -> View {
+    match legal_hold {
+        Some(legal_hold) => view! {
+            <div>
+                <strong>{document_legal_hold_state_label(&legal_hold)}</strong>
+                <p>{format!(
+                    "{} | {} | {}",
+                    labelize(&legal_hold.hold_type),
+                    optional_value(legal_hold.reason),
+                    optional_value(legal_hold.release_reason),
+                )}</p>
+            </div>
+        }
+        .into_view(),
+        None => view! {
+            <div>
+                <strong>"No legal hold"</strong>
+                <p>"No hold record"</p>
+            </div>
+        }
+        .into_view(),
+    }
+}
+
+fn document_legal_hold_state_label(legal_hold: &DocumentLegalHoldRecord) -> &'static str {
+    if legal_hold.legal_hold {
+        "Legal hold active"
+    } else {
+        "Legal hold released"
+    }
+}
+
+fn document_lifecycle_payload(draft: &DocumentLifecycleDraft) -> DocumentLifecyclePayload {
+    DocumentLifecyclePayload {
+        reason: draft.reason.trim().chars().take(500).collect(),
+    }
+}
+
+fn document_lifecycle_draft_errors(draft: &DocumentLifecycleDraft) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if normalize_document_lifecycle_action(&draft.action).is_none() {
+        errors.push("Invalid lifecycle action");
+    }
+    if draft.reason.trim().is_empty() {
+        errors.push("Reason required");
+    }
+    errors
+}
+
+fn normalize_document_lifecycle_action(value: &str) -> Option<&'static str> {
+    match normalize_document_token(value).as_str() {
+        "archive" | "archived" => Some("archive"),
+        "delete" | "deleted" | "remove" => Some("delete"),
+        "restore" | "restored" | "unarchive" => Some("restore"),
+        _ => None,
+    }
+}
+
+fn document_lifecycle_action_label(value: &str) -> &'static str {
+    match normalize_document_lifecycle_action(value) {
+        Some("archive") => "Archive",
+        Some("delete") => "Delete",
+        Some("restore") => "Restore",
+        _ => "Lifecycle",
     }
 }
 
@@ -2630,6 +3519,8 @@ mod tests {
             uploaded_by: "ops@saber.example".to_string(),
             upload_time: "2026-05-23T01:00:00Z".to_string(),
             source: "email".to_string(),
+            external_source_id: Some("message-123".to_string()),
+            received_at: "2026-05-23T00:45:00Z".to_string(),
             virus_scan_status: "pending".to_string(),
             review_state: "pending".to_string(),
         };
@@ -2645,6 +3536,7 @@ mod tests {
         assert_eq!(row.uploaded_by, "ops@saber.example");
         assert_eq!(row.upload_time, "2026-05-23 01:00:00");
         assert_eq!(row.source, "Email");
+        assert_eq!(row.external_source, "message-123");
         assert_eq!(row.scan_status, "Scan pending");
         assert_eq!(row.external_action_state, "Blocked until scan clean");
         assert_eq!(row.review_state, "Pending");
@@ -2680,6 +3572,8 @@ mod tests {
             file_size_bytes: "1024".to_string(),
             file_hash: String::new(),
             source: "upload".to_string(),
+            external_source_id: String::new(),
+            received_at: String::new(),
         };
         assert!(document_upload_draft_errors(&draft).is_empty());
 
@@ -2712,6 +3606,8 @@ mod tests {
             file_size_bytes: "1024".to_string(),
             file_hash: String::new(),
             source: "upload".to_string(),
+            external_source_id: String::new(),
+            received_at: String::new(),
         };
         assert!(document_upload_draft_errors(&draft).is_empty());
 
@@ -2736,6 +3632,14 @@ mod tests {
         assert_eq!(
             document_upload_draft_errors(&draft),
             vec!["Invalid file hash"]
+        );
+
+        draft.file_hash.clear();
+        draft.external_source_id = "bad source id!".to_string();
+        draft.received_at = "05/23/2026".to_string();
+        assert_eq!(
+            document_upload_draft_errors(&draft),
+            vec!["Invalid external source ID", "Invalid received timestamp"]
         );
     }
 
@@ -2827,6 +3731,198 @@ mod tests {
     }
 
     #[test]
+    fn document_expiration_route_payload_and_labels_track_task_state() {
+        assert_eq!(
+            document_expiration_route("doc-123"),
+            "/api/documents/doc-123/expiration"
+        );
+
+        let draft = DocumentExpirationDraft {
+            expiration_date: "2026-06-15".to_string(),
+            alert_days_before: "30".to_string(),
+            task_required: true,
+            failure_reason: String::new(),
+        };
+        assert!(document_expiration_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_expiration_payload(&draft),
+            DocumentExpirationPayload {
+                expiration_date: Some("2026-06-15".to_string()),
+                alert_days_before: Some(30),
+                task_required: true,
+                failure_reason: None,
+            }
+        );
+        assert_eq!(document_expiration_status_label("expired"), "Expired");
+        assert_eq!(
+            document_expiration_status_label("expiring"),
+            "Expiring soon"
+        );
+        assert!(document_iso_date_is_valid("2026-06-15"));
+        assert!(!document_iso_date_is_valid("06/15/2026"));
+
+        let missing = DocumentExpirationDraft {
+            expiration_date: String::new(),
+            alert_days_before: "400".to_string(),
+            task_required: false,
+            failure_reason: String::new(),
+        };
+        assert_eq!(
+            document_expiration_draft_errors(&missing),
+            vec!["Invalid alert days", "Reason required"]
+        );
+    }
+
+    #[test]
+    fn document_retention_route_payload_and_labels_block_purge_until_clear() {
+        assert_eq!(
+            document_retention_route("doc-123"),
+            "/api/documents/doc-123/retention"
+        );
+
+        let draft = DocumentRetentionDraft {
+            retention_class: "tax".to_string(),
+            retention_until: "2030-01-01".to_string(),
+            legal_hold: true,
+            policy_reason: "Legal review".to_string(),
+        };
+        assert!(document_retention_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_retention_payload(&draft),
+            DocumentRetentionPayload {
+                retention_class: Some("tax".to_string()),
+                retention_until: Some("2030-01-01".to_string()),
+                legal_hold: true,
+                policy_reason: Some("Legal review".to_string()),
+            }
+        );
+        assert_eq!(
+            normalize_document_retention_class("billing"),
+            Some("financial")
+        );
+
+        let retention = DocumentRetentionRecord {
+            document_id: "doc-123".to_string(),
+            retention_class: "tax".to_string(),
+            retention_until: "2030-01-01".to_string(),
+            legal_hold: true,
+            purge_allowed: false,
+            purge_block_reason: Some("legal_hold".to_string()),
+            policy_reason: Some("Legal review".to_string()),
+            updated_by_email: "retention@saber.example".to_string(),
+            updated_at: "2026-05-30T13:00:00Z".to_string(),
+        };
+        assert_eq!(document_retention_state_label(&retention), "Legal hold");
+
+        let invalid = DocumentRetentionDraft {
+            retention_class: "mystery".to_string(),
+            retention_until: "01/01/2030".to_string(),
+            legal_hold: true,
+            policy_reason: String::new(),
+        };
+        assert_eq!(
+            document_retention_draft_errors(&invalid),
+            vec![
+                "Invalid retention class",
+                "Invalid retention date",
+                "Hold reason required"
+            ]
+        );
+    }
+
+    #[test]
+    fn document_legal_hold_route_payload_and_labels_require_reasons() {
+        assert_eq!(
+            document_legal_hold_route("doc-123"),
+            "/api/documents/doc-123/legal-hold"
+        );
+
+        let draft = DocumentLegalHoldDraft {
+            legal_hold: true,
+            hold_type: "litigation".to_string(),
+            reason: "Claim review".to_string(),
+            release_reason: String::new(),
+        };
+        assert!(document_legal_hold_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_legal_hold_payload(&draft),
+            DocumentLegalHoldPayload {
+                legal_hold: true,
+                reason: Some("Claim review".to_string()),
+                release_reason: None,
+                hold_type: Some("legal".to_string()),
+            }
+        );
+        assert_eq!(
+            normalize_document_legal_hold_type("customer dispute"),
+            Some("customer_dispute")
+        );
+
+        let active = DocumentLegalHoldRecord {
+            document_id: "doc-123".to_string(),
+            legal_hold: true,
+            reason: Some("Claim review".to_string()),
+            release_reason: None,
+            hold_type: "legal".to_string(),
+            updated_by_email: "legal@saber.example".to_string(),
+            updated_at: "2026-05-30T13:00:00Z".to_string(),
+        };
+        assert_eq!(
+            document_legal_hold_state_label(&active),
+            "Legal hold active"
+        );
+
+        let invalid = DocumentLegalHoldDraft {
+            legal_hold: false,
+            hold_type: "mystery".to_string(),
+            reason: String::new(),
+            release_reason: String::new(),
+        };
+        assert_eq!(
+            document_legal_hold_draft_errors(&invalid),
+            vec!["Invalid hold type", "Release reason required"]
+        );
+    }
+
+    #[test]
+    fn document_lifecycle_route_payload_and_validation_require_reason() {
+        assert_eq!(
+            document_lifecycle_route("doc-123", "archive"),
+            "/api/documents/doc-123/archive"
+        );
+        assert_eq!(
+            document_lifecycle_route("doc-123", "remove"),
+            "/api/documents/doc-123/delete"
+        );
+        assert_eq!(
+            document_lifecycle_route("doc-123", "restore"),
+            "/api/documents/doc-123/restore"
+        );
+
+        let draft = DocumentLifecycleDraft {
+            action: "archive".to_string(),
+            reason: " Billing complete ".to_string(),
+        };
+        assert!(document_lifecycle_draft_errors(&draft).is_empty());
+        assert_eq!(
+            document_lifecycle_payload(&draft),
+            DocumentLifecyclePayload {
+                reason: "Billing complete".to_string(),
+            }
+        );
+        assert_eq!(document_lifecycle_action_label("delete"), "Delete");
+
+        let invalid = DocumentLifecycleDraft {
+            action: "mystery".to_string(),
+            reason: String::new(),
+        };
+        assert_eq!(
+            document_lifecycle_draft_errors(&invalid),
+            vec!["Invalid lifecycle action", "Reason required"]
+        );
+    }
+
+    #[test]
     fn document_classification_labels_and_blocks_unknown_upload_types() {
         assert_eq!(document_type_label("bol"), "BOL");
         assert_eq!(document_type_label("pod"), "POD");
@@ -2850,6 +3946,8 @@ mod tests {
             file_size_bytes: "1024".to_string(),
             file_hash: String::new(),
             source: "upload".to_string(),
+            external_source_id: String::new(),
+            received_at: String::new(),
         };
         assert!(document_upload_draft_errors(&draft).is_empty());
 

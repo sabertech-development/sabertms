@@ -5248,6 +5248,137 @@ tr:focus-visible td {
   white-space: pre-wrap;
 }
 
+.document-expiration-panel {
+  display: grid;
+  grid-template-columns: 150px 110px 90px minmax(180px, 1fr) auto minmax(130px, auto);
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid #26313a;
+  background: #101820;
+  color: #a9bac6;
+  padding: 8px 12px;
+}
+
+.document-expiration-panel input {
+  min-width: 0;
+  width: 100%;
+  border-color: #334655;
+}
+
+.document-expiration-panel label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  color: #dce8ef;
+  font-weight: 760;
+}
+
+.document-expiration-summary {
+  grid-column: 1 / -1;
+  border-top: 1px solid #26313a;
+  padding-top: 8px;
+}
+
+.document-expiration-summary p {
+  margin: 4px 0 0;
+  color: #dce8ef;
+}
+
+.document-lifecycle-panel {
+  display: grid;
+  grid-template-columns: 150px minmax(220px, 1fr) auto minmax(150px, auto);
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid #26313a;
+  background: #12171d;
+  color: #a9bac6;
+  padding: 8px 12px;
+}
+
+.document-lifecycle-panel input,
+.document-lifecycle-panel select {
+  min-width: 0;
+  width: 100%;
+  border-color: #334655;
+}
+
+.document-legal-hold-panel {
+  display: grid;
+  grid-template-columns: 150px 90px minmax(180px, 1fr) minmax(180px, 1fr) auto minmax(130px, auto);
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid #26313a;
+  background: #15181d;
+  color: #a9bac6;
+  padding: 8px 12px;
+}
+
+.document-legal-hold-panel input,
+.document-legal-hold-panel select {
+  min-width: 0;
+  width: 100%;
+  border-color: #3f4a57;
+}
+
+.document-legal-hold-panel label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  color: #dce8ef;
+  font-weight: 760;
+}
+
+.document-legal-hold-summary {
+  grid-column: 1 / -1;
+  border-top: 1px solid #26313a;
+  padding-top: 8px;
+}
+
+.document-legal-hold-summary p {
+  margin: 4px 0 0;
+  color: #dce8ef;
+}
+
+.document-retention-panel {
+  display: grid;
+  grid-template-columns: 150px 150px 90px minmax(180px, 1fr) auto minmax(130px, auto);
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid #26313a;
+  background: #0d141a;
+  color: #a9bac6;
+  padding: 8px 12px;
+}
+
+.document-retention-panel input,
+.document-retention-panel select {
+  min-width: 0;
+  width: 100%;
+  border-color: #334655;
+}
+
+.document-retention-panel label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  color: #dce8ef;
+  font-weight: 760;
+}
+
+.document-retention-summary {
+  grid-column: 1 / -1;
+  border-top: 1px solid #26313a;
+  padding-top: 8px;
+}
+
+.document-retention-summary p {
+  margin: 4px 0 0;
+  color: #dce8ef;
+}
+
 .document-redaction-summary {
   display: inline-flex;
   align-items: center;
@@ -5327,6 +5458,10 @@ tr:focus-visible td {
 }
 
 @media (max-width: 760px) {
+  .document-expiration-panel,
+  .document-lifecycle-panel,
+  .document-legal-hold-panel,
+  .document-retention-panel,
   .document-link-panel,
   .document-text-panel,
   .document-version-panel,
@@ -5766,18 +5901,96 @@ tr:focus-visible td {
   padding-top: 10px;
 }
 
+.ltl-orders-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid #26313a;
+  padding: 10px 12px;
+  background: #0f151b;
+}
+
+.ltl-orders-filter-bar a {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  border: 1px solid #4b6478;
+  background: #111b24;
+  color: #d7e4ef;
+  padding: 0 9px;
+  font-size: 0.72rem;
+  font-weight: 760;
+  text-decoration: none;
+}
+
+.ltl-saved-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid #26313a;
+  padding: 10px 12px;
+  background: #101720;
+}
+
+.ltl-saved-views a {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  border: 1px solid #526f9a;
+  background: #111b2b;
+  color: #d7e4ef;
+  padding: 0 9px;
+  font-size: 0.72rem;
+  font-weight: 760;
+  text-decoration: none;
+}
+
+.ltl-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  border-bottom: 1px solid #26313a;
+  padding: 10px 12px;
+  background: #111820;
+}
+
+.ltl-bulk-actions span {
+  color: #9fb2c3;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.ltl-bulk-actions button,
+.ltl-bulk-actions a {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  border: 1px solid #5a6d75;
+  background: #172229;
+  color: #e0edf4;
+  padding: 0 9px;
+  font-size: 0.72rem;
+  font-weight: 760;
+  text-decoration: none;
+}
+
 .ltl-carrier-selection-summary span,
 .ltl-tender-summary span,
 .ltl-document-generation-summary span,
 .ltl-document-management-summary span,
 .ltl-customer-notifications-summary span,
 .ltl-carrier-communications-summary span,
+.ltl-billing-readiness-summary span,
+.ltl-reweigh-reclass-summary span,
 .ltl-pickup-schedule-summary span,
 .ltl-consolidation-summary span,
 .ltl-routing-guide-summary span,
 .ltl-eta-summary span,
 .ltl-tracking-events-summary span,
-.ltl-exceptions-summary span {
+.ltl-exceptions-summary span,
+.ltl-claims-summary span,
+.ltl-margin-controls-summary span {
   display: inline-flex;
   min-height: 30px;
   align-items: center;
@@ -5795,11 +6008,16 @@ tr:focus-visible td {
 .ltl-document-management-summary button,
 .ltl-customer-notifications-summary button,
 .ltl-carrier-communications-summary button,
+.ltl-billing-readiness-summary button,
+.ltl-reweigh-reclass-summary button,
 .ltl-pickup-schedule-summary button,
 .ltl-consolidation-summary button,
 .ltl-routing-guide-summary button,
 .ltl-eta-summary button,
-.ltl-tracking-events-summary button {
+.ltl-tracking-events-summary button,
+.ltl-exceptions-summary button,
+.ltl-claims-summary button,
+.ltl-margin-controls-summary button {
   min-height: 30px;
 }
 
@@ -5808,12 +6026,16 @@ tr:focus-visible td {
 .ltl-document-management-summary,
 .ltl-customer-notifications-summary,
 .ltl-carrier-communications-summary,
+.ltl-billing-readiness-summary,
+.ltl-reweigh-reclass-summary,
 .ltl-pickup-schedule-summary,
 .ltl-consolidation-summary,
 .ltl-routing-guide-summary,
 .ltl-eta-summary,
 .ltl-tracking-events-summary,
-.ltl-exceptions-summary {
+.ltl-exceptions-summary,
+.ltl-claims-summary,
+.ltl-margin-controls-summary {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -5846,6 +6068,16 @@ tr:focus-visible td {
   background: #121d27;
 }
 
+.ltl-billing-readiness-summary span {
+  border-color: #7b7452;
+  background: #211f13;
+}
+
+.ltl-reweigh-reclass-summary span {
+  border-color: #927150;
+  background: #241b12;
+}
+
 .ltl-pickup-schedule-summary span {
   border-color: #526f9a;
   background: #111b2b;
@@ -5874,6 +6106,16 @@ tr:focus-visible td {
 .ltl-exceptions-summary span {
   border-color: #8b5b68;
   background: #24161b;
+}
+
+.ltl-claims-summary span {
+  border-color: #8a6a8f;
+  background: #211625;
+}
+
+.ltl-margin-controls-summary span {
+  border-color: #8c7f52;
+  background: #221f13;
 }
 
 .ltl-freight-lines {

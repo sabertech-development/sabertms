@@ -27,6 +27,7 @@ pub fn document_template_routes() -> Router<AppState> {
         .route("/categories", get(list_document_template_categories))
         .route("/merge-fields", get(list_document_template_merge_fields))
         .route("/permissions", get(list_document_template_permissions))
+        .route("/import", post(import_document_template_package_route))
         .route(
             "/assignments",
             get(list_document_template_assignments).put(save_document_template_assignment),
@@ -60,7 +61,12 @@ pub fn document_template_routes() -> Router<AppState> {
             "/:template_id/versions/compare",
             post(compare_document_template_versions_route),
         )
+        .route("/:template_id/rollback", post(rollback_document_template))
         .route("/:template_id/clone", post(clone_document_template))
+        .route(
+            "/:template_id/export",
+            post(export_document_template_package_route),
+        )
         .route(
             "/:template_id/required-documents",
             get(list_required_document_workflows_for_template),
@@ -113,6 +119,71 @@ pub struct DocumentTemplateCreateResponse {
 pub struct DocumentTemplateDeleteResponse {
     pub template_id: String,
     pub deleted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DocumentTemplatePackageMetadata {
+    pub package_version: String,
+    pub template_id: String,
+    pub template_name: String,
+    pub template_type: String,
+    pub status: String,
+    pub exported_at: String,
+    pub exported_by: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DocumentTemplatePackageVersion {
+    pub template_id: String,
+    pub version: String,
+    pub previous_version: Option<String>,
+    pub created_at: String,
+    pub actor: String,
+    pub change_summary: String,
+    pub draft: DocumentTemplateEditorDraft,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DocumentTemplatePackage {
+    pub metadata: DocumentTemplatePackageMetadata,
+    pub versions: Vec<DocumentTemplatePackageVersion>,
+    pub merge_fields: Vec<String>,
+    pub legal_sections: Vec<DocumentTemplateLegalSection>,
+    pub assignment_rules: Vec<DocumentTemplateAssignmentRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplatePackageExportRequest {
+    pub template: DocumentTemplateLibraryRecord,
+    pub versions: Vec<DocumentTemplatePackageVersion>,
+    pub assignment_rules: Vec<DocumentTemplateAssignmentRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplatePackageExportResponse {
+    pub package: DocumentTemplatePackage,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplatePackageImportRequest {
+    pub package: DocumentTemplatePackage,
+    pub target_template_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateImportValidation {
+    pub valid: bool,
+    pub errors: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplatePackageImportResponse {
+    pub template: DocumentTemplateLibraryRecord,
+    pub version: DocumentTemplateVersionRecord,
+    pub imported_versions: usize,
+    pub assignment_rules_imported: usize,
+    pub activation_allowed: bool,
+    pub validation: DocumentTemplateImportValidation,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -275,6 +346,7 @@ pub struct DocumentTemplateGeneratedDocumentMetadata {
     pub signature_blocks_preserved: bool,
     pub signature_blocks: Vec<DocumentTemplateGeneratedSignatureBlockMetadata>,
     pub legal_sections_preserved: bool,
+    pub output_validation: DocumentTemplateOutputValidationResult,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -322,6 +394,21 @@ pub struct DocumentTemplateDocxExportResponse {
     pub merge_fields_preserved: bool,
     pub legal_sections_preserved: bool,
     pub signature_blocks_preserved: bool,
+    pub output_validation: DocumentTemplateOutputValidationResult,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateOutputValidationResult {
+    pub format: &'static str,
+    pub passed: bool,
+    pub issues: Vec<DocumentTemplateOutputValidationIssue>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateOutputValidationIssue {
+    pub code: &'static str,
+    pub message: String,
+    pub field: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -352,6 +439,51 @@ pub struct DocumentTemplateVersionComparison {
     pub from_version: String,
     pub to_version: String,
     pub changed_sections: Vec<String>,
+    pub diffs: Vec<DocumentTemplateVersionDiffEntry>,
+    pub restricted_changes: Vec<DocumentTemplateRestrictedDiffEntry>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateVersionDiffEntry {
+    pub section: String,
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateRestrictedDiffEntry {
+    pub section: String,
+    pub field: String,
+    pub sensitivity: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTemplateRollbackRequest {
+    pub source_version: String,
+    pub current_version: String,
+    pub reason: String,
+    pub versions: Vec<DocumentTemplatePackageVersion>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateRollbackAuditEvent {
+    pub operation: &'static str,
+    pub template_id: String,
+    pub source_version: String,
+    pub target_version: String,
+    pub reason: Option<String>,
+    pub actor: &'static str,
+    pub correlation_id: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTemplateRollbackResponse {
+    pub template_id: String,
+    pub source_version: String,
+    pub target_version: String,
+    pub version: DocumentTemplateVersionRecord,
+    pub audit_event: DocumentTemplateRollbackAuditEvent,
 }
 
 #[derive(Debug, Deserialize)]
@@ -645,7 +777,7 @@ pub struct DocumentTemplatePermissionListResponse {
     pub permissions: Vec<DocumentTemplatePermissionRecord>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DocumentTemplateLibraryRecord {
     pub id: String,
     pub template_name: String,
@@ -784,6 +916,18 @@ fn document_template_audit_operation(
             "POST /api/document-templates/:template_id/generate/pdf",
             "document_template_generated",
         )),
+        "export" => Ok((
+            "POST /api/document-templates/:template_id/export",
+            "document_template_exported",
+        )),
+        "import" => Ok((
+            "POST /api/document-templates/import",
+            "document_template_imported",
+        )),
+        "rollback" => Ok((
+            "POST /api/document-templates/:template_id/rollback",
+            "document_template_rolled_back",
+        )),
         "download" => Ok((
             "POST /api/document-templates/:template_id/export/docx",
             "document_template_downloaded",
@@ -893,6 +1037,286 @@ fn document_template_version_history_after_save(
 ) -> Vec<DocumentTemplateVersionRecord> {
     history.push(saved);
     history
+}
+
+fn document_template_package_version(
+    version: DocumentTemplateVersionRecord,
+) -> DocumentTemplatePackageVersion {
+    DocumentTemplatePackageVersion {
+        template_id: version.template_id,
+        version: version.version,
+        previous_version: version.previous_version,
+        created_at: version.created_at.to_string(),
+        actor: version.actor.to_string(),
+        change_summary: version.change_summary,
+        draft: version.draft,
+    }
+}
+
+fn document_template_version_from_package(
+    version: DocumentTemplatePackageVersion,
+) -> DocumentTemplateVersionRecord {
+    DocumentTemplateVersionRecord {
+        template_id: version.template_id,
+        version: version.version,
+        previous_version: version.previous_version,
+        created_at: "pending_persisted_timestamp",
+        actor: "current_user",
+        change_summary: version.change_summary,
+        draft: version.draft,
+    }
+}
+
+fn document_template_rollback_version(
+    template_id: &str,
+    history: &[DocumentTemplateVersionRecord],
+    source_version: &str,
+    current_version: &str,
+    reason: &str,
+) -> Result<DocumentTemplateRollbackResponse, &'static str> {
+    let template_id = template_id.trim();
+    if template_id.is_empty() {
+        return Err("document_template_rollback_template_required");
+    }
+    let source_version = source_version.trim();
+    let current_version = current_version.trim();
+    if source_version.is_empty() {
+        return Err("document_template_rollback_source_required");
+    }
+    if current_version.is_empty() {
+        return Err("document_template_rollback_current_required");
+    }
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err("document_template_rollback_reason_required");
+    }
+    if source_version == current_version {
+        return Err("document_template_rollback_source_must_be_prior");
+    }
+    let source = history
+        .iter()
+        .find(|version| {
+            version.template_id == template_id && version.version.trim() == source_version
+        })
+        .ok_or("document_template_rollback_source_not_found")?;
+    let current = history
+        .iter()
+        .find(|version| {
+            version.template_id == template_id && version.version.trim() == current_version
+        })
+        .ok_or("document_template_rollback_current_not_found")?;
+
+    if source.version_number() >= current.version_number() {
+        return Err("document_template_rollback_source_must_be_prior");
+    }
+    validate_document_template_editor_draft(&source.draft)?;
+
+    let mut version =
+        document_template_create_version(template_id, Some(current_version), source.draft.clone());
+    version.change_summary = format!("Rolled back to {source_version}: {reason}");
+    let target_version = version.version.clone();
+
+    Ok(DocumentTemplateRollbackResponse {
+        template_id: template_id.to_string(),
+        source_version: source_version.to_string(),
+        target_version: target_version.clone(),
+        version,
+        audit_event: DocumentTemplateRollbackAuditEvent {
+            operation: "document_template_rolled_back",
+            template_id: template_id.to_string(),
+            source_version: source_version.to_string(),
+            target_version,
+            reason: Some(reason.to_string()),
+            actor: "current_user",
+            correlation_id: "pending_correlation_id",
+        },
+    })
+}
+
+trait DocumentTemplateVersionNumber {
+    fn version_number(&self) -> u32;
+}
+
+impl DocumentTemplateVersionNumber for DocumentTemplateVersionRecord {
+    fn version_number(&self) -> u32 {
+        self.version
+            .trim()
+            .trim_start_matches('v')
+            .parse::<u32>()
+            .unwrap_or(0)
+    }
+}
+
+fn document_template_export_package(
+    template: DocumentTemplateLibraryRecord,
+    versions: Vec<DocumentTemplateVersionRecord>,
+    assignment_rules: Vec<DocumentTemplateAssignmentRecord>,
+    exported_by: &str,
+) -> Result<DocumentTemplatePackage, &'static str> {
+    let package_versions = versions
+        .into_iter()
+        .map(document_template_package_version)
+        .collect::<Vec<_>>();
+    document_template_export_package_from_versions(
+        template,
+        package_versions,
+        assignment_rules,
+        exported_by,
+    )
+}
+
+fn document_template_export_package_from_versions(
+    template: DocumentTemplateLibraryRecord,
+    versions: Vec<DocumentTemplatePackageVersion>,
+    assignment_rules: Vec<DocumentTemplateAssignmentRecord>,
+    exported_by: &str,
+) -> Result<DocumentTemplatePackage, &'static str> {
+    if versions.is_empty() {
+        return Err("document_template_export_version_required");
+    }
+    let template_type = validate_document_template_category(&template.document_type)?;
+    for version in &versions {
+        if version.template_id.trim() != template.id {
+            return Err("document_template_export_version_template_mismatch");
+        }
+        validate_document_template_editor_draft(&version.draft)?;
+    }
+
+    let mut merge_fields = Vec::new();
+    let mut legal_sections = Vec::new();
+    for version in &versions {
+        for field in document_template_merge_fields_used(&version.draft) {
+            if !merge_fields.contains(&field) {
+                merge_fields.push(field);
+            }
+        }
+        for section in &version.draft.legal_sections {
+            if !legal_sections
+                .iter()
+                .any(|existing: &DocumentTemplateLegalSection| {
+                    existing.section_type == section.section_type
+                        && existing.version == section.version
+                })
+            {
+                legal_sections.push(section.clone());
+            }
+        }
+    }
+
+    Ok(DocumentTemplatePackage {
+        metadata: DocumentTemplatePackageMetadata {
+            package_version: "document_template_package.v1".to_string(),
+            template_id: template.id,
+            template_name: template.template_name,
+            template_type: template_type.to_string(),
+            status: template.status,
+            exported_at: "pending_persisted_timestamp".to_string(),
+            exported_by: exported_by.trim().to_string(),
+        },
+        versions,
+        merge_fields,
+        legal_sections,
+        assignment_rules,
+    })
+}
+
+fn document_template_validate_import_package(
+    package: &DocumentTemplatePackage,
+) -> DocumentTemplateImportValidation {
+    let mut errors = Vec::new();
+    if package.metadata.package_version.trim() != "document_template_package.v1" {
+        errors.push("invalid_document_template_import_package_version");
+    }
+    if package.metadata.template_name.trim().is_empty() {
+        errors.push("document_template_import_name_required");
+    }
+    if validate_document_template_category(&package.metadata.template_type).is_err() {
+        errors.push("invalid_document_template_import_category");
+    }
+    if package.versions.is_empty() {
+        errors.push("document_template_import_version_required");
+    }
+    for version in &package.versions {
+        if version.template_id.trim() != package.metadata.template_id.trim() {
+            errors.push("document_template_import_version_template_mismatch");
+        }
+        if let Err(error) = validate_document_template_editor_draft(&version.draft) {
+            errors.push(error);
+        }
+    }
+    for assignment in &package.assignment_rules {
+        if assignment.template_id.trim() != package.metadata.template_id.trim() {
+            errors.push("document_template_import_assignment_template_mismatch");
+        }
+        if assignment
+            .criteria
+            .document_type
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            errors.push("document_template_assignment_document_type_required");
+        }
+    }
+    errors.sort_unstable();
+    errors.dedup();
+    DocumentTemplateImportValidation {
+        valid: errors.is_empty(),
+        errors,
+    }
+}
+
+fn document_template_import_package(
+    package: DocumentTemplatePackage,
+    target_template_name: Option<&str>,
+    imported_by: &str,
+) -> Result<DocumentTemplatePackageImportResponse, &'static str> {
+    let validation = document_template_validate_import_package(&package);
+    if !validation.valid {
+        return Err("document_template_import_validation_failed");
+    }
+
+    let template_name = target_template_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(package.metadata.template_name.trim());
+    let template_id = format!(
+        "tmpl-{}",
+        safe_document_template_file_part(template_name).to_ascii_lowercase()
+    );
+    let mut imported_version = document_template_version_from_package(
+        package
+            .versions
+            .first()
+            .cloned()
+            .ok_or("document_template_import_version_required")?,
+    );
+    imported_version.template_id = template_id.clone();
+    imported_version.version = "v1".to_string();
+    imported_version.previous_version = None;
+    imported_version.actor = "current_user";
+    imported_version.created_at = "pending_persisted_timestamp";
+    imported_version.draft.template_type = Some(package.metadata.template_type.clone());
+
+    Ok(DocumentTemplatePackageImportResponse {
+        template: DocumentTemplateLibraryRecord {
+            id: template_id,
+            template_name: template_name.to_string(),
+            category: package.metadata.template_type.clone(),
+            document_type: package.metadata.template_type,
+            status: "draft".to_string(),
+            version: imported_version.version.clone(),
+            owner: Some(imported_by.trim().to_string()),
+            updated_at: "pending_persisted_timestamp".to_string(),
+            usage_count: 0,
+        },
+        version: imported_version,
+        imported_versions: package.versions.len(),
+        assignment_rules_imported: package.assignment_rules.len(),
+        activation_allowed: false,
+        validation,
+    })
 }
 
 fn document_template_next_legal_section_version(previous_version: Option<&str>) -> String {
@@ -1132,24 +1556,92 @@ fn document_template_compare_versions(
     from: &DocumentTemplateVersionRecord,
     to: &DocumentTemplateVersionRecord,
 ) -> DocumentTemplateVersionComparison {
+    document_template_diff_viewer(from, to, None, None, &[], &[])
+}
+
+fn document_template_diff_viewer(
+    from: &DocumentTemplateVersionRecord,
+    to: &DocumentTemplateVersionRecord,
+    from_branding: Option<&DocumentTemplateBrandingRecord>,
+    to_branding: Option<&DocumentTemplateBrandingRecord>,
+    from_assignments: &[DocumentTemplateAssignmentRecord],
+    to_assignments: &[DocumentTemplateAssignmentRecord],
+) -> DocumentTemplateVersionComparison {
     let mut changed_sections = Vec::new();
+    let mut diffs = Vec::new();
+    let mut restricted_changes = Vec::new();
     if from.draft.template_body != to.draft.template_body {
-        changed_sections.push("template_body".to_string());
+        document_template_push_changed_section(&mut changed_sections, "template_body");
+        document_template_push_diff(
+            &mut diffs,
+            "template_body",
+            "body",
+            Some(&from.draft.template_body),
+            Some(&to.draft.template_body),
+        );
     }
     if from.draft.header != to.draft.header {
-        changed_sections.push("header".to_string());
+        document_template_push_changed_section(&mut changed_sections, "header");
+        document_template_push_diff(
+            &mut diffs,
+            "header",
+            "header",
+            Some(&from.draft.header),
+            Some(&to.draft.header),
+        );
     }
     if from.draft.footer != to.draft.footer {
-        changed_sections.push("footer".to_string());
+        document_template_push_changed_section(&mut changed_sections, "footer");
+        document_template_push_diff(
+            &mut diffs,
+            "footer",
+            "footer",
+            Some(&from.draft.footer),
+            Some(&to.draft.footer),
+        );
     }
     if from.draft.logo_url != to.draft.logo_url {
-        changed_sections.push("logo".to_string());
+        document_template_push_changed_section(&mut changed_sections, "logo");
+        document_template_push_diff(
+            &mut diffs,
+            "branding",
+            "logo_url",
+            from.draft.logo_url.as_deref(),
+            to.draft.logo_url.as_deref(),
+        );
     }
     if from.draft.signature_blocks.len() != to.draft.signature_blocks.len() {
-        changed_sections.push("signature_blocks".to_string());
+        document_template_push_changed_section(&mut changed_sections, "signature_blocks");
+        document_template_push_diff(
+            &mut diffs,
+            "signature_blocks",
+            "count",
+            Some(&from.draft.signature_blocks.len().to_string()),
+            Some(&to.draft.signature_blocks.len().to_string()),
+        );
     }
     for section_type in document_template_changed_legal_section_types(&from.draft, &to.draft) {
-        changed_sections.push(format!("legal_sections:{section_type}"));
+        let from_section = from
+            .draft
+            .legal_sections
+            .iter()
+            .find(|section| section.section_type == section_type);
+        let to_section = to
+            .draft
+            .legal_sections
+            .iter()
+            .find(|section| section.section_type == section_type);
+        document_template_push_changed_section(
+            &mut changed_sections,
+            &format!("legal_sections:{section_type}"),
+        );
+        document_template_push_diff(
+            &mut diffs,
+            "legal_sections",
+            &section_type,
+            from_section.map(|section| section.body.as_str()),
+            to_section.map(|section| section.body.as_str()),
+        );
     }
     if from.draft.page_settings.page_size != to.draft.page_settings.page_size
         || from.draft.page_settings.orientation != to.draft.page_settings.orientation
@@ -1158,16 +1650,370 @@ fn document_template_compare_versions(
         || from.draft.page_settings.margin_bottom != to.draft.page_settings.margin_bottom
         || from.draft.page_settings.margin_left != to.draft.page_settings.margin_left
     {
-        changed_sections.push("page_settings".to_string());
+        document_template_push_changed_section(&mut changed_sections, "page_settings");
+        document_template_compare_page_setting_field(
+            &mut diffs,
+            "page_size",
+            from.draft.page_settings.page_size.as_str(),
+            to.draft.page_settings.page_size.as_str(),
+        );
+        document_template_compare_page_setting_field(
+            &mut diffs,
+            "orientation",
+            from.draft.page_settings.orientation.as_str(),
+            to.draft.page_settings.orientation.as_str(),
+        );
+        document_template_compare_page_setting_field(
+            &mut diffs,
+            "margin_top",
+            &from.draft.page_settings.margin_top.to_string(),
+            &to.draft.page_settings.margin_top.to_string(),
+        );
+        document_template_compare_page_setting_field(
+            &mut diffs,
+            "margin_right",
+            &from.draft.page_settings.margin_right.to_string(),
+            &to.draft.page_settings.margin_right.to_string(),
+        );
+        document_template_compare_page_setting_field(
+            &mut diffs,
+            "margin_bottom",
+            &from.draft.page_settings.margin_bottom.to_string(),
+            &to.draft.page_settings.margin_bottom.to_string(),
+        );
+        document_template_compare_page_setting_field(
+            &mut diffs,
+            "margin_left",
+            &from.draft.page_settings.margin_left.to_string(),
+            &to.draft.page_settings.margin_left.to_string(),
+        );
     }
     if from.draft.terms != to.draft.terms {
-        changed_sections.push("terms".to_string());
+        document_template_push_changed_section(&mut changed_sections, "terms");
+        document_template_push_diff(
+            &mut diffs,
+            "terms",
+            "terms",
+            Some(&from.draft.terms),
+            Some(&to.draft.terms),
+        );
+    }
+
+    document_template_compare_branding(
+        &mut changed_sections,
+        &mut diffs,
+        from_branding,
+        to_branding,
+    );
+    document_template_compare_assignment_rules(
+        &mut changed_sections,
+        &mut diffs,
+        from_assignments,
+        to_assignments,
+    );
+
+    document_template_compare_merge_fields(&mut diffs, &from.draft, &to.draft);
+
+    for field in document_template_diff_restricted_fields(&from.draft, &to.draft) {
+        restricted_changes.push(DocumentTemplateRestrictedDiffEntry {
+            section: document_template_restricted_field_section(&field).to_string(),
+            field,
+            sensitivity: "restricted",
+        });
     }
 
     DocumentTemplateVersionComparison {
         from_version: from.version.clone(),
         to_version: to.version.clone(),
         changed_sections,
+        diffs,
+        restricted_changes,
+    }
+}
+
+fn document_template_push_changed_section(changed_sections: &mut Vec<String>, section: &str) {
+    if !changed_sections.iter().any(|changed| changed == section) {
+        changed_sections.push(section.to_string());
+    }
+}
+
+fn document_template_push_diff(
+    diffs: &mut Vec<DocumentTemplateVersionDiffEntry>,
+    section: &str,
+    field: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+) {
+    diffs.push(DocumentTemplateVersionDiffEntry {
+        section: section.to_string(),
+        field: field.to_string(),
+        before: before.map(str::to_string),
+        after: after.map(str::to_string),
+    });
+}
+
+fn document_template_compare_page_setting_field(
+    diffs: &mut Vec<DocumentTemplateVersionDiffEntry>,
+    field: &str,
+    before: &str,
+    after: &str,
+) {
+    if before != after {
+        document_template_push_diff(diffs, "page_settings", field, Some(before), Some(after));
+    }
+}
+
+fn document_template_compare_branding(
+    changed_sections: &mut Vec<String>,
+    diffs: &mut Vec<DocumentTemplateVersionDiffEntry>,
+    from_branding: Option<&DocumentTemplateBrandingRecord>,
+    to_branding: Option<&DocumentTemplateBrandingRecord>,
+) {
+    let Some(from_branding) = from_branding else {
+        if to_branding.is_some() {
+            document_template_push_changed_section(changed_sections, "branding");
+            document_template_push_diff(diffs, "branding", "branding", None, Some("present"));
+        }
+        return;
+    };
+    let Some(to_branding) = to_branding else {
+        document_template_push_changed_section(changed_sections, "branding");
+        document_template_push_diff(diffs, "branding", "branding", Some("present"), None);
+        return;
+    };
+
+    let branding_fields = [
+        (
+            "logo_url",
+            from_branding.logo_url.as_str(),
+            to_branding.logo_url.as_str(),
+        ),
+        (
+            "legal_name",
+            from_branding.legal_name.as_str(),
+            to_branding.legal_name.as_str(),
+        ),
+        (
+            "address",
+            from_branding.address.as_str(),
+            to_branding.address.as_str(),
+        ),
+        (
+            "phone",
+            from_branding.phone.as_str(),
+            to_branding.phone.as_str(),
+        ),
+        (
+            "email",
+            from_branding.email.as_str(),
+            to_branding.email.as_str(),
+        ),
+        (
+            "mc_number",
+            from_branding.mc_number.as_str(),
+            to_branding.mc_number.as_str(),
+        ),
+        (
+            "dot_number",
+            from_branding.dot_number.as_str(),
+            to_branding.dot_number.as_str(),
+        ),
+        (
+            "remittance_name",
+            from_branding.remittance_name.as_str(),
+            to_branding.remittance_name.as_str(),
+        ),
+        (
+            "remittance_email",
+            from_branding.remittance_email.as_str(),
+            to_branding.remittance_email.as_str(),
+        ),
+        (
+            "remittance_address",
+            from_branding.remittance_address.as_str(),
+            to_branding.remittance_address.as_str(),
+        ),
+    ];
+
+    for (field, before, after) in branding_fields {
+        if before != after {
+            document_template_push_changed_section(changed_sections, "branding");
+            document_template_push_diff(diffs, "branding", field, Some(before), Some(after));
+        }
+    }
+}
+
+fn document_template_compare_assignment_rules(
+    changed_sections: &mut Vec<String>,
+    diffs: &mut Vec<DocumentTemplateVersionDiffEntry>,
+    from_assignments: &[DocumentTemplateAssignmentRecord],
+    to_assignments: &[DocumentTemplateAssignmentRecord],
+) {
+    for from_assignment in from_assignments {
+        let Some(to_assignment) = to_assignments
+            .iter()
+            .find(|assignment| assignment.assignment_id == from_assignment.assignment_id)
+        else {
+            document_template_push_changed_section(changed_sections, "assignment_rules");
+            document_template_push_diff(
+                diffs,
+                "assignment_rules",
+                &from_assignment.assignment_id,
+                Some("present"),
+                None,
+            );
+            continue;
+        };
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "branch",
+            from_assignment.criteria.branch.as_deref(),
+            to_assignment.criteria.branch.as_deref(),
+        );
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "customer_id",
+            from_assignment.criteria.customer_id.as_deref(),
+            to_assignment.criteria.customer_id.as_deref(),
+        );
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "carrier_id",
+            from_assignment.criteria.carrier_id.as_deref(),
+            to_assignment.criteria.carrier_id.as_deref(),
+        );
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "load_type",
+            from_assignment.criteria.load_type.as_deref(),
+            to_assignment.criteria.load_type.as_deref(),
+        );
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "mode",
+            from_assignment.criteria.mode.as_deref(),
+            to_assignment.criteria.mode.as_deref(),
+        );
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "equipment",
+            from_assignment.criteria.equipment.as_deref(),
+            to_assignment.criteria.equipment.as_deref(),
+        );
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "document_type",
+            from_assignment.criteria.document_type.as_deref(),
+            to_assignment.criteria.document_type.as_deref(),
+        );
+        let before_active = from_assignment.active.to_string();
+        let after_active = to_assignment.active.to_string();
+        document_template_compare_assignment_field(
+            changed_sections,
+            diffs,
+            &from_assignment.assignment_id,
+            "active",
+            Some(&before_active),
+            Some(&after_active),
+        );
+    }
+    for to_assignment in to_assignments {
+        if !from_assignments
+            .iter()
+            .any(|assignment| assignment.assignment_id == to_assignment.assignment_id)
+        {
+            document_template_push_changed_section(changed_sections, "assignment_rules");
+            document_template_push_diff(
+                diffs,
+                "assignment_rules",
+                &to_assignment.assignment_id,
+                None,
+                Some("present"),
+            );
+        }
+    }
+}
+
+fn document_template_compare_assignment_field(
+    changed_sections: &mut Vec<String>,
+    diffs: &mut Vec<DocumentTemplateVersionDiffEntry>,
+    assignment_id: &str,
+    field: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+) {
+    if before != after {
+        document_template_push_changed_section(changed_sections, "assignment_rules");
+        document_template_push_diff(
+            diffs,
+            "assignment_rules",
+            &format!("{assignment_id}.{field}"),
+            before,
+            after,
+        );
+    }
+}
+
+fn document_template_compare_merge_fields(
+    diffs: &mut Vec<DocumentTemplateVersionDiffEntry>,
+    from: &DocumentTemplateEditorDraft,
+    to: &DocumentTemplateEditorDraft,
+) {
+    let from_fields = document_template_merge_fields_used(from);
+    let to_fields = document_template_merge_fields_used(to);
+    for field in &to_fields {
+        if !from_fields.contains(field) {
+            document_template_push_diff(diffs, "merge_fields", field, None, Some("present"));
+        }
+    }
+    for field in &from_fields {
+        if !to_fields.contains(field) {
+            document_template_push_diff(diffs, "merge_fields", field, Some("present"), None);
+        }
+    }
+}
+
+fn document_template_diff_restricted_fields(
+    from: &DocumentTemplateEditorDraft,
+    to: &DocumentTemplateEditorDraft,
+) -> Vec<String> {
+    let from_fields = document_template_merge_fields_used(from);
+    let to_fields = document_template_merge_fields_used(to);
+    let mut changed_fields = Vec::new();
+    for field in from_fields.iter().chain(to_fields.iter()) {
+        let changed = from_fields.contains(field) != to_fields.contains(field);
+        if changed
+            && !changed_fields.contains(field)
+            && document_template_field_restricted_for_recipient(
+                field,
+                DocumentTemplateRecipientMode::Customer,
+            )
+        {
+            changed_fields.push(field.clone());
+        }
+    }
+    changed_fields
+}
+
+fn document_template_restricted_field_section(field: &str) -> &'static str {
+    if field.starts_with("pricing.") || field.starts_with("internal.") {
+        "template_body"
+    } else {
+        "merge_fields"
     }
 }
 
@@ -1722,7 +2568,298 @@ fn validate_document_template_editor_draft(
     if let Some(issue) = validate_document_template_merge_fields(draft).first() {
         return Err(issue.code);
     }
+    validate_document_template_conditionals(draft)?;
+    validate_document_template_repeating_sections(draft)?;
+    validate_document_template_table_layouts(draft)?;
+    validate_document_template_page_controls(draft)?;
 
+    Ok(())
+}
+
+fn validate_document_template_conditionals(
+    draft: &DocumentTemplateEditorDraft,
+) -> Result<(), &'static str> {
+    for text in [
+        draft.template_body.as_str(),
+        draft.header.as_str(),
+        draft.footer.as_str(),
+        draft.terms.as_str(),
+    ] {
+        document_template_validate_conditional_text(text)?;
+    }
+    for section in &draft.legal_sections {
+        document_template_validate_conditional_text(&section.body)?;
+    }
+    Ok(())
+}
+
+fn document_template_validate_conditional_text(text: &str) -> Result<(), &'static str> {
+    let mut rest = text;
+    while let Some(start) = rest.find("[[if ") {
+        let after_start = &rest[start + 5..];
+        let Some(condition_end) = after_start.find("]]") else {
+            return Err("invalid_document_template_condition_syntax");
+        };
+        let condition = after_start[..condition_end].trim();
+        if !document_template_allowed_condition(condition) {
+            return Err("invalid_document_template_condition");
+        }
+        let after_condition = &after_start[condition_end + 2..];
+        let Some(end) = after_condition.find("[[endif]]") else {
+            return Err("invalid_document_template_condition_syntax");
+        };
+        rest = &after_condition[end + 9..];
+    }
+    if rest.contains("[[endif]]") {
+        return Err("invalid_document_template_condition_syntax");
+    }
+    Ok(())
+}
+
+fn document_template_allowed_condition(condition: &str) -> bool {
+    matches!(
+        condition.trim(),
+        "detention"
+            | "hazmat"
+            | "temperature_control"
+            | "accessorials"
+            | "customer_rules"
+            | "carrier_rules"
+    )
+}
+
+fn validate_document_template_repeating_sections(
+    draft: &DocumentTemplateEditorDraft,
+) -> Result<(), &'static str> {
+    for text in [
+        draft.template_body.as_str(),
+        draft.header.as_str(),
+        draft.footer.as_str(),
+        draft.terms.as_str(),
+    ] {
+        document_template_validate_repeating_text(text)?;
+    }
+    for section in &draft.legal_sections {
+        document_template_validate_repeating_text(&section.body)?;
+    }
+    Ok(())
+}
+
+fn document_template_validate_repeating_text(text: &str) -> Result<(), &'static str> {
+    let mut rest = text;
+    while let Some(start) = rest.find("[[repeat ") {
+        let after_start = &rest[start + 9..];
+        let Some(group_end) = after_start.find("]]") else {
+            return Err("invalid_document_template_repeating_section_syntax");
+        };
+        let group = after_start[..group_end].trim();
+        if !document_template_allowed_repeat_group(group) {
+            return Err("invalid_document_template_repeating_section");
+        }
+        let after_group = &after_start[group_end + 2..];
+        let Some(end) = after_group.find("[[endrepeat]]") else {
+            return Err("invalid_document_template_repeating_section_syntax");
+        };
+        let body = &after_group[..end];
+        for field in document_template_text_merge_fields(body) {
+            if !document_template_repeating_field_allowed(group, &field) {
+                return Err("invalid_document_template_repeating_field");
+            }
+        }
+        rest = &after_group[end + 13..];
+    }
+    if rest.contains("[[endrepeat]]") {
+        return Err("invalid_document_template_repeating_section_syntax");
+    }
+    Ok(())
+}
+
+fn document_template_allowed_repeat_group(group: &str) -> bool {
+    matches!(
+        group.trim(),
+        "stops" | "freight_lines" | "accessorials" | "references" | "charges" | "linked_documents"
+    )
+}
+
+fn document_template_repeating_field_allowed(group: &str, field: &str) -> bool {
+    let allowed_prefixes: &[&str] = match group.trim() {
+        "stops" => &["stop."],
+        "freight_lines" => &["freight."],
+        "accessorials" => &["accessorial."],
+        "references" => &["reference."],
+        "charges" => &["charge.", "pricing."],
+        "linked_documents" => &["document."],
+        _ => &[],
+    };
+    allowed_prefixes
+        .iter()
+        .any(|prefix| field.trim().starts_with(prefix))
+}
+
+fn validate_document_template_table_layouts(
+    draft: &DocumentTemplateEditorDraft,
+) -> Result<(), &'static str> {
+    for text in [
+        draft.template_body.as_str(),
+        draft.header.as_str(),
+        draft.footer.as_str(),
+        draft.terms.as_str(),
+    ] {
+        document_template_validate_table_layout_text(text)?;
+    }
+    for section in &draft.legal_sections {
+        document_template_validate_table_layout_text(&section.body)?;
+    }
+    Ok(())
+}
+
+fn document_template_validate_table_layout_text(text: &str) -> Result<(), &'static str> {
+    let mut rest = text;
+    while let Some(start) = rest.find("[[table ") {
+        let after_start = &rest[start + 8..];
+        let Some(spec_end) = after_start.find("]]") else {
+            return Err("invalid_document_template_table_syntax");
+        };
+        let spec = after_start[..spec_end].trim();
+        let table = document_template_parse_table_layout_spec(spec)?;
+        let after_spec = &after_start[spec_end + 2..];
+        let Some(end) = after_spec.find("[[endtable]]") else {
+            return Err("invalid_document_template_table_syntax");
+        };
+        let body = &after_spec[..end];
+        let column_count = document_template_table_column_count(body)
+            .ok_or("invalid_document_template_table_columns")?;
+        if table.widths.len() != column_count || table.alignments.len() != column_count {
+            return Err("invalid_document_template_table_columns");
+        }
+        if table.widths.iter().sum::<u16>() > 100 {
+            return Err("document_template_table_width_overflow");
+        }
+        if table.widths.iter().any(|width| *width < 5) || column_count > 8 {
+            return Err("document_template_table_overflow");
+        }
+        rest = &after_spec[end + 12..];
+    }
+    if rest.contains("[[endtable]]") {
+        return Err("invalid_document_template_table_syntax");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct DocumentTemplateTableLayoutSpec {
+    name: String,
+    widths: Vec<u16>,
+    alignments: Vec<String>,
+}
+
+fn document_template_parse_table_layout_spec(
+    spec: &str,
+) -> Result<DocumentTemplateTableLayoutSpec, &'static str> {
+    let mut parts = spec.split_whitespace();
+    let name = parts
+        .next()
+        .ok_or("invalid_document_template_table_syntax")?;
+    if !matches!(
+        name,
+        "charges" | "stops" | "references" | "freight_items" | "documents"
+    ) {
+        return Err("invalid_document_template_table");
+    }
+    let mut widths = None;
+    let mut alignments = None;
+    for part in parts {
+        if let Some(value) = part.strip_prefix("widths=") {
+            widths = Some(
+                value
+                    .split(',')
+                    .map(|item| {
+                        item.trim()
+                            .parse::<u16>()
+                            .map_err(|_| "invalid_document_template_table_width")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        } else if let Some(value) = part.strip_prefix("align=") {
+            let parsed = value
+                .split(',')
+                .map(str::trim)
+                .map(|item| {
+                    if matches!(item, "left" | "center" | "right") {
+                        Ok(item.to_string())
+                    } else {
+                        Err("invalid_document_template_table_alignment")
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            alignments = Some(parsed);
+        } else {
+            return Err("invalid_document_template_table_syntax");
+        }
+    }
+    Ok(DocumentTemplateTableLayoutSpec {
+        name: name.to_string(),
+        widths: widths.ok_or("invalid_document_template_table_width")?,
+        alignments: alignments.ok_or("invalid_document_template_table_alignment")?,
+    })
+}
+
+fn document_template_table_column_count(body: &str) -> Option<usize> {
+    body.lines()
+        .map(str::trim)
+        .find(|line| line.matches('|').count() >= 2)
+        .map(document_template_markdown_table_cell_count)
+}
+
+fn document_template_markdown_table_cell_count(line: &str) -> usize {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .filter(|cell| !cell.trim().is_empty())
+        .count()
+}
+
+fn validate_document_template_page_controls(
+    draft: &DocumentTemplateEditorDraft,
+) -> Result<(), &'static str> {
+    for text in [
+        draft.template_body.as_str(),
+        draft.header.as_str(),
+        draft.footer.as_str(),
+        draft.terms.as_str(),
+    ] {
+        document_template_validate_page_control_text(text)?;
+    }
+    for section in &draft.legal_sections {
+        document_template_validate_page_control_text(&section.body)?;
+    }
+    Ok(())
+}
+
+fn document_template_validate_page_control_text(text: &str) -> Result<(), &'static str> {
+    let mut rest = text;
+    while let Some(start) = rest.find("[[keep_with_next]]") {
+        let after_start = &rest[start + 18..];
+        let Some(end) = after_start.find("[[endkeep]]") else {
+            return Err("invalid_document_template_page_keep_syntax");
+        };
+        let kept = after_start[..end].trim();
+        if kept.is_empty() {
+            return Err("invalid_document_template_page_keep_syntax");
+        }
+        if kept.lines().count() > 12 || kept.len() > 2_000 {
+            return Err("document_template_page_keep_too_large");
+        }
+        rest = &after_start[end + 11..];
+    }
+    if rest.contains("[[endkeep]]") {
+        return Err("invalid_document_template_page_keep_syntax");
+    }
+    for marker in ["[[page_break]]", "[[section_break]]"] {
+        if text.matches(marker).count() > 50 {
+            return Err("document_template_page_break_limit_exceeded");
+        }
+    }
     Ok(())
 }
 
@@ -1770,7 +2907,7 @@ impl DocumentTemplateRecipientMode {
     }
 }
 
-const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 37] = [
+const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 54] = [
     DocumentTemplateMergeFieldRecord {
         group: "load",
         value: "load.number",
@@ -1800,6 +2937,21 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 37] = [
         group: "stop",
         value: "stop.appointment_time",
         label: "Appointment Time",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "stop",
+        value: "stop.sequence",
+        label: "Stop Sequence",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "stop",
+        value: "stop.type",
+        label: "Stop Type",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "stop",
+        value: "stop.city",
+        label: "Stop City",
     },
     DocumentTemplateMergeFieldRecord {
         group: "customer",
@@ -1905,6 +3057,76 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 37] = [
         group: "accessorial",
         value: "accessorial.total",
         label: "Accessorial Total",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "freight",
+        value: "freight.description",
+        label: "Freight Description",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "freight",
+        value: "freight.weight",
+        label: "Freight Weight",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "freight",
+        value: "freight.pieces",
+        label: "Freight Pieces",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "reference",
+        value: "reference.type",
+        label: "Reference Type",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "reference",
+        value: "reference.value",
+        label: "Reference Value",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "charge",
+        value: "charge.description",
+        label: "Charge Description",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "charge",
+        value: "charge.amount",
+        label: "Charge Amount",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.subtotal",
+        label: "Subtotal",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.fuel_total",
+        label: "Fuel Total",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.accessorial_total",
+        label: "Accessorial Total",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.grand_total",
+        label: "Grand Total",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.weight_total",
+        label: "Weight Total",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.pallet_total",
+        label: "Pallet Total",
+    },
+    DocumentTemplateMergeFieldRecord {
+        group: "calc",
+        value: "calc.margin_total",
+        label: "Margin Total",
     },
     DocumentTemplateMergeFieldRecord {
         group: "document",
@@ -2090,6 +3312,7 @@ fn document_template_field_restricted_for_recipient(
     field.starts_with("internal.")
         || field.starts_with("credentials.")
         || field.starts_with("accounting.")
+        || field == "calc.margin_total"
         || matches!(
             field,
             "pricing.margin" | "customer.private_contact_email" | "carrier.private_contact_email"
@@ -2259,8 +3482,19 @@ fn document_template_field_is_date_time(field: &str) -> bool {
 
 fn document_template_field_is_currency(field: &str) -> bool {
     let field = field.to_ascii_lowercase();
+    if matches!(field.as_str(), "calc.weight_total" | "calc.pallet_total") {
+        return false;
+    }
     field.starts_with("pricing.")
         || field.starts_with("accessorial.")
+        || matches!(
+            field.as_str(),
+            "calc.subtotal"
+                | "calc.fuel_total"
+                | "calc.accessorial_total"
+                | "calc.grand_total"
+                | "calc.margin_total"
+        )
         || field.contains("amount")
         || field.contains("rate")
         || field.contains("cost")
@@ -2375,32 +3609,33 @@ fn render_document_template_preview_for_recipient(
     recipient_mode: DocumentTemplateRecipientMode,
 ) -> DocumentTemplatePreviewResponse {
     let mut missing = Vec::new();
-    let localization = document_template_localization_context(load_data);
+    let load_data = document_template_load_data_with_calculations(load_data);
+    let localization = document_template_localization_context(&load_data);
 
     let rendered_header = render_document_template_preview_text(
         &draft.header,
-        load_data,
+        &load_data,
         &mut missing,
         recipient_mode,
         &localization,
     );
     let rendered_body = render_document_template_preview_text(
         &draft.template_body,
-        load_data,
+        &load_data,
         &mut missing,
         recipient_mode,
         &localization,
     );
     let rendered_footer = render_document_template_preview_text(
         &draft.footer,
-        load_data,
+        &load_data,
         &mut missing,
         recipient_mode,
         &localization,
     );
     let rendered_terms = render_document_template_preview_text(
         &document_template_controlled_legal_text(draft),
-        load_data,
+        &load_data,
         &mut missing,
         recipient_mode,
         &localization,
@@ -2431,6 +3666,86 @@ fn document_template_controlled_legal_text(draft: &DocumentTemplateEditorDraft) 
     sections.join("\n\n")
 }
 
+fn document_template_load_data_with_calculations(
+    load_data: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut data = load_data.clone();
+    let subtotal = document_template_number(load_data.get("pricing.linehaul"));
+    let fuel = document_template_number(load_data.get("pricing.fuel_surcharge"));
+    let accessorial_total =
+        document_template_repeat_amount_total("accessorials", "accessorial.amount", load_data);
+    let grand_total = subtotal + fuel + accessorial_total;
+    let carrier_cost = document_template_number(load_data.get("pricing.carrier_cost"));
+    let margin_total = grand_total - carrier_cost;
+    let weight_total =
+        document_template_repeat_amount_total("freight_lines", "freight.weight", load_data);
+    let pallet_total =
+        document_template_repeat_amount_total("freight_lines", "freight.pieces", load_data);
+
+    data.insert(
+        "calc.subtotal".to_string(),
+        document_template_decimal(subtotal),
+    );
+    data.insert(
+        "calc.fuel_total".to_string(),
+        document_template_decimal(fuel),
+    );
+    data.insert(
+        "calc.accessorial_total".to_string(),
+        document_template_decimal(accessorial_total),
+    );
+    data.insert(
+        "calc.grand_total".to_string(),
+        document_template_decimal(grand_total),
+    );
+    data.insert(
+        "calc.margin_total".to_string(),
+        document_template_decimal(margin_total),
+    );
+    data.insert(
+        "calc.weight_total".to_string(),
+        document_template_whole_number(weight_total),
+    );
+    data.insert(
+        "calc.pallet_total".to_string(),
+        document_template_whole_number(pallet_total),
+    );
+    data
+}
+
+fn document_template_repeat_amount_total(
+    group: &str,
+    field: &str,
+    load_data: &HashMap<String, String>,
+) -> f64 {
+    (0..document_template_repeat_count(group, load_data))
+        .map(|index| document_template_number(load_data.get(&format!("{group}.{index}.{field}"))))
+        .sum()
+}
+
+fn document_template_number(value: Option<&String>) -> f64 {
+    value
+        .map(String::as_str)
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('$')
+        .replace(',', "")
+        .parse::<f64>()
+        .unwrap_or(0.0)
+}
+
+fn document_template_decimal(value: f64) -> String {
+    format!("{value:.2}")
+}
+
+fn document_template_whole_number(value: f64) -> String {
+    if value.fract().abs() < f64::EPSILON {
+        format!("{}", value as i64)
+    } else {
+        format!("{value:.2}")
+    }
+}
+
 fn render_document_template_preview_text(
     text: &str,
     load_data: &HashMap<String, String>,
@@ -2439,7 +3754,11 @@ fn render_document_template_preview_text(
     localization: &DocumentTemplateLocalizationContext,
 ) -> String {
     let mut rendered = String::new();
-    let mut rest = text;
+    let conditional_text = document_template_render_conditional_sections(text, load_data);
+    let repeated_text = document_template_render_repeating_sections(&conditional_text, load_data);
+    let table_text = document_template_render_table_layout_controls(&repeated_text);
+    let page_text = document_template_render_page_controls(&table_text);
+    let mut rest = page_text.as_str();
 
     while let Some(start) = rest.find("{{") {
         rendered.push_str(&rest[..start]);
@@ -2481,6 +3800,175 @@ fn render_document_template_preview_text(
 
     rendered.push_str(rest);
     rendered
+}
+
+fn document_template_render_conditional_sections(
+    text: &str,
+    load_data: &HashMap<String, String>,
+) -> String {
+    let mut rendered = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[if ") {
+        rendered.push_str(&rest[..start]);
+        let after_start = &rest[start + 5..];
+        let Some(condition_end) = after_start.find("]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered;
+        };
+        let condition = after_start[..condition_end].trim();
+        let after_condition = &after_start[condition_end + 2..];
+        let Some(end) = after_condition.find("[[endif]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered;
+        };
+        let body = &after_condition[..end];
+        if document_template_condition_truthy(condition, load_data) {
+            rendered.push_str(body);
+        }
+        rest = &after_condition[end + 9..];
+    }
+    rendered.push_str(rest);
+    rendered
+}
+
+fn document_template_condition_truthy(
+    condition: &str,
+    load_data: &HashMap<String, String>,
+) -> bool {
+    let normalized = condition.trim();
+    [
+        format!("condition.{normalized}"),
+        format!("load.{normalized}"),
+        normalized.to_string(),
+    ]
+    .iter()
+    .find_map(|key| load_data.get(key))
+    .map(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "yes" | "1" | "present" | "required" | "applies"
+        )
+    })
+    .unwrap_or(false)
+}
+
+fn document_template_render_repeating_sections(
+    text: &str,
+    load_data: &HashMap<String, String>,
+) -> String {
+    let mut rendered = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[repeat ") {
+        rendered.push_str(&rest[..start]);
+        let after_start = &rest[start + 9..];
+        let Some(group_end) = after_start.find("]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered;
+        };
+        let group = after_start[..group_end].trim();
+        let after_group = &after_start[group_end + 2..];
+        let Some(end) = after_group.find("[[endrepeat]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered;
+        };
+        let body = &after_group[..end];
+        for index in 0..document_template_repeat_count(group, load_data) {
+            rendered.push_str(&document_template_render_repeat_item(
+                group, index, body, load_data,
+            ));
+        }
+        rest = &after_group[end + 13..];
+    }
+    rendered.push_str(rest);
+    rendered
+}
+
+fn document_template_repeat_count(group: &str, load_data: &HashMap<String, String>) -> usize {
+    load_data
+        .get(&format!("repeat.{}.count", group.trim()))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| document_template_infer_repeat_count(group, load_data))
+}
+
+fn document_template_infer_repeat_count(group: &str, load_data: &HashMap<String, String>) -> usize {
+    let prefix = format!("{}.", group.trim());
+    load_data
+        .keys()
+        .filter_map(|key| {
+            key.strip_prefix(&prefix)
+                .and_then(|rest| rest.split_once('.'))
+                .and_then(|(index, _)| index.parse::<usize>().ok())
+        })
+        .max()
+        .map(|index| index + 1)
+        .unwrap_or(0)
+}
+
+fn document_template_render_repeat_item(
+    group: &str,
+    index: usize,
+    text: &str,
+    load_data: &HashMap<String, String>,
+) -> String {
+    let mut item_data = load_data.clone();
+    let group_prefix = format!("{}.{index}.", group.trim());
+    for (key, value) in load_data {
+        if let Some(field) = key.strip_prefix(&group_prefix) {
+            item_data.insert(field.to_string(), value.clone());
+        }
+    }
+    let localization = document_template_localization_context(&item_data);
+    let mut missing = Vec::new();
+    render_document_template_preview_text(
+        text,
+        &item_data,
+        &mut missing,
+        DocumentTemplateRecipientMode::Internal,
+        &localization,
+    )
+}
+
+fn document_template_render_table_layout_controls(text: &str) -> String {
+    let mut rendered = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[table ") {
+        rendered.push_str(&rest[..start]);
+        let after_start = &rest[start + 8..];
+        let Some(spec_end) = after_start.find("]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered;
+        };
+        let after_spec = &after_start[spec_end + 2..];
+        let Some(end) = after_spec.find("[[endtable]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered;
+        };
+        rendered.push_str(after_spec[..end].trim_matches('\n'));
+        rest = &after_spec[end + 12..];
+    }
+    rendered.push_str(rest);
+    rendered
+}
+
+fn document_template_render_page_controls(text: &str) -> String {
+    let mut rendered = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[keep_with_next]]") {
+        rendered.push_str(&rest[..start]);
+        let after_start = &rest[start + 18..];
+        let Some(end) = after_start.find("[[endkeep]]") else {
+            rendered.push_str(&rest[start..]);
+            return rendered
+                .replace("[[page_break]]", "\n")
+                .replace("[[section_break]]", "\n");
+        };
+        rendered.push_str(after_start[..end].trim_matches('\n'));
+        rest = &after_start[end + 11..];
+    }
+    rendered.push_str(rest);
+    rendered
+        .replace("[[page_break]]", "\n")
+        .replace("[[section_break]]", "\n")
 }
 
 async fn document_template_preview_load_data(
@@ -2570,9 +4058,8 @@ fn document_template_pdf_generation_contract(
 ) -> Result<DocumentTemplateGeneratedDocumentMetadata, &'static str> {
     let preview =
         render_document_template_preview(template_id, &load_id.to_string(), draft, load_data);
-    if !preview.missing_fields.is_empty() {
-        return Err("document_template_pdf_missing_data");
-    }
+    let output_validation = document_template_validate_rendered_output("pdf", draft, &preview);
+    document_template_require_output_validation(&output_validation, "document_template_pdf")?;
 
     let template_type = draft
         .template_type
@@ -2624,7 +4111,98 @@ fn document_template_pdf_generation_contract(
         signature_blocks: document_template_generated_signature_blocks(draft),
         legal_sections_preserved: !draft.terms.trim().is_empty()
             || !draft.legal_sections.is_empty(),
+        output_validation,
     })
+}
+
+fn document_template_validate_rendered_output(
+    format: &'static str,
+    draft: &DocumentTemplateEditorDraft,
+    preview: &DocumentTemplatePreviewResponse,
+) -> DocumentTemplateOutputValidationResult {
+    let mut issues = Vec::new();
+
+    for missing in &preview.missing_fields {
+        issues.push(DocumentTemplateOutputValidationIssue {
+            code: "document_template_output_unresolved_merge_field",
+            message: missing.message.clone(),
+            field: Some(missing.label.clone()),
+        });
+    }
+
+    for (section, value) in [
+        ("body", preview.rendered_body.as_str()),
+        ("header", preview.rendered_header.as_str()),
+        ("footer", preview.rendered_footer.as_str()),
+        ("terms", preview.rendered_terms.as_str()),
+    ] {
+        if value.contains("{{") || value.contains("}}") || value.contains("[Missing:") {
+            issues.push(DocumentTemplateOutputValidationIssue {
+                code: "document_template_output_unresolved_marker",
+                message: format!("Rendered {section} still contains unresolved template output."),
+                field: Some(section.to_string()),
+            });
+        }
+        if value.contains("[Redacted:") {
+            issues.push(DocumentTemplateOutputValidationIssue {
+                code: "document_template_output_restricted_field",
+                message: format!("Rendered {section} still contains restricted-field output."),
+                field: Some(section.to_string()),
+            });
+        }
+    }
+
+    if draft.template_body.trim().is_empty() || preview.rendered_body.trim().is_empty() {
+        issues.push(DocumentTemplateOutputValidationIssue {
+            code: "document_template_output_required_section_missing",
+            message: "Rendered body is required before output can be saved.".to_string(),
+            field: Some("body".to_string()),
+        });
+    }
+
+    DocumentTemplateOutputValidationResult {
+        format,
+        passed: issues.is_empty(),
+        issues,
+    }
+}
+
+fn document_template_require_output_validation(
+    validation: &DocumentTemplateOutputValidationResult,
+    error_prefix: &'static str,
+) -> Result<(), &'static str> {
+    if validation.passed {
+        return Ok(());
+    }
+
+    if validation.issues.iter().any(|issue| {
+        matches!(
+            issue.code,
+            "document_template_output_unresolved_merge_field"
+                | "document_template_output_unresolved_marker"
+        )
+    }) {
+        return match error_prefix {
+            "document_template_docx" => Err("document_template_docx_missing_data"),
+            _ => Err("document_template_pdf_missing_data"),
+        };
+    }
+
+    if validation
+        .issues
+        .iter()
+        .any(|issue| issue.code == "document_template_output_restricted_field")
+    {
+        return match error_prefix {
+            "document_template_docx" => Err("document_template_docx_restricted_output"),
+            _ => Err("document_template_pdf_restricted_output"),
+        };
+    }
+
+    match error_prefix {
+        "document_template_docx" => Err("document_template_docx_output_validation_failed"),
+        _ => Err("document_template_pdf_output_validation_failed"),
+    }
 }
 
 fn document_template_generated_signature_blocks(
@@ -2648,7 +4226,7 @@ fn document_template_pdf_layout_preserved(draft: &DocumentTemplateEditorDraft) -
     ) && matches!(
         draft.page_settings.orientation.as_str(),
         "portrait" | "landscape"
-    )
+    ) && validate_document_template_page_controls(draft).is_ok()
 }
 
 fn document_template_output_file_name(
@@ -2749,6 +4327,11 @@ fn document_template_docx_export_contract(
         return Err("document_template_docx_export_not_permitted");
     }
 
+    let preview =
+        render_document_template_preview(template_id, &load_id.to_string(), draft, load_data);
+    let output_validation = document_template_validate_rendered_output("docx", draft, &preview);
+    document_template_require_output_validation(&output_validation, "document_template_docx")?;
+
     let load_number = load_data
         .get("load.number")
         .map(String::as_str)
@@ -2786,6 +4369,7 @@ fn document_template_docx_export_contract(
         legal_sections_preserved: !draft.terms.trim().is_empty()
             || !draft.legal_sections.is_empty(),
         signature_blocks_preserved: !draft.signature_blocks.is_empty(),
+        output_validation,
     })
 }
 
@@ -2806,7 +4390,7 @@ fn document_template_docx_export_permitted(template_type: &str) -> bool {
 }
 
 fn document_template_body_contains_table(body: &str) -> bool {
-    body.lines().any(|line| line.matches('|').count() >= 2)
+    body.contains("[[table ") || body.lines().any(|line| line.matches('|').count() >= 2)
 }
 
 fn template_type_label(template_type: &str) -> String {
@@ -3059,6 +4643,106 @@ async fn create_document_template(
         Json(DocumentTemplateCreateResponse { template, version }),
     )
         .into_response()
+}
+
+async fn export_document_template_package_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(request): Json<DocumentTemplatePackageExportRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "view") {
+        return response;
+    }
+    if request.template.id.trim() != template_id.trim() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "document_template_export_template_mismatch",
+        );
+    }
+
+    let package = match document_template_export_package_from_versions(
+        request.template,
+        request.versions,
+        request.assignment_rules,
+        &user.email,
+    ) {
+        Ok(package) => package,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    if let Err(error) = write_document_template_audit(
+        state.db.as_ref(),
+        &user,
+        "export",
+        &template_id,
+        Some("package"),
+        correlation_id.as_deref(),
+        serde_json::json!({
+            "package_version": package.metadata.package_version.as_str(),
+            "template_type": package.metadata.template_type.as_str(),
+            "version_count": package.versions.len(),
+            "assignment_rule_count": package.assignment_rules.len(),
+        }),
+    )
+    .await
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    }
+
+    Json(DocumentTemplatePackageExportResponse { package }).into_response()
+}
+
+async fn import_document_template_package_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentTemplatePackageImportRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "create") {
+        return response;
+    }
+
+    let response = match document_template_import_package(
+        request.package,
+        request.target_template_name.as_deref(),
+        &user.email,
+    ) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    if let Err(error) = write_document_template_audit(
+        state.db.as_ref(),
+        &user,
+        "import",
+        &response.template.id,
+        Some(&response.version.version),
+        correlation_id.as_deref(),
+        serde_json::json!({
+            "template_name": response.template.template_name.as_str(),
+            "template_type": response.template.document_type.as_str(),
+            "imported_versions": response.imported_versions,
+            "assignment_rules_imported": response.assignment_rules_imported,
+        }),
+    )
+    .await
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    }
+
+    (StatusCode::CREATED, Json(response)).into_response()
 }
 
 async fn resolve_document_template_assignment(
@@ -3483,6 +5167,7 @@ async fn generate_document_template_pdf(
                     "generated_document_id": document.id.as_str(),
                     "file_name": document.file_name.as_str(),
                     "document_type": document.document_type.as_str(),
+                    "output_validation_passed": document.output_validation.passed,
                 }),
             )
             .await
@@ -3633,6 +5318,7 @@ async fn export_document_template_docx(
                     "load_id": load_id.to_string(),
                     "file_name": export.file_name.as_str(),
                     "content_type": export.content_type,
+                    "output_validation_passed": export.output_validation.passed,
                 }),
             )
             .await
@@ -3707,6 +5393,58 @@ async fn compare_document_template_versions_route(
     };
 
     Json(document_template_compare_versions(&from, &to)).into_response()
+}
+
+async fn rollback_document_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(request): Json<DocumentTemplateRollbackRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
+        return response;
+    }
+
+    let history = request
+        .versions
+        .into_iter()
+        .map(document_template_version_from_package)
+        .collect::<Vec<_>>();
+    match document_template_rollback_version(
+        &template_id,
+        &history,
+        &request.source_version,
+        &request.current_version,
+        &request.reason,
+    ) {
+        Ok(response) => {
+            let correlation_id = correlation_id_from_headers(&headers);
+            if let Err(error) = write_document_template_audit(
+                state.db.as_ref(),
+                &user,
+                "rollback",
+                &template_id,
+                Some(&response.version.version),
+                correlation_id.as_deref(),
+                serde_json::json!({
+                    "source_version": response.source_version.as_str(),
+                    "target_version": response.target_version.as_str(),
+                    "reason": response.audit_event.reason.as_deref(),
+                }),
+            )
+            .await
+            {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+            }
+            Json(response).into_response()
+        }
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
 }
 
 async fn clone_document_template(
@@ -4417,6 +6155,10 @@ mod tests {
                 "equipment",
                 "pricing",
                 "accessorial",
+                "freight",
+                "reference",
+                "charge",
+                "calc",
                 "document",
                 "company",
                 "internal",
@@ -4432,6 +6174,11 @@ mod tests {
         assert!(document_template_merge_field_values().contains(&"equipment.type"));
         assert!(document_template_merge_field_values().contains(&"pricing.total_rate"));
         assert!(document_template_merge_field_values().contains(&"accessorial.total"));
+        assert!(document_template_merge_field_values().contains(&"freight.description"));
+        assert!(document_template_merge_field_values().contains(&"reference.value"));
+        assert!(document_template_merge_field_values().contains(&"charge.amount"));
+        assert!(document_template_merge_field_values().contains(&"calc.grand_total"));
+        assert!(document_template_merge_field_values().contains(&"calc.margin_total"));
         assert!(document_template_merge_field_values().contains(&"document.name"));
         assert!(document_template_merge_field_values().contains(&"company.legal_name"));
         assert!(document_template_merge_field_values().contains(&"company.address"));
@@ -4868,6 +6615,219 @@ mod tests {
     }
 
     #[test]
+    fn document_template_conditional_sections_validate_and_preview_against_load_data() {
+        let draft = DocumentTemplateEditorDraft {
+            template_body:
+                "Base [[if detention]]Detention applies[[endif]] [[if hazmat]]Hazmat applies[[endif]]"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("condition.detention".to_string(), "true".to_string()),
+            ("condition.hazmat".to_string(), "false".to_string()),
+        ]);
+
+        let preview = render_document_template_preview("tmpl-1", "load-1", &draft, &load_data);
+
+        assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+        assert!(preview.rendered_body.contains("Detention applies"));
+        assert!(!preview.rendered_body.contains("Hazmat applies"));
+        assert!(!preview.rendered_body.contains("[[if"));
+
+        let invalid = DocumentTemplateEditorDraft {
+            template_body: "[[if bad_condition]]Bad[[endif]]".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&invalid),
+            Err("invalid_document_template_condition")
+        );
+    }
+
+    #[test]
+    fn document_template_repeating_sections_expand_rows_and_block_unresolved_fields() {
+        let draft = DocumentTemplateEditorDraft {
+            template_body:
+                "Stops\n[[repeat stops]]{{stop.sequence}} {{stop.city}}\n[[endrepeat]]Accessorials\n[[repeat accessorials]]{{accessorial.description}} {{accessorial.amount}}\n[[endrepeat]]"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("repeat.stops.count".to_string(), "2".to_string()),
+            ("stops.0.stop.sequence".to_string(), "1".to_string()),
+            ("stops.0.stop.city".to_string(), "Chicago".to_string()),
+            ("stops.1.stop.sequence".to_string(), "2".to_string()),
+            ("stops.1.stop.city".to_string(), "Detroit".to_string()),
+            ("repeat.accessorials.count".to_string(), "1".to_string()),
+            (
+                "accessorials.0.accessorial.description".to_string(),
+                "Detention".to_string(),
+            ),
+            (
+                "accessorials.0.accessorial.amount".to_string(),
+                "150".to_string(),
+            ),
+        ]);
+
+        let preview = render_document_template_preview("tmpl-1", "load-1", &draft, &load_data);
+
+        assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+        assert!(preview.rendered_body.contains("1 Chicago"));
+        assert!(preview.rendered_body.contains("2 Detroit"));
+        assert!(preview.rendered_body.contains("Detention $150.00"));
+        assert!(!preview.rendered_body.contains("[[repeat"));
+        assert!(preview.missing_fields.is_empty());
+
+        let invalid = DocumentTemplateEditorDraft {
+            template_body: "[[repeat stops]]{{customer.name}}[[endrepeat]]".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&invalid),
+            Err("invalid_document_template_repeating_field")
+        );
+    }
+
+    #[test]
+    fn document_template_calculation_fields_compute_totals_and_hide_margin_externally() {
+        let draft = DocumentTemplateEditorDraft {
+            template_body:
+                "Subtotal {{calc.subtotal}} fuel {{calc.fuel_total}} accessorials {{calc.accessorial_total}} total {{calc.grand_total}} weight {{calc.weight_total}} pallets {{calc.pallet_total}} margin {{calc.margin_total}}"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("pricing.linehaul".to_string(), "1000".to_string()),
+            ("pricing.fuel_surcharge".to_string(), "125.50".to_string()),
+            ("pricing.carrier_cost".to_string(), "850".to_string()),
+            ("repeat.accessorials.count".to_string(), "2".to_string()),
+            (
+                "accessorials.0.accessorial.amount".to_string(),
+                "75".to_string(),
+            ),
+            (
+                "accessorials.1.accessorial.amount".to_string(),
+                "25.25".to_string(),
+            ),
+            ("repeat.freight_lines.count".to_string(), "2".to_string()),
+            (
+                "freight_lines.0.freight.weight".to_string(),
+                "1200".to_string(),
+            ),
+            (
+                "freight_lines.0.freight.pieces".to_string(),
+                "4".to_string(),
+            ),
+            (
+                "freight_lines.1.freight.weight".to_string(),
+                "800".to_string(),
+            ),
+            (
+                "freight_lines.1.freight.pieces".to_string(),
+                "3".to_string(),
+            ),
+        ]);
+
+        let internal = render_document_template_preview("tmpl-1", "load-1", &draft, &load_data);
+        let customer = render_document_template_preview_for_recipient(
+            "tmpl-1",
+            "load-1",
+            &draft,
+            &load_data,
+            DocumentTemplateRecipientMode::Customer,
+        );
+
+        assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+        assert!(internal.rendered_body.contains("Subtotal $1,000.00"));
+        assert!(internal.rendered_body.contains("fuel $125.50"));
+        assert!(internal.rendered_body.contains("accessorials $100.25"));
+        assert!(internal.rendered_body.contains("total $1,225.75"));
+        assert!(internal.rendered_body.contains("weight 2000"));
+        assert!(internal.rendered_body.contains("pallets 7"));
+        assert!(internal.rendered_body.contains("margin $375.75"));
+        assert!(!customer.rendered_body.contains("$375.75"));
+        assert!(customer.rendered_body.contains("[Redacted: Margin Total]"));
+    }
+
+    #[test]
+    fn document_template_table_layout_controls_preserve_columns_and_block_overflow() {
+        let draft = DocumentTemplateEditorDraft {
+            template_body:
+                "[[table charges widths=45,20,20,15 align=left,left,right,right]]\n| Charge | Description | Amount | Total |\n| --- | --- | ---: | ---: |\n| Linehaul | Base rate | {{pricing.linehaul}} | {{calc.subtotal}} |\n[[endtable]]"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("pricing.linehaul".to_string(), "1000".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+        ]);
+
+        let preview = render_document_template_preview("tmpl-1", "load-1", &draft, &load_data);
+        let export = document_template_docx_export_contract(
+            "tmpl-1",
+            Uuid::from_u128(11),
+            &DocumentTemplateEditorDraft {
+                template_type: Some("invoice".to_string()),
+                ..draft.clone()
+            },
+            &load_data,
+            &[],
+        )
+        .expect("table controls should preserve docx export");
+
+        assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+        assert!(!preview.rendered_body.contains("[[table"));
+        assert!(preview
+            .rendered_body
+            .contains("| Charge | Description | Amount | Total |"));
+        assert!(preview
+            .rendered_body
+            .contains("| Linehaul | Base rate | $1,000.00 | $1,000.00 |"));
+        assert!(export.tables_preserved);
+
+        let overflowing = DocumentTemplateEditorDraft {
+            template_body:
+                "[[table charges widths=70,20,20 align=left,left,right]]\n| A | B | C |\n| --- | --- | --- |\n| one | two | three |\n[[endtable]]"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&overflowing),
+            Err("document_template_table_width_overflow")
+        );
+    }
+
+    #[test]
+    fn document_template_page_break_controls_preserve_long_pdf_layout() {
+        let draft = DocumentTemplateEditorDraft {
+            template_body:
+                "Summary\n[[keep_with_next]]Pickup instructions\nDo not split this paragraph.[[endkeep]]\n[[page_break]]\n[[section_break]]\nCharges"
+                    .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        let preview = render_document_template_preview("tmpl-1", "load-1", &draft, &HashMap::new());
+
+        assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+        assert!(document_template_pdf_layout_preserved(&draft));
+        assert!(!preview.rendered_body.contains("[[page_break]]"));
+        assert!(!preview.rendered_body.contains("[[keep_with_next]]"));
+        assert!(preview.rendered_body.contains("Pickup instructions"));
+
+        let invalid = DocumentTemplateEditorDraft {
+            template_body: "[[keep_with_next]]".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&invalid),
+            Err("invalid_document_template_page_keep_syntax")
+        );
+    }
+
+    #[test]
     fn document_template_pdf_generation_blocks_missing_required_load_data() {
         let draft = DocumentTemplateEditorDraft {
             template_type: Some("bol".to_string()),
@@ -4888,6 +6848,50 @@ mod tests {
             )
             .unwrap_err(),
             "document_template_pdf_missing_data"
+        );
+    }
+
+    #[test]
+    fn document_template_required_output_validation_blocks_unresolved_output_and_records_result() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body: "Invoice {{load.number}} for {{customer.name}}".to_string(),
+            terms: "Payment due on receipt.".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("load.number".to_string(), "SBR-900".to_string()),
+            ("customer.name".to_string(), "Acme Foods".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+        ]);
+
+        let generated = document_template_pdf_generation_contract(
+            "tmpl-1",
+            Uuid::from_u128(9),
+            &draft,
+            &load_data,
+            &[],
+        )
+        .expect("validated pdf output should be accepted");
+
+        assert!(generated.output_validation.passed);
+        assert_eq!(generated.output_validation.format, "pdf");
+        assert!(generated.output_validation.issues.is_empty());
+
+        let missing_docx_data = HashMap::from([("load.number".to_string(), "SBR-900".to_string())]);
+        assert_eq!(
+            document_template_docx_export_contract(
+                "tmpl-1",
+                Uuid::from_u128(9),
+                &draft,
+                &missing_docx_data,
+                &[]
+            )
+            .unwrap_err(),
+            "document_template_docx_missing_data"
         );
     }
 
@@ -5013,6 +7017,205 @@ mod tests {
         assert_eq!(
             comparison.changed_sections,
             vec!["template_body".to_string(), "terms".to_string()]
+        );
+    }
+
+    #[test]
+    fn document_template_diff_viewer_compares_sections_before_approval() {
+        let original = DocumentTemplateVersionRecord {
+            draft: DocumentTemplateEditorDraft {
+                template_body: "Load {{load.number}} total {{pricing.total_rate}}".to_string(),
+                legal_sections: vec![DocumentTemplateLegalSection {
+                    section_type: "payment_terms".to_string(),
+                    label: "Payment Terms".to_string(),
+                    body: "Payment due in 30 days.".to_string(),
+                    version: "v1".to_string(),
+                    approval_status: Some("approved".to_string()),
+                }],
+                page_settings: DocumentTemplatePageSettings {
+                    page_size: "letter".to_string(),
+                    orientation: "portrait".to_string(),
+                    margin_top: 36,
+                    margin_right: 36,
+                    margin_bottom: 36,
+                    margin_left: 36,
+                },
+                ..DocumentTemplateEditorDraft::default()
+            },
+            ..document_template_create_version(
+                "tmpl-1",
+                None,
+                DocumentTemplateEditorDraft::default(),
+            )
+        };
+        let updated = DocumentTemplateVersionRecord {
+            draft: DocumentTemplateEditorDraft {
+                template_body:
+                    "Load {{load.number}} total {{pricing.total_rate}} margin {{pricing.margin}}"
+                        .to_string(),
+                legal_sections: vec![DocumentTemplateLegalSection {
+                    section_type: "payment_terms".to_string(),
+                    label: "Payment Terms".to_string(),
+                    body: "Payment due in 15 days.".to_string(),
+                    version: "v2".to_string(),
+                    approval_status: Some("pending".to_string()),
+                }],
+                page_settings: DocumentTemplatePageSettings {
+                    page_size: "legal".to_string(),
+                    orientation: "portrait".to_string(),
+                    margin_top: 48,
+                    margin_right: 36,
+                    margin_bottom: 48,
+                    margin_left: 36,
+                },
+                ..DocumentTemplateEditorDraft::default()
+            },
+            ..document_template_create_version(
+                "tmpl-1",
+                Some("v1"),
+                DocumentTemplateEditorDraft::default(),
+            )
+        };
+        let from_assignment = document_template_default_assignment_record(
+            "assign-1",
+            "tmpl-1",
+            DocumentTemplateAssignmentCriteria {
+                document_type: Some("invoice".to_string()),
+                branch: Some("chicago".to_string()),
+                ..DocumentTemplateAssignmentCriteria::default()
+            },
+        );
+        let to_assignment = document_template_default_assignment_record(
+            "assign-1",
+            "tmpl-1",
+            DocumentTemplateAssignmentCriteria {
+                document_type: Some("invoice".to_string()),
+                branch: Some("detroit".to_string()),
+                ..DocumentTemplateAssignmentCriteria::default()
+            },
+        );
+
+        let diff = document_template_diff_viewer(
+            &original,
+            &updated,
+            Some(&complete_document_template_branding_record()),
+            Some(&DocumentTemplateBrandingRecord {
+                legal_name: "Saber Logistics Updated LLC".to_string(),
+                ..complete_document_template_branding_record()
+            }),
+            &[from_assignment],
+            &[to_assignment],
+        );
+
+        assert!(diff.changed_sections.contains(&"template_body".to_string()));
+        assert!(diff
+            .changed_sections
+            .contains(&"legal_sections:payment_terms".to_string()));
+        assert!(diff.changed_sections.contains(&"page_settings".to_string()));
+        assert!(diff.changed_sections.contains(&"branding".to_string()));
+        assert!(diff
+            .changed_sections
+            .contains(&"assignment_rules".to_string()));
+        assert!(diff.diffs.iter().any(|entry| {
+            entry.section == "branding"
+                && entry.field == "legal_name"
+                && entry.before.as_deref() == Some("Saber Logistics LLC")
+                && entry.after.as_deref() == Some("Saber Logistics Updated LLC")
+        }));
+        assert!(diff.diffs.iter().any(|entry| {
+            entry.section == "assignment_rules"
+                && entry.field == "assign-1.branch"
+                && entry.before.as_deref() == Some("chicago")
+                && entry.after.as_deref() == Some("detroit")
+        }));
+        assert!(diff
+            .restricted_changes
+            .iter()
+            .any(|entry| { entry.section == "template_body" && entry.field == "pricing.margin" }));
+    }
+
+    #[test]
+    fn document_template_rollback_restores_prior_version_and_records_audit() {
+        let original = document_template_create_version(
+            "tmpl-1",
+            None,
+            DocumentTemplateEditorDraft {
+                template_body: "Published body {{load.number}}".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        );
+        let current = document_template_create_version(
+            "tmpl-1",
+            Some(&original.version),
+            DocumentTemplateEditorDraft {
+                template_body: "Broken body {{load.number}}".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        );
+
+        let rollback = document_template_rollback_version(
+            "tmpl-1",
+            &[original.clone(), current.clone()],
+            &original.version,
+            &current.version,
+            "Restore last approved customer copy",
+        )
+        .expect("rollback should restore prior version");
+
+        assert_eq!(rollback.source_version, "v1");
+        assert_eq!(rollback.target_version, "v3");
+        assert_eq!(rollback.version.version, "v3");
+        assert_eq!(rollback.version.previous_version.as_deref(), Some("v2"));
+        assert_eq!(
+            rollback.version.draft.template_body,
+            original.draft.template_body
+        );
+        assert_eq!(
+            rollback.audit_event.operation,
+            "document_template_rolled_back"
+        );
+        assert_eq!(rollback.audit_event.template_id, "tmpl-1");
+        assert_eq!(rollback.audit_event.source_version, "v1");
+        assert_eq!(rollback.audit_event.target_version, "v3");
+        assert_eq!(
+            rollback.audit_event.reason.as_deref(),
+            Some("Restore last approved customer copy")
+        );
+    }
+
+    #[test]
+    fn document_template_rollback_rejects_missing_reason_current_or_unknown_versions() {
+        let original = document_template_create_version(
+            "tmpl-1",
+            None,
+            DocumentTemplateEditorDraft {
+                template_body: "Published body {{load.number}}".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        );
+        let current = document_template_create_version(
+            "tmpl-1",
+            Some(&original.version),
+            DocumentTemplateEditorDraft {
+                template_body: "Broken body {{load.number}}".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        );
+        let history = vec![original.clone(), current.clone()];
+
+        assert_eq!(
+            document_template_rollback_version("tmpl-1", &history, "v1", "v2", " ").unwrap_err(),
+            "document_template_rollback_reason_required"
+        );
+        assert_eq!(
+            document_template_rollback_version("tmpl-1", &history, "v2", "v2", "No-op")
+                .unwrap_err(),
+            "document_template_rollback_source_must_be_prior"
+        );
+        assert_eq!(
+            document_template_rollback_version("tmpl-1", &history, "v9", "v2", "Unknown")
+                .unwrap_err(),
+            "document_template_rollback_source_not_found"
         );
     }
 
@@ -5403,6 +7606,127 @@ mod tests {
         assert_eq!(
             document_template_clone_template("tmpl-1", request).unwrap_err(),
             "document_template_clone_name_required"
+        );
+    }
+
+    #[test]
+    fn document_template_export_package_includes_metadata_versions_fields_legal_and_assignments() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body:
+                "Invoice {{load.number}} for {{customer.name}} total {{pricing.total_rate}} {{company.legal_name}}"
+                    .to_string(),
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment Terms".to_string(),
+                body: "Payment due in 30 days.".to_string(),
+                version: "v2".to_string(),
+                approval_status: Some("approved".to_string()),
+            }],
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let version = document_template_create_version("tmpl-invoice", None, draft);
+        let template = DocumentTemplateLibraryRecord {
+            id: "tmpl-invoice".to_string(),
+            template_name: "Invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "active".to_string(),
+            version: "v1".to_string(),
+            owner: Some("ops@sabertms.com".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 4,
+        };
+        let assignment = document_template_default_assignment_record(
+            "assign-invoice",
+            "tmpl-invoice",
+            DocumentTemplateAssignmentCriteria {
+                customer_id: Some("cust-acme".to_string()),
+                document_type: Some("invoice".to_string()),
+                ..DocumentTemplateAssignmentCriteria::default()
+            },
+        );
+
+        let package = document_template_export_package(
+            template,
+            vec![version],
+            vec![assignment],
+            "ops@sabertms.com",
+        )
+        .expect("export package should validate");
+
+        assert_eq!(package.metadata.template_id, "tmpl-invoice");
+        assert_eq!(package.metadata.template_name, "Invoice");
+        assert_eq!(package.metadata.template_type, "invoice");
+        assert_eq!(
+            package.metadata.package_version,
+            "document_template_package.v1"
+        );
+        assert_eq!(package.versions.len(), 1);
+        assert!(package.merge_fields.contains(&"load.number".to_string()));
+        assert!(package.merge_fields.contains(&"customer.name".to_string()));
+        assert_eq!(package.legal_sections.len(), 1);
+        assert_eq!(package.legal_sections[0].section_type, "payment_terms");
+        assert_eq!(package.assignment_rules.len(), 1);
+        assert_eq!(package.assignment_rules[0].assignment_id, "assign-invoice");
+    }
+
+    #[test]
+    fn document_template_import_package_validates_before_creating_draft() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body:
+                "Invoice {{load.number}} for {{customer.name}} total {{pricing.total_rate}} {{company.legal_name}}"
+                    .to_string(),
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment Terms".to_string(),
+                body: "Payment due in 30 days.".to_string(),
+                version: "v2".to_string(),
+                approval_status: Some("approved".to_string()),
+            }],
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let version = document_template_create_version("tmpl-invoice", None, draft);
+        let template = DocumentTemplateLibraryRecord {
+            id: "tmpl-invoice".to_string(),
+            template_name: "Invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "active".to_string(),
+            version: "v1".to_string(),
+            owner: Some("ops@sabertms.com".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 4,
+        };
+        let package = document_template_export_package(
+            template,
+            vec![version],
+            Vec::new(),
+            "ops@sabertms.com",
+        )
+        .expect("export package should validate");
+
+        let imported = document_template_import_package(
+            package.clone(),
+            Some("Imported Invoice"),
+            "imports@sabertms.com",
+        )
+        .expect("import should validate package before draft creation");
+
+        assert_eq!(imported.template.template_name, "Imported Invoice");
+        assert_eq!(imported.template.status, "draft");
+        assert_eq!(imported.version.version, "v1");
+        assert_eq!(imported.imported_versions, 1);
+        assert!(!imported.activation_allowed);
+        assert!(imported.validation.valid);
+
+        let mut invalid_package = package;
+        invalid_package.versions[0].draft.template_body = "Invoice {{load.margin}}".to_string();
+        assert_eq!(
+            document_template_import_package(invalid_package, None, "imports@sabertms.com")
+                .unwrap_err(),
+            "document_template_import_validation_failed"
         );
     }
 

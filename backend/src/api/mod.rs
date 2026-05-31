@@ -295,6 +295,34 @@ mod route_integration_tests {
                     r#"{"document_type":"pod","linked_record_type":"load","linked_record_id":"00000000-0000-0000-0000-000000000001","file_name":"pod.pdf","content_type":"application/pdf","file_size_bytes":1024,"source":"upload"}"#,
                 ),
             ),
+            (
+                Method::POST,
+                "/api/documents/email/ingest".to_string(),
+                Some(
+                    r#"{"message_id":"msg-1","sender":"carrier@saber.test","received_at":"2026-05-31T12:00:00Z","attachments":[{"file_name":"pod.pdf","content_type":"application/pdf","file_size_bytes":1024,"document_type":"pod","match_candidates":[]}]}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/documents/stloads/sync".to_string(),
+                Some(
+                    r#"{"stloads_load_id":"stloads-load-1","load_id":"00000000-0000-0000-0000-000000000001","synced_at":"2026-05-31T14:00:00Z","documents":[{"stloads_document_id":"stloads-doc-1","document_type":"pod","file_name":"pod.pdf","content_type":"application/pdf","file_size_bytes":1024}]}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/documents/billing/handoff".to_string(),
+                Some(
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000001","document_ids":["00000000-0000-0000-0000-000000000011"],"required_document_types":["pod"]}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/documents/compliance/handoff".to_string(),
+                Some(
+                    r#"{"entity_type":"carrier","entity_id":"00000000-0000-0000-0000-000000000001","document_ids":["00000000-0000-0000-0000-000000000011"],"required_document_types":["insurance"]}"#,
+                ),
+            ),
             (Method::GET, format!("/api/documents/{id}"), None),
             (
                 Method::GET,
@@ -485,6 +513,116 @@ mod route_integration_tests {
                 Method::POST,
                 format!("/api/loadboard/loads/{id}/tracking/events"),
                 Some(r#"{"source":"manual","status":"current","location":"Dallas, TX"}"#),
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/tracking?status=in_transit&limit=25".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/loadboard/loads/{id}/tracking"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/loadboard/loads/{id}/tracking/events"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/check-calls"),
+                Some(
+                    r#"{"source":"phone","status":"checked","occurred_at":"2026-05-30T12:00:00Z","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/eta"),
+                Some(
+                    r#"{"eta_at":"2026-05-30T18:00:00Z","risk":"on_time","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/location"),
+                Some(
+                    r#"{"location":"Dallas, TX","latitude":32.7767,"longitude":-96.7970,"expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/milestones"),
+                Some(
+                    r#"{"milestone":"pickup_arrived","occurred_at":"2026-05-30T12:00:00Z","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/exceptions"),
+                Some(
+                    r#"{"reason_code":"weather","severity":"medium","note":"Delay risk","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/loadboard/loads/{id}/tracking/exceptions/{id}"),
+                Some(
+                    r#"{"severity":"high","note":"Updated","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/exceptions/{id}/resolve"),
+                Some(
+                    r#"{"resolution_note":"Resolved","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/gps/refresh"),
+                Some(r#"{"provider":"stloads","expected_updated_at":"2026-05-30T11:00:00Z"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/gps/retry"),
+                Some(r#"{"provider":"stloads","expected_updated_at":"2026-05-30T11:00:00Z"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/customer-updates"),
+                Some(
+                    r#"{"channel":"email","message":"ETA remains on schedule","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/carrier-update-requests"),
+                Some(
+                    r#"{"channel":"email","message":"Please provide location update","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/integration-failures/{id}/retry"),
+                Some(r#"{"provider":"stloads","expected_updated_at":"2026-05-30T11:00:00Z"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/integration-failures/{id}/suppress"),
+                Some(
+                    r#"{"reason":"Known provider outage","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/tracking/export?format=csv".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/tracking/dashboard".to_string(),
+                None,
             ),
             (
                 Method::GET,

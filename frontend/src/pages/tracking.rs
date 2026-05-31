@@ -14999,6 +14999,104 @@ mod tests {
     }
 
     #[test]
+    fn tracking_frontend_interaction_tests_cover_operator_workflow_surface() {
+        let routes = include_str!("../../../apiroutes.md");
+        let styles = include_str!("../../styles.css");
+        let loads = vec![
+            tracking_test_load_with_id("load-1"),
+            tracking_test_load_with_id("load-2"),
+            tracking_test_load_with_id("load-3"),
+        ];
+        let filters = TrackingCommandFilters {
+            query: "SBR".to_string(),
+            status: "covered".to_string(),
+            sort: "eta_desc".to_string(),
+            selected_id: "load-2".to_string(),
+            ..TrackingCommandFilters::default()
+        };
+
+        assert_eq!(
+            tracking_view_data_route("late_delivery", &[], &filters),
+            "/api/loadboard/loads?tracking_state=late_delivery&archive_scope=active&sort=eta_desc&limit=50&q=SBR&status=covered"
+        );
+        assert_eq!(
+            tracking_export_route("late_delivery", &[], &filters),
+            "/api/loadboard/loads/export?tracking_state=late_delivery&archive_scope=active&sort=eta_desc&limit=50&q=SBR&status=covered"
+        );
+        assert_eq!(
+            tracking_selected_load(&loads, "load-2").map(|load| load.id),
+            Some("load-2".to_string())
+        );
+        assert_eq!(
+            tracking_adjacent_selection_id(&loads, "load-2", 1),
+            Some("load-3".to_string())
+        );
+
+        let permissions = TrackingCommandPermissions {
+            can_create: true,
+            can_update_tracking: true,
+            can_update_eta: true,
+            can_update_location: true,
+            can_create_check_call: true,
+            can_update_milestone: true,
+            can_manage_exception: true,
+            can_send_customer_update: true,
+            can_retry_integration: true,
+            can_view_sensitive_audit: true,
+            can_view_precise_location: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let selected = tracking_selected_load(&loads, "load-2").expect("selected row");
+        let action_labels = tracking_inspector_action_links(&selected, permissions)
+            .into_iter()
+            .filter(|link| link.enabled)
+            .map(|link| link.label)
+            .collect::<Vec<_>>();
+        for expected in [
+            "Create task",
+            "Check call",
+            "Update ETA",
+            "Exception",
+            "Retry integration",
+            "Customer update",
+        ] {
+            assert!(
+                action_labels.iter().any(|label| label == expected),
+                "missing tracking interaction action {expected}"
+            );
+        }
+
+        let mut map_load = selected.clone();
+        map_load.current_location = Some("Dallas, TX".to_string());
+        map_load.current_location_latitude = Some("32.7767".to_string());
+        map_load.current_location_longitude = Some("-96.7970".to_string());
+        assert!(tracking_map_panel_model(Some(&map_load), permissions, false).is_some());
+        assert!(tracking_map_panel_model(Some(&map_load), permissions, true).is_none());
+
+        assert_eq!(
+            tracking_empty_state_model("active", &TrackingCommandFilters::default()).title,
+            "No tracking records"
+        );
+        assert_eq!(
+            tracking_loading_state_model(TrackingLoadingScope::Initial).preserves_columns,
+            TRACKING_COLUMNS
+        );
+        assert!(tracking_error_state_model("partial failure", true).preserve_existing_rows);
+        assert!(
+            tracking_inspector_action_links(&selected, TrackingCommandPermissions::default())
+                .iter()
+                .any(|link| !link.enabled && link.reason.is_some())
+        );
+        assert!(tracking_keyboard_shortcut_allowed("ArrowDown", false));
+        assert!(!tracking_keyboard_shortcut_allowed("ArrowDown", true));
+
+        assert!(styles.contains("@media (max-width: 760px)"));
+        assert!(styles.contains(".tracking-table-scroll"));
+        assert!(routes.contains("Tracking frontend interaction test coverage"));
+        assert!(routes.contains("saved views, filters, sorting, selection, inspector actions"));
+    }
+
+    #[test]
     fn tracking_inspector_summary_shows_required_missing_and_restricted_fields() {
         let mut load = tracking_test_load_with_id("load-88");
         load.status = "in_transit".to_string();

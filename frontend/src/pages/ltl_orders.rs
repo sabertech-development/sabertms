@@ -18,6 +18,132 @@ const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
 const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
 const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
 const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
+const LTL_ORDER_BILLING_READINESS_ROUTE_SUFFIX: &str = "billing-readiness";
+const LTL_ORDER_BILLING_HANDOFF_ROUTE_SUFFIX: &str = "billing-handoff";
+const LTL_ORDER_REWEIGH_RECLASS_ROUTE_SUFFIX: &str = "reweigh-reclass";
+const LTL_ORDER_CLAIMS_ROUTE_SUFFIX: &str = "claims";
+const LTL_ORDER_MARGIN_CONTROLS_ROUTE_SUFFIX: &str = "margin-controls";
+const LTL_ORDER_EXPORT_ROUTE_SUFFIX: &str = "export";
+const LTL_ORDER_CANCEL_ROUTE_SUFFIX: &str = "cancel";
+const LTL_ORDER_DELETE_ROUTE_SUFFIX: &str = "delete";
+const LTL_ORDER_AUDIT_ROUTE_SUFFIX: &str = "audit";
+const LTL_ORDER_SAVED_VIEWS_ROUTE_SUFFIX: &str = "saved-views";
+const LTL_ORDER_BULK_ROUTE_SUFFIX: &str = "bulk";
+const LTL_ORDER_BULK_EXPORT_ROUTE_SUFFIX: &str = "bulk/export";
+const LTL_ORDER_BULK_PRINT_ROUTE_SUFFIX: &str = "bulk/print";
+const LTL_REWEIGH_RECLASS_TYPES: &[&str] = &["reweigh", "reclass"];
+const LTL_REWEIGH_RECLASS_APPROVAL_STATES: &[&str] = &["pending", "approved", "rejected"];
+const LTL_REWEIGH_RECLASS_DISPUTE_STATES: &[&str] = &[
+    "not_disputed",
+    "customer_disputed",
+    "carrier_disputed",
+    "resolved",
+];
+const LTL_CLAIM_SOURCES: &[&str] = &["damage", "shortage", "loss", "refusal"];
+const LTL_CLAIM_STATUSES: &[&str] = &[
+    "open",
+    "carrier_review",
+    "customer_review",
+    "submitted",
+    "approved",
+    "denied",
+    "closed",
+];
+const LTL_MARGIN_APPROVAL_STATES: &[&str] = &["not_required", "pending", "approved", "rejected"];
+const LTL_AUDIT_OPERATIONS: &[&str] = &[
+    "create",
+    "edit",
+    "rate",
+    "carrier_selection",
+    "tender",
+    "schedule_pickup",
+    "tracking_update",
+    "exception",
+    "document",
+    "billing",
+    "claim",
+    "cancel",
+    "delete",
+];
+const LTL_PERMISSION_GATES: &[LtlPermissionGate] = &[
+    LtlPermissionGate {
+        action: "view",
+        primary: "ltl.orders.view",
+        legacy: Some("search.loads"),
+        route: "GET /api/ltl/orders",
+        error: "ltl_permission_view_required",
+    },
+    LtlPermissionGate {
+        action: "create",
+        primary: "ltl.orders.create",
+        legacy: None,
+        route: "POST /api/ltl/orders",
+        error: "ltl_permission_create_required",
+    },
+    LtlPermissionGate {
+        action: "edit",
+        primary: "ltl.orders.edit",
+        legacy: None,
+        route: "PATCH /api/ltl/orders/:order_id",
+        error: "ltl_permission_edit_required",
+    },
+    LtlPermissionGate {
+        action: "rate",
+        primary: "ltl.orders.rate",
+        legacy: None,
+        route: "POST /api/ltl/orders/rates",
+        error: "ltl_permission_rate_required",
+    },
+    LtlPermissionGate {
+        action: "tender",
+        primary: "ltl.orders.tender",
+        legacy: None,
+        route: "POST /api/ltl/orders/:order_id/tenders",
+        error: "ltl_permission_tender_required",
+    },
+    LtlPermissionGate {
+        action: "cancel",
+        primary: "ltl.orders.cancel",
+        legacy: None,
+        route: "POST /api/ltl/orders/:order_id/cancel",
+        error: "ltl_permission_cancel_required",
+    },
+    LtlPermissionGate {
+        action: "generate_documents",
+        primary: "ltl.orders.documents",
+        legacy: Some("search.documents"),
+        route: "POST /api/ltl/orders/:order_id/documents/generate",
+        error: "ltl_permission_documents_required",
+    },
+    LtlPermissionGate {
+        action: "approve_billing",
+        primary: "ltl.orders.billing",
+        legacy: Some("search.accounting"),
+        route: "POST /api/ltl/orders/:order_id/billing-handoff",
+        error: "ltl_permission_billing_required",
+    },
+    LtlPermissionGate {
+        action: "manage_claims",
+        primary: "ltl.orders.claims",
+        legacy: Some("search.accounting"),
+        route: "POST /api/ltl/orders/:order_id/claims",
+        error: "ltl_permission_claims_required",
+    },
+    LtlPermissionGate {
+        action: "export",
+        primary: "ltl.orders.export",
+        legacy: Some("search.export"),
+        route: "GET /api/ltl/orders/export",
+        error: "ltl_permission_export_required",
+    },
+    LtlPermissionGate {
+        action: "admin",
+        primary: "ltl.orders.admin",
+        legacy: Some("search.admin"),
+        route: "ALL /api/ltl/orders/*",
+        error: "ltl_permission_admin_required",
+    },
+];
 const LTL_TRACKING_EVENT_STATUSES: &[&str] = &[
     "pickup",
     "in_transit",
@@ -69,6 +195,50 @@ const LTL_VALID_FREIGHT_CLASSES: &[&str] = &[
 const LTL_VALID_PACKAGE_TYPES: &[&str] = &[
     "bag", "box", "bundle", "carton", "crate", "drum", "pallet", "roll", "skid", "tote",
 ];
+const LTL_SEARCH_FILTER_KEYS: &[&str] = &[
+    "q",
+    "order",
+    "load",
+    "customer",
+    "shipper",
+    "consignee",
+    "carrier",
+    "pro",
+    "bol",
+    "po",
+    "date",
+    "status",
+    "exception",
+    "billing_state",
+    "sort",
+];
+const LTL_ORDER_STATUSES: &[&str] = &[
+    "draft",
+    "rated",
+    "tendered",
+    "pickup_scheduled",
+    "picked_up",
+    "in_transit",
+    "delivered",
+    "billing_hold",
+    "closed",
+    "canceled",
+];
+const LTL_BILLING_STATES: &[&str] = &[
+    "billing_ready",
+    "billing_hold",
+    "missing_document",
+    "invoice_sent",
+    "paid",
+];
+const LTL_BULK_ACTIONS: &[&str] = &[
+    "assign_owner",
+    "request_tracking",
+    "export",
+    "print_labels_bol",
+    "update_status",
+    "archive",
+];
 
 const TABS: &[&str] = &["Orders", "Quotes", "Pickup", "In Transit", "Exceptions"];
 const INSPECTOR: &[&str] = &[
@@ -90,6 +260,79 @@ struct LtlOrderColumn {
     label: &'static str,
     sort_key: Option<&'static str>,
     numeric: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LtlPermissionGate {
+    action: &'static str,
+    primary: &'static str,
+    legacy: Option<&'static str>,
+    route: &'static str,
+    error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LtlRouteContract {
+    domain: &'static str,
+    route: &'static str,
+    methods: &'static [&'static str],
+    permission: &'static str,
+    request_fields: &'static str,
+    response_fields: &'static str,
+    stable_errors: &'static str,
+    audit_required: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderSearchFilters {
+    q: Option<String>,
+    order: Option<String>,
+    load: Option<String>,
+    customer: Option<String>,
+    shipper: Option<String>,
+    consignee: Option<String>,
+    carrier: Option<String>,
+    pro: Option<String>,
+    bol: Option<String>,
+    po: Option<String>,
+    date: Option<String>,
+    status: Option<String>,
+    exception: Option<String>,
+    billing_state: Option<String>,
+    sort: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlSavedView {
+    view_id: String,
+    label: &'static str,
+    filters: LtlOrderSearchFilters,
+    user_scoped: bool,
+    system: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBulkActionRequest {
+    action: String,
+    order_ids: Vec<String>,
+    owner: Option<String>,
+    status: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBulkActionFailure {
+    order_id: String,
+    error: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBulkActionResult {
+    action: String,
+    total: usize,
+    succeeded: Vec<String>,
+    failed: Vec<LtlBulkActionFailure>,
+    state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -138,6 +381,14 @@ struct LtlOrderIntakeDraft {
     customer_notifications: Vec<LtlCustomerNotification>,
     #[serde(default)]
     carrier_communications: Vec<LtlCarrierCommunication>,
+    #[serde(default)]
+    billing_readiness: Option<LtlBillingReadinessState>,
+    #[serde(default)]
+    reweigh_reclass_changes: Vec<LtlReweighReclassChange>,
+    #[serde(default)]
+    claims: Vec<LtlClaim>,
+    #[serde(default)]
+    margin_controls: Option<LtlMarginControlState>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -375,6 +626,151 @@ struct LtlCarrierCommunication {
     response_state: String,
     response: Option<String>,
     responded_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBillingReadinessInput {
+    order_id: String,
+    has_pod: bool,
+    has_carrier_invoice: bool,
+    quoted_rate_cents: Option<i64>,
+    accessorials_approved: bool,
+    reweigh_resolved: bool,
+    reclass_resolved: bool,
+    customer_billing_rules_passed: bool,
+    missing_documents: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBillingReadinessState {
+    order_id: String,
+    state: String,
+    can_handoff: bool,
+    blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlReweighReclassInput {
+    order_id: String,
+    change_type: String,
+    carrier: String,
+    original_weight_lbs: i32,
+    revised_weight_lbs: i32,
+    original_class: String,
+    revised_class: String,
+    original_cost_cents: i64,
+    revised_cost_cents: i64,
+    revenue_cents: i64,
+    evidence_documents: Vec<String>,
+    approval_state: String,
+    customer_dispute_state: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlReweighReclassChange {
+    change_id: String,
+    order_id: String,
+    change_type: String,
+    carrier: String,
+    original_weight_lbs: i32,
+    revised_weight_lbs: i32,
+    original_class: String,
+    revised_class: String,
+    original_cost_cents: i64,
+    revised_cost_cents: i64,
+    revenue_cents: i64,
+    margin_impact_cents: i64,
+    evidence_documents: Vec<String>,
+    approval_state: String,
+    customer_dispute_state: String,
+    actor: String,
+    decided_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlClaimInput {
+    order_id: String,
+    source_type: String,
+    carrier: String,
+    claim_documents: Vec<String>,
+    photos: Vec<String>,
+    deadline: String,
+    liability_cents: i64,
+    status: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlClaim {
+    claim_id: String,
+    order_id: String,
+    source_type: String,
+    carrier: String,
+    claim_documents: Vec<String>,
+    photos: Vec<String>,
+    deadline: String,
+    liability_cents: i64,
+    status: String,
+    actor: String,
+    evidence_count: usize,
+    status_note: Option<String>,
+    updated_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlMarginControlInput {
+    order_id: String,
+    revenue_cents: i64,
+    carrier_cost_cents: i64,
+    accessorial_cost_cents: i64,
+    adjustment_cents: i64,
+    actual_cost_cents: i64,
+    approval_state: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlMarginControlState {
+    order_id: String,
+    revenue_cents: i64,
+    carrier_cost_cents: i64,
+    accessorial_cost_cents: i64,
+    adjustment_cents: i64,
+    actual_cost_cents: i64,
+    expected_margin_cents: i64,
+    actual_margin_cents: i64,
+    expected_margin_percent_bps: i64,
+    actual_margin_percent_bps: i64,
+    approval_state: String,
+    margin_state: String,
+    can_release: bool,
+    sensitive_values_restricted: bool,
+    actor: String,
+    approved_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlAuditTrailInput {
+    order_id: String,
+    route: String,
+    operation: String,
+    actor: String,
+    timestamp: String,
+    correlation_id: String,
+    values: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlAuditTrailEvent {
+    audit_id: String,
+    order_id: String,
+    route: String,
+    operation: String,
+    actor: String,
+    timestamp: String,
+    correlation_id: String,
+    redacted_values: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -762,8 +1158,371 @@ fn ltl_sort_aria(sort_key: &str, current_sort: &str) -> &'static str {
     }
 }
 
+fn ltl_supported_search_filter_keys() -> Vec<&'static str> {
+    LTL_SEARCH_FILTER_KEYS.to_vec()
+}
+
+fn ltl_percent_encode(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .flat_map(|character| match character {
+            ' ' => "%20".chars().collect::<Vec<_>>(),
+            '&' => "%26".chars().collect::<Vec<_>>(),
+            '=' => "%3D".chars().collect::<Vec<_>>(),
+            '?' => "%3F".chars().collect::<Vec<_>>(),
+            '#' => "%23".chars().collect::<Vec<_>>(),
+            _ => vec![character],
+        })
+        .collect()
+}
+
+fn ltl_filter_pair<'a>(
+    key: &'static str,
+    value: &'a Option<String>,
+) -> Option<(&'static str, &'a str)> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| (key, value))
+}
+
+fn ltl_order_search_filter_pairs(filters: &LtlOrderSearchFilters) -> Vec<(&'static str, &str)> {
+    [
+        ltl_filter_pair("q", &filters.q),
+        ltl_filter_pair("order", &filters.order),
+        ltl_filter_pair("load", &filters.load),
+        ltl_filter_pair("customer", &filters.customer),
+        ltl_filter_pair("shipper", &filters.shipper),
+        ltl_filter_pair("consignee", &filters.consignee),
+        ltl_filter_pair("carrier", &filters.carrier),
+        ltl_filter_pair("pro", &filters.pro),
+        ltl_filter_pair("bol", &filters.bol),
+        ltl_filter_pair("po", &filters.po),
+        ltl_filter_pair("date", &filters.date),
+        ltl_filter_pair("status", &filters.status),
+        ltl_filter_pair("exception", &filters.exception),
+        ltl_filter_pair("billing_state", &filters.billing_state),
+        ltl_filter_pair("sort", &filters.sort),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn ltl_order_query_string(filters: &LtlOrderSearchFilters) -> String {
+    ltl_order_search_filter_pairs(filters)
+        .into_iter()
+        .map(|(key, value)| format!("{key}={}", ltl_percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn ltl_order_search_route(filters: &LtlOrderSearchFilters) -> String {
+    let query = ltl_order_query_string(filters);
+    if query.is_empty() {
+        ltl_order_list_route().to_string()
+    } else {
+        format!("{}?{query}", ltl_order_list_route())
+    }
+}
+
+fn ltl_order_browser_filter_href(filters: &LtlOrderSearchFilters) -> String {
+    let query = ltl_order_query_string(filters);
+    if query.is_empty() {
+        "/ltl-orders".to_string()
+    } else {
+        format!("/ltl-orders?{query}")
+    }
+}
+
+fn ltl_valid_filter_date(date: &str) -> bool {
+    let trimmed = date.trim();
+    trimmed.len() == 10
+        && trimmed.as_bytes().get(4) == Some(&b'-')
+        && trimmed.as_bytes().get(7) == Some(&b'-')
+        && trimmed
+            .chars()
+            .enumerate()
+            .all(|(index, character)| index == 4 || index == 7 || character.is_ascii_digit())
+}
+
+fn ltl_order_search_filter_errors(filters: &LtlOrderSearchFilters) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if filters
+        .date
+        .as_deref()
+        .is_some_and(|date| !date.trim().is_empty() && !ltl_valid_filter_date(date))
+    {
+        errors.push("ltl_filter_date_invalid");
+    }
+    if filters.status.as_deref().is_some_and(|status| {
+        !status.trim().is_empty() && !LTL_ORDER_STATUSES.contains(&status.trim())
+    }) {
+        errors.push("ltl_filter_status_invalid");
+    }
+    if filters.exception.as_deref().is_some_and(|exception| {
+        !exception.trim().is_empty() && !LTL_EXCEPTION_TYPES.contains(&exception.trim())
+    }) {
+        errors.push("ltl_filter_exception_invalid");
+    }
+    if filters
+        .billing_state
+        .as_deref()
+        .is_some_and(|billing_state| {
+            !billing_state.trim().is_empty() && !LTL_BILLING_STATES.contains(&billing_state.trim())
+        })
+    {
+        errors.push("ltl_filter_billing_state_invalid");
+    }
+    if filters.sort.as_deref().is_some_and(|sort| {
+        !sort.trim().is_empty()
+            && !ltl_sortable_tokens()
+                .iter()
+                .any(|allowed| allowed == sort.trim())
+    }) {
+        errors.push("ltl_filter_sort_invalid");
+    }
+    errors
+}
+
+fn ltl_order_search_filters_valid(filters: &LtlOrderSearchFilters) -> bool {
+    ltl_order_search_filter_errors(filters).is_empty()
+}
+
+fn ltl_order_default_saved_views() -> Vec<LtlSavedView> {
+    vec![
+        LtlSavedView {
+            view_id: "open".to_string(),
+            label: "Open",
+            filters: LtlOrderSearchFilters {
+                status: Some("rated".to_string()),
+                sort: Some("pickup_asc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "needs_pickup".to_string(),
+            label: "Needs Pickup",
+            filters: LtlOrderSearchFilters {
+                status: Some("tendered".to_string()),
+                sort: Some("pickup_asc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "in_transit".to_string(),
+            label: "In Transit",
+            filters: LtlOrderSearchFilters {
+                status: Some("in_transit".to_string()),
+                sort: Some("delivery_eta_asc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "delivery_today".to_string(),
+            label: "Delivery Today",
+            filters: LtlOrderSearchFilters {
+                q: Some("delivery_today".to_string()),
+                sort: Some("delivery_eta_asc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "exceptions".to_string(),
+            label: "Exceptions",
+            filters: LtlOrderSearchFilters {
+                exception: Some("carrier_delay".to_string()),
+                sort: Some("exception_desc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "missing_pod".to_string(),
+            label: "Missing POD",
+            filters: LtlOrderSearchFilters {
+                q: Some("pod".to_string()),
+                billing_state: Some("missing_document".to_string()),
+                sort: Some("delivery_eta_desc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "billing_hold".to_string(),
+            label: "Billing Hold",
+            filters: LtlOrderSearchFilters {
+                billing_state: Some("billing_hold".to_string()),
+                sort: Some("customer_asc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "claims".to_string(),
+            label: "Claims",
+            filters: LtlOrderSearchFilters {
+                q: Some("claim".to_string()),
+                sort: Some("exception_desc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+        LtlSavedView {
+            view_id: "completed".to_string(),
+            label: "Completed",
+            filters: LtlOrderSearchFilters {
+                status: Some("closed".to_string()),
+                sort: Some("delivery_eta_desc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: false,
+            system: true,
+        },
+    ]
+}
+
+fn ltl_order_saved_view(view_id: &str) -> Option<LtlSavedView> {
+    ltl_order_default_saved_views()
+        .into_iter()
+        .find(|view| view.view_id == view_id.trim())
+}
+
+fn ltl_order_saved_view_href(view: &LtlSavedView) -> String {
+    ltl_order_browser_filter_href(&view.filters)
+}
+
+fn ltl_order_saved_view_storage_key(user_email: Option<&str>) -> String {
+    let user = user_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "workspace".to_string());
+    format!("sabertms.ltl-orders.saved-views.{user}")
+}
+
+fn ltl_validate_saved_view(view: &LtlSavedView) -> Result<(), &'static str> {
+    if view.view_id.trim().is_empty() || view.label.trim().is_empty() {
+        return Err("ltl_saved_view_required");
+    }
+    if !ltl_order_search_filters_valid(&view.filters) {
+        return Err("ltl_saved_view_filter_invalid");
+    }
+    Ok(())
+}
+
+fn ltl_supported_bulk_actions() -> Vec<&'static str> {
+    LTL_BULK_ACTIONS.to_vec()
+}
+
+fn ltl_bulk_action_permission(action: &str) -> &'static str {
+    match action.trim() {
+        "assign_owner" | "update_status" | "archive" => "edit",
+        "request_tracking" => "view",
+        "export" => "export",
+        "print_labels_bol" => "generate_documents",
+        _ => "admin",
+    }
+}
+
+fn ltl_bulk_action_state(success_count: usize, failure_count: usize) -> String {
+    match (success_count, failure_count) {
+        (0, 0) => "failed",
+        (_, 0) => "success",
+        (0, _) => "failed",
+        _ => "partial_success",
+    }
+    .to_string()
+}
+
+fn ltl_validate_bulk_action(
+    request: &LtlBulkActionRequest,
+    permissions: &[&str],
+) -> Result<LtlBulkActionResult, &'static str> {
+    let action = request.action.trim();
+    if !LTL_BULK_ACTIONS.contains(&action) {
+        return Err("ltl_bulk_action_invalid");
+    }
+    ltl_require_permission(ltl_bulk_action_permission(action), permissions)?;
+    if request.actor.trim().is_empty() {
+        return Err("ltl_bulk_actor_required");
+    }
+    if action == "assign_owner"
+        && request
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+            .is_none()
+    {
+        return Err("ltl_bulk_owner_required");
+    }
+    if action == "update_status" {
+        let Some(status) = request.status.as_deref().map(str::trim) else {
+            return Err("ltl_bulk_status_required");
+        };
+        if !LTL_ORDER_STATUSES.contains(&status) {
+            return Err("ltl_bulk_status_invalid");
+        }
+    }
+
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    for order_id in &request.order_ids {
+        let trimmed = order_id.trim();
+        if trimmed.is_empty() {
+            failed.push(LtlBulkActionFailure {
+                order_id: trimmed.to_string(),
+                error: "ltl_bulk_order_required".to_string(),
+            });
+        } else {
+            succeeded.push(trimmed.to_string());
+        }
+    }
+
+    Ok(LtlBulkActionResult {
+        action: action.to_string(),
+        total: request.order_ids.len(),
+        state: ltl_bulk_action_state(succeeded.len(), failed.len()),
+        succeeded,
+        failed,
+    })
+}
+
+fn ltl_bulk_action_summary(result: &LtlBulkActionResult, actor: &str) -> String {
+    format!(
+        "ltl_bulk:{}:{}:{}:{}",
+        result.action,
+        result.succeeded.len(),
+        result.failed.len(),
+        actor.trim()
+    )
+}
+
 fn ltl_order_intake_create_route() -> &'static str {
     LTL_ORDER_INTAKE_CREATE_ROUTE
+}
+
+fn ltl_order_list_route() -> &'static str {
+    "/api/ltl/orders"
+}
+
+fn ltl_order_update_route(order_id: &str) -> String {
+    format!("/api/ltl/orders/{}", order_id.trim_matches('/'))
 }
 
 fn ltl_order_rating_route() -> &'static str {
@@ -868,6 +1627,126 @@ fn ltl_order_carrier_communication_response_route(
     )
 }
 
+fn ltl_order_billing_readiness_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_BILLING_READINESS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_billing_handoff_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_BILLING_HANDOFF_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_reweigh_reclass_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_REWEIGH_RECLASS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_reweigh_reclass_decision_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/decision",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_claims_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CLAIMS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_claim_route(order_id: &str, claim_id: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_claims_route(order_id),
+        claim_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_claim_documents_route(order_id: &str, claim_id: &str) -> String {
+    format!("{}/documents", ltl_order_claim_route(order_id, claim_id))
+}
+
+fn ltl_order_margin_controls_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_MARGIN_CONTROLS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_margin_approval_route(order_id: &str) -> String {
+    format!("{}/approval", ltl_order_margin_controls_route(order_id))
+}
+
+fn ltl_order_export_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_EXPORT_ROUTE_SUFFIX}")
+}
+
+fn ltl_order_cancel_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CANCEL_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_delete_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DELETE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_audit_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_AUDIT_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_audit_export_route(order_id: &str) -> String {
+    format!("{}/export", ltl_order_audit_route(order_id))
+}
+
+fn ltl_order_saved_views_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_SAVED_VIEWS_ROUTE_SUFFIX}")
+}
+
+fn ltl_order_saved_view_route(view_id: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_saved_views_route(),
+        view_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_bulk_actions_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_BULK_ROUTE_SUFFIX}")
+}
+
+fn ltl_order_bulk_export_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_BULK_EXPORT_ROUTE_SUFFIX}")
+}
+
+fn ltl_order_bulk_print_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_BULK_PRINT_ROUTE_SUFFIX}")
+}
+
 fn ltl_order_pickup_schedule_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -963,6 +1842,383 @@ fn decode_ltl_order_intake_draft(raw: &str) -> Option<LtlOrderIntakeDraft> {
 
 fn ltl_accessorial_options() -> &'static [LtlAccessorialOption] {
     LTL_ACCESSORIAL_OPTIONS
+}
+
+fn ltl_permission_gates() -> &'static [LtlPermissionGate] {
+    LTL_PERMISSION_GATES
+}
+
+fn ltl_permission_gate(action: &str) -> Option<LtlPermissionGate> {
+    ltl_permission_gates()
+        .iter()
+        .copied()
+        .find(|gate| gate.action == action.trim())
+}
+
+fn ltl_has_permission(permissions: &[&str], permission: &str) -> bool {
+    permissions
+        .iter()
+        .any(|candidate| candidate.trim() == permission.trim())
+}
+
+fn ltl_action_allowed(action: &str, permissions: &[&str]) -> bool {
+    if ltl_has_permission(permissions, "ltl.orders.admin")
+        || ltl_has_permission(permissions, "search.admin")
+    {
+        return true;
+    }
+    let Some(gate) = ltl_permission_gate(action) else {
+        return false;
+    };
+    ltl_has_permission(permissions, gate.primary)
+        || gate
+            .legacy
+            .is_some_and(|legacy| ltl_has_permission(permissions, legacy))
+}
+
+fn ltl_permission_error(action: &str) -> &'static str {
+    ltl_permission_gate(action)
+        .map(|gate| gate.error)
+        .unwrap_or("ltl_permission_action_unknown")
+}
+
+fn ltl_require_permission(action: &str, permissions: &[&str]) -> Result<(), &'static str> {
+    if ltl_action_allowed(action, permissions) {
+        Ok(())
+    } else {
+        Err(ltl_permission_error(action))
+    }
+}
+
+fn ltl_permission_route(action: &str) -> Option<&'static str> {
+    ltl_permission_gate(action).map(|gate| gate.route)
+}
+
+fn ltl_visible_actions(permissions: &[&str]) -> Vec<&'static str> {
+    ltl_permission_gates()
+        .iter()
+        .filter(|gate| ltl_action_allowed(gate.action, permissions))
+        .map(|gate| gate.action)
+        .collect()
+}
+
+fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
+    vec![
+        "frontend",
+        "backend",
+        "middleware",
+        "permission",
+        "validation",
+        "route_contract",
+        "rating",
+        "tendering",
+        "exception",
+        "billing",
+        "audit",
+        "freight_class",
+        "nmfc",
+        "accessorials",
+        "pickup_scheduling",
+        "tracking",
+        "reweigh",
+        "reclass",
+        "claims",
+    ]
+}
+
+fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
+    vec![
+        LtlRouteContract {
+            domain: "frontend",
+            route: "/ltl-orders",
+            methods: &["BROWSER"],
+            permission: "ltl.orders.view",
+            request_fields: "q,order,load,customer,shipper,consignee,carrier,pro,bol,po,date,status,exception,billing_state,sort",
+            response_fields: "order_columns,sort_headers,filter_state,saved_views,bulk_actions,inspector_state",
+            stable_errors: "ltl_filter_date_invalid,ltl_filter_status_invalid,ltl_filter_exception_invalid,ltl_filter_billing_state_invalid,ltl_filter_sort_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "backend",
+            route: "/api/ltl/orders",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.view,ltl.orders.create",
+            request_fields: "filters,sort,customer,shipper,consignee,pickup_date,delivery_date,freight_lines,accessorials,billing_terms",
+            response_fields: "orders,order,filters,sort,result_count",
+            stable_errors: "ltl_order_create_not_permitted,ltl_customer_required,ltl_shipper_required,ltl_consignee_required,ltl_cross_company_forbidden",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "middleware",
+            route: "/api/ltl/orders/:order_id",
+            methods: &["PATCH"],
+            permission: "ltl.orders.edit",
+            request_fields: "order_id,changed_fields,actor,idempotency_key,csrf_token",
+            response_fields: "order,changed_fields,correlation_id",
+            stable_errors: "ltl_permission_edit_required,ltl_idempotency_required,ltl_idempotency_conflict,ltl_csrf_required,ltl_cross_company_forbidden",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "permission",
+            route: "/api/ltl/orders/export",
+            methods: &["GET"],
+            permission: "ltl.orders.export,search.export",
+            request_fields: "filters,sort,actor",
+            response_fields: "export_id,export_state,redaction",
+            stable_errors: "ltl_permission_export_required,ltl_export_failed,ltl_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "validation",
+            route: "/api/ltl/orders/:order_id/carrier-selection",
+            methods: &["POST"],
+            permission: "ltl.orders.select_carrier",
+            request_fields: "order_id,carrier,reason,quote_id,rate_id,service_level,override_reason",
+            response_fields: "selection,override_state,audit_state",
+            stable_errors: "ltl_carrier_selection_rate_required,ltl_carrier_selection_rate_expired,ltl_carrier_selection_override_reason_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "route_contract",
+            route: "/api/ltl/orders/bulk",
+            methods: &["POST"],
+            permission: "ltl.orders.edit,ltl.orders.view,ltl.orders.export,ltl.orders.documents",
+            request_fields: "action,order_ids,actor,owner,status,filters,idempotency_key,csrf_token",
+            response_fields: "action,total,succeeded,failed,state",
+            stable_errors: "ltl_bulk_action_invalid,ltl_bulk_order_required,ltl_bulk_owner_required,ltl_bulk_status_invalid,ltl_bulk_partial_failure",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "rating",
+            route: "/api/ltl/orders/rates",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "customer,shipper,consignee,pickup_date,delivery_date,freight_lines,accessorials,billing_terms",
+            response_fields: "request_id,state,source_responses,quote_id,rate_id,expires_at",
+            stable_errors: "ltl_rating_input_required,ltl_rating_source_unavailable,ltl_rating_provider_failed,ltl_rating_no_rates_available",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "tendering",
+            route: "/api/ltl/orders/:order_id/tenders",
+            methods: &["POST"],
+            permission: "ltl.orders.tender",
+            request_fields: "order_id,carrier,quote_id,rate_id,service_level,actor",
+            response_fields: "tender_id,status,confirmation,provider_response,sent_at",
+            stable_errors: "ltl_tender_carrier_selection_required,ltl_tender_provider_required,ltl_tender_send_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "exception",
+            route: "/api/ltl/orders/:order_id/exceptions",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.exceptions",
+            request_fields: "order_id,exception_type,owner,reason,severity,carrier,source_event_id,created_at",
+            response_fields: "exceptions,exception,lifecycle_state",
+            stable_errors: "ltl_exception_type_invalid,ltl_exception_owner_required,ltl_exception_reason_required,ltl_exception_created_at_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "billing",
+            route: "/api/ltl/orders/:order_id/billing-readiness",
+            methods: &["GET"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,documents,rating,accessorials,reweigh,reclass,customer_billing_rules",
+            response_fields: "billing_readiness,state,blockers,checked_items",
+            stable_errors: "ltl_billing_order_required,ltl_billing_handoff_blocked,ltl_billing_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "audit",
+            route: "/api/ltl/orders/:order_id/audit",
+            methods: &["GET"],
+            permission: "ltl.orders.view",
+            request_fields: "order_id,operation,actor,correlation_id",
+            response_fields: "audit_events,redacted_values",
+            stable_errors: "ltl_audit_order_required,ltl_audit_route_required,ltl_audit_operation_invalid,ltl_audit_correlation_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "freight_class",
+            route: "/api/ltl/orders",
+            methods: &["POST"],
+            permission: "ltl.orders.create",
+            request_fields: "freight_lines.freight_class,freight_lines.weight,freight_lines.length,freight_lines.width,freight_lines.height",
+            response_fields: "order,freight_lines,class_density_review",
+            stable_errors: "ltl_freight_line_class_required,ltl_invalid_freight_class,ltl_class_density_mismatch",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "nmfc",
+            route: "/api/ltl/orders",
+            methods: &["POST"],
+            permission: "ltl.orders.create",
+            request_fields: "freight_lines.nmfc,freight_lines.commodity",
+            response_fields: "order,freight_lines,nmfc_validation",
+            stable_errors: "ltl_freight_line_nmfc_required,ltl_invalid_nmfc,ltl_freight_line_commodity_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "accessorials",
+            route: "/api/ltl/orders",
+            methods: &["POST"],
+            permission: "ltl.orders.create",
+            request_fields: "accessorials,accessorial_notes",
+            response_fields: "order,selected_accessorials,audit_deltas",
+            stable_errors: "ltl_invalid_accessorial,ltl_accessorial_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "pickup_scheduling",
+            route: "/api/ltl/orders/:order_id/pickup-schedule",
+            methods: &["POST"],
+            permission: "ltl.orders.pickup_schedule",
+            request_fields: "order_id,carrier,pickup_date,pickup_window,contact,instructions,confirmation_number,actor",
+            response_fields: "pickup_schedule,history,confirmation_number",
+            stable_errors: "ltl_pickup_carrier_required,ltl_pickup_date_required,ltl_pickup_window_invalid,ltl_pickup_contact_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "tracking",
+            route: "/api/ltl/orders/:order_id/tracking-events",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.tracking",
+            request_fields: "order_id,status,occurred_at,location,carrier,carrier_event_id,provider_event_id,source,note",
+            response_fields: "tracking_events,tracking_event,history_order",
+            stable_errors: "ltl_tracking_event_status_invalid,ltl_tracking_event_occurred_at_required,ltl_tracking_event_carrier_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reweigh",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass",
+            methods: &["POST"],
+            permission: "ltl.orders.reweigh_reclass",
+            request_fields: "order_id,change_type,carrier,evidence_documents,revised_weight,margin_impact_cents,actor",
+            response_fields: "change_id,change_type,approval_state,customer_dispute_state",
+            stable_errors: "ltl_reweigh_reclass_type_invalid,ltl_reweigh_reclass_carrier_required,ltl_reweigh_reclass_evidence_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/decision",
+            methods: &["POST"],
+            permission: "ltl.orders.reweigh_reclass",
+            request_fields: "order_id,change_id,approval_state,customer_dispute_state,decided_by",
+            response_fields: "change_id,approval_state,customer_dispute_state,decided_by",
+            stable_errors: "ltl_reweigh_reclass_approval_state_invalid,ltl_reweigh_reclass_dispute_state_invalid,ltl_reweigh_reclass_decision_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "claims",
+            route: "/api/ltl/orders/:order_id/claims",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,source_type,carrier,claim_documents,photos,deadline,liability_cents,status,actor",
+            response_fields: "claims,claim,evidence_count,status_note",
+            stable_errors: "ltl_claim_source_invalid,ltl_claim_document_required,ltl_claim_deadline_required,ltl_claim_status_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "route_contract",
+            route: "/api/ltl/orders/:order_id/documents/generate",
+            methods: &["POST"],
+            permission: "ltl.orders.documents,search.documents",
+            request_fields: "order_id,tender_id,document_types,actor,idempotency_key,csrf_token",
+            response_fields: "documents,pro_number,bol_number,labels",
+            stable_errors: "ltl_document_generation_not_permitted,ltl_document_generation_requires_accepted_tender,ltl_document_generation_audit_failed",
+            audit_required: true,
+        },
+    ]
+}
+
+fn ltl_required_audit_operations() -> Vec<&'static str> {
+    LTL_AUDIT_OPERATIONS.to_vec()
+}
+
+fn ltl_valid_audit_operation(operation: &str) -> bool {
+    LTL_AUDIT_OPERATIONS.contains(&operation.trim())
+}
+
+fn ltl_audit_value_requires_redaction(key: &str) -> bool {
+    let normalized = key.trim().to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "password",
+        "credential",
+        "authorization",
+        "api_key",
+        "claim_strategy",
+        "pricing",
+        "margin",
+        "rate",
+        "invoice",
+        "billing_rule",
+        "provider_payload",
+    ]
+    .iter()
+    .any(|needle| normalized.contains(needle))
+}
+
+fn ltl_redact_audit_values(values: &[(String, String)]) -> Vec<(String, String)> {
+    values
+        .iter()
+        .map(|(key, value)| {
+            let redacted_value = if ltl_audit_value_requires_redaction(key) {
+                "[redacted]".to_string()
+            } else {
+                value.trim().to_string()
+            };
+            (key.trim().to_string(), redacted_value)
+        })
+        .collect()
+}
+
+fn ltl_create_audit_trail_event(
+    input: &LtlAuditTrailInput,
+) -> Result<LtlAuditTrailEvent, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_audit_order_required");
+    }
+    let route = input.route.trim();
+    if route.is_empty() {
+        return Err("ltl_audit_route_required");
+    }
+    let operation = input.operation.trim();
+    if !ltl_valid_audit_operation(operation) {
+        return Err("ltl_audit_operation_invalid");
+    }
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_audit_actor_required");
+    }
+    let timestamp = input.timestamp.trim();
+    if timestamp.is_empty() {
+        return Err("ltl_audit_timestamp_required");
+    }
+    let correlation_id = input.correlation_id.trim();
+    if correlation_id.is_empty() {
+        return Err("ltl_audit_correlation_required");
+    }
+
+    Ok(LtlAuditTrailEvent {
+        audit_id: format!("{order_id}-{operation}-{correlation_id}"),
+        order_id: order_id.to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        actor: actor.to_string(),
+        timestamp: timestamp.to_string(),
+        correlation_id: correlation_id.to_string(),
+        redacted_values: ltl_redact_audit_values(&input.values),
+    })
+}
+
+fn ltl_audit_trail_summary(event: &LtlAuditTrailEvent) -> String {
+    format!(
+        "ltl_audit:{}:{}:{}:{}:{}",
+        event.order_id, event.operation, event.route, event.actor, event.correlation_id
+    )
 }
 
 fn ltl_accessorial_index(code: &str) -> Option<usize> {
@@ -1836,6 +3092,419 @@ fn ltl_carrier_communication_audit_event(
     )
 }
 
+fn ltl_evaluate_billing_readiness(
+    input: &LtlBillingReadinessInput,
+) -> Result<LtlBillingReadinessState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_billing_order_required");
+    }
+
+    let mut blockers = Vec::new();
+    if !input.has_pod {
+        blockers.push("pod_missing".to_string());
+    }
+    if !input.has_carrier_invoice {
+        blockers.push("carrier_invoice_missing".to_string());
+    }
+    if input.quoted_rate_cents.is_none() {
+        blockers.push("quoted_rate_missing".to_string());
+    }
+    if !input.accessorials_approved {
+        blockers.push("accessorials_unapproved".to_string());
+    }
+    if !input.reweigh_resolved {
+        blockers.push("reweigh_unresolved".to_string());
+    }
+    if !input.reclass_resolved {
+        blockers.push("reclass_unresolved".to_string());
+    }
+    if !input.customer_billing_rules_passed {
+        blockers.push("customer_billing_rule_failed".to_string());
+    }
+    blockers.extend(
+        input
+            .missing_documents
+            .iter()
+            .map(|document| document.trim())
+            .filter(|document| !document.is_empty())
+            .map(|document| format!("missing_document:{document}")),
+    );
+
+    let can_handoff = blockers.is_empty();
+    Ok(LtlBillingReadinessState {
+        order_id: order_id.to_string(),
+        state: if can_handoff {
+            "billing_ready".to_string()
+        } else if blockers
+            .iter()
+            .all(|blocker| blocker.starts_with("missing_document:"))
+        {
+            "missing_document".to_string()
+        } else {
+            "billing_hold".to_string()
+        },
+        can_handoff,
+        blockers,
+    })
+}
+
+fn ltl_billing_handoff(
+    readiness: &LtlBillingReadinessState,
+    actor: &str,
+) -> Result<String, &'static str> {
+    if !readiness.can_handoff {
+        return Err("ltl_billing_handoff_blocked");
+    }
+    Ok(format!(
+        "ltl_billing_handoff:{}:{}:{}",
+        readiness.order_id,
+        readiness.state,
+        actor.trim()
+    ))
+}
+
+fn ltl_billing_readiness_audit_event(readiness: &LtlBillingReadinessState, actor: &str) -> String {
+    format!(
+        "ltl_billing_readiness:{}:{}:{}:{}",
+        readiness.order_id,
+        readiness.state,
+        readiness.blockers.len(),
+        actor.trim()
+    )
+}
+
+fn ltl_valid_reweigh_reclass_type(change_type: &str) -> bool {
+    LTL_REWEIGH_RECLASS_TYPES.contains(&change_type.trim())
+}
+
+fn ltl_valid_reweigh_reclass_approval_state(state: &str) -> bool {
+    LTL_REWEIGH_RECLASS_APPROVAL_STATES.contains(&state.trim())
+}
+
+fn ltl_valid_reweigh_reclass_dispute_state(state: &str) -> bool {
+    LTL_REWEIGH_RECLASS_DISPUTE_STATES.contains(&state.trim())
+}
+
+fn ltl_create_reweigh_reclass_change(
+    input: &LtlReweighReclassInput,
+) -> Result<LtlReweighReclassChange, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_reweigh_reclass_order_required");
+    }
+
+    let change_type = input.change_type.trim();
+    if !ltl_valid_reweigh_reclass_type(change_type) {
+        return Err("ltl_reweigh_reclass_type_invalid");
+    }
+    if input.carrier.trim().is_empty() {
+        return Err("ltl_reweigh_reclass_carrier_required");
+    }
+    if !ltl_valid_reweigh_reclass_approval_state(&input.approval_state) {
+        return Err("ltl_reweigh_reclass_approval_state_invalid");
+    }
+    if !ltl_valid_reweigh_reclass_dispute_state(&input.customer_dispute_state) {
+        return Err("ltl_reweigh_reclass_dispute_state_invalid");
+    }
+
+    let evidence_documents: Vec<String> = input
+        .evidence_documents
+        .iter()
+        .map(|document| document.trim())
+        .filter(|document| !document.is_empty())
+        .map(str::to_string)
+        .collect();
+    if evidence_documents.is_empty() {
+        return Err("ltl_reweigh_reclass_evidence_required");
+    }
+
+    Ok(LtlReweighReclassChange {
+        change_id: format!("{order_id}-{change_type}"),
+        order_id: order_id.to_string(),
+        change_type: change_type.to_string(),
+        carrier: input.carrier.trim().to_string(),
+        original_weight_lbs: input.original_weight_lbs,
+        revised_weight_lbs: input.revised_weight_lbs,
+        original_class: input.original_class.trim().to_string(),
+        revised_class: input.revised_class.trim().to_string(),
+        original_cost_cents: input.original_cost_cents,
+        revised_cost_cents: input.revised_cost_cents,
+        revenue_cents: input.revenue_cents,
+        margin_impact_cents: input.original_cost_cents - input.revised_cost_cents,
+        evidence_documents,
+        approval_state: input.approval_state.trim().to_string(),
+        customer_dispute_state: input.customer_dispute_state.trim().to_string(),
+        actor: input.actor.trim().to_string(),
+        decided_by: None,
+    })
+}
+
+fn ltl_decide_reweigh_reclass_change(
+    change: &LtlReweighReclassChange,
+    approval_state: &str,
+    customer_dispute_state: &str,
+    actor: &str,
+) -> Result<LtlReweighReclassChange, &'static str> {
+    if !ltl_valid_reweigh_reclass_approval_state(approval_state) {
+        return Err("ltl_reweigh_reclass_approval_state_invalid");
+    }
+    if !ltl_valid_reweigh_reclass_dispute_state(customer_dispute_state) {
+        return Err("ltl_reweigh_reclass_dispute_state_invalid");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_reweigh_reclass_decision_actor_required");
+    }
+
+    let mut next = change.clone();
+    next.approval_state = approval_state.trim().to_string();
+    next.customer_dispute_state = customer_dispute_state.trim().to_string();
+    next.decided_by = Some(actor.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_reweigh_reclass_audit_event(change: &LtlReweighReclassChange, operation: &str) -> String {
+    format!(
+        "ltl_reweigh_reclass_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        change.change_id,
+        change.change_type,
+        change.approval_state,
+        change.customer_dispute_state,
+        change.decided_by.as_deref().unwrap_or(&change.actor)
+    )
+}
+
+fn ltl_valid_claim_sources() -> Vec<&'static str> {
+    LTL_CLAIM_SOURCES.to_vec()
+}
+
+fn ltl_valid_claim_source(source_type: &str) -> bool {
+    LTL_CLAIM_SOURCES.contains(&source_type.trim())
+}
+
+fn ltl_valid_claim_status(status: &str) -> bool {
+    LTL_CLAIM_STATUSES.contains(&status.trim())
+}
+
+fn ltl_trimmed_nonempty_documents(documents: &[String]) -> Vec<String> {
+    documents
+        .iter()
+        .map(|document| document.trim())
+        .filter(|document| !document.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn ltl_create_claim(input: &LtlClaimInput) -> Result<LtlClaim, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_claim_order_required");
+    }
+    let source_type = input.source_type.trim();
+    if !ltl_valid_claim_source(source_type) {
+        return Err("ltl_claim_source_invalid");
+    }
+    if input.carrier.trim().is_empty() {
+        return Err("ltl_claim_carrier_required");
+    }
+    if input.deadline.trim().is_empty() {
+        return Err("ltl_claim_deadline_required");
+    }
+    if input.liability_cents < 0 {
+        return Err("ltl_claim_liability_invalid");
+    }
+    if !ltl_valid_claim_status(&input.status) {
+        return Err("ltl_claim_status_invalid");
+    }
+
+    let claim_documents = ltl_trimmed_nonempty_documents(&input.claim_documents);
+    let photos = ltl_trimmed_nonempty_documents(&input.photos);
+    let evidence_count = claim_documents.len() + photos.len();
+    if evidence_count == 0 {
+        return Err("ltl_claim_document_required");
+    }
+
+    Ok(LtlClaim {
+        claim_id: format!("{order_id}-{source_type}-claim"),
+        order_id: order_id.to_string(),
+        source_type: source_type.to_string(),
+        carrier: input.carrier.trim().to_string(),
+        claim_documents,
+        photos,
+        deadline: input.deadline.trim().to_string(),
+        liability_cents: input.liability_cents,
+        status: input.status.trim().to_string(),
+        actor: input.actor.trim().to_string(),
+        evidence_count,
+        status_note: None,
+        updated_by: None,
+    })
+}
+
+fn ltl_update_claim_status(
+    claim: &LtlClaim,
+    status: &str,
+    note: &str,
+    actor: &str,
+) -> Result<LtlClaim, &'static str> {
+    if !ltl_valid_claim_status(status) {
+        return Err("ltl_claim_status_invalid");
+    }
+    if note.trim().is_empty() {
+        return Err("ltl_claim_status_note_required");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_claim_actor_required");
+    }
+
+    let mut next = claim.clone();
+    next.status = status.trim().to_string();
+    next.status_note = Some(note.trim().to_string());
+    next.updated_by = Some(actor.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_claim_audit_event(claim: &LtlClaim, operation: &str, actor: &str) -> String {
+    format!(
+        "ltl_claim_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        claim.claim_id,
+        claim.order_id,
+        claim.source_type,
+        claim.status,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_margin_approval_state(state: &str) -> bool {
+    LTL_MARGIN_APPROVAL_STATES.contains(&state.trim())
+}
+
+fn ltl_user_can_view_margin(permissions: &[&str]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.trim(),
+            "ltl.margin.view"
+                | "ltl.orders.billing"
+                | "ltl.orders.admin"
+                | "search.accounting"
+                | "search.admin"
+        )
+    })
+}
+
+fn ltl_margin_percent_bps(margin_cents: i64, revenue_cents: i64) -> i64 {
+    if revenue_cents <= 0 {
+        0
+    } else {
+        (margin_cents * 10_000) / revenue_cents
+    }
+}
+
+fn ltl_evaluate_margin_controls(
+    input: &LtlMarginControlInput,
+    permissions: &[&str],
+) -> Result<LtlMarginControlState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_margin_order_required");
+    }
+    if input.revenue_cents < 0
+        || input.carrier_cost_cents < 0
+        || input.accessorial_cost_cents < 0
+        || input.actual_cost_cents < 0
+    {
+        return Err("ltl_margin_amount_invalid");
+    }
+    if !ltl_valid_margin_approval_state(&input.approval_state) {
+        return Err("ltl_margin_approval_state_invalid");
+    }
+
+    let expected_margin_cents =
+        input.revenue_cents - input.carrier_cost_cents - input.accessorial_cost_cents
+            + input.adjustment_cents;
+    let actual_margin_cents = input.revenue_cents - input.actual_cost_cents;
+    let margin_state = if actual_margin_cents < 0 {
+        "negative_margin"
+    } else if ltl_margin_percent_bps(actual_margin_cents, input.revenue_cents) < 500 {
+        "approval_required"
+    } else {
+        "healthy"
+    };
+    let approval_state = if margin_state == "healthy" {
+        "not_required"
+    } else {
+        input.approval_state.trim()
+    };
+    let can_release = margin_state == "healthy" || approval_state == "approved";
+
+    Ok(LtlMarginControlState {
+        order_id: order_id.to_string(),
+        revenue_cents: input.revenue_cents,
+        carrier_cost_cents: input.carrier_cost_cents,
+        accessorial_cost_cents: input.accessorial_cost_cents,
+        adjustment_cents: input.adjustment_cents,
+        actual_cost_cents: input.actual_cost_cents,
+        expected_margin_cents,
+        actual_margin_cents,
+        expected_margin_percent_bps: ltl_margin_percent_bps(
+            expected_margin_cents,
+            input.revenue_cents,
+        ),
+        actual_margin_percent_bps: ltl_margin_percent_bps(actual_margin_cents, input.revenue_cents),
+        approval_state: approval_state.to_string(),
+        margin_state: margin_state.to_string(),
+        can_release,
+        sensitive_values_restricted: !ltl_user_can_view_margin(permissions),
+        actor: input.actor.trim().to_string(),
+        approved_by: None,
+    })
+}
+
+fn ltl_margin_visible_value(state: &LtlMarginControlState, cents: i64) -> String {
+    if state.sensitive_values_restricted {
+        "Restricted".to_string()
+    } else {
+        ltl_format_cents(cents)
+    }
+}
+
+fn ltl_approve_margin_controls(
+    state: &LtlMarginControlState,
+    approval_state: &str,
+    actor: &str,
+) -> Result<LtlMarginControlState, &'static str> {
+    if !ltl_valid_margin_approval_state(approval_state) || approval_state == "not_required" {
+        return Err("ltl_margin_approval_state_invalid");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_margin_approval_actor_required");
+    }
+
+    let mut next = state.clone();
+    next.approval_state = approval_state.trim().to_string();
+    next.can_release = next.margin_state == "healthy" || next.approval_state == "approved";
+    next.approved_by = Some(actor.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_margin_controls_audit_event(
+    state: &LtlMarginControlState,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_margin_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.approval_state,
+        state.expected_margin_cents,
+        state.actual_margin_cents,
+        actor.trim()
+    )
+}
+
 fn ltl_valid_pickup_window(window: &str) -> bool {
     let Some((start, end)) = window.trim().split_once('-') else {
         return false;
@@ -2474,6 +4143,10 @@ fn ltl_order_intake_draft_is_empty(draft: &LtlOrderIntakeDraft) -> bool {
         && draft.document_management.is_none()
         && draft.customer_notifications.is_empty()
         && draft.carrier_communications.is_empty()
+        && draft.billing_readiness.is_none()
+        && draft.reweigh_reclass_changes.is_empty()
+        && draft.claims.is_empty()
+        && draft.margin_controls.is_none()
         && draft.pickup_schedule.is_none()
         && draft.consolidation_candidates.is_empty()
         && draft.routing_guide_result.is_none()
@@ -3010,6 +4683,233 @@ fn ltl_order_intake_request_carrier_update_signal(draft: RwSignal<LtlOrderIntake
     });
 }
 
+fn ltl_order_intake_evaluate_billing_readiness_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let document_management = draft.document_management.clone().unwrap_or_default();
+        let has_document = |document_type: &str| {
+            document_management.documents.iter().any(|document| {
+                document.document_type == document_type && document.release_state == "available"
+            })
+        };
+        let order_id = if document_management.order_id.trim().is_empty() {
+            "draft-ltl-order".to_string()
+        } else {
+            document_management.order_id.clone()
+        };
+        let input = LtlBillingReadinessInput {
+            order_id,
+            has_pod: has_document("pod"),
+            has_carrier_invoice: has_document("invoice"),
+            quoted_rate_cents: draft
+                .rating_request
+                .as_ref()
+                .and_then(|rating| rating.rate_options.first())
+                .map(|rate| rate.cost_cents + rate.fuel_cents + rate.accessorial_cents),
+            accessorials_approved: draft.exceptions.iter().all(|exception| {
+                !matches!(
+                    exception.exception_type.as_str(),
+                    "damage" | "shortage" | "refusal"
+                ) || exception.state == "resolved"
+            }),
+            reweigh_resolved: draft.exceptions.iter().all(|exception| {
+                exception.exception_type != "reweigh" || exception.state == "resolved"
+            }),
+            reclass_resolved: draft.exceptions.iter().all(|exception| {
+                exception.exception_type != "reclass" || exception.state == "resolved"
+            }),
+            customer_billing_rules_passed: !draft.billing_terms.trim().is_empty(),
+            missing_documents: document_management.missing_required_documents.clone(),
+        };
+        if let Ok(readiness) = ltl_evaluate_billing_readiness(&input) {
+            draft.billing_readiness = Some(readiness);
+        }
+    });
+}
+
+fn ltl_order_intake_add_reweigh_reclass_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let original_cost_cents = draft
+            .rating_request
+            .as_ref()
+            .and_then(|rating| rating.rate_options.first())
+            .map(|rate| rate.cost_cents + rate.fuel_cents + rate.accessorial_cents)
+            .unwrap_or(0);
+        let carrier = draft
+            .carrier_selection
+            .as_ref()
+            .map(|selection| selection.carrier.clone())
+            .filter(|carrier| !carrier.trim().is_empty())
+            .unwrap_or_else(|| "Selected carrier".to_string());
+        let evidence_documents: Vec<String> = draft
+            .document_management
+            .as_ref()
+            .map(|management| {
+                management
+                    .documents
+                    .iter()
+                    .filter(|document| document.release_state == "available")
+                    .map(|document| document.document_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let evidence_documents = if evidence_documents.is_empty() {
+            vec!["scale-ticket-draft".to_string()]
+        } else {
+            evidence_documents
+        };
+        let original_weight_lbs = draft
+            .weight
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|weight| *weight > 0)
+            .unwrap_or(1_000);
+        let revised_weight_lbs = original_weight_lbs + 120;
+        let original_class = draft.freight_class.trim();
+        let request = LtlReweighReclassInput {
+            order_id: "draft-ltl-order".to_string(),
+            change_type: "reweigh".to_string(),
+            carrier,
+            original_weight_lbs,
+            revised_weight_lbs,
+            original_class: if original_class.is_empty() {
+                "70".to_string()
+            } else {
+                original_class.to_string()
+            },
+            revised_class: if original_class.is_empty() {
+                "70".to_string()
+            } else {
+                original_class.to_string()
+            },
+            original_cost_cents,
+            revised_cost_cents: original_cost_cents + 12_500,
+            revenue_cents: original_cost_cents + 30_000,
+            evidence_documents,
+            approval_state: "pending".to_string(),
+            customer_dispute_state: "not_disputed".to_string(),
+            actor: "operator@saber.example".to_string(),
+        };
+        if let Ok(change) = ltl_create_reweigh_reclass_change(&request) {
+            draft
+                .reweigh_reclass_changes
+                .retain(|existing| existing.change_id != change.change_id);
+            draft.reweigh_reclass_changes.push(change);
+        }
+    });
+}
+
+fn ltl_order_intake_start_claim_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let source_type = draft
+            .exceptions
+            .iter()
+            .find(|exception| ltl_valid_claim_source(&exception.exception_type))
+            .map(|exception| exception.exception_type.clone())
+            .unwrap_or_else(|| "damage".to_string());
+        let carrier = draft
+            .carrier_selection
+            .as_ref()
+            .map(|selection| selection.carrier.clone())
+            .or_else(|| {
+                draft
+                    .exceptions
+                    .iter()
+                    .find(|exception| !exception.carrier.trim().is_empty())
+                    .map(|exception| exception.carrier.clone())
+            })
+            .unwrap_or_else(|| "Selected carrier".to_string());
+        let claim_documents: Vec<String> = draft
+            .document_management
+            .as_ref()
+            .map(|management| {
+                management
+                    .documents
+                    .iter()
+                    .filter(|document| document.document_type == "claim_document")
+                    .map(|document| document.document_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let photos: Vec<String> = draft
+            .document_management
+            .as_ref()
+            .map(|management| {
+                management
+                    .documents
+                    .iter()
+                    .filter(|document| document.document_type == "photo")
+                    .map(|document| document.document_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let claim_documents = if claim_documents.is_empty() && photos.is_empty() {
+            vec!["claim-document-draft".to_string()]
+        } else {
+            claim_documents
+        };
+        let request = LtlClaimInput {
+            order_id: "draft-ltl-order".to_string(),
+            source_type,
+            carrier,
+            claim_documents,
+            photos,
+            deadline: "2026-08-15".to_string(),
+            liability_cents: draft
+                .rating_request
+                .as_ref()
+                .and_then(|rating| rating.rate_options.first())
+                .map(|rate| rate.liability_limit_cents)
+                .unwrap_or(100_000),
+            status: "open".to_string(),
+            actor: "claims@saber.example".to_string(),
+        };
+        if let Ok(claim) = ltl_create_claim(&request) {
+            draft
+                .claims
+                .retain(|existing| existing.claim_id != claim.claim_id);
+            draft.claims.push(claim);
+        }
+    });
+}
+
+fn ltl_order_intake_evaluate_margin_controls_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let rate_total_cents = draft
+            .rating_request
+            .as_ref()
+            .and_then(|rating| rating.rate_options.first())
+            .map(|rate| rate.cost_cents + rate.fuel_cents + rate.accessorial_cents)
+            .unwrap_or(0);
+        let accessorial_cost_cents = (draft.accessorial_codes.len() as i64) * 2_500;
+        let reweigh_adjustment_cents: i64 = draft
+            .reweigh_reclass_changes
+            .iter()
+            .map(|change| -change.margin_impact_cents)
+            .sum();
+        let claim_reserve_cents: i64 = draft
+            .claims
+            .iter()
+            .map(|claim| claim.liability_cents.min(25_000))
+            .sum();
+        let actual_cost_cents =
+            rate_total_cents + accessorial_cost_cents + reweigh_adjustment_cents;
+        let input = LtlMarginControlInput {
+            order_id: "draft-ltl-order".to_string(),
+            revenue_cents: rate_total_cents + 35_000,
+            carrier_cost_cents: rate_total_cents,
+            accessorial_cost_cents,
+            adjustment_cents: claim_reserve_cents,
+            actual_cost_cents,
+            approval_state: "pending".to_string(),
+            actor: "operator@saber.example".to_string(),
+        };
+        if let Ok(margin_controls) = ltl_evaluate_margin_controls(&input, &["ltl.margin.view"]) {
+            draft.margin_controls = Some(margin_controls);
+        }
+    });
+}
+
 fn ltl_order_intake_schedule_pickup_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
     draft.update(|draft| {
         let Some(carrier) = draft.carrier_selection.as_ref() else {
@@ -3268,6 +5168,26 @@ pub fn LtlOrdersPage() -> impl IntoView {
             String::new()
         }
     });
+    let current_filters: Memo<LtlOrderSearchFilters> = create_memo(move |_| {
+        let query = query.get();
+        LtlOrderSearchFilters {
+            q: query.get("q").cloned(),
+            order: query.get("order").cloned(),
+            load: query.get("load").cloned(),
+            customer: query.get("customer").cloned(),
+            shipper: query.get("shipper").cloned(),
+            consignee: query.get("consignee").cloned(),
+            carrier: query.get("carrier").cloned(),
+            pro: query.get("pro").cloned(),
+            bol: query.get("bol").cloned(),
+            po: query.get("po").cloned(),
+            date: query.get("date").cloned(),
+            status: query.get("status").cloned(),
+            exception: query.get("exception").cloned(),
+            billing_state: query.get("billing_state").cloned(),
+            sort: query.get("sort").cloned(),
+        }
+    });
 
     view! {
         <section class="feature-page ltl-orders-page">
@@ -3287,15 +5207,54 @@ pub fn LtlOrdersPage() -> impl IntoView {
                         }).collect_view()}
                     </nav>
 
+                    <nav class="ltl-saved-views" aria-label="LTL saved views">
+                        {ltl_order_default_saved_views().into_iter().map(|saved_view| {
+                            let href = ltl_order_saved_view_href(&saved_view);
+                            view! {
+                                <a href=href>{saved_view.label}</a>
+                            }
+                        }).collect_view()}
+                    </nav>
+
+                    <div class="ltl-bulk-actions" aria-label="LTL bulk actions">
+                        <span>{format!("Bulk route: {}", ltl_order_bulk_actions_route())}</span>
+                        <button type="button" data-bulk-action="assign_owner">"Assign Owner"</button>
+                        <button type="button" data-bulk-action="request_tracking">"Request Tracking"</button>
+                        <a href=ltl_order_bulk_export_route() data-bulk-action="export">"Export"</a>
+                        <a href=ltl_order_bulk_print_route() data-bulk-action="print_labels_bol">"Print Labels/BOL"</a>
+                        <button type="button" data-bulk-action="update_status">"Update Status"</button>
+                        <button type="button" data-bulk-action="archive">"Archive"</button>
+                    </div>
+
                     <div class="grid-header">
                         <div>
                             <h2>"LTL Orders"</h2>
-                            <p class="ltl-orders-route-note">"Table route: /ltl-orders"</p>
+                            <p class="ltl-orders-route-note">{move || format!("Data route: {}", ltl_order_search_route(&current_filters.get()))}</p>
                         </div>
                         <div class="grid-tools">
                             <button type="button">"Columns"</button>
                             <button type="button">"Export"</button>
                         </div>
+                    </div>
+
+                    <div class="ltl-orders-filter-bar" aria-label="LTL order filters">
+                        <a href=move || ltl_order_browser_filter_href(&LtlOrderSearchFilters {
+                            q: Some("".to_string()),
+                            ..current_filters.get()
+                        })>"Search"</a>
+                        <a href=move || ltl_order_browser_filter_href(&LtlOrderSearchFilters {
+                            status: Some("in_transit".to_string()),
+                            ..current_filters.get()
+                        })>"In Transit"</a>
+                        <a href=move || ltl_order_browser_filter_href(&LtlOrderSearchFilters {
+                            exception: Some("damage".to_string()),
+                            ..current_filters.get()
+                        })>"Damage"</a>
+                        <a href=move || ltl_order_browser_filter_href(&LtlOrderSearchFilters {
+                            billing_state: Some("billing_hold".to_string()),
+                            ..current_filters.get()
+                        })>"Billing Hold"</a>
+                        <a href="/ltl-orders">"Clear"</a>
                     </div>
 
                     <div class="table-wrap ltl-orders-table-wrap" aria-label="LTL order table">
@@ -3756,6 +5715,42 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                                                     {communications.into_iter().map(|communication| view! {
                                                         <span>{format!("{}: {} ({})", communication.request_type, communication.response_state, communication.channel)}</span>
                                                     }).collect_view()}
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| ltl_order_intake_evaluate_billing_readiness_signal(draft)
+                                                    >
+                                                        "Billing"
+                                                    </button>
+                                                </div>
+                                            })
+                                        }
+                                    }}
+                                    {move || {
+                                        draft.get().billing_readiness.map(|readiness| view! {
+                                            <div class="ltl-billing-readiness-summary" aria-label="Billing readiness">
+                                                <span>{format!("Billing: {}", readiness.state)}</span>
+                                                <span>{format!("Blockers: {}", readiness.blockers.len())}</span>
+                                                <span>{format!("Handoff: {}", if readiness.can_handoff { "ready" } else { "blocked" })}</span>
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_add_reweigh_reclass_signal(draft)
+                                                >
+                                                    "Reweigh/Reclass"
+                                                </button>
+                                            </div>
+                                        })
+                                    }}
+                                    {move || {
+                                        let changes = draft.get().reweigh_reclass_changes;
+                                        if changes.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-reweigh-reclass-summary" aria-label="Reweigh and reclass changes">
+                                                    {changes.into_iter().map(|change| view! {
+                                                        <span>{format!("{}: {} lbs {} -> {} ({})", change.change_type, change.revised_weight_lbs, change.original_class, change.revised_class, change.approval_state)}</span>
+                                                    }).collect_view()}
+                                                    <span>{format!("Evidence: {}", draft.get().reweigh_reclass_changes.iter().map(|change| change.evidence_documents.len()).sum::<usize>())}</span>
                                                 </div>
                                             })
                                         }
@@ -3861,9 +5856,47 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                                                     {exceptions.into_iter().map(|exception| view! {
                                                         <span>{format!("{}: {} ({})", exception.label, exception.state, exception.owner)}</span>
                                                     }).collect_view()}
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| ltl_order_intake_start_claim_signal(draft)
+                                                    >
+                                                        "Claim"
+                                                    </button>
                                                 </div>
                                             })
                                         }
+                                    }}
+                                    {move || {
+                                        let claims = draft.get().claims;
+                                        if claims.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-claims-summary" aria-label="LTL claims">
+                                                    {claims.into_iter().map(|claim| view! {
+                                                        <span>{format!("{}: {} ({})", claim.source_type, claim.status, ltl_format_cents(claim.liability_cents))}</span>
+                                                    }).collect_view()}
+                                                    <span>{format!("Evidence: {}", draft.get().claims.iter().map(|claim| claim.evidence_count).sum::<usize>())}</span>
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| ltl_order_intake_evaluate_margin_controls_signal(draft)
+                                                    >
+                                                        "Margin"
+                                                    </button>
+                                                </div>
+                                            })
+                                        }
+                                    }}
+                                    {move || {
+                                        draft.get().margin_controls.map(|margin| view! {
+                                            <div class="ltl-margin-controls-summary" aria-label="LTL margin controls">
+                                                <span>{format!("Margin: {}", margin.margin_state)}</span>
+                                                <span>{format!("Expected: {}", ltl_margin_visible_value(&margin, margin.expected_margin_cents))}</span>
+                                                <span>{format!("Actual: {}", ltl_margin_visible_value(&margin, margin.actual_margin_cents))}</span>
+                                                <span>{format!("Approval: {}", margin.approval_state)}</span>
+                                                <span>{format!("Release: {}", if margin.can_release { "ready" } else { "blocked" })}</span>
+                                            </div>
+                                        })
                                     }}
                                 </div>
                             }.into_view(),
@@ -4088,6 +6121,269 @@ mod tests {
         assert_eq!(ltl_sort_aria("status", "status_asc"), "ascending");
         assert_eq!(ltl_sort_aria("status", "status_desc"), "descending");
         assert_eq!(ltl_sort_aria("status", "carrier_desc"), "none");
+    }
+
+    #[test]
+    fn ltl_order_search_filters_preserve_url_state_and_reject_invalid_filters() {
+        assert_eq!(
+            ltl_order_search_route(&LtlOrderSearchFilters {
+                q: Some("po-991 bol-441".to_string()),
+                status: Some("in_transit".to_string()),
+                exception: Some("damage".to_string()),
+                billing_state: Some("billing_hold".to_string()),
+                date: Some("2026-06-01".to_string()),
+                ..Default::default()
+            }),
+            "/api/ltl/orders?q=po-991%20bol-441&date=2026-06-01&status=in_transit&exception=damage&billing_state=billing_hold"
+        );
+        assert_eq!(
+            ltl_order_browser_filter_href(
+                &LtlOrderSearchFilters {
+                    customer: Some("Acme Foods".to_string()),
+                    carrier: Some("Carrier A".to_string()),
+                    pro: Some("PRO123".to_string()),
+                    bol: Some("BOL123".to_string()),
+                    po: Some("PO123".to_string()),
+                    sort: Some("pickup_desc".to_string()),
+                    ..Default::default()
+                }
+            ),
+            "/ltl-orders?customer=Acme%20Foods&carrier=Carrier%20A&pro=PRO123&bol=BOL123&po=PO123&sort=pickup_desc"
+        );
+        assert_eq!(
+            ltl_supported_search_filter_keys(),
+            vec![
+                "q",
+                "order",
+                "load",
+                "customer",
+                "shipper",
+                "consignee",
+                "carrier",
+                "pro",
+                "bol",
+                "po",
+                "date",
+                "status",
+                "exception",
+                "billing_state",
+                "sort"
+            ]
+        );
+        assert!(ltl_order_search_filters_valid(&LtlOrderSearchFilters {
+            order: Some("ltl-101".to_string()),
+            load: Some("load-101".to_string()),
+            shipper: Some("Origin Warehouse".to_string()),
+            consignee: Some("Destination Store".to_string()),
+            status: Some("delivered".to_string()),
+            billing_state: Some("billing_ready".to_string()),
+            sort: Some("status_asc".to_string()),
+            ..Default::default()
+        }));
+        assert_eq!(
+            ltl_order_search_filter_errors(&LtlOrderSearchFilters {
+                date: Some("06/01/2026".to_string()),
+                status: Some("moving".to_string()),
+                exception: Some("weather".to_string()),
+                billing_state: Some("ready-ish".to_string()),
+                sort: Some("hacker_desc".to_string()),
+                ..Default::default()
+            }),
+            vec![
+                "ltl_filter_date_invalid",
+                "ltl_filter_status_invalid",
+                "ltl_filter_exception_invalid",
+                "ltl_filter_billing_state_invalid",
+                "ltl_filter_sort_invalid"
+            ]
+        );
+    }
+
+    #[test]
+    fn ltl_saved_views_map_to_filters_and_use_user_scoped_storage() {
+        assert_eq!(ltl_order_saved_views_route(), "/api/ltl/orders/saved-views");
+        assert_eq!(
+            ltl_order_saved_view_route(":view_id"),
+            "/api/ltl/orders/saved-views/:view_id"
+        );
+        assert_eq!(
+            ltl_order_saved_view_storage_key(Some("Dispatcher@Saber.Example")),
+            "sabertms.ltl-orders.saved-views.dispatcher@saber.example"
+        );
+        assert_eq!(
+            ltl_order_saved_view_storage_key(None),
+            "sabertms.ltl-orders.saved-views.workspace"
+        );
+        assert_eq!(
+            ltl_order_default_saved_views()
+                .iter()
+                .map(|view| view.label)
+                .collect::<Vec<_>>(),
+            vec![
+                "Open",
+                "Needs Pickup",
+                "In Transit",
+                "Delivery Today",
+                "Exceptions",
+                "Missing POD",
+                "Billing Hold",
+                "Claims",
+                "Completed"
+            ]
+        );
+
+        let needs_pickup = ltl_order_saved_view("needs_pickup").expect("view exists");
+        assert_eq!(needs_pickup.filters.status.as_deref(), Some("tendered"));
+        assert_eq!(
+            ltl_order_saved_view_href(&needs_pickup),
+            "/ltl-orders?status=tendered&sort=pickup_asc"
+        );
+
+        let missing_pod = ltl_order_saved_view("missing_pod").expect("view exists");
+        assert_eq!(
+            missing_pod.filters.billing_state.as_deref(),
+            Some("missing_document")
+        );
+        assert_eq!(missing_pod.filters.q.as_deref(), Some("pod"));
+
+        let custom = LtlSavedView {
+            view_id: "customer_acme".to_string(),
+            label: "Acme Billing Holds",
+            filters: LtlOrderSearchFilters {
+                customer: Some("Acme Foods".to_string()),
+                billing_state: Some("billing_hold".to_string()),
+                sort: Some("customer_asc".to_string()),
+                ..Default::default()
+            },
+            user_scoped: true,
+            system: false,
+        };
+        assert_eq!(ltl_validate_saved_view(&custom), Ok(()));
+        assert_eq!(
+            ltl_order_saved_view_href(&custom),
+            "/ltl-orders?customer=Acme%20Foods&billing_state=billing_hold&sort=customer_asc"
+        );
+
+        let invalid = LtlSavedView {
+            filters: LtlOrderSearchFilters {
+                status: Some("not_real".to_string()),
+                ..Default::default()
+            },
+            ..custom
+        };
+        assert_eq!(
+            ltl_validate_saved_view(&invalid).unwrap_err(),
+            "ltl_saved_view_filter_invalid"
+        );
+    }
+
+    #[test]
+    fn ltl_bulk_actions_validate_each_order_and_report_partial_results() {
+        assert_eq!(ltl_order_bulk_actions_route(), "/api/ltl/orders/bulk");
+        assert_eq!(ltl_order_bulk_export_route(), "/api/ltl/orders/bulk/export");
+        assert_eq!(ltl_order_bulk_print_route(), "/api/ltl/orders/bulk/print");
+        assert_eq!(
+            ltl_supported_bulk_actions(),
+            vec![
+                "assign_owner",
+                "request_tracking",
+                "export",
+                "print_labels_bol",
+                "update_status",
+                "archive"
+            ]
+        );
+
+        let request = LtlBulkActionRequest {
+            action: "assign_owner".to_string(),
+            order_ids: vec![
+                "ltl-101".to_string(),
+                " ".to_string(),
+                "ltl-102".to_string(),
+            ],
+            owner: Some("dispatcher@saber.example".to_string()),
+            status: None,
+            actor: "lead@saber.example".to_string(),
+        };
+        let result = ltl_validate_bulk_action(&request, &["ltl.orders.edit"]).unwrap();
+        assert_eq!(result.total, 3);
+        assert_eq!(
+            result.succeeded,
+            vec!["ltl-101".to_string(), "ltl-102".to_string()]
+        );
+        assert_eq!(
+            result.failed,
+            vec![LtlBulkActionFailure {
+                order_id: "".to_string(),
+                error: "ltl_bulk_order_required".to_string(),
+            }]
+        );
+        assert_eq!(result.state, "partial_success");
+        assert_eq!(
+            ltl_bulk_action_summary(&result, "lead@saber.example"),
+            "ltl_bulk:assign_owner:2:1:lead@saber.example"
+        );
+
+        let mut status_request = request.clone();
+        status_request.action = "update_status".to_string();
+        status_request.status = Some("delivered".to_string());
+        assert_eq!(
+            ltl_validate_bulk_action(&status_request, &["ltl.orders.edit"])
+                .unwrap()
+                .state,
+            "partial_success"
+        );
+
+        status_request.status = Some("moving".to_string());
+        assert_eq!(
+            ltl_validate_bulk_action(&status_request, &["ltl.orders.edit"]).unwrap_err(),
+            "ltl_bulk_status_invalid"
+        );
+
+        let mut export_request = request.clone();
+        export_request.action = "export".to_string();
+        assert_eq!(
+            ltl_validate_bulk_action(&export_request, &["ltl.orders.view"]).unwrap_err(),
+            "ltl_permission_export_required"
+        );
+        assert_eq!(
+            ltl_validate_bulk_action(&export_request, &["search.export"])
+                .unwrap()
+                .state,
+            "partial_success"
+        );
+
+        let mut print_request = request.clone();
+        print_request.action = "print_labels_bol".to_string();
+        assert_eq!(
+            ltl_validate_bulk_action(&print_request, &["search.documents"])
+                .unwrap()
+                .state,
+            "partial_success"
+        );
+
+        let mut tracking_request = request.clone();
+        tracking_request.action = "request_tracking".to_string();
+        assert_eq!(
+            ltl_validate_bulk_action(&tracking_request, &["ltl.orders.view"])
+                .unwrap()
+                .state,
+            "partial_success"
+        );
+
+        let mut invalid = request.clone();
+        invalid.action = "sync_warpspeed".to_string();
+        assert_eq!(
+            ltl_validate_bulk_action(&invalid, &["ltl.orders.admin"]).unwrap_err(),
+            "ltl_bulk_action_invalid"
+        );
+
+        let mut missing_owner = request.clone();
+        missing_owner.owner = Some(" ".to_string());
+        assert_eq!(
+            ltl_validate_bulk_action(&missing_owner, &["ltl.orders.edit"]).unwrap_err(),
+            "ltl_bulk_owner_required"
+        );
     }
 
     #[test]
@@ -5556,6 +7852,555 @@ mod tests {
         assert_eq!(
             ltl_carrier_communication_audit_event(&responded, "operator@saber.example"),
             "ltl_carrier_communication:ltl-101-tracking_update-email-20260707T220000Z:tracking_update:received:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_billing_readiness_blocks_handoff_until_required_data_is_ready() {
+        assert_eq!(
+            ltl_order_billing_readiness_route(":order_id"),
+            "/api/ltl/orders/:order_id/billing-readiness"
+        );
+        assert_eq!(
+            ltl_order_billing_handoff_route(":order_id"),
+            "/api/ltl/orders/:order_id/billing-handoff"
+        );
+
+        let ready = LtlBillingReadinessInput {
+            order_id: "ltl-101".to_string(),
+            has_pod: true,
+            has_carrier_invoice: true,
+            quoted_rate_cents: Some(125_000),
+            accessorials_approved: true,
+            reweigh_resolved: true,
+            reclass_resolved: true,
+            customer_billing_rules_passed: true,
+            missing_documents: vec![],
+        };
+        let ready_state = ltl_evaluate_billing_readiness(&ready).expect("ready input validates");
+        assert_eq!(ready_state.state, "billing_ready");
+        assert_eq!(ready_state.can_handoff, true);
+        assert_eq!(ready_state.blockers, Vec::<String>::new());
+        assert_eq!(
+            ltl_billing_handoff(&ready_state, "billing@saber.example").expect("handoff allowed"),
+            "ltl_billing_handoff:ltl-101:billing_ready:billing@saber.example"
+        );
+
+        let blocked = LtlBillingReadinessInput {
+            has_pod: false,
+            has_carrier_invoice: false,
+            quoted_rate_cents: None,
+            accessorials_approved: false,
+            reweigh_resolved: false,
+            reclass_resolved: false,
+            customer_billing_rules_passed: false,
+            missing_documents: vec!["pod".to_string(), "carrier_invoice".to_string()],
+            ..ready
+        };
+        let blocked_state =
+            ltl_evaluate_billing_readiness(&blocked).expect("blocked input validates");
+        assert_eq!(blocked_state.state, "billing_hold");
+        assert_eq!(blocked_state.can_handoff, false);
+        assert_eq!(
+            blocked_state.blockers,
+            vec![
+                "pod_missing",
+                "carrier_invoice_missing",
+                "quoted_rate_missing",
+                "accessorials_unapproved",
+                "reweigh_unresolved",
+                "reclass_unresolved",
+                "customer_billing_rule_failed",
+                "missing_document:pod",
+                "missing_document:carrier_invoice"
+            ]
+        );
+        assert_eq!(
+            ltl_billing_handoff(&blocked_state, "billing@saber.example").unwrap_err(),
+            "ltl_billing_handoff_blocked"
+        );
+        assert_eq!(
+            ltl_billing_readiness_audit_event(&blocked_state, "operator@saber.example"),
+            "ltl_billing_readiness:ltl-101:billing_hold:9:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_reweigh_reclass_workflow_requires_evidence_approval_and_audits_decisions() {
+        assert_eq!(
+            ltl_order_reweigh_reclass_route(":order_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_decision_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/decision"
+        );
+
+        let request = LtlReweighReclassInput {
+            order_id: "ltl-101".to_string(),
+            change_type: "reweigh".to_string(),
+            carrier: "Carrier A".to_string(),
+            original_weight_lbs: 1_000,
+            revised_weight_lbs: 1_240,
+            original_class: "70".to_string(),
+            revised_class: "70".to_string(),
+            original_cost_cents: 125_000,
+            revised_cost_cents: 142_500,
+            revenue_cents: 165_000,
+            evidence_documents: vec!["scale-ticket-1".to_string()],
+            approval_state: "pending".to_string(),
+            customer_dispute_state: "not_disputed".to_string(),
+            actor: "operator@saber.example".to_string(),
+        };
+
+        let change = ltl_create_reweigh_reclass_change(&request).expect("change validates");
+        assert_eq!(change.change_id, "ltl-101-reweigh");
+        assert_eq!(change.margin_impact_cents, -17_500);
+        assert_eq!(change.approval_state, "pending");
+        assert_eq!(change.customer_dispute_state, "not_disputed");
+
+        let approved = ltl_decide_reweigh_reclass_change(
+            &change,
+            "approved",
+            "customer_disputed",
+            "manager@saber.example",
+        )
+        .expect("decision validates");
+        assert_eq!(approved.approval_state, "approved");
+        assert_eq!(approved.customer_dispute_state, "customer_disputed");
+        assert_eq!(
+            approved.decided_by.as_deref(),
+            Some("manager@saber.example")
+        );
+
+        let missing_evidence = LtlReweighReclassInput {
+            evidence_documents: vec![],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_reweigh_reclass_change(&missing_evidence).unwrap_err(),
+            "ltl_reweigh_reclass_evidence_required"
+        );
+
+        let reclass = LtlReweighReclassInput {
+            change_type: "reclass".to_string(),
+            revised_class: "92.5".to_string(),
+            evidence_documents: vec!["inspection-photo-1".to_string()],
+            ..request
+        };
+        let reclass_change =
+            ltl_create_reweigh_reclass_change(&reclass).expect("reclass validates");
+        assert_eq!(reclass_change.change_type, "reclass");
+        assert_eq!(
+            reclass_change.evidence_documents,
+            vec!["inspection-photo-1"]
+        );
+
+        assert_eq!(
+            ltl_reweigh_reclass_audit_event(&approved, "decision"),
+            "ltl_reweigh_reclass_decision:ltl-101-reweigh:reweigh:approved:customer_disputed:manager@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_claims_workflow_starts_from_osd_sources_tracks_documents_and_audits_status() {
+        assert_eq!(
+            ltl_order_claims_route(":order_id"),
+            "/api/ltl/orders/:order_id/claims"
+        );
+        assert_eq!(
+            ltl_order_claim_route(":order_id", ":claim_id"),
+            "/api/ltl/orders/:order_id/claims/:claim_id"
+        );
+        assert_eq!(
+            ltl_order_claim_documents_route(":order_id", ":claim_id"),
+            "/api/ltl/orders/:order_id/claims/:claim_id/documents"
+        );
+        assert_eq!(
+            ltl_valid_claim_sources(),
+            vec!["damage", "shortage", "loss", "refusal"]
+        );
+
+        let request = LtlClaimInput {
+            order_id: "ltl-101".to_string(),
+            source_type: "damage".to_string(),
+            carrier: "Carrier A".to_string(),
+            claim_documents: vec!["claim-doc-1".to_string()],
+            photos: vec!["photo-1".to_string(), "photo-2".to_string()],
+            deadline: "2026-08-15".to_string(),
+            liability_cents: 225_000,
+            status: "open".to_string(),
+            actor: "claims@saber.example".to_string(),
+        };
+
+        let claim = ltl_create_claim(&request).expect("claim validates");
+        assert_eq!(claim.claim_id, "ltl-101-damage-claim");
+        assert_eq!(claim.order_id, "ltl-101");
+        assert_eq!(claim.carrier, "Carrier A");
+        assert_eq!(claim.evidence_count, 3);
+        assert_eq!(claim.liability_cents, 225_000);
+        assert_eq!(claim.status, "open");
+
+        let updated = ltl_update_claim_status(
+            &claim,
+            "carrier_review",
+            "carrier acknowledged OSD packet",
+            "claims-manager@saber.example",
+        )
+        .expect("status validates");
+        assert_eq!(updated.status, "carrier_review");
+        assert_eq!(
+            updated.status_note.as_deref(),
+            Some("carrier acknowledged OSD packet")
+        );
+        assert_eq!(
+            updated.updated_by.as_deref(),
+            Some("claims-manager@saber.example")
+        );
+
+        let missing_documents = LtlClaimInput {
+            claim_documents: vec![],
+            photos: vec![],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_claim(&missing_documents).unwrap_err(),
+            "ltl_claim_document_required"
+        );
+
+        let invalid_source = LtlClaimInput {
+            source_type: "delay".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_create_claim(&invalid_source).unwrap_err(),
+            "ltl_claim_source_invalid"
+        );
+
+        assert_eq!(
+            ltl_claim_audit_event(&updated, "status", "claims-manager@saber.example"),
+            "ltl_claim_status:ltl-101-damage-claim:ltl-101:damage:carrier_review:claims-manager@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_margin_controls_calculate_gate_and_require_low_margin_approval() {
+        assert_eq!(
+            ltl_order_margin_controls_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls"
+        );
+        assert_eq!(
+            ltl_order_margin_approval_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls/approval"
+        );
+
+        let input = LtlMarginControlInput {
+            order_id: "ltl-101".to_string(),
+            revenue_cents: 165_000,
+            carrier_cost_cents: 142_500,
+            accessorial_cost_cents: 12_000,
+            adjustment_cents: -6_000,
+            actual_cost_cents: 160_000,
+            approval_state: "pending".to_string(),
+            actor: "operator@saber.example".to_string(),
+        };
+
+        let state = ltl_evaluate_margin_controls(&input, &["ltl.margin.view"])
+            .expect("margin controls validate");
+        assert_eq!(state.expected_margin_cents, 4_500);
+        assert_eq!(state.actual_margin_cents, 5_000);
+        assert_eq!(state.expected_margin_percent_bps, 272);
+        assert_eq!(state.actual_margin_percent_bps, 303);
+        assert_eq!(state.margin_state, "approval_required");
+        assert!(!state.can_release);
+        assert!(!state.sensitive_values_restricted);
+
+        let restricted =
+            ltl_evaluate_margin_controls(&input, &[]).expect("restricted margin controls validate");
+        assert!(restricted.sensitive_values_restricted);
+        assert_eq!(
+            ltl_margin_visible_value(&restricted, restricted.revenue_cents),
+            "Restricted"
+        );
+
+        let approved = ltl_approve_margin_controls(&state, "approved", "manager@saber.example")
+            .expect("approval validates");
+        assert_eq!(approved.approval_state, "approved");
+        assert_eq!(
+            approved.approved_by.as_deref(),
+            Some("manager@saber.example")
+        );
+        assert!(approved.can_release);
+
+        let negative = LtlMarginControlInput {
+            revenue_cents: 140_000,
+            actual_cost_cents: 160_000,
+            ..input
+        };
+        let negative_state = ltl_evaluate_margin_controls(&negative, &["ltl.margin.view"])
+            .expect("negative margin validates");
+        assert_eq!(negative_state.margin_state, "negative_margin");
+        assert!(!negative_state.can_release);
+
+        assert_eq!(
+            ltl_margin_controls_audit_event(&approved, "approval", "manager@saber.example"),
+            "ltl_margin_approval:ltl-101:approved:4500:5000:manager@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_permissions_gate_routes_actions_legacy_aliases_and_admin() {
+        assert_eq!(ltl_order_list_route(), "/api/ltl/orders");
+        assert_eq!(
+            ltl_order_update_route(":order_id"),
+            "/api/ltl/orders/:order_id"
+        );
+        assert_eq!(ltl_order_export_route(), "/api/ltl/orders/export");
+        assert_eq!(
+            ltl_order_cancel_route(":order_id"),
+            "/api/ltl/orders/:order_id/cancel"
+        );
+        assert_eq!(
+            ltl_order_delete_route(":order_id"),
+            "/api/ltl/orders/:order_id/delete"
+        );
+
+        assert_eq!(ltl_permission_gates().len(), 11);
+        assert_eq!(
+            ltl_permission_route("manage_claims"),
+            Some("POST /api/ltl/orders/:order_id/claims")
+        );
+        assert_eq!(
+            ltl_permission_error("approve_billing"),
+            "ltl_permission_billing_required"
+        );
+
+        let operator = [
+            "ltl.orders.view",
+            "ltl.orders.create",
+            "ltl.orders.rate",
+            "ltl.orders.tender",
+            "ltl.orders.documents",
+        ];
+        assert!(ltl_action_allowed("view", &operator));
+        assert!(ltl_action_allowed("create", &operator));
+        assert!(ltl_action_allowed("rate", &operator));
+        assert!(ltl_action_allowed("tender", &operator));
+        assert!(ltl_action_allowed("generate_documents", &operator));
+        assert!(!ltl_action_allowed("cancel", &operator));
+        assert!(!ltl_action_allowed("approve_billing", &operator));
+        assert_eq!(
+            ltl_require_permission("cancel", &operator).unwrap_err(),
+            "ltl_permission_cancel_required"
+        );
+
+        let accounting = ["search.accounting"];
+        assert!(ltl_action_allowed("approve_billing", &accounting));
+        assert!(ltl_action_allowed("manage_claims", &accounting));
+        assert!(!ltl_action_allowed("export", &accounting));
+
+        let export = ["search.export"];
+        assert!(ltl_action_allowed("export", &export));
+
+        let admin = ["search.admin"];
+        assert!(ltl_permission_gates()
+            .iter()
+            .all(|gate| ltl_action_allowed(gate.action, &admin)));
+        assert_eq!(
+            ltl_visible_actions(&["ltl.orders.admin"]),
+            ltl_permission_gates()
+                .iter()
+                .map(|gate| gate.action)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ltl_test_contract_inventory_covers_required_domains_without_placeholder_data() {
+        let contracts = ltl_order_test_route_contracts();
+        let domains = ltl_order_test_coverage_domains();
+        assert_eq!(
+            domains,
+            vec![
+                "frontend",
+                "backend",
+                "middleware",
+                "permission",
+                "validation",
+                "route_contract",
+                "rating",
+                "tendering",
+                "exception",
+                "billing",
+                "audit",
+                "freight_class",
+                "nmfc",
+                "accessorials",
+                "pickup_scheduling",
+                "tracking",
+                "reweigh",
+                "reclass",
+                "claims"
+            ]
+        );
+        assert!(domains
+            .iter()
+            .all(|domain| contracts.iter().any(|contract| contract.domain == *domain)));
+
+        let routes = contracts
+            .iter()
+            .map(|contract| contract.route)
+            .collect::<Vec<_>>();
+        for route in [
+            "/api/ltl/orders",
+            "/api/ltl/orders/rates",
+            "/api/ltl/orders/:order_id/tenders",
+            "/api/ltl/orders/:order_id/documents/generate",
+            "/api/ltl/orders/:order_id/pickup-schedule",
+            "/api/ltl/orders/:order_id/tracking-events",
+            "/api/ltl/orders/:order_id/exceptions",
+            "/api/ltl/orders/:order_id/billing-readiness",
+            "/api/ltl/orders/:order_id/claims",
+            "/api/ltl/orders/bulk",
+            "/api/ltl/orders/:order_id/audit",
+        ] {
+            assert!(
+                routes.contains(&route),
+                "missing route contract for {route}"
+            );
+        }
+
+        for contract in &contracts {
+            assert!(
+                !contract.methods.is_empty(),
+                "missing methods for {}",
+                contract.route
+            );
+            assert!(
+                !contract.permission.trim().is_empty(),
+                "missing permission for {}",
+                contract.route
+            );
+            assert!(
+                !contract.request_fields.is_empty(),
+                "missing request fields for {}",
+                contract.route
+            );
+            assert!(
+                !contract.response_fields.is_empty(),
+                "missing response fields for {}",
+                contract.route
+            );
+            assert!(
+                !contract.stable_errors.is_empty(),
+                "missing stable errors for {}",
+                contract.route
+            );
+            assert!(
+                contract.audit_required,
+                "audit not required for {}",
+                contract.route
+            );
+            for token in [
+                contract.domain,
+                contract.route,
+                contract.permission,
+                contract.request_fields,
+                contract.response_fields,
+                contract.stable_errors,
+            ] {
+                assert!(!token.contains("demo"), "demo data leaked into {token}");
+                assert!(
+                    !token.contains("placeholder"),
+                    "placeholder data leaked into {token}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ltl_audit_trail_covers_order_lifecycle_routes_and_redacts_sensitive_values() {
+        assert_eq!(
+            ltl_order_audit_route(":order_id"),
+            "/api/ltl/orders/:order_id/audit"
+        );
+        assert_eq!(
+            ltl_order_audit_export_route(":order_id"),
+            "/api/ltl/orders/:order_id/audit/export"
+        );
+        assert_eq!(
+            ltl_required_audit_operations(),
+            vec![
+                "create",
+                "edit",
+                "rate",
+                "carrier_selection",
+                "tender",
+                "schedule_pickup",
+                "tracking_update",
+                "exception",
+                "document",
+                "billing",
+                "claim",
+                "cancel",
+                "delete"
+            ]
+        );
+
+        let request = LtlAuditTrailInput {
+            order_id: "ltl-101".to_string(),
+            route: "/api/ltl/orders/ltl-101/claims".to_string(),
+            operation: "claim".to_string(),
+            actor: "claims@saber.example".to_string(),
+            timestamp: "2026-08-15T14:30:00Z".to_string(),
+            correlation_id: "corr-123".to_string(),
+            values: vec![
+                (
+                    "claim_strategy".to_string(),
+                    "recover full invoice".to_string(),
+                ),
+                ("status".to_string(), "carrier_review".to_string()),
+                ("api_token".to_string(), "secret-token".to_string()),
+            ],
+        };
+
+        let event = ltl_create_audit_trail_event(&request).expect("audit event validates");
+        assert_eq!(event.audit_id, "ltl-101-claim-corr-123");
+        assert_eq!(event.actor, "claims@saber.example");
+        assert_eq!(event.route, "/api/ltl/orders/ltl-101/claims");
+        assert_eq!(event.operation, "claim");
+        assert_eq!(event.timestamp, "2026-08-15T14:30:00Z");
+        assert_eq!(event.correlation_id, "corr-123");
+        assert_eq!(
+            event.redacted_values,
+            vec![
+                ("claim_strategy".to_string(), "[redacted]".to_string()),
+                ("status".to_string(), "carrier_review".to_string()),
+                ("api_token".to_string(), "[redacted]".to_string())
+            ]
+        );
+
+        let missing_correlation = LtlAuditTrailInput {
+            correlation_id: "".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_audit_trail_event(&missing_correlation).unwrap_err(),
+            "ltl_audit_correlation_required"
+        );
+
+        let invalid_operation = LtlAuditTrailInput {
+            operation: "dispatch".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_create_audit_trail_event(&invalid_operation).unwrap_err(),
+            "ltl_audit_operation_invalid"
+        );
+
+        assert_eq!(
+            ltl_audit_trail_summary(&event),
+            "ltl_audit:ltl-101:claim:/api/ltl/orders/ltl-101/claims:claims@saber.example:corr-123"
         );
     }
 }
