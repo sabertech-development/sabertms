@@ -109,6 +109,7 @@ struct DocumentPreviewResponse {
     preview_kind: String,
     available: bool,
     unavailable_reason: Option<String>,
+    redaction: DocumentRedactionSummary,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -175,6 +176,14 @@ struct DocumentTextExtractionRecord {
 struct DocumentTextExtractionResponse {
     extraction: DocumentTextExtractionRecord,
     redacted: bool,
+    redaction: DocumentRedactionSummary,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentRedactionSummary {
+    required: bool,
+    policy: String,
+    fields_redacted: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -1914,18 +1923,21 @@ fn document_preview_panel(preview: Option<DocumentPreviewResponse>) -> impl Into
         Some(preview) if preview.available && preview.preview_kind == "pdf" => view! {
             <section class="document-preview-panel" aria-label="Document preview">
                 <div class="document-preview-frame document-preview-frame-pdf">{document_preview_status(Some(&preview))}</div>
+                {document_redaction_summary_view(&preview.redaction)}
             </section>
         }
         .into_view(),
         Some(preview) if preview.available && preview.preview_kind == "image" => view! {
             <section class="document-preview-panel" aria-label="Document preview">
                 <div class="document-preview-frame document-preview-frame-image">{document_preview_status(Some(&preview))}</div>
+                {document_redaction_summary_view(&preview.redaction)}
             </section>
         }
         .into_view(),
         Some(preview) => view! {
             <section class="document-preview-panel" aria-label="Document preview">
                 <div class="preview-message">{document_preview_status(Some(&preview))}</div>
+                {document_redaction_summary_view(&preview.redaction)}
             </section>
         }
         .into_view(),
@@ -2265,6 +2277,36 @@ fn document_text_extraction_summary(extraction: Option<DocumentTextExtractionRec
     }
 }
 
+fn document_redaction_summary_view(redaction: &DocumentRedactionSummary) -> View {
+    if !redaction.required {
+        return view! { <span class="document-redaction-summary">"Standard visibility"</span> }
+            .into_view();
+    }
+
+    view! {
+        <span class="document-redaction-summary">
+            {format!(
+                "Redacted by {}: {}",
+                document_redaction_policy_label(&redaction.policy),
+                redaction.fields_redacted.join(", ")
+            )}
+        </span>
+    }
+    .into_view()
+}
+
+fn document_redaction_policy_label(value: &str) -> &'static str {
+    match normalize_document_token(value).as_str() {
+        "restricted_tax_document" => "tax policy",
+        "restricted_compliance_document" => "compliance policy",
+        "payment_details_redacted" => "payment policy",
+        "claim_private_data_redacted" => "claim policy",
+        "sensitive_metadata_redacted" => "metadata policy",
+        "extracted_text_redacted" => "text policy",
+        _ => "standard policy",
+    }
+}
+
 fn detail_panel(
     loading: bool,
     error: Option<String>,
@@ -2507,6 +2549,11 @@ mod tests {
             preview_kind: "pdf".to_string(),
             available: true,
             unavailable_reason: None,
+            redaction: DocumentRedactionSummary {
+                required: false,
+                policy: "standard".to_string(),
+                fields_redacted: Vec::new(),
+            },
         };
         assert_eq!(document_preview_status(Some(&pdf)), "PDF preview");
 
@@ -2536,6 +2583,14 @@ mod tests {
         assert_eq!(
             document_preview_status(Some(&unsupported)),
             "Preview unavailable for this file type"
+        );
+        assert_eq!(
+            document_redaction_policy_label("restricted_tax_document"),
+            "tax policy"
+        );
+        assert_eq!(
+            document_redaction_policy_label("payment_details_redacted"),
+            "payment policy"
         );
     }
 

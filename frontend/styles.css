@@ -5248,6 +5248,20 @@ tr:focus-visible td {
   white-space: pre-wrap;
 }
 
+.document-redaction-summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-top: 8px;
+  border: 1px solid #766646;
+  background: #211c12;
+  color: #f0ddad;
+  border-radius: 2px;
+  padding: 4px 8px;
+  font-size: 0.76rem;
+  font-weight: 760;
+}
+
 .document-link-panel {
   display: grid;
   grid-template-columns: 150px minmax(180px, 1fr) minmax(180px, 1fr) auto minmax(130px, auto);
@@ -5756,6 +5770,8 @@ tr:focus-visible td {
 .ltl-tender-summary span,
 .ltl-document-generation-summary span,
 .ltl-document-management-summary span,
+.ltl-customer-notifications-summary span,
+.ltl-carrier-communications-summary span,
 .ltl-pickup-schedule-summary span,
 .ltl-consolidation-summary span,
 .ltl-routing-guide-summary span,
@@ -5777,6 +5793,8 @@ tr:focus-visible td {
 .ltl-tender-summary button,
 .ltl-document-generation-summary button,
 .ltl-document-management-summary button,
+.ltl-customer-notifications-summary button,
+.ltl-carrier-communications-summary button,
 .ltl-pickup-schedule-summary button,
 .ltl-consolidation-summary button,
 .ltl-routing-guide-summary button,
@@ -5788,6 +5806,8 @@ tr:focus-visible td {
 .ltl-tender-summary,
 .ltl-document-generation-summary,
 .ltl-document-management-summary,
+.ltl-customer-notifications-summary,
+.ltl-carrier-communications-summary,
 .ltl-pickup-schedule-summary,
 .ltl-consolidation-summary,
 .ltl-routing-guide-summary,
@@ -5814,6 +5834,16 @@ tr:focus-visible td {
 .ltl-document-management-summary span {
   border-color: #627c52;
   background: #182112;
+}
+
+.ltl-customer-notifications-summary span {
+  border-color: #4f7c73;
+  background: #13221f;
+}
+
+.ltl-carrier-communications-summary span {
+  border-color: #52728d;
+  background: #121d27;
 }
 
 .ltl-pickup-schedule-summary span {

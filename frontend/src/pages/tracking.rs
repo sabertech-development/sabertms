@@ -15716,7 +15716,7 @@ mod tests {
             "Tracking user preferences:",
             "GET /api/loadboard/loads/preferences",
             "PUT /api/loadboard/loads/preferences",
-            "backend/migrations/0080_load_user_preferences.sql",
+            "backend/migrations/0082_load_user_preferences.sql",
             "falls back to user-scoped local storage",
         ] {
             assert!(

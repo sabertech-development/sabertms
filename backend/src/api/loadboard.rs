@@ -43180,7 +43180,7 @@ mod tests {
     #[test]
     fn load_preferences_persist_tracking_preferences_by_company_and_user() {
         let source = include_str!("loadboard.rs");
-        let migration = include_str!("../../migrations/0080_load_user_preferences.sql");
+        let migration = include_str!("../../migrations/0082_load_user_preferences.sql");
         let route_docs = include_str!("../../../apiroutes.md");
 
         for required in [
@@ -43220,7 +43220,7 @@ mod tests {
             "GET /api/loadboard/loads/preferences",
             "PUT /api/loadboard/loads/preferences",
             "x-sabertms-csrf: loads.v1",
-            "backend/migrations/0080_load_user_preferences.sql",
+            "backend/migrations/0082_load_user_preferences.sql",
         ] {
             assert!(
                 route_docs.contains(required),

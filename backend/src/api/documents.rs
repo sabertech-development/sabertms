@@ -152,7 +152,7 @@ struct NormalizedDocumentTextExtraction {
     extraction_source: String,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct DocumentRecord {
     pub id: Uuid,
     pub entity_type: String,
@@ -208,6 +208,7 @@ pub struct DocumentPreviewResponse {
     pub preview_kind: &'static str,
     pub available: bool,
     pub unavailable_reason: Option<&'static str>,
+    pub redaction: DocumentRedactionSummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -216,6 +217,7 @@ pub struct DocumentDownloadResponse {
     pub file_name: String,
     pub content_type: String,
     pub download_state: &'static str,
+    pub redaction: DocumentRedactionSummary,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -321,6 +323,14 @@ pub struct DocumentTextExtractionRecord {
 pub struct DocumentTextExtractionResponse {
     pub extraction: DocumentTextExtractionRecord,
     pub redacted: bool,
+    pub redaction: DocumentRedactionSummary,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentRedactionSummary {
+    pub required: bool,
+    pub policy: &'static str,
+    pub fields_redacted: Vec<&'static str>,
 }
 
 async fn list_documents(
@@ -776,6 +786,7 @@ async fn get_document_text(
         Ok(Some(extraction)) => Json(DocumentTextExtractionResponse {
             extraction,
             redacted: true,
+            redaction: document_text_redaction_summary(),
         })
         .into_response(),
         Ok(None) => api_error(StatusCode::NOT_FOUND, "document_text_not_extracted"),
@@ -886,6 +897,7 @@ async fn extract_document_text(
     Json(DocumentTextExtractionResponse {
         extraction: record,
         redacted: true,
+        redaction: document_text_redaction_summary(),
     })
     .into_response()
 }
@@ -1958,9 +1970,10 @@ fn document_download_response(
         Some(reason) => Err(reason),
         None => Ok(DocumentDownloadResponse {
             document_id: record.id,
-            file_name: record.file_name.clone(),
+            file_name: document_redacted_display_file_name(record),
             content_type: document_preview_content_type(&record.file_name),
             download_state: "ready",
+            redaction: document_redaction_summary(record, DocumentRedactionSurface::Download),
         }),
     }
 }
@@ -1994,7 +2007,7 @@ fn document_download_audit_event(
         Some("download"),
         "documents",
         json!({
-            "file_name": file_name,
+            "file_name": redact_document_sensitive_text(file_name),
             "downloaded_by": user.email,
             "downloaded_at": Utc::now().to_rfc3339(),
         }),
@@ -2135,7 +2148,7 @@ fn document_text_extraction_audit_event(
             "action": "text_extraction",
             "extraction_status": extraction_status,
             "extraction_source": extraction_source,
-            "failure_reason": failure_reason,
+            "failure_reason": failure_reason.map(redact_document_sensitive_text),
             "extracted_by": user.email,
             "extracted_at": Utc::now().to_rfc3339(),
         }),
@@ -2150,6 +2163,101 @@ fn document_text_extraction_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentRedactionSurface {
+    Preview,
+    Download,
+    Text,
+    ExternalShare,
+}
+
+fn document_text_redaction_summary() -> DocumentRedactionSummary {
+    DocumentRedactionSummary {
+        required: true,
+        policy: "extracted_text_redacted",
+        fields_redacted: vec![
+            "credentials",
+            "private_contact_data",
+            "payment_details",
+            "restricted_compliance_data",
+            "internal_notes",
+        ],
+    }
+}
+
+fn document_redaction_summary(
+    record: &DocumentRecord,
+    surface: DocumentRedactionSurface,
+) -> DocumentRedactionSummary {
+    let policy = document_redaction_policy(record);
+    let mut fields = Vec::new();
+    if document_requires_restricted_redaction(record) {
+        fields.push("file_name");
+        fields.push(match surface {
+            DocumentRedactionSurface::Preview => "preview_content",
+            DocumentRedactionSurface::Download => "download_content",
+            DocumentRedactionSurface::Text => "extracted_text",
+            DocumentRedactionSurface::ExternalShare => "shared_content",
+        });
+    }
+
+    DocumentRedactionSummary {
+        required: !fields.is_empty(),
+        policy,
+        fields_redacted: fields,
+    }
+}
+
+fn document_redaction_policy(record: &DocumentRecord) -> &'static str {
+    match normalize_document_token(&record.document_type).as_str() {
+        "w_9" | "w9" => "restricted_tax_document",
+        "insurance" | "insurance_certificate" | "carrier_packet" => {
+            "restricted_compliance_document"
+        }
+        "invoice" | "lumper_receipt" => "payment_details_redacted",
+        "claim_document" | "claim" => "claim_private_data_redacted",
+        _ if document_text_contains_sensitive_markers(&record.file_name) => {
+            "sensitive_metadata_redacted"
+        }
+        _ => "standard",
+    }
+}
+
+fn document_requires_restricted_redaction(record: &DocumentRecord) -> bool {
+    document_redaction_policy(record) != "standard"
+}
+
+fn document_redacted_display_file_name(record: &DocumentRecord) -> String {
+    if document_requires_restricted_redaction(record) {
+        format!(
+            "{}-document{}",
+            document_redaction_policy(record),
+            document_file_extension(&record.file_name)
+        )
+    } else {
+        redact_document_sensitive_text(&record.file_name)
+    }
+}
+
+fn document_file_extension(file_name: &str) -> String {
+    file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| {
+            let extension = extension
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .take(8)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if extension.is_empty() {
+                String::new()
+            } else {
+                format!(".{extension}")
+            }
+        })
+        .unwrap_or_default()
+}
+
 fn document_preview_response(record: &DocumentRecord) -> DocumentPreviewResponse {
     let content_type = document_preview_content_type(&record.file_name);
     let preview_kind = document_preview_kind(&content_type);
@@ -2158,7 +2266,7 @@ fn document_preview_response(record: &DocumentRecord) -> DocumentPreviewResponse
 
     DocumentPreviewResponse {
         document_id: record.id,
-        file_name: record.file_name.clone(),
+        file_name: document_redacted_display_file_name(record),
         content_type,
         preview_kind,
         available: scan_clean && supported,
@@ -2169,6 +2277,7 @@ fn document_preview_response(record: &DocumentRecord) -> DocumentPreviewResponse
         } else {
             None
         },
+        redaction: document_redaction_summary(record, DocumentRedactionSurface::Preview),
     }
 }
 
@@ -2351,7 +2460,7 @@ fn validate_document_text_extraction_request(
     }
 
     Ok(NormalizedDocumentTextExtraction {
-        redacted_text: raw_text.as_deref().map(redact_document_extracted_text),
+        redacted_text: raw_text.as_deref().map(redact_document_sensitive_text),
         raw_text,
         failure_reason,
         extraction_status,
@@ -2384,24 +2493,135 @@ fn normalize_document_text_extraction_source(value: Option<&str>) -> String {
     }
 }
 
-fn redact_document_extracted_text(value: &str) -> String {
+fn redact_document_sensitive_text(value: &str) -> String {
+    value
+        .lines()
+        .map(redact_document_sensitive_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn redact_document_sensitive_line(value: &str) -> String {
+    if document_line_contains_internal_note(value) {
+        return "[redacted-internal-note]".to_string();
+    }
+    if document_line_contains_credential(value) {
+        return "[redacted-credential]".to_string();
+    }
+    if document_line_contains_payment_detail(value) {
+        return "[redacted-payment-detail]".to_string();
+    }
+    if document_line_contains_restricted_compliance(value) {
+        return "[redacted-compliance-data]".to_string();
+    }
+
     value
         .split_whitespace()
-        .map(redact_document_extracted_token)
+        .map(redact_document_sensitive_token)
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn redact_document_extracted_token(value: &str) -> String {
+fn redact_document_sensitive_token(value: &str) -> String {
     let token = value.trim();
     let digits = token.chars().filter(|ch| ch.is_ascii_digit()).count();
     if token.contains('@') && token.contains('.') {
         "[redacted-email]".to_string()
     } else if digits >= 9 {
         "[redacted-number]".to_string()
+    } else if token.len() >= 24
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+        && token.chars().any(|ch| ch.is_ascii_digit())
+        && token.chars().any(|ch| ch.is_ascii_alphabetic())
+    {
+        "[redacted-token]".to_string()
     } else {
         token.to_string()
     }
+}
+
+fn document_text_contains_sensitive_markers(value: &str) -> bool {
+    document_line_contains_internal_note(value)
+        || document_line_contains_credential(value)
+        || document_line_contains_payment_detail(value)
+        || document_line_contains_restricted_compliance(value)
+}
+
+fn document_line_contains_internal_note(value: &str) -> bool {
+    let normalized = normalize_document_sensitive_marker(value);
+    [
+        "internal note",
+        "internal_notes",
+        "private note",
+        "dispatcher note",
+        "do not share",
+        "not for customer",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+fn document_line_contains_credential(value: &str) -> bool {
+    let normalized = normalize_document_sensitive_marker(value);
+    [
+        "password",
+        "passcode",
+        "api key",
+        "apikey",
+        "secret",
+        "token",
+        "authorization",
+        "bearer",
+        "credential",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+fn document_line_contains_payment_detail(value: &str) -> bool {
+    let normalized = normalize_document_sensitive_marker(value);
+    [
+        "bank account",
+        "routing",
+        "ach",
+        "wire",
+        "credit card",
+        "card number",
+        "payment",
+        "remittance",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+fn document_line_contains_restricted_compliance(value: &str) -> bool {
+    let normalized = normalize_document_sensitive_marker(value);
+    [
+        "ssn",
+        "social security",
+        "tax id",
+        "tin",
+        "ein",
+        "w-9",
+        "w9",
+        "insurance policy",
+        "claim strategy",
+        "background check",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+fn normalize_document_sensitive_marker(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', '_', ':', '='], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn normalize_document_file_hash(value: Option<&str>) -> Result<Option<String>, &'static str> {
@@ -2923,6 +3143,7 @@ mod tests {
         assert_eq!(preview.preview_kind, "pdf");
         assert!(preview.available);
         assert_eq!(preview.unavailable_reason, None);
+        assert!(!preview.redaction.required);
 
         let image = DocumentRecord {
             file_name: "damage-photo.PNG".to_string(),
@@ -2951,6 +3172,29 @@ mod tests {
         assert_eq!(preview.preview_kind, "unsupported");
         assert!(!preview.available);
         assert_eq!(preview.unavailable_reason, Some("unsupported_preview_type"));
+
+        let restricted = DocumentRecord {
+            file_name: "driver-w9-jane-111-22-3333.pdf".to_string(),
+            document_type: "w_9".to_string(),
+            ..unsupported
+        };
+        let preview = document_preview_response(&restricted);
+        assert_eq!(preview.file_name, "restricted_tax_document-document.pdf");
+        assert!(preview.redaction.required);
+        assert_eq!(preview.redaction.policy, "restricted_tax_document");
+        assert_eq!(
+            preview.redaction.fields_redacted,
+            vec!["file_name", "preview_content"]
+        );
+        assert_eq!(
+            document_redaction_summary(&restricted, DocumentRedactionSurface::Text).fields_redacted,
+            vec!["file_name", "extracted_text"]
+        );
+        assert_eq!(
+            document_redaction_summary(&restricted, DocumentRedactionSurface::ExternalShare)
+                .fields_redacted,
+            vec!["file_name", "shared_content"]
+        );
     }
 
     #[test]
@@ -2981,6 +3225,27 @@ mod tests {
         assert_eq!(allowed.file_name, "pod.pdf");
         assert_eq!(allowed.content_type, "application/pdf");
         assert_eq!(allowed.download_state, "ready");
+        assert!(!allowed.redaction.required);
+
+        let restricted_ready = DocumentRecord {
+            file_name: "invoice-routing-123456789.pdf".to_string(),
+            document_type: "invoice".to_string(),
+            ..ready.clone()
+        };
+        let restricted_download =
+            document_download_response(&restricted_ready).expect("restricted download metadata");
+        assert_eq!(
+            restricted_download.file_name,
+            "payment_details_redacted-document.pdf"
+        );
+        assert_eq!(
+            restricted_download.redaction.policy,
+            "payment_details_redacted"
+        );
+        assert_eq!(
+            restricted_download.redaction.fields_redacted,
+            vec!["file_name", "download_content"]
+        );
 
         let pending_scan = DocumentRecord {
             virus_scan_status: "pending".to_string(),
@@ -3028,6 +3293,18 @@ mod tests {
         assert_eq!(audit.filters["file_name"], "pod.pdf");
         assert_eq!(audit.filters["downloaded_by"], "downloader@saber.example");
         assert_eq!(audit.correlation_id.as_deref(), Some("corr-download"));
+
+        let redacted_audit = document_download_audit_event(
+            &actor,
+            "Saber Logistics",
+            document_id,
+            "internal note jane@example.com 555-222-3333.pdf",
+            None,
+        );
+        assert_eq!(
+            redacted_audit.filters["file_name"],
+            "[redacted-internal-note]"
+        );
     }
 
     #[test]
@@ -3387,6 +3664,22 @@ mod tests {
         assert_eq!(
             extraction.redacted_text.as_deref(),
             Some("POD signed by Jane at [redacted-email] phone [redacted-number]")
+        );
+        assert_eq!(
+            redact_document_sensitive_text(
+                "Internal note: do not share\nPassword: super-secret\nACH routing 123456789"
+            ),
+            "[redacted-internal-note]\n[redacted-credential]\n[redacted-payment-detail]"
+        );
+        assert_eq!(
+            document_text_redaction_summary().fields_redacted,
+            vec![
+                "credentials",
+                "private_contact_data",
+                "payment_details",
+                "restricted_compliance_data",
+                "internal_notes"
+            ]
         );
 
         assert_eq!(

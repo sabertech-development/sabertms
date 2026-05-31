@@ -380,28 +380,28 @@ mod route_integration_tests {
                 Method::POST,
                 format!("/api/document-templates/{id}/merge-fields/validate"),
                 Some(
-                    r#"{"template_type":"rate_confirmation","draft":{"template_type":"rate_confirmation","template_body":"{{load.number}} {{carrier.name}} {{pricing.total_rate}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
+                    r#"{"template_type":"rate_confirmation","draft":{"template_type":"rate_confirmation","template_body":"{{load.number}} {{carrier.name}} {{pricing.total_rate}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"legal_sections":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
                 ),
             ),
             (
                 Method::POST,
                 format!("/api/document-templates/{id}/preview"),
                 Some(
-                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"legal_sections":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
                 ),
             ),
             (
                 Method::POST,
                 format!("/api/document-templates/{id}/generate/pdf"),
                 Some(
-                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"","footer":"","logo_url":null,"signature_blocks":[],"legal_sections":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":""}}"#,
                 ),
             ),
             (
                 Method::POST,
                 format!("/api/document-templates/{id}/export/docx"),
                 Some(
-                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"Header","footer":"Footer","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"}}"#,
+                    r#"{"load_id":"00000000-0000-0000-0000-000000000101","template_type":"custom","draft":{"template_type":"custom","template_body":"{{load.number}}","header":"Header","footer":"Footer","logo_url":null,"signature_blocks":[],"legal_sections":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"}}"#,
                 ),
             ),
             (
@@ -418,7 +418,7 @@ mod route_integration_tests {
                 Method::POST,
                 format!("/api/document-templates/{id}/clone"),
                 Some(
-                    r#"{"new_template_name":"Invoice copy","source_draft":{"template_type":"invoice","template_body":"Invoice {{load.number}}","header":"Header","footer":"Footer","logo_url":"/assets/company-logo.png","signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"},"branding":{"logo_url":"/assets/company-logo.png","legal_name":"Saber Logistics LLC","address":"100 Main St, Chicago, IL 60601","phone":"312-555-0101","email":"ops@sabertms.com","mc_number":"MC-123456","dot_number":"DOT-654321","remittance_name":"Saber Logistics Remittance","remittance_email":"remit@sabertms.com","remittance_address":"PO Box 100, Chicago, IL 60601","identity_status":"current"},"reason":"Start customer variation"}"#,
+                    r#"{"new_template_name":"Invoice copy","source_draft":{"template_type":"invoice","template_body":"Invoice {{load.number}}","header":"Header","footer":"Footer","logo_url":"/assets/company-logo.png","signature_blocks":[],"legal_sections":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"},"branding":{"logo_url":"/assets/company-logo.png","legal_name":"Saber Logistics LLC","address":"100 Main St, Chicago, IL 60601","phone":"312-555-0101","email":"ops@sabertms.com","mc_number":"MC-123456","dot_number":"DOT-654321","remittance_name":"Saber Logistics Remittance","remittance_email":"remit@sabertms.com","remittance_address":"PO Box 100, Chicago, IL 60601","identity_status":"current"},"reason":"Start customer variation"}"#,
                 ),
             ),
             (
@@ -449,7 +449,7 @@ mod route_integration_tests {
                 Method::PUT,
                 format!("/api/document-templates/{id}/editor"),
                 Some(
-                    r#"{"template_body":"Body","header":"Header","footer":"Footer","logo_url":null,"signature_blocks":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"}"#,
+                    r#"{"template_body":"Body","header":"Header","footer":"Footer","logo_url":null,"signature_blocks":[],"legal_sections":[],"page_settings":{"page_size":"letter","orientation":"portrait","margin_top":36,"margin_right":36,"margin_bottom":36,"margin_left":36},"terms":"Terms"}"#,
                 ),
             ),
             (Method::GET, format!("/api/messages/{id}"), None),

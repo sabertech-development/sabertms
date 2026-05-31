@@ -16,6 +16,8 @@ const LTL_ORDER_ETA_ROUTE_SUFFIX: &str = "eta";
 const LTL_ORDER_TRACKING_EVENTS_ROUTE_SUFFIX: &str = "tracking-events";
 const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
 const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
+const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
+const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
 const LTL_TRACKING_EVENT_STATUSES: &[&str] = &[
     "pickup",
     "in_transit",
@@ -45,6 +47,20 @@ const LTL_DOCUMENT_TYPES: &[&str] = &[
     "claim_document",
     "photo",
     "carrier_document",
+];
+const LTL_CUSTOMER_NOTIFICATION_EVENTS: &[&str] = &[
+    "tendered",
+    "picked_up",
+    "delayed",
+    "out_for_delivery",
+    "delivered",
+    "exception",
+];
+const LTL_CARRIER_COMMUNICATION_REQUEST_TYPES: &[&str] = &[
+    "pickup_update",
+    "tracking_update",
+    "document_update",
+    "exception_clarification",
 ];
 const LTL_VALID_FREIGHT_CLASSES: &[&str] = &[
     "50", "55", "60", "65", "70", "77.5", "85", "92.5", "100", "110", "125", "150", "175", "200",
@@ -118,6 +134,10 @@ struct LtlOrderIntakeDraft {
     exceptions: Vec<LtlException>,
     #[serde(default)]
     document_management: Option<LtlDocumentManagementState>,
+    #[serde(default)]
+    customer_notifications: Vec<LtlCustomerNotification>,
+    #[serde(default)]
+    carrier_communications: Vec<LtlCarrierCommunication>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -290,6 +310,71 @@ struct LtlDocumentManagementState {
     order_id: String,
     documents: Vec<LtlManagedDocument>,
     missing_required_documents: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerNotificationTemplate {
+    template_id: String,
+    event: String,
+    channel: String,
+    approved: bool,
+    subject: String,
+    body: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerNotificationRequest {
+    order_id: String,
+    event: String,
+    customer: String,
+    recipient: String,
+    channel: String,
+    template_id: Option<String>,
+    controlled_text: Option<String>,
+    actor: String,
+    sent_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerNotification {
+    notification_id: String,
+    order_id: String,
+    event: String,
+    customer: String,
+    recipient: String,
+    channel: String,
+    template_id: Option<String>,
+    source: String,
+    message: String,
+    actor: String,
+    sent_at: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierCommunicationRequest {
+    order_id: String,
+    request_type: String,
+    channel: String,
+    recipient: String,
+    requested_at: String,
+    actor: String,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierCommunication {
+    communication_id: String,
+    order_id: String,
+    request_type: String,
+    channel: String,
+    recipient: String,
+    requested_at: String,
+    actor: String,
+    message: String,
+    response_state: String,
+    response: Option<String>,
+    responded_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -746,6 +831,40 @@ fn ltl_order_document_scan_route(order_id: &str, document_id: &str) -> String {
         "{}/{}/scan",
         ltl_order_documents_route(order_id),
         document_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_customer_notifications_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_customer_notification_preview_route(order_id: &str) -> String {
+    format!(
+        "{}/preview",
+        ltl_order_customer_notifications_route(order_id)
+    )
+}
+
+fn ltl_order_carrier_communications_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_carrier_communication_response_route(
+    order_id: &str,
+    communication_id: &str,
+) -> String {
+    format!(
+        "{}/{}/response",
+        ltl_order_carrier_communications_route(order_id),
+        communication_id.trim_matches('/')
     )
 }
 
@@ -1480,6 +1599,243 @@ fn ltl_document_management_audit_event(
     )
 }
 
+fn ltl_valid_customer_notification_events() -> Vec<&'static str> {
+    LTL_CUSTOMER_NOTIFICATION_EVENTS.to_vec()
+}
+
+fn ltl_customer_notification_controlled_text_allowed(text: &str) -> bool {
+    let normalized = text.trim().to_ascii_lowercase();
+    [
+        "delivery delayed",
+        "pickup confirmed",
+        "order tendered",
+        "out for delivery",
+        "delivered",
+        "exception update",
+    ]
+    .iter()
+    .any(|prefix| normalized.starts_with(prefix))
+}
+
+fn ltl_render_customer_notification_template(
+    template: &LtlCustomerNotificationTemplate,
+    request: &LtlCustomerNotificationRequest,
+) -> String {
+    template
+        .body
+        .replace("{{order_id}}", request.order_id.trim())
+        .replace("{{customer}}", request.customer.trim())
+}
+
+fn ltl_send_customer_notification(
+    request: &LtlCustomerNotificationRequest,
+    templates: &[LtlCustomerNotificationTemplate],
+) -> Result<LtlCustomerNotification, &'static str> {
+    let event = request.event.trim();
+    if !LTL_CUSTOMER_NOTIFICATION_EVENTS.contains(&event) {
+        return Err("ltl_customer_notification_event_invalid");
+    }
+    if request.order_id.trim().is_empty() {
+        return Err("ltl_customer_notification_order_required");
+    }
+    if request.recipient.trim().is_empty() {
+        return Err("ltl_customer_notification_recipient_required");
+    }
+
+    let (template_id, source, message) = if let Some(template_id) = request.template_id.as_ref() {
+        let template = templates
+            .iter()
+            .find(|template| {
+                template.template_id == template_id.trim()
+                    && template.event == event
+                    && template.channel == request.channel.trim()
+            })
+            .ok_or("ltl_customer_notification_template_not_found")?;
+        if !template.approved {
+            return Err("ltl_customer_notification_template_not_approved");
+        }
+        (
+            Some(template.template_id.clone()),
+            "template".to_string(),
+            ltl_render_customer_notification_template(template, request),
+        )
+    } else if let Some(text) = request.controlled_text.as_ref() {
+        if !ltl_customer_notification_controlled_text_allowed(text) {
+            return Err("ltl_customer_notification_controlled_text_required");
+        }
+        (None, "controlled_text".to_string(), text.trim().to_string())
+    } else {
+        return Err("ltl_customer_notification_template_required");
+    };
+
+    Ok(LtlCustomerNotification {
+        notification_id: format!(
+            "{}-{}-{}",
+            request.order_id.trim_matches('/'),
+            event,
+            request.channel.trim()
+        ),
+        order_id: request.order_id.trim().to_string(),
+        event: event.to_string(),
+        customer: request.customer.trim().to_string(),
+        recipient: request.recipient.trim().to_string(),
+        channel: request.channel.trim().to_string(),
+        template_id,
+        source,
+        message,
+        actor: request.actor.trim().to_string(),
+        sent_at: request.sent_at.trim().to_string(),
+        audit_state: "audited".to_string(),
+    })
+}
+
+fn ltl_customer_notification_audit_event(
+    notification: &LtlCustomerNotification,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_customer_notification_sent:{}:{}:{}:{}",
+        notification.notification_id,
+        notification.event,
+        notification.channel,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_carrier_communication_request_types() -> Vec<&'static str> {
+    LTL_CARRIER_COMMUNICATION_REQUEST_TYPES.to_vec()
+}
+
+fn ltl_timestamp_minutes(timestamp: &str) -> Option<i64> {
+    let trimmed = timestamp.trim();
+    if trimmed.len() < 16 {
+        return None;
+    }
+    let year = trimmed.get(0..4)?.parse::<i32>().ok()?;
+    let month = trimmed.get(5..7)?.parse::<u32>().ok()?;
+    let day = trimmed.get(8..10)?.parse::<u32>().ok()?;
+    let hour = trimmed.get(11..13)?.parse::<i64>().ok()?;
+    let minute = trimmed.get(14..16)?.parse::<i64>().ok()?;
+    if trimmed.get(4..5)? != "-"
+        || trimmed.get(7..8)? != "-"
+        || trimmed.get(10..11)? != "T"
+        || trimmed.get(13..14)? != ":"
+        || hour > 23
+        || minute > 59
+    {
+        return None;
+    }
+    Some(ltl_date_to_days(year, month, day) * 24 * 60 + hour * 60 + minute)
+}
+
+fn ltl_carrier_communication_rate_limited(
+    request: &LtlCarrierCommunicationRequest,
+    prior: &[LtlCarrierCommunication],
+    rate_limit_minutes: i64,
+) -> bool {
+    let Some(request_minutes) = ltl_timestamp_minutes(&request.requested_at) else {
+        return false;
+    };
+    prior.iter().any(|communication| {
+        communication.order_id == request.order_id.trim()
+            && communication.request_type == request.request_type.trim()
+            && communication.channel == request.channel.trim()
+            && communication.recipient == request.recipient.trim()
+            && ltl_timestamp_minutes(&communication.requested_at)
+                .map(|prior_minutes| (request_minutes - prior_minutes).abs() < rate_limit_minutes)
+                .unwrap_or(false)
+    })
+}
+
+fn ltl_communication_timestamp_slug(timestamp: &str) -> String {
+    timestamp
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn ltl_create_carrier_communication(
+    request: &LtlCarrierCommunicationRequest,
+    prior: &[LtlCarrierCommunication],
+    rate_limit_minutes: i64,
+) -> Result<LtlCarrierCommunication, &'static str> {
+    let request_type = request.request_type.trim();
+    if !LTL_CARRIER_COMMUNICATION_REQUEST_TYPES.contains(&request_type) {
+        return Err("ltl_carrier_communication_type_invalid");
+    }
+    if request.order_id.trim().is_empty() {
+        return Err("ltl_carrier_communication_order_required");
+    }
+    if request.recipient.trim().is_empty() {
+        return Err("ltl_carrier_communication_recipient_required");
+    }
+    if request.actor.trim().is_empty() {
+        return Err("ltl_carrier_communication_actor_required");
+    }
+    if ltl_timestamp_minutes(&request.requested_at).is_none() {
+        return Err("ltl_carrier_communication_requested_at_invalid");
+    }
+    if ltl_carrier_communication_rate_limited(request, prior, rate_limit_minutes) {
+        return Err("ltl_carrier_communication_rate_limited");
+    }
+
+    Ok(LtlCarrierCommunication {
+        communication_id: format!(
+            "{}-{}-{}-{}",
+            request.order_id.trim_matches('/'),
+            request_type,
+            request.channel.trim(),
+            ltl_communication_timestamp_slug(&request.requested_at)
+        ),
+        order_id: request.order_id.trim().to_string(),
+        request_type: request_type.to_string(),
+        channel: request.channel.trim().to_string(),
+        recipient: request.recipient.trim().to_string(),
+        requested_at: request.requested_at.trim().to_string(),
+        actor: request.actor.trim().to_string(),
+        message: request.message.trim().to_string(),
+        response_state: "pending".to_string(),
+        response: None,
+        responded_at: None,
+    })
+}
+
+fn ltl_record_carrier_communication_response(
+    communication: &LtlCarrierCommunication,
+    response_state: &str,
+    response: &str,
+    responded_at: &str,
+) -> Result<LtlCarrierCommunication, &'static str> {
+    if response_state.trim().is_empty() {
+        return Err("ltl_carrier_communication_response_state_required");
+    }
+    if response.trim().is_empty() {
+        return Err("ltl_carrier_communication_response_required");
+    }
+    if ltl_timestamp_minutes(responded_at).is_none() {
+        return Err("ltl_carrier_communication_responded_at_invalid");
+    }
+    let mut next = communication.clone();
+    next.response_state = response_state.trim().to_string();
+    next.response = Some(response.trim().to_string());
+    next.responded_at = Some(responded_at.trim().to_string());
+    Ok(next)
+}
+
+fn ltl_carrier_communication_audit_event(
+    communication: &LtlCarrierCommunication,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_carrier_communication:{}:{}:{}:{}",
+        communication.communication_id,
+        communication.request_type,
+        communication.response_state,
+        actor.trim()
+    )
+}
+
 fn ltl_valid_pickup_window(window: &str) -> bool {
     let Some((start, end)) = window.trim().split_once('-') else {
         return false;
@@ -2116,6 +2472,8 @@ fn ltl_order_intake_draft_is_empty(draft: &LtlOrderIntakeDraft) -> bool {
         && draft.tender.is_none()
         && draft.document_generation.is_none()
         && draft.document_management.is_none()
+        && draft.customer_notifications.is_empty()
+        && draft.carrier_communications.is_empty()
         && draft.pickup_schedule.is_none()
         && draft.consolidation_candidates.is_empty()
         && draft.routing_guide_result.is_none()
@@ -2558,6 +2916,96 @@ fn ltl_order_intake_manage_documents_signal(draft: RwSignal<LtlOrderIntakeDraft>
             &["bol", "pod", "delivery_receipt"],
         ) {
             draft.document_management = Some(management);
+        }
+    });
+}
+
+fn ltl_order_intake_send_customer_notification_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let event = if draft
+            .exceptions
+            .iter()
+            .any(|exception| exception.state != "resolved")
+        {
+            "exception"
+        } else if draft
+            .tracking_events
+            .iter()
+            .any(|tracking_event| tracking_event.status == "delivered")
+        {
+            "delivered"
+        } else if draft.tender.is_some() {
+            "tendered"
+        } else {
+            "delayed"
+        };
+        let template = LtlCustomerNotificationTemplate {
+            template_id: format!("tmpl-{event}"),
+            event: event.to_string(),
+            channel: "email".to_string(),
+            approved: true,
+            subject: "LTL update".to_string(),
+            body: "Order {{order_id}} update for {{customer}}".to_string(),
+        };
+        let request = LtlCustomerNotificationRequest {
+            order_id: "draft-ltl-order".to_string(),
+            event: event.to_string(),
+            customer: draft.customer.clone(),
+            recipient: "customer@saber.example".to_string(),
+            channel: "email".to_string(),
+            template_id: Some(template.template_id.clone()),
+            controlled_text: None,
+            actor: "operator@saber.example".to_string(),
+            sent_at: "2026-07-07T21:00:00Z".to_string(),
+        };
+        if let Ok(notification) = ltl_send_customer_notification(&request, &[template]) {
+            draft.customer_notifications.push(notification);
+        }
+    });
+}
+
+fn ltl_order_intake_request_carrier_update_signal(draft: RwSignal<LtlOrderIntakeDraft>) {
+    draft.update(|draft| {
+        let request_type = if draft
+            .document_management
+            .as_ref()
+            .is_some_and(|management| {
+                !management.missing_required_documents.is_empty()
+                    || management
+                        .documents
+                        .iter()
+                        .any(|document| document.release_state != "available")
+            }) {
+            "document_update"
+        } else if draft
+            .exceptions
+            .iter()
+            .any(|exception| exception.state != "resolved")
+        {
+            "exception_clarification"
+        } else if draft.tracking_events.is_empty() {
+            "pickup_update"
+        } else {
+            "tracking_update"
+        };
+        let recipient = draft
+            .carrier_selection
+            .as_ref()
+            .map(|selection| format!("{}@carrier.example", selection.carrier.replace(' ', ".")))
+            .unwrap_or_else(|| "carrier@saber.example".to_string());
+        let request = LtlCarrierCommunicationRequest {
+            order_id: "draft-ltl-order".to_string(),
+            request_type: request_type.to_string(),
+            channel: "email".to_string(),
+            recipient,
+            requested_at: "2026-07-07T22:00:00Z".to_string(),
+            actor: "operator@saber.example".to_string(),
+            message: "Please provide an updated LTL status.".to_string(),
+        };
+        if let Ok(communication) =
+            ltl_create_carrier_communication(&request, &draft.carrier_communications, 120)
+        {
+            draft.carrier_communications.push(communication);
         }
     });
 }
@@ -3269,8 +3717,48 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                                                 {management.documents.into_iter().map(|document| view! {
                                                     <span>{format!("{}: {}", document.label, document.release_state)}</span>
                                                 }).collect_view()}
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| ltl_order_intake_send_customer_notification_signal(draft)
+                                                >
+                                                    "Notify"
+                                                </button>
                                             </div>
                                         })
+                                    }}
+                                    {move || {
+                                        let notifications = draft.get().customer_notifications;
+                                        if notifications.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-customer-notifications-summary" aria-label="Customer notifications">
+                                                    {notifications.into_iter().map(|notification| view! {
+                                                        <span>{format!("{}: {} ({})", notification.event, notification.channel, notification.audit_state)}</span>
+                                                    }).collect_view()}
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| ltl_order_intake_request_carrier_update_signal(draft)
+                                                    >
+                                                        "Carrier Update"
+                                                    </button>
+                                                </div>
+                                            })
+                                        }
+                                    }}
+                                    {move || {
+                                        let communications = draft.get().carrier_communications;
+                                        if communications.is_empty() {
+                                            None
+                                        } else {
+                                            Some(view! {
+                                                <div class="ltl-carrier-communications-summary" aria-label="Carrier communications">
+                                                    {communications.into_iter().map(|communication| view! {
+                                                        <span>{format!("{}: {} ({})", communication.request_type, communication.response_state, communication.channel)}</span>
+                                                    }).collect_view()}
+                                                </div>
+                                            })
+                                        }
                                     }}
                                     {move || {
                                         draft.get().pickup_schedule.map(|schedule| view! {
@@ -4870,6 +5358,204 @@ mod tests {
         assert_eq!(
             ltl_document_management_audit_event(&management, "operator@saber.example"),
             "ltl_documents_managed:ltl-101:3:1:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_customer_notifications_use_templates_or_controlled_text_and_audit_every_send() {
+        assert_eq!(
+            ltl_order_customer_notifications_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-notifications"
+        );
+        assert_eq!(
+            ltl_order_customer_notification_preview_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-notifications/preview"
+        );
+        assert_eq!(
+            ltl_valid_customer_notification_events(),
+            vec![
+                "tendered",
+                "picked_up",
+                "delayed",
+                "out_for_delivery",
+                "delivered",
+                "exception"
+            ]
+        );
+
+        let template = LtlCustomerNotificationTemplate {
+            template_id: "tmpl-delivered".to_string(),
+            event: "delivered".to_string(),
+            channel: "email".to_string(),
+            approved: true,
+            subject: "Delivered".to_string(),
+            body: "Order {{order_id}} delivered to {{customer}}".to_string(),
+        };
+        let request = LtlCustomerNotificationRequest {
+            order_id: "ltl-101".to_string(),
+            event: "delivered".to_string(),
+            customer: "Saber Customer".to_string(),
+            recipient: "customer@saber.example".to_string(),
+            channel: "email".to_string(),
+            template_id: Some("tmpl-delivered".to_string()),
+            controlled_text: None,
+            actor: "operator@saber.example".to_string(),
+            sent_at: "2026-07-07T21:00:00Z".to_string(),
+        };
+
+        let notification =
+            ltl_send_customer_notification(&request, &[template]).expect("template sends");
+        assert_eq!(notification.notification_id, "ltl-101-delivered-email");
+        assert_eq!(notification.template_id.as_deref(), Some("tmpl-delivered"));
+        assert_eq!(
+            notification.message,
+            "Order ltl-101 delivered to Saber Customer"
+        );
+        assert_eq!(notification.audit_state, "audited");
+
+        let controlled = LtlCustomerNotificationRequest {
+            event: "delayed".to_string(),
+            template_id: None,
+            controlled_text: Some("Delivery delayed by terminal hold".to_string()),
+            ..request.clone()
+        };
+        let controlled_notification =
+            ltl_send_customer_notification(&controlled, &[]).expect("controlled text sends");
+        assert_eq!(
+            controlled_notification.message,
+            "Delivery delayed by terminal hold"
+        );
+        assert_eq!(controlled_notification.source, "controlled_text");
+
+        let unapproved = LtlCustomerNotificationTemplate {
+            approved: false,
+            ..LtlCustomerNotificationTemplate {
+                template_id: "tmpl-exception".to_string(),
+                event: "exception".to_string(),
+                channel: "email".to_string(),
+                approved: true,
+                subject: "Exception".to_string(),
+                body: "Exception".to_string(),
+            }
+        };
+        let blocked = LtlCustomerNotificationRequest {
+            event: "exception".to_string(),
+            template_id: Some("tmpl-exception".to_string()),
+            controlled_text: None,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_send_customer_notification(&blocked, &[unapproved]).unwrap_err(),
+            "ltl_customer_notification_template_not_approved"
+        );
+
+        let free_text = LtlCustomerNotificationRequest {
+            event: "picked_up".to_string(),
+            template_id: None,
+            controlled_text: Some("Call me maybe".to_string()),
+            ..request
+        };
+        assert_eq!(
+            ltl_send_customer_notification(&free_text, &[]).unwrap_err(),
+            "ltl_customer_notification_controlled_text_required"
+        );
+
+        assert_eq!(
+            ltl_customer_notification_audit_event(
+                &notification,
+                "operator@saber.example"
+            ),
+            "ltl_customer_notification_sent:ltl-101-delivered-email:delivered:email:operator@saber.example"
+        );
+    }
+
+    #[test]
+    fn ltl_carrier_communication_tracks_requests_responses_and_rate_limits_repeats() {
+        assert_eq!(
+            ltl_order_carrier_communications_route(":order_id"),
+            "/api/ltl/orders/:order_id/carrier-communications"
+        );
+        assert_eq!(
+            ltl_order_carrier_communication_response_route(":order_id", ":communication_id"),
+            "/api/ltl/orders/:order_id/carrier-communications/:communication_id/response"
+        );
+        assert_eq!(
+            ltl_valid_carrier_communication_request_types(),
+            vec![
+                "pickup_update",
+                "tracking_update",
+                "document_update",
+                "exception_clarification"
+            ]
+        );
+
+        let request = LtlCarrierCommunicationRequest {
+            order_id: "ltl-101".to_string(),
+            request_type: "tracking_update".to_string(),
+            channel: "email".to_string(),
+            recipient: "carrier@saber.example".to_string(),
+            requested_at: "2026-07-07T22:00:00Z".to_string(),
+            actor: "operator@saber.example".to_string(),
+            message: "Please provide current terminal status".to_string(),
+        };
+        let prior = vec![LtlCarrierCommunication {
+            communication_id: "ltl-101-tracking_update-email-20260707T190000Z".to_string(),
+            order_id: "ltl-101".to_string(),
+            request_type: "tracking_update".to_string(),
+            channel: "email".to_string(),
+            recipient: "carrier@saber.example".to_string(),
+            requested_at: "2026-07-07T19:00:00Z".to_string(),
+            actor: "operator@saber.example".to_string(),
+            message: "Earlier request".to_string(),
+            response_state: "pending".to_string(),
+            response: None,
+            responded_at: None,
+        }];
+
+        let communication =
+            ltl_create_carrier_communication(&request, &prior, 120).expect("outside rate limit");
+        assert_eq!(
+            communication.communication_id,
+            "ltl-101-tracking_update-email-20260707T220000Z"
+        );
+        assert_eq!(communication.response_state, "pending");
+        assert_eq!(communication.recipient, "carrier@saber.example");
+
+        let responded = ltl_record_carrier_communication_response(
+            &communication,
+            "received",
+            "Arrived terminal 22",
+            "2026-07-07T22:15:00Z",
+        )
+        .expect("response should record");
+        assert_eq!(responded.response_state, "received");
+        assert_eq!(responded.response.as_deref(), Some("Arrived terminal 22"));
+
+        let repeated = LtlCarrierCommunicationRequest {
+            requested_at: "2026-07-07T21:30:00Z".to_string(),
+            ..request.clone()
+        };
+        let recent = vec![LtlCarrierCommunication {
+            requested_at: "2026-07-07T21:00:00Z".to_string(),
+            ..prior[0].clone()
+        }];
+        assert_eq!(
+            ltl_create_carrier_communication(&repeated, &recent, 120).unwrap_err(),
+            "ltl_carrier_communication_rate_limited"
+        );
+
+        let invalid = LtlCarrierCommunicationRequest {
+            request_type: "weather_update".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_create_carrier_communication(&invalid, &[], 120).unwrap_err(),
+            "ltl_carrier_communication_type_invalid"
+        );
+
+        assert_eq!(
+            ltl_carrier_communication_audit_event(&responded, "operator@saber.example"),
+            "ltl_carrier_communication:ltl-101-tracking_update-email-20260707T220000Z:tracking_update:received:operator@saber.example"
         );
     }
 }

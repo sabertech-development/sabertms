@@ -146,8 +146,18 @@ pub struct DocumentTemplateEditorDraft {
     pub footer: String,
     pub logo_url: Option<String>,
     pub signature_blocks: Vec<DocumentTemplateSignatureBlock>,
+    pub legal_sections: Vec<DocumentTemplateLegalSection>,
     pub page_settings: DocumentTemplatePageSettings,
     pub terms: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct DocumentTemplateLegalSection {
+    pub section_type: String,
+    pub label: String,
+    pub body: String,
+    pub version: String,
+    pub approval_status: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -264,6 +274,7 @@ pub struct DocumentTemplateGeneratedDocumentMetadata {
     pub branding_preserved: bool,
     pub signature_blocks_preserved: bool,
     pub signature_blocks: Vec<DocumentTemplateGeneratedSignatureBlockMetadata>,
+    pub legal_sections_preserved: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -665,6 +676,7 @@ fn document_template_editor_sections() -> Vec<&'static str> {
         "footer",
         "logo",
         "signature_blocks",
+        "legal_sections",
         "page_settings",
         "terms",
     ]
@@ -881,6 +893,10 @@ fn document_template_version_history_after_save(
 ) -> Vec<DocumentTemplateVersionRecord> {
     history.push(saved);
     history
+}
+
+fn document_template_next_legal_section_version(previous_version: Option<&str>) -> String {
+    document_template_next_version(previous_version)
 }
 
 fn document_template_clone_template(
@@ -1132,6 +1148,9 @@ fn document_template_compare_versions(
     if from.draft.signature_blocks.len() != to.draft.signature_blocks.len() {
         changed_sections.push("signature_blocks".to_string());
     }
+    for section_type in document_template_changed_legal_section_types(&from.draft, &to.draft) {
+        changed_sections.push(format!("legal_sections:{section_type}"));
+    }
     if from.draft.page_settings.page_size != to.draft.page_settings.page_size
         || from.draft.page_settings.orientation != to.draft.page_settings.orientation
         || from.draft.page_settings.margin_top != to.draft.page_settings.margin_top
@@ -1152,6 +1171,40 @@ fn document_template_compare_versions(
     }
 }
 
+fn document_template_changed_legal_section_types(
+    from: &DocumentTemplateEditorDraft,
+    to: &DocumentTemplateEditorDraft,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for section_type in document_template_legal_section_types() {
+        let from_section = from
+            .legal_sections
+            .iter()
+            .find(|section| section.section_type.trim() == section_type);
+        let to_section = to
+            .legal_sections
+            .iter()
+            .find(|section| section.section_type.trim() == section_type);
+        if from_section.map(document_template_legal_section_compare_key)
+            != to_section.map(document_template_legal_section_compare_key)
+        {
+            changed.push(section_type.to_string());
+        }
+    }
+    changed
+}
+
+fn document_template_legal_section_compare_key(
+    section: &DocumentTemplateLegalSection,
+) -> (&str, &str, &str, Option<&str>) {
+    (
+        section.label.trim(),
+        section.body.trim(),
+        section.version.trim(),
+        section.approval_status.as_deref().map(str::trim),
+    )
+}
+
 fn document_template_supported_statuses() -> Vec<&'static str> {
     vec!["draft", "active", "archived", "retired"]
 }
@@ -1166,6 +1219,9 @@ fn document_template_state_transition(
     let target_status = normalize_document_template_status(target_status)?;
     if current_status == "retired" && target_status != "retired" {
         return Err("document_template_retired_state_final");
+    }
+    if !document_template_state_transition_allowed(current_status, target_status) {
+        return Err("invalid_document_template_state_transition");
     }
 
     Ok(DocumentTemplateStateChangeResponse {
@@ -1186,6 +1242,19 @@ fn document_template_state_transition(
             correlation_id: "pending_correlation_id",
         },
     })
+}
+
+fn document_template_state_transition_allowed(current_status: &str, target_status: &str) -> bool {
+    current_status == target_status
+        || matches!(
+            (current_status, target_status),
+            ("draft", "active")
+                | ("draft", "archived")
+                | ("draft", "retired")
+                | ("active", "archived")
+                | ("active", "retired")
+                | ("archived", "retired")
+        )
 }
 
 fn document_template_publish_transition(
@@ -1227,6 +1296,25 @@ fn document_template_approval_required(template_type: &str) -> bool {
             | "detention_notice"
             | "claims_notice"
     )
+}
+
+fn document_template_approval_required_for_draft_change(
+    template_type: &str,
+    previous_draft: Option<&DocumentTemplateEditorDraft>,
+    draft: &DocumentTemplateEditorDraft,
+) -> bool {
+    document_template_approval_required(template_type)
+        || previous_draft.is_some_and(|previous| {
+            document_template_legal_change_requires_approval(previous, draft)
+        })
+}
+
+fn document_template_legal_change_requires_approval(
+    previous: &DocumentTemplateEditorDraft,
+    current: &DocumentTemplateEditorDraft,
+) -> bool {
+    !document_template_changed_legal_section_types(previous, current).is_empty()
+        || previous.terms.trim() != current.terms.trim()
 }
 
 fn validate_document_template_publish_approval(
@@ -1585,6 +1673,31 @@ fn validate_document_template_editor_draft(
     {
         return Err("invalid_document_template_signature_block");
     }
+    for section in &draft.legal_sections {
+        if !document_template_legal_section_types()
+            .iter()
+            .any(|section_type| *section_type == section.section_type.trim())
+        {
+            return Err("invalid_document_template_legal_section_type");
+        }
+        if section.label.trim().is_empty() {
+            return Err("document_template_legal_section_label_required");
+        }
+        if section.body.trim().is_empty() {
+            return Err("document_template_legal_section_body_required");
+        }
+        if section.version.trim().is_empty() {
+            return Err("document_template_legal_section_version_required");
+        }
+        if section
+            .approval_status
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|status| !matches!(status, "draft" | "pending" | "approved" | "rejected"))
+        {
+            return Err("invalid_document_template_legal_section_approval_status");
+        }
+    }
     if draft.signature_blocks.iter().any(|block| {
         !document_template_signature_roles()
             .iter()
@@ -1611,6 +1724,15 @@ fn validate_document_template_editor_draft(
     }
 
     Ok(())
+}
+
+fn document_template_legal_section_types() -> Vec<&'static str> {
+    vec![
+        "terms_conditions",
+        "insurance_language",
+        "payment_terms",
+        "claims_language",
+    ]
 }
 
 fn document_template_signature_roles() -> Vec<&'static str> {
@@ -1975,7 +2097,7 @@ fn document_template_field_restricted_for_recipient(
 }
 
 fn document_template_merge_fields_used(draft: &DocumentTemplateEditorDraft) -> Vec<String> {
-    [
+    let mut fields = [
         draft.template_body.as_str(),
         draft.header.as_str(),
         draft.footer.as_str(),
@@ -1983,7 +2105,14 @@ fn document_template_merge_fields_used(draft: &DocumentTemplateEditorDraft) -> V
     ]
     .iter()
     .flat_map(|text| document_template_text_merge_fields(text))
-    .collect()
+    .collect::<Vec<_>>();
+    fields.extend(
+        draft
+            .legal_sections
+            .iter()
+            .flat_map(|section| document_template_text_merge_fields(&section.body)),
+    );
+    fields
 }
 
 fn document_template_text_merge_fields(text: &str) -> Vec<String> {
@@ -2270,7 +2399,7 @@ fn render_document_template_preview_for_recipient(
         &localization,
     );
     let rendered_terms = render_document_template_preview_text(
-        &draft.terms,
+        &document_template_controlled_legal_text(draft),
         load_data,
         &mut missing,
         recipient_mode,
@@ -2286,6 +2415,20 @@ fn render_document_template_preview_for_recipient(
         rendered_terms,
         missing_fields: missing,
     }
+}
+
+fn document_template_controlled_legal_text(draft: &DocumentTemplateEditorDraft) -> String {
+    let mut sections = Vec::new();
+    if !draft.terms.trim().is_empty() {
+        sections.push(draft.terms.trim().to_string());
+    }
+    sections.extend(
+        draft
+            .legal_sections
+            .iter()
+            .map(|section| format!("{}\n{}", section.label.trim(), section.body.trim())),
+    );
+    sections.join("\n\n")
 }
 
 fn render_document_template_preview_text(
@@ -2479,6 +2622,8 @@ fn document_template_pdf_generation_contract(
             .is_some_and(|value| !value.is_empty()),
         signature_blocks_preserved: !draft.signature_blocks.is_empty(),
         signature_blocks: document_template_generated_signature_blocks(draft),
+        legal_sections_preserved: !draft.terms.trim().is_empty()
+            || !draft.legal_sections.is_empty(),
     })
 }
 
@@ -2638,7 +2783,8 @@ fn document_template_docx_export_contract(
         footers_preserved: !draft.footer.trim().is_empty(),
         tables_preserved: document_template_body_contains_table(&draft.template_body),
         merge_fields_preserved: !document_template_merge_fields_used(draft).is_empty(),
-        legal_sections_preserved: !draft.terms.trim().is_empty(),
+        legal_sections_preserved: !draft.terms.trim().is_empty()
+            || !draft.legal_sections.is_empty(),
         signature_blocks_preserved: !draft.signature_blocks.is_empty(),
     })
 }
@@ -4009,6 +4155,7 @@ mod tests {
                 "footer",
                 "logo",
                 "signature_blocks",
+                "legal_sections",
                 "page_settings",
                 "terms",
             ]
@@ -4025,6 +4172,7 @@ mod tests {
                 label: "Carrier Signature".to_string(),
                 required: true,
             }],
+            legal_sections: vec![],
             page_settings: DocumentTemplatePageSettings {
                 page_size: "letter".to_string(),
                 orientation: "portrait".to_string(),
@@ -4037,6 +4185,146 @@ mod tests {
         };
 
         assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+    }
+
+    #[test]
+    fn document_template_legal_text_controls_manage_controlled_sections() {
+        assert_eq!(
+            document_template_legal_section_types(),
+            vec![
+                "terms_conditions",
+                "insurance_language",
+                "payment_terms",
+                "claims_language",
+            ]
+        );
+
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("custom".to_string()),
+            template_body: "Load {{load.number}}".to_string(),
+            legal_sections: vec![
+                DocumentTemplateLegalSection {
+                    section_type: "terms_conditions".to_string(),
+                    label: "Terms and Conditions".to_string(),
+                    body: "Standard terms apply.".to_string(),
+                    version: "v1".to_string(),
+                    approval_status: Some("approved".to_string()),
+                },
+                DocumentTemplateLegalSection {
+                    section_type: "insurance_language".to_string(),
+                    label: "Insurance".to_string(),
+                    body: "Carrier must maintain required insurance.".to_string(),
+                    version: "v3".to_string(),
+                    approval_status: Some("approved".to_string()),
+                },
+                DocumentTemplateLegalSection {
+                    section_type: "payment_terms".to_string(),
+                    label: "Payment Terms".to_string(),
+                    body: "Payment due in 30 days.".to_string(),
+                    version: "v2".to_string(),
+                    approval_status: Some("approved".to_string()),
+                },
+                DocumentTemplateLegalSection {
+                    section_type: "claims_language".to_string(),
+                    label: "Claims".to_string(),
+                    body: "Claims must be filed in writing.".to_string(),
+                    version: "v1".to_string(),
+                    approval_status: Some("approved".to_string()),
+                },
+            ],
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        assert_eq!(validate_document_template_editor_draft(&draft), Ok(()));
+
+        let invalid_type = DocumentTemplateEditorDraft {
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "freeform_legal".to_string(),
+                label: "Freeform".to_string(),
+                body: "Uncontrolled legal text.".to_string(),
+                version: "v1".to_string(),
+                approval_status: Some("approved".to_string()),
+            }],
+            ..draft.clone()
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&invalid_type),
+            Err("invalid_document_template_legal_section_type")
+        );
+
+        let missing_body = DocumentTemplateEditorDraft {
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment Terms".to_string(),
+                body: " ".to_string(),
+                version: "v1".to_string(),
+                approval_status: Some("approved".to_string()),
+            }],
+            ..draft
+        };
+        assert_eq!(
+            validate_document_template_editor_draft(&missing_body),
+            Err("document_template_legal_section_body_required")
+        );
+    }
+
+    #[test]
+    fn document_template_legal_text_versions_separately_and_requires_approval_for_changes() {
+        let original = DocumentTemplateEditorDraft {
+            template_type: Some("custom".to_string()),
+            template_body: "Load {{load.number}}".to_string(),
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment Terms".to_string(),
+                body: "Payment due in 30 days.".to_string(),
+                version: "v1".to_string(),
+                approval_status: Some("approved".to_string()),
+            }],
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let updated = DocumentTemplateEditorDraft {
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment Terms".to_string(),
+                body: "Payment due in 15 days.".to_string(),
+                version: "v2".to_string(),
+                approval_status: Some("pending".to_string()),
+            }],
+            ..original.clone()
+        };
+
+        let original_version = document_template_create_version("tmpl-1", None, original.clone());
+        let updated_version = document_template_create_version(
+            "tmpl-1",
+            Some(&original_version.version),
+            updated.clone(),
+        );
+        let comparison = document_template_compare_versions(&original_version, &updated_version);
+
+        assert_eq!(
+            document_template_next_legal_section_version(Some("v1")),
+            "v2"
+        );
+        assert_eq!(
+            comparison.changed_sections,
+            vec!["legal_sections:payment_terms".to_string()]
+        );
+        assert!(document_template_legal_change_requires_approval(
+            &original, &updated
+        ));
+        assert!(document_template_approval_required_for_draft_change(
+            "custom",
+            Some(&original),
+            &updated
+        ));
+
+        let body_only = DocumentTemplateEditorDraft {
+            template_body: "Load {{load.number}} updated".to_string(),
+            ..original.clone()
+        };
+        assert!(!document_template_legal_change_requires_approval(
+            &original, &body_only
+        ));
     }
 
     #[test]
@@ -4759,6 +5047,28 @@ mod tests {
     }
 
     #[test]
+    fn document_template_state_transition_rejects_invalid_workflow_moves() {
+        assert_eq!(
+            document_template_state_transition("tmpl-1", "active", "draft", None).unwrap_err(),
+            "invalid_document_template_state_transition"
+        );
+        assert_eq!(
+            document_template_state_transition("tmpl-1", "archived", "active", None).unwrap_err(),
+            "invalid_document_template_state_transition"
+        );
+        assert_eq!(
+            document_template_state_transition("tmpl-1", "retired", "active", None).unwrap_err(),
+            "document_template_retired_state_final"
+        );
+        assert_eq!(
+            document_template_state_transition("tmpl-1", "draft", "retired", None)
+                .expect("draft templates can be retired")
+                .status,
+            "retired"
+        );
+    }
+
+    #[test]
     fn document_template_generation_blocks_inactive_states_unless_explicitly_permitted() {
         assert_eq!(
             validate_document_template_generation_status("draft", false),
@@ -5012,6 +5322,7 @@ mod tests {
                 label: "Customer Signature".to_string(),
                 required: true,
             }],
+            legal_sections: vec![],
             page_settings: DocumentTemplatePageSettings {
                 page_size: "letter".to_string(),
                 orientation: "portrait".to_string(),
