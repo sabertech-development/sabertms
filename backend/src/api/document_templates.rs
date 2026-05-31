@@ -195,6 +195,82 @@ pub struct DocumentTemplatePackageImportResponse {
     pub validation: DocumentTemplateImportValidation,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateDisasterRecoveryAuditEvent {
+    pub operation: &'static str,
+    pub backup_id: String,
+    pub template_id: String,
+    pub actor: String,
+    pub reason: Option<String>,
+    pub version_count: usize,
+    pub legal_section_count: usize,
+    pub assignment_count: usize,
+    pub branding_included: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateDisasterRecoveryBackup {
+    pub backup_id: String,
+    pub package: DocumentTemplatePackage,
+    pub branding: Option<DocumentTemplateBrandingRecord>,
+    pub audit_event: DocumentTemplateDisasterRecoveryAuditEvent,
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentTemplateRestorePolicy {
+    pub allow_restore: bool,
+    pub target_template_name: Option<String>,
+    pub reason: String,
+    pub actor: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateDisasterRecoveryRestoreResponse {
+    pub backup_id: String,
+    pub template: DocumentTemplateLibraryRecord,
+    pub version: DocumentTemplateVersionRecord,
+    pub legal_sections_restored: usize,
+    pub assignment_rules_restored: usize,
+    pub branding_restored: bool,
+    pub validation: DocumentTemplateImportValidation,
+    pub audit_event: DocumentTemplateDisasterRecoveryAuditEvent,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateSeedTemplate {
+    pub template_id: String,
+    pub template_name: String,
+    pub template_type: String,
+    pub draft: DocumentTemplateEditorDraft,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateSeedExistingTemplate {
+    pub template_id: String,
+    pub company_name: String,
+    pub template_type: String,
+    pub source: String,
+    pub edited_by_company: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateSeedAction {
+    pub template_id: String,
+    pub template_type: String,
+    pub action: &'static str,
+    pub reason: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateSeedStrategyResponse {
+    pub company_name: String,
+    pub seed_templates: Vec<DocumentTemplateSeedTemplate>,
+    pub validation: DocumentTemplateImportValidation,
+    pub generation_enabled: bool,
+    pub preserve_company_edits: bool,
+    pub actions: Vec<DocumentTemplateSeedAction>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct DocumentTemplateAttachmentBundleRequest {
     pub load_id: String,
@@ -445,6 +521,7 @@ pub struct DocumentTemplateGeneratedDocumentMetadata {
     pub legal_sections_preserved: bool,
     pub watermarks: Vec<DocumentTemplateAppliedWatermark>,
     pub output_validation: DocumentTemplateOutputValidationResult,
+    pub quality_check: DocumentTemplateQualityCheckResult,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -571,6 +648,36 @@ pub struct DocumentTemplateOutputValidationResult {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DocumentTemplateOutputValidationIssue {
+    pub code: &'static str,
+    pub message: String,
+    pub field: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateQualityCheckRequest {
+    pub template_type: String,
+    pub page_settings: DocumentTemplatePageSettings,
+    pub rendered_body: String,
+    pub rendered_header: String,
+    pub rendered_footer: String,
+    pub rendered_terms: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateQualityCheckResult {
+    pub passed: bool,
+    pub readable_font_size: bool,
+    pub margins_valid: bool,
+    pub contrast_valid: bool,
+    pub page_header_valid: bool,
+    pub print_layout_valid: bool,
+    pub pdf_print_clean: bool,
+    pub document_type_qa_valid: bool,
+    pub issues: Vec<DocumentTemplateQualityIssue>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DocumentTemplateQualityIssue {
     pub code: &'static str,
     pub message: String,
     pub field: Option<String>,
@@ -1928,6 +2035,267 @@ fn document_template_import_package(
         assignment_rules_imported: package.assignment_rules.len(),
         activation_allowed: false,
         validation,
+    })
+}
+
+fn document_template_disaster_recovery_backup(
+    backup_id: &str,
+    template: DocumentTemplateLibraryRecord,
+    versions: Vec<DocumentTemplateVersionRecord>,
+    assignment_rules: Vec<DocumentTemplateAssignmentRecord>,
+    branding: Option<DocumentTemplateBrandingRecord>,
+    actor: &str,
+) -> Result<DocumentTemplateDisasterRecoveryBackup, &'static str> {
+    let backup_id = backup_id.trim();
+    if backup_id.is_empty() {
+        return Err("document_template_backup_id_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("document_template_backup_actor_required");
+    }
+    if let Some(branding) = branding.as_ref() {
+        if !validate_document_template_branding(branding).is_empty() {
+            return Err("document_template_backup_branding_invalid");
+        }
+    }
+    let package = document_template_export_package(template, versions, assignment_rules, actor)?;
+    let audit_event = DocumentTemplateDisasterRecoveryAuditEvent {
+        operation: "document_template_backup_created",
+        backup_id: backup_id.to_string(),
+        template_id: package.metadata.template_id.clone(),
+        actor: actor.to_string(),
+        reason: None,
+        version_count: package.versions.len(),
+        legal_section_count: package.legal_sections.len(),
+        assignment_count: package.assignment_rules.len(),
+        branding_included: branding.is_some(),
+    };
+
+    Ok(DocumentTemplateDisasterRecoveryBackup {
+        backup_id: backup_id.to_string(),
+        package,
+        branding,
+        audit_event,
+    })
+}
+
+fn document_template_disaster_recovery_restore(
+    backup: DocumentTemplateDisasterRecoveryBackup,
+    policy: DocumentTemplateRestorePolicy,
+) -> Result<DocumentTemplateDisasterRecoveryRestoreResponse, &'static str> {
+    if !policy.allow_restore {
+        return Err("document_template_restore_not_permitted");
+    }
+    let reason = policy.reason.trim();
+    if reason.is_empty() {
+        return Err("document_template_restore_reason_required");
+    }
+    let actor = policy.actor.trim();
+    if actor.is_empty() {
+        return Err("document_template_restore_actor_required");
+    }
+    if let Some(branding) = backup.branding.as_ref() {
+        if !validate_document_template_branding(branding).is_empty() {
+            return Err("document_template_restore_branding_invalid");
+        }
+    }
+    let restored = document_template_import_package(
+        backup.package.clone(),
+        policy.target_template_name.as_deref(),
+        actor,
+    )?;
+
+    Ok(DocumentTemplateDisasterRecoveryRestoreResponse {
+        backup_id: backup.backup_id.clone(),
+        template: restored.template,
+        version: restored.version,
+        legal_sections_restored: backup.package.legal_sections.len(),
+        assignment_rules_restored: backup.package.assignment_rules.len(),
+        branding_restored: backup.branding.is_some(),
+        validation: restored.validation,
+        audit_event: DocumentTemplateDisasterRecoveryAuditEvent {
+            operation: "document_template_backup_restored",
+            backup_id: backup.backup_id,
+            template_id: backup.package.metadata.template_id,
+            actor: actor.to_string(),
+            reason: Some(reason.to_string()),
+            version_count: backup.package.versions.len(),
+            legal_section_count: backup.package.legal_sections.len(),
+            assignment_count: backup.package.assignment_rules.len(),
+            branding_included: backup.branding.is_some(),
+        },
+    })
+}
+
+fn document_template_required_seed_templates() -> Vec<DocumentTemplateSeedTemplate> {
+    vec![
+        DocumentTemplateSeedTemplate {
+            template_id: "base-bol".to_string(),
+            template_name: "Base BOL".to_string(),
+            template_type: "bol".to_string(),
+            draft: DocumentTemplateEditorDraft {
+                template_type: Some("bol".to_string()),
+                template_body:
+                    "BOL {{load.number}}\nPickup {{stop.pickup_city}}\nDelivery {{stop.delivery_city}}\nCustomer {{customer.name}}"
+                        .to_string(),
+                header: "Bill of Lading".to_string(),
+                footer: "Driver copy".to_string(),
+                signature_blocks: vec![DocumentTemplateSignatureBlock {
+                    role: "driver".to_string(),
+                    label: "Driver Signature".to_string(),
+                    required: true,
+                }],
+                terms: "Standard shipment terms apply.".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        },
+        DocumentTemplateSeedTemplate {
+            template_id: "base-rate-confirmation".to_string(),
+            template_name: "Base Rate Confirmation".to_string(),
+            template_type: "rate_confirmation".to_string(),
+            draft: DocumentTemplateEditorDraft {
+                template_type: Some("rate_confirmation".to_string()),
+                template_body:
+                    "Rate confirmation {{load.number}}\nCarrier {{carrier.name}}\nRate {{pricing.total_rate}}"
+                        .to_string(),
+                header: "Carrier Rate Confirmation".to_string(),
+                footer: "Carrier copy".to_string(),
+                signature_blocks: vec![DocumentTemplateSignatureBlock {
+                    role: "carrier".to_string(),
+                    label: "Carrier Signature".to_string(),
+                    required: true,
+                }],
+                terms: "Carrier accepts the tendered rate and service terms.".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        },
+        DocumentTemplateSeedTemplate {
+            template_id: "base-invoice".to_string(),
+            template_name: "Base Invoice".to_string(),
+            template_type: "invoice".to_string(),
+            draft: DocumentTemplateEditorDraft {
+                template_type: Some("invoice".to_string()),
+                template_body:
+                    "Invoice {{load.number}}\nBill to {{customer.name}}\nTotal {{pricing.total_rate}}\nRemit to {{company.legal_name}}"
+                        .to_string(),
+                header: "Customer Invoice".to_string(),
+                footer: "Accounting copy".to_string(),
+                terms: "Payment due according to customer contract terms.".to_string(),
+                ..DocumentTemplateEditorDraft::default()
+            },
+        },
+    ]
+}
+
+fn document_template_validate_seed_templates(
+    seed_templates: &[DocumentTemplateSeedTemplate],
+) -> DocumentTemplateImportValidation {
+    let mut errors = Vec::new();
+    for required_type in ["bol", "rate_confirmation", "invoice"] {
+        if !seed_templates
+            .iter()
+            .any(|template| template.template_type.trim() == required_type)
+        {
+            errors.push("document_template_seed_required_template_missing");
+        }
+    }
+
+    let mut seen_types = Vec::new();
+    for template in seed_templates {
+        if template.template_id.trim().is_empty() {
+            errors.push("document_template_seed_template_id_required");
+        }
+        if template.template_name.trim().is_empty() {
+            errors.push("document_template_seed_template_name_required");
+        }
+        if validate_document_template_category(&template.template_type).is_err() {
+            errors.push("invalid_document_template_seed_category");
+        }
+        if template
+            .draft
+            .template_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| *value == template.template_type.trim())
+            .is_none()
+        {
+            errors.push("document_template_seed_type_mismatch");
+        }
+        if seen_types
+            .iter()
+            .any(|seen| seen == template.template_type.trim())
+        {
+            errors.push("document_template_seed_duplicate_type");
+        } else {
+            seen_types.push(template.template_type.trim().to_string());
+        }
+        if let Err(error) = validate_document_template_editor_draft(&template.draft) {
+            errors.push(error);
+        }
+    }
+    errors.sort_unstable();
+    errors.dedup();
+    DocumentTemplateImportValidation {
+        valid: errors.is_empty(),
+        errors,
+    }
+}
+
+fn document_template_seed_strategy(
+    company_name: &str,
+    existing_templates: Vec<DocumentTemplateSeedExistingTemplate>,
+) -> Result<DocumentTemplateSeedStrategyResponse, &'static str> {
+    let company_name = company_name.trim();
+    if company_name.is_empty() {
+        return Err("document_template_seed_company_required");
+    }
+    let seed_templates = document_template_required_seed_templates();
+    let validation = document_template_validate_seed_templates(&seed_templates);
+    let actions = seed_templates
+        .iter()
+        .map(|seed| {
+            let existing = existing_templates.iter().find(|template| {
+                template
+                    .company_name
+                    .trim()
+                    .eq_ignore_ascii_case(company_name)
+                    && template.template_type.trim() == seed.template_type
+            });
+            match existing {
+                Some(template) if template.edited_by_company || template.source != "base_seed" => {
+                    DocumentTemplateSeedAction {
+                        template_id: template.template_id.clone(),
+                        template_type: seed.template_type.clone(),
+                        action: "skip_company_edited",
+                        reason: "company-specific template edits are preserved",
+                    }
+                }
+                Some(template) => DocumentTemplateSeedAction {
+                    template_id: template.template_id.clone(),
+                    template_type: seed.template_type.clone(),
+                    action: "refresh_base_seed",
+                    reason: "existing unedited base seed can receive seed updates",
+                },
+                None => DocumentTemplateSeedAction {
+                    template_id: seed.template_id.clone(),
+                    template_type: seed.template_type.clone(),
+                    action: "insert_base_seed",
+                    reason: "required base template is missing for company",
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+
+    Ok(DocumentTemplateSeedStrategyResponse {
+        company_name: company_name.to_string(),
+        seed_templates,
+        generation_enabled: validation.valid,
+        preserve_company_edits: actions
+            .iter()
+            .any(|action| action.action == "skip_company_edited"),
+        validation,
+        actions,
     })
 }
 
@@ -5607,6 +5975,19 @@ fn document_template_pdf_generation_contract(
         render_document_template_preview(template_id, &load_id.to_string(), draft, load_data);
     let output_validation = document_template_validate_rendered_output("pdf", draft, &preview);
     document_template_require_output_validation(&output_validation, "document_template_pdf")?;
+    let quality_check =
+        document_template_accessibility_print_quality_check(DocumentTemplateQualityCheckRequest {
+            template_type: draft
+                .template_type
+                .as_deref()
+                .unwrap_or("custom")
+                .to_string(),
+            page_settings: draft.page_settings.clone(),
+            rendered_body: preview.rendered_body.clone(),
+            rendered_header: preview.rendered_header.clone(),
+            rendered_footer: preview.rendered_footer.clone(),
+            rendered_terms: preview.rendered_terms.clone(),
+        });
 
     let template_type = draft
         .template_type
@@ -5659,7 +6040,177 @@ fn document_template_pdf_generation_contract(
         legal_sections_preserved: document_template_has_controlled_terms(draft),
         watermarks,
         output_validation,
+        quality_check,
     })
+}
+
+fn document_template_accessibility_print_quality_check(
+    request: DocumentTemplateQualityCheckRequest,
+) -> DocumentTemplateQualityCheckResult {
+    let all_text = [
+        request.rendered_body.as_str(),
+        request.rendered_header.as_str(),
+        request.rendered_footer.as_str(),
+        request.rendered_terms.as_str(),
+    ]
+    .join("\n");
+    let mut issues = Vec::new();
+
+    let readable_font_size =
+        document_template_min_declared_number(&all_text, "font-size").unwrap_or(12.0) >= 10.0;
+    if !readable_font_size {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_font_size_too_small",
+            message: "Minimum font size is below 10px.".to_string(),
+            field: Some("body".to_string()),
+        });
+    }
+
+    let margins = [
+        request.page_settings.margin_top,
+        request.page_settings.margin_right,
+        request.page_settings.margin_bottom,
+        request.page_settings.margin_left,
+    ];
+    let margins_valid = margins.iter().all(|margin| (24..=96).contains(margin));
+    if !margins_valid {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_margin_too_small",
+            message: "Print margins must stay between 24pt and 96pt.".to_string(),
+            field: Some("page_settings".to_string()),
+        });
+    }
+
+    let contrast_valid =
+        document_template_min_declared_number(&all_text, "contrast").unwrap_or(7.0) >= 4.5;
+    if !contrast_valid {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_contrast_too_low",
+            message: "Text contrast is below 4.5:1.".to_string(),
+            field: Some("body".to_string()),
+        });
+    }
+
+    let page_header_valid = !request.rendered_header.trim().is_empty();
+    if !page_header_valid {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_page_header_required",
+            message: "Generated PDFs require a readable page header.".to_string(),
+            field: Some("header".to_string()),
+        });
+    }
+
+    let print_layout_valid = !document_template_has_unresolved_print_layout_marker(&all_text);
+    if !print_layout_valid {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_print_layout_marker_unresolved",
+            message: "Print layout still contains unresolved page or table markers.".to_string(),
+            field: Some("body".to_string()),
+        });
+    }
+
+    let pdf_print_clean = !document_template_has_unclean_pdf_output(&all_text);
+    if !pdf_print_clean {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_pdf_print_not_clean",
+            message: "Generated PDF output still contains unresolved or redacted placeholders."
+                .to_string(),
+            field: Some("terms".to_string()),
+        });
+    }
+
+    let document_type_qa_valid = document_template_common_type_qa_valid(
+        request.template_type.as_str(),
+        request.rendered_body.as_str(),
+    );
+    if !document_type_qa_valid {
+        issues.push(DocumentTemplateQualityIssue {
+            code: "document_template_common_type_qa_failed",
+            message: format!(
+                "{} quality checks require the expected document details.",
+                request.template_type.trim()
+            ),
+            field: Some("body".to_string()),
+        });
+    }
+
+    DocumentTemplateQualityCheckResult {
+        passed: issues.is_empty(),
+        readable_font_size,
+        margins_valid,
+        contrast_valid,
+        page_header_valid,
+        print_layout_valid,
+        pdf_print_clean,
+        document_type_qa_valid,
+        issues,
+    }
+}
+
+fn document_template_min_declared_number(text: &str, label: &str) -> Option<f32> {
+    let normalized = text.to_ascii_lowercase();
+    let mut rest = normalized.as_str();
+    let mut min_value: Option<f32> = None;
+    while let Some(start) = rest.find(label) {
+        let after_label = &rest[start + label.len()..];
+        let after_separator = after_label
+            .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '='));
+        let number = after_separator
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+            .collect::<String>();
+        if let Ok(value) = number.parse::<f32>() {
+            min_value = Some(min_value.map_or(value, |current| current.min(value)));
+        }
+        if after_label.is_empty() {
+            break;
+        }
+        rest = &after_label[1..];
+    }
+    min_value
+}
+
+fn document_template_has_unresolved_print_layout_marker(text: &str) -> bool {
+    [
+        "[[page_break]]",
+        "[[section_break]]",
+        "[[keep_with_next]]",
+        "[[endkeep]]",
+        "[[table ",
+        "[[endtable]]",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+fn document_template_has_unclean_pdf_output(text: &str) -> bool {
+    ["{{", "}}", "[Missing:", "[Redacted:"]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+fn document_template_common_type_qa_valid(template_type: &str, rendered_body: &str) -> bool {
+    let normalized_type = template_type.trim().to_ascii_lowercase();
+    let normalized_body = rendered_body.to_ascii_lowercase();
+    match normalized_type.as_str() {
+        "invoice" => {
+            normalized_body.contains("invoice")
+                && (normalized_body.contains("total") || normalized_body.contains('$'))
+        }
+        "bol" => {
+            normalized_body.contains("pickup")
+                && (normalized_body.contains("delivery")
+                    || normalized_body.contains("shipper")
+                    || normalized_body.contains("consignee"))
+        }
+        "rate_confirmation" => {
+            normalized_body.contains("rate")
+                && (normalized_body.contains("carrier")
+                    || normalized_body.contains("confirmation")
+                    || normalized_body.contains("load"))
+        }
+        _ => true,
+    }
 }
 
 fn document_template_validate_rendered_output(
@@ -8427,6 +8978,78 @@ mod tests {
     }
 
     #[test]
+    fn document_template_accessibility_and_print_quality_checks_cover_common_document_types() {
+        let good = document_template_accessibility_print_quality_check(
+            DocumentTemplateQualityCheckRequest {
+                template_type: "invoice".to_string(),
+                page_settings: DocumentTemplatePageSettings {
+                    margin_top: 36,
+                    margin_right: 36,
+                    margin_bottom: 36,
+                    margin_left: 36,
+                    ..DocumentTemplatePageSettings::default()
+                },
+                rendered_body:
+                    "Invoice INV-1001\nTotal due $1,250.00\nfont-size: 12px\ncontrast: 7.0"
+                        .to_string(),
+                rendered_header: "Saber Logistics Invoice".to_string(),
+                rendered_footer: "Page 1 of 1".to_string(),
+                rendered_terms: "Payment due on receipt.".to_string(),
+            },
+        );
+
+        assert!(good.passed);
+        assert!(good.readable_font_size);
+        assert!(good.margins_valid);
+        assert!(good.contrast_valid);
+        assert!(good.page_header_valid);
+        assert!(good.print_layout_valid);
+        assert!(good.pdf_print_clean);
+        assert!(good.document_type_qa_valid);
+        assert!(good.issues.is_empty());
+
+        let bad = document_template_accessibility_print_quality_check(
+            DocumentTemplateQualityCheckRequest {
+                template_type: "bol".to_string(),
+                page_settings: DocumentTemplatePageSettings {
+                    margin_top: 12,
+                    margin_right: 12,
+                    margin_bottom: 12,
+                    margin_left: 12,
+                    ..DocumentTemplatePageSettings::default()
+                },
+                rendered_body:
+                    "Freight document\nfont-size: 8px\ncontrast: 3.1\n[[page_break]] {{load.number}}"
+                        .to_string(),
+                rendered_header: " ".to_string(),
+                rendered_footer: "Page 1".to_string(),
+                rendered_terms: "[Missing: customer name]".to_string(),
+            },
+        );
+
+        assert!(!bad.passed);
+        let issue_codes = bad
+            .issues
+            .iter()
+            .map(|issue| issue.code)
+            .collect::<Vec<_>>();
+        for required in [
+            "document_template_font_size_too_small",
+            "document_template_margin_too_small",
+            "document_template_contrast_too_low",
+            "document_template_page_header_required",
+            "document_template_print_layout_marker_unresolved",
+            "document_template_pdf_print_not_clean",
+            "document_template_common_type_qa_failed",
+        ] {
+            assert!(
+                issue_codes.contains(&required),
+                "missing quality issue {required}"
+            );
+        }
+    }
+
+    #[test]
     fn document_template_generation_preserves_signature_metadata() {
         let draft = DocumentTemplateEditorDraft {
             template_type: Some("bol".to_string()),
@@ -10136,6 +10759,181 @@ mod tests {
                 .unwrap_err(),
             "document_template_import_validation_failed"
         );
+    }
+
+    #[test]
+    fn document_template_disaster_recovery_backup_restores_when_permitted_and_audits() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body:
+                "Invoice {{load.number}} for {{customer.name}} total {{pricing.total_rate}} {{company.legal_name}}"
+                    .to_string(),
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment Terms".to_string(),
+                body: "Payment due in 30 days.".to_string(),
+                version: "v3".to_string(),
+                approval_status: Some("approved".to_string()),
+            }],
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let version = document_template_create_version("tmpl-invoice", None, draft);
+        let template = DocumentTemplateLibraryRecord {
+            id: "tmpl-invoice".to_string(),
+            template_name: "Invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "active".to_string(),
+            version: "v1".to_string(),
+            owner: Some("ops@sabertms.com".to_string()),
+            backup_owner: Some("backup@sabertms.com".to_string()),
+            reviewer: Some("legal@sabertms.com".to_string()),
+            approver: Some("approver@sabertms.com".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 4,
+        };
+        let assignment = document_template_default_assignment_record(
+            "assign-invoice",
+            "tmpl-invoice",
+            DocumentTemplateAssignmentCriteria {
+                branch: Some("chicago".to_string()),
+                document_type: Some("invoice".to_string()),
+                ..DocumentTemplateAssignmentCriteria::default()
+            },
+        );
+        let branding = complete_document_template_branding_record();
+
+        let backup = document_template_disaster_recovery_backup(
+            "dr-2026-05-31",
+            template,
+            vec![version],
+            vec![assignment],
+            Some(branding.clone()),
+            "ops@sabertms.com",
+        )
+        .expect("backup should capture restorable template state");
+
+        assert_eq!(backup.backup_id, "dr-2026-05-31");
+        assert_eq!(backup.package.versions.len(), 1);
+        assert_eq!(backup.package.legal_sections.len(), 1);
+        assert_eq!(backup.package.assignment_rules.len(), 1);
+        assert_eq!(
+            backup
+                .branding
+                .as_ref()
+                .map(|branding| branding.legal_name.as_str()),
+            Some("Saber Logistics LLC")
+        );
+        assert_eq!(
+            backup.audit_event.operation,
+            "document_template_backup_created"
+        );
+        assert_eq!(backup.audit_event.assignment_count, 1);
+        assert_eq!(backup.audit_event.legal_section_count, 1);
+
+        let restored = document_template_disaster_recovery_restore(
+            backup.clone(),
+            DocumentTemplateRestorePolicy {
+                allow_restore: true,
+                target_template_name: Some("Restored Invoice".to_string()),
+                reason: "Regional DR restore".to_string(),
+                actor: "admin@sabertms.com".to_string(),
+            },
+        )
+        .expect("permitted restore should validate backup package");
+
+        assert_eq!(restored.template.template_name, "Restored Invoice");
+        assert_eq!(restored.version.version, "v1");
+        assert_eq!(restored.assignment_rules_restored, 1);
+        assert_eq!(restored.legal_sections_restored, 1);
+        assert!(restored.branding_restored);
+        assert_eq!(
+            restored.audit_event.operation,
+            "document_template_backup_restored"
+        );
+        assert_eq!(
+            restored.audit_event.reason.as_deref(),
+            Some("Regional DR restore")
+        );
+
+        assert_eq!(
+            document_template_disaster_recovery_restore(
+                backup,
+                DocumentTemplateRestorePolicy {
+                    allow_restore: false,
+                    target_template_name: None,
+                    reason: " ".to_string(),
+                    actor: "admin@sabertms.com".to_string(),
+                },
+            )
+            .unwrap_err(),
+            "document_template_restore_not_permitted"
+        );
+    }
+
+    #[test]
+    fn document_template_seed_strategy_validates_base_templates_and_preserves_company_edits() {
+        let seed_templates = document_template_required_seed_templates();
+        let validation = document_template_validate_seed_templates(&seed_templates);
+
+        assert!(validation.valid);
+        assert!(validation.errors.is_empty());
+        assert_eq!(
+            seed_templates
+                .iter()
+                .map(|template| template.template_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bol", "rate_confirmation", "invoice"]
+        );
+
+        let strategy = document_template_seed_strategy(
+            "Saber Logistics",
+            vec![
+                DocumentTemplateSeedExistingTemplate {
+                    template_id: "tmpl-company-invoice".to_string(),
+                    company_name: "Saber Logistics".to_string(),
+                    template_type: "invoice".to_string(),
+                    source: "company_edit".to_string(),
+                    edited_by_company: true,
+                },
+                DocumentTemplateSeedExistingTemplate {
+                    template_id: "tmpl-base-bol".to_string(),
+                    company_name: "Saber Logistics".to_string(),
+                    template_type: "bol".to_string(),
+                    source: "base_seed".to_string(),
+                    edited_by_company: false,
+                },
+            ],
+        )
+        .expect("valid seed strategy");
+
+        assert!(strategy.generation_enabled);
+        assert_eq!(strategy.seed_templates.len(), 3);
+        assert!(strategy.validation.valid);
+        assert_eq!(
+            strategy
+                .actions
+                .iter()
+                .map(|action| (action.template_type.as_str(), action.action))
+                .collect::<Vec<_>>(),
+            vec![
+                ("bol", "refresh_base_seed"),
+                ("rate_confirmation", "insert_base_seed"),
+                ("invoice", "skip_company_edited")
+            ]
+        );
+        assert!(strategy.preserve_company_edits);
+
+        let mut invalid_seed = seed_templates[0].clone();
+        invalid_seed.draft.template_body = " ".to_string();
+        let invalid = document_template_validate_seed_templates(&[invalid_seed]);
+        assert!(!invalid.valid);
+        assert!(invalid.errors.contains(&"document_template_body_required"));
+
+        let migration = include_str!("../../migrations/0100_document_template_seed_strategy.sql");
+        assert!(migration.contains("document_template_seed_templates"));
+        assert!(migration.contains("on conflict (company_name, template_type) do nothing"));
+        assert!(migration.contains("edited_by_company"));
     }
 
     #[test]

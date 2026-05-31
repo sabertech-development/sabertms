@@ -44,8 +44,8 @@ All implemented Tracking routes are mounted under `/api/loadboard`, require an a
 | Implemented | POST | `/api/loadboard/tracking/webhooks/:provider_key` | External provider webhook intake with signature, company mapping, load reference, idempotency, and failed-event review evidence. |
 | Implemented | GET | `/api/loadboard/tracking/outbox/events` | Outbound tracking event delivery history. |
 | Implemented | POST | `/api/loadboard/tracking/outbox/events/:event_id/retry` | Retry outbound retry/dead-letter delivery records. |
-| Planned | POST | `/api/loadboard/tracking/replay-runs` | Start approved replay or backfill run. |
-| Planned | GET | `/api/loadboard/tracking/replay-runs/:run_id` | Replay/backfill status and audit evidence. |
+| Implemented | POST | `/api/loadboard/tracking/replay-runs` | Start approved replay or backfill run. |
+| Implemented | GET | `/api/loadboard/tracking/replay-runs/:run_id` | Replay/backfill status and audit evidence. |
 | Planned | GET | `/api/loadboard/loads/:id/tracking/context` | Weather, traffic, and road-closure context. |
 
 Planned routes must not be shown as available in operator UI until route code, company-scope tests, permission tests, audit writes, idempotency handling, and route documentation are complete.
@@ -479,7 +479,7 @@ Audit events are `tracking_provider_cost_allowed`, `tracking_provider_cost_denie
 
 ## Tracking Replay And Backfill Process
 
-Replay/backfill is planned under `/api/loadboard/tracking/replay-runs`. It reprocesses tracking events after provider outage, webhook failure, delayed data delivery, migration, or approved correction work.
+Replay/backfill is implemented under `/api/loadboard/tracking/replay-runs`. It reprocesses tracking events after provider outage, webhook failure, delayed data delivery, migration, or approved correction work.
 
 Required replay request fields:
 
@@ -532,6 +532,10 @@ Rules:
 
 - Active state must show source, confidence, and last updated time.
 - Lower-priority data may add context but must not silently overwrite higher-priority confirmed milestones.
+- Conflict resolution uses `tracking_source_conflict_resolution`. A source may update active state only when it is authoritative and its priority is higher than or equal to the current active source.
+- When a lower-priority source disagrees with the current active source, the incoming fact remains in `load_events` history with `conflicting_source_preserved=true`, but active state remains with the higher-priority source.
+- Customer updates and external context are context-only sources. They may explain risk or customer visibility, but they cannot become active operational tracking state.
+- Supervisor-approved correction or override can supersede lower-priority GPS, mobile, portal, webhook, manual, customer, or context evidence when permission, reason, audit, and policy checks pass.
 - Manual corrections require reason, actor, timestamp, original value, corrected value, and audit evidence.
 - Customer-facing state must use the customer visibility allowlist after priority resolution.
 - Event writes must persist `tracking_source`, `tracking_source_priority`, `tracking_source_confidence`, `active_state_allowed`, `conflicting_source_preserved`, and `source_priority_policy`.

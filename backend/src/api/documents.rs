@@ -313,6 +313,24 @@ struct NormalizedDocumentUpload {
     received_at: DateTime<Utc>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct DocumentImmutableOriginalMetadata {
+    original_file_name: String,
+    content_type: String,
+    file_size_bytes: i64,
+    file_hash: Option<String>,
+    original_object_key: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DocumentStorageContract {
+    bucket: &'static str,
+    object_key: String,
+    signed_url_policy: &'static str,
+    encryption: &'static str,
+    metadata: serde_json::Value,
+}
+
 #[derive(Debug, PartialEq)]
 struct NormalizedDocumentEmailIngestion {
     message_id: String,
@@ -526,6 +544,7 @@ pub struct DocumentLibraryRecord {
     pub received_at: DateTime<Utc>,
     pub virus_scan_status: String,
     pub review_state: String,
+    pub health_state: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -851,8 +870,18 @@ pub struct DocumentAuditRecord {
     pub linked_record_type: Option<String>,
     pub linked_record_id: Option<String>,
     pub correlation_id: Option<String>,
+    pub custody: Option<DocumentCustodyRecord>,
     pub details: serde_json::Value,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentCustodyRecord {
+    pub actor: Option<String>,
+    pub action: String,
+    pub source: Option<String>,
+    pub destination: Option<String>,
+    pub timestamp: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -961,6 +990,18 @@ async fn list_documents(
                 when lower(documents.status) in ('approved', 'active', 'complete', 'completed', 'received') then 'ready'
                 else 'needs_review'
             end as review_state,
+            case
+                when lower(documents.status) = 'archived' then 'archived'
+                when lower(documents.status) in ('deleted', 'purged') then 'deleted'
+                when lower(documents.status) in ('legal_hold', 'legalhold', 'hold') then 'legal_hold'
+                when lower(documents.status) in ('expired', 'retention_expired', 'retention_blocked') then 'expired'
+                when lower(documents.status) in ('rejected', 'void', 'voided') then 'rejected'
+                when lower(coalesce(nullif(documents.virus_scan_status, ''), 'pending')) in ('failed', 'infected') then 'scan_failed'
+                when lower(coalesce(nullif(documents.virus_scan_status, ''), 'pending')) <> 'clean' then 'scan_pending'
+                when owner.display_name is null or documents.entity_id is null then 'missing_data'
+                when lower(documents.status) in ('approved', 'active', 'complete', 'completed', 'received', 'ready') then 'ready'
+                else 'needs_review'
+            end as health_state,
             lower(coalesce(owner.display_name, '')) as owner_filter,
             lower(coalesce(customers.name, '')) as customer_filter,
             lower(coalesce(carrier_events.carrier_name, '')) as carrier_filter,
@@ -988,14 +1029,14 @@ async fn list_documents(
         )
         select id, document_type, load_id, load_number, customer, carrier, status, owner,
                uploaded_by, upload_time, source, external_source_id, received_at,
-               virus_scan_status, review_state
+               virus_scan_status, review_state, health_state
         from document_rows
         where ($3::bool = false or review_state in (
             'needs_review', 'correction_requested', 'approval_required', 'rejection_required',
             'owner_assignment', 'scan_failed', 'scan_pending'
         ))
           and ($4::text is null or ($4 = 'unassigned' and owner is null) or owner_filter = $4)
-          and ($5::text is null or review_state = $5 or status_filter = $5)
+          and ($5::text is null or review_state = $5 or health_state = $5 or status_filter = $5)
           and ($6::text is null or source = $6)
           and ($7::text is null or document_type = $7)
           and ($8::text is null or customer_filter = $8)
@@ -1074,14 +1115,36 @@ async fn upload_document(
     }
 
     let id = Uuid::new_v4();
+    let immutable_metadata = document_immutable_original_metadata(
+        company_name,
+        id,
+        &upload.file_name,
+        &upload.content_type,
+        upload.file_size_bytes,
+        upload.file_hash.as_deref(),
+    );
+    let storage_contract = match document_storage_contract(
+        company_name,
+        id,
+        &immutable_metadata.original_object_key,
+        &immutable_metadata.content_type,
+        immutable_metadata.file_size_bytes,
+        immutable_metadata.file_hash.as_deref(),
+    ) {
+        Ok(contract) => contract,
+        Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+    };
     let document = match sqlx::query_as::<_, DocumentRecord>(
         r#"
         insert into documents (
             id, entity_type, entity_id, file_name, document_type, status,
             virus_scan_status, company_name, file_hash, file_size_bytes,
-            source, external_source_id, received_at
+            source, external_source_id, received_at, original_file_name,
+            content_type, immutable_original_object_key, storage_bucket,
+            storage_object_key, storage_signed_url_policy, storage_encryption,
+            storage_metadata
         )
-        values ($1, $2, $3, $4, $5, 'uploaded', 'pending', $6, $7, $8, $9, $10, $11)
+        values ($1, $2, $3, $4, $5, 'uploaded', 'pending', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
         returning id, entity_type, entity_id, file_name, document_type, status,
                   coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
                   coalesce(nullif(source, ''), 'upload') as source,
@@ -1101,6 +1164,14 @@ async fn upload_document(
     .bind(&upload.source)
     .bind(upload.external_source_id.as_deref())
     .bind(upload.received_at)
+    .bind(&immutable_metadata.original_file_name)
+    .bind(&immutable_metadata.content_type)
+    .bind(&immutable_metadata.original_object_key)
+    .bind(storage_contract.bucket)
+    .bind(&storage_contract.object_key)
+    .bind(storage_contract.signed_url_policy)
+    .bind(storage_contract.encryption)
+    .bind(&storage_contract.metadata)
     .fetch_one(db)
     .await
     {
@@ -1229,15 +1300,37 @@ async fn ingest_email_documents(
             .external_source_id
             .clone()
             .unwrap_or_else(|| format!("{}#{}", ingestion.message_id, index + 1));
+        let immutable_metadata = document_immutable_original_metadata(
+            company_name,
+            document_id,
+            &attachment.file_name,
+            &attachment.content_type,
+            attachment.file_size_bytes,
+            attachment.file_hash.as_deref(),
+        );
+        let storage_contract = match document_storage_contract(
+            company_name,
+            document_id,
+            &immutable_metadata.original_object_key,
+            &immutable_metadata.content_type,
+            immutable_metadata.file_size_bytes,
+            immutable_metadata.file_hash.as_deref(),
+        ) {
+            Ok(contract) => contract,
+            Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        };
 
         let document = match sqlx::query_as::<_, DocumentRecord>(
             r#"
             insert into documents (
                 id, entity_type, entity_id, file_name, document_type, status,
                 virus_scan_status, company_name, file_hash, file_size_bytes,
-                source, external_source_id, received_at
+                source, external_source_id, received_at, original_file_name,
+                content_type, immutable_original_object_key, storage_bucket,
+                storage_object_key, storage_signed_url_policy, storage_encryption,
+                storage_metadata
             )
-            values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, 'email', $10, $11)
+            values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, 'email', $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
             returning id, entity_type, entity_id, file_name, document_type, status,
                       coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
                       coalesce(nullif(source, ''), 'upload') as source,
@@ -1257,6 +1350,14 @@ async fn ingest_email_documents(
         .bind(attachment.file_size_bytes)
         .bind(&external_source_id)
         .bind(ingestion.received_at)
+        .bind(&immutable_metadata.original_file_name)
+        .bind(&immutable_metadata.content_type)
+        .bind(&immutable_metadata.original_object_key)
+        .bind(storage_contract.bucket)
+        .bind(&storage_contract.object_key)
+        .bind(storage_contract.signed_url_policy)
+        .bind(storage_contract.encryption)
+        .bind(&storage_contract.metadata)
         .fetch_one(&mut *tx)
         .await
         {
@@ -1501,14 +1602,36 @@ async fn sync_stloads_documents(
         }
 
         let document_id = Uuid::new_v4();
+        let immutable_metadata = document_immutable_original_metadata(
+            company_name,
+            document_id,
+            &item.file_name,
+            &item.content_type,
+            item.file_size_bytes,
+            item.file_hash.as_deref(),
+        );
+        let storage_contract = match document_storage_contract(
+            company_name,
+            document_id,
+            &immutable_metadata.original_object_key,
+            &immutable_metadata.content_type,
+            immutable_metadata.file_size_bytes,
+            immutable_metadata.file_hash.as_deref(),
+        ) {
+            Ok(contract) => contract,
+            Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        };
         let document = match sqlx::query_as::<_, DocumentRecord>(
             r#"
             insert into documents (
                 id, entity_type, entity_id, file_name, document_type, status,
                 virus_scan_status, company_name, file_hash, file_size_bytes,
-                source, external_source_id, received_at
+                source, external_source_id, received_at, original_file_name,
+                content_type, immutable_original_object_key, storage_bucket,
+                storage_object_key, storage_signed_url_policy, storage_encryption,
+                storage_metadata
             )
-            values ($1, 'load', $2, $3, $4, 'uploaded', 'pending', $5, $6, $7, 'stloads', $8, $9)
+            values ($1, 'load', $2, $3, $4, 'uploaded', 'pending', $5, $6, $7, 'stloads', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
             returning id, entity_type, entity_id, file_name, document_type, status,
                       coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
                       coalesce(nullif(source, ''), 'upload') as source,
@@ -1526,6 +1649,14 @@ async fn sync_stloads_documents(
         .bind(item.file_size_bytes)
         .bind(&item.stloads_document_id)
         .bind(sync.synced_at)
+        .bind(&immutable_metadata.original_file_name)
+        .bind(&immutable_metadata.content_type)
+        .bind(&immutable_metadata.original_object_key)
+        .bind(storage_contract.bucket)
+        .bind(&storage_contract.object_key)
+        .bind(storage_contract.signed_url_policy)
+        .bind(storage_contract.encryption)
+        .bind(&storage_contract.metadata)
         .fetch_one(&mut *tx)
         .await
         {
@@ -4057,14 +4188,31 @@ async fn create_document_version(
         .unwrap_or(&current.document_type)
         .to_string();
     let version_id = Uuid::new_v4();
+    let immutable_object_key =
+        document_immutable_version_object_key(company_name, id, version_number, version_id);
+    let storage_contract = match document_storage_contract_for_object(
+        company_name,
+        id,
+        &immutable_object_key,
+        &version.content_type,
+        version.file_size_bytes,
+        None,
+        false,
+        Some(version_number),
+    ) {
+        Ok(contract) => contract,
+        Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+    };
     let record = match sqlx::query_as::<_, DocumentVersionRecord>(
         r#"
         insert into document_versions (
             id, company_name, document_id, version_number, file_name, document_type,
             status, content_type, file_size_bytes, source, reason, created_by_user_id,
-            created_by_email, is_current
+            created_by_email, is_current, derived_from_document_id, immutable_object_key,
+            storage_bucket, storage_object_key, storage_signed_url_policy,
+            storage_encryption, storage_metadata
         )
-        values ($1, $2, $3, $4, $5, $6, 'uploaded', $7, $8, $9, $10, $11, $12, true)
+        values ($1, $2, $3, $4, $5, $6, 'uploaded', $7, $8, $9, $10, $11, $12, true, $3, $13, $14, $15, $16, $17, $18)
         returning id, document_id, version_number, file_name, document_type, status,
                   content_type, file_size_bytes, source, reason, created_by_email,
                   created_at, is_current
@@ -4082,6 +4230,12 @@ async fn create_document_version(
     .bind(&version.reason)
     .bind(user.id)
     .bind(&user.email)
+    .bind(&immutable_object_key)
+    .bind(storage_contract.bucket)
+    .bind(&storage_contract.object_key)
+    .bind(storage_contract.signed_url_policy)
+    .bind(storage_contract.encryption)
+    .bind(&storage_contract.metadata)
     .fetch_one(db)
     .await
     {
@@ -4605,15 +4759,33 @@ async fn ensure_base_document_version(
     document: &DocumentRecord,
     user: &AuthUser,
 ) -> Result<(), sqlx::Error> {
+    let version_id = Uuid::new_v4();
+    let content_type = document_preview_content_type(&document.file_name);
+    let immutable_object_key =
+        document_immutable_version_object_key(company_name, document.id, 1, version_id);
+    let storage_contract = document_storage_contract_for_object(
+        company_name,
+        document.id,
+        &immutable_object_key,
+        &content_type,
+        1,
+        None,
+        false,
+        Some(1),
+    )
+    .expect("tenant-scoped version storage key");
     sqlx::query(
         r#"
         insert into document_versions (
             id, company_name, document_id, version_number, file_name, document_type,
             status, content_type, file_size_bytes, source, reason, created_by_user_id,
-            created_by_email, is_current
+            created_by_email, is_current, derived_from_document_id, immutable_object_key,
+            storage_bucket, storage_object_key, storage_signed_url_policy,
+            storage_encryption, storage_metadata
         )
         select $1, $2, $3, 1, $4, $5, $6, $7, 1, 'existing_document',
-               'Initial version captured before replacement', $8, $9, true
+               'Initial version captured before replacement', $8, $9, true, $3, $10,
+               $11, $12, $13, $14, $15
         where not exists (
             select 1
             from document_versions
@@ -4622,15 +4794,21 @@ async fn ensure_base_document_version(
         )
         "#,
     )
-    .bind(Uuid::new_v4())
+    .bind(version_id)
     .bind(company_name)
     .bind(document.id)
     .bind(&document.file_name)
     .bind(&document.document_type)
     .bind(&document.status)
-    .bind(document_preview_content_type(&document.file_name))
+    .bind(content_type)
     .bind(user.id)
     .bind(&user.email)
+    .bind(&immutable_object_key)
+    .bind(storage_contract.bucket)
+    .bind(&storage_contract.object_key)
+    .bind(storage_contract.signed_url_policy)
+    .bind(storage_contract.encryption)
+    .bind(&storage_contract.metadata)
     .execute(db)
     .await
     .map(|_| ())
@@ -4976,6 +5154,40 @@ fn document_review_state(status: &str, virus_scan_status: &str) -> &'static str 
     }
 }
 
+fn document_health_state(
+    status: &str,
+    virus_scan_status: &str,
+    owner: Option<&str>,
+    linked_record_id: Option<Uuid>,
+) -> &'static str {
+    let status = normalize_document_token(status);
+    match status.as_str() {
+        "archived" => return "archived",
+        "deleted" | "purged" => return "deleted",
+        "legal_hold" | "legalhold" | "hold" => return "legal_hold",
+        "expired" | "retention_expired" | "retention_blocked" => return "expired",
+        "rejected" | "void" | "voided" => return "rejected",
+        _ => {}
+    }
+
+    let scan_status = normalize_document_token(virus_scan_status);
+    if matches!(scan_status.as_str(), "failed" | "infected") {
+        return "scan_failed";
+    }
+    if scan_status != "clean" {
+        return "scan_pending";
+    }
+
+    if owner.map(|value| value.trim().is_empty()).unwrap_or(true) || linked_record_id.is_none() {
+        return "missing_data";
+    }
+
+    match status.as_str() {
+        "approved" | "active" | "complete" | "completed" | "received" | "ready" => "ready",
+        _ => "needs_review",
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentReviewDecision {
     action: &'static str,
@@ -5177,6 +5389,7 @@ fn document_audit_record_from_row(
         linked_record_type,
         linked_record_id,
         correlation_id: row.correlation_id,
+        custody: document_audit_custody_from_details(&row.filters),
         details: document_audit_redact_value(row.filters),
         created_at: row.created_at,
     }
@@ -5254,6 +5467,47 @@ fn document_audit_redact_value(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+fn document_custody_evidence(
+    user: &AuthUser,
+    action: &str,
+    source: &str,
+    destination: &str,
+) -> serde_json::Value {
+    json!({
+        "actor": user.email.as_str(),
+        "action": action,
+        "source": source,
+        "destination": destination,
+        "timestamp": Utc::now().to_rfc3339(),
+    })
+}
+
+fn document_audit_custody_from_details(
+    details: &serde_json::Value,
+) -> Option<DocumentCustodyRecord> {
+    let custody = details.get("custody")?;
+    let action = custody.get("action")?.as_str()?.to_string();
+    Some(DocumentCustodyRecord {
+        actor: custody
+            .get("actor")
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string),
+        action,
+        source: custody
+            .get("source")
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string),
+        destination: custody
+            .get("destination")
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string),
+        timestamp: custody
+            .get("timestamp")
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string),
+    })
+}
+
 fn document_upload_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -5275,6 +5529,7 @@ fn document_upload_audit_event(
             "external_source_id": document.external_source_id.as_deref().map(redact_document_sensitive_text),
             "uploaded_by": user.email.as_str(),
             "uploaded_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "upload", document.source.as_str(), "documents"),
         }),
         1,
         0,
@@ -5304,6 +5559,7 @@ fn document_review_audit_event(
             "reason": decision.reason,
             "reviewed_by": user.email,
             "reviewed_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, decision.action, "review_queue", "documents"),
         }),
         1,
         0,
@@ -5363,6 +5619,7 @@ fn document_download_audit_event(
             "file_name": redact_document_sensitive_text(file_name),
             "downloaded_by": user.email,
             "downloaded_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "download", "documents", "operator_download"),
         }),
         1,
         0,
@@ -5397,6 +5654,7 @@ fn document_preview_audit_event(
             "redaction_policy": preview.redaction.policy,
             "previewed_by": user.email.as_str(),
             "previewed_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "preview", "documents", "preview_panel"),
         }),
         1,
         0,
@@ -5437,6 +5695,7 @@ fn document_link_audit_event(
             "reason": reason,
             "actor": user.email,
             "acted_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, action, "documents", linked_record_type),
         }),
         1,
         0,
@@ -5476,6 +5735,7 @@ fn document_version_audit_event(
             "source": source,
             "actor": user.email,
             "created_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "version_created", source, "documents"),
         }),
         1,
         0,
@@ -5506,6 +5766,7 @@ fn document_duplicate_audit_event(
             "reason": reason,
             "marked_by": user.email,
             "marked_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "mark_duplicate", "documents", "duplicate_review"),
         }),
         1,
         0,
@@ -5543,6 +5804,7 @@ fn document_email_ingestion_audit_event(
             "threshold": ingestion.match_confidence_threshold,
             "ingested_by": user.email,
             "ingested_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "email_ingest", "email", "documents"),
         }),
         ingestion.attachments.len(),
         needs_review_count as u128,
@@ -5581,6 +5843,7 @@ fn document_stloads_sync_audit_event(
             "duplicate_count": duplicate_count,
             "synced_by": user.email,
             "recorded_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "stloads_sync", "stloads", "documents"),
         }),
         sync.documents.len(),
         0,
@@ -5615,6 +5878,7 @@ fn document_billing_handoff_audit_event(
             "reason": handoff.reason.as_deref(),
             "handed_off_by": user.email,
             "handed_off_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "billing_handoff", "documents", "billing"),
         }),
         documents.len(),
         0,
@@ -5652,6 +5916,7 @@ fn document_compliance_handoff_audit_event(
             "reason": handoff.reason.as_deref(),
             "handed_off_by": user.email,
             "handed_off_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "compliance_handoff", "documents", "compliance"),
         }),
         items.len(),
         0,
@@ -5687,6 +5952,7 @@ fn document_text_extraction_audit_event(
             "failure_reason": failure_reason.map(redact_document_sensitive_text),
             "extracted_by": user.email,
             "extracted_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "text_extraction", "documents", extraction_source),
         }),
         1,
         0,
@@ -5722,6 +5988,7 @@ fn document_expiration_audit_event(
             "failure_reason": expiration.failure_reason.as_deref().map(redact_document_sensitive_text),
             "updated_by": user.email,
             "updated_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "expiration_update", "documents", "expiration_policy"),
         }),
         1,
         0,
@@ -5755,6 +6022,7 @@ fn document_retention_audit_event(
             "policy_reason": retention.policy_reason.as_deref().map(redact_document_sensitive_text),
             "updated_by": user.email.as_str(),
             "updated_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "retention_update", "documents", "retention_policy"),
         }),
         1,
         0,
@@ -5793,6 +6061,7 @@ fn document_legal_hold_audit_event(
             "release_reason": legal_hold.release_reason.as_deref().map(redact_document_sensitive_text),
             "updated_by": user.email.as_str(),
             "updated_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, operation, "documents", "legal_hold"),
         }),
         1,
         0,
@@ -5834,6 +6103,7 @@ fn document_note_audit_event(
             "reason": reason.map(redact_document_sensitive_text),
             "actor": user.email.as_str(),
             "acted_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, action, "documents", "review_notes"),
         }),
         1,
         0,
@@ -5881,6 +6151,7 @@ fn document_bulk_audit_event(
             "owner_user_id": bulk.owner_user_id.map(|value| value.to_string()),
             "actor": user.email.as_str(),
             "acted_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, bulk.action_token, "documents", "bulk_action"),
         }),
         results.len(),
         0,
@@ -5914,6 +6185,7 @@ fn document_lifecycle_audit_event(
             "reason": redact_document_sensitive_text(&lifecycle.reason),
             "acted_by": user.email.as_str(),
             "acted_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, lifecycle.action, previous.status.as_str(), document.status.as_str()),
         }),
         1,
         0,
@@ -7493,6 +7765,130 @@ fn is_approved_document_content_type(value: &str) -> bool {
     )
 }
 
+fn document_immutable_original_metadata(
+    company_name: &str,
+    document_id: Uuid,
+    file_name: &str,
+    content_type: &str,
+    file_size_bytes: i64,
+    file_hash: Option<&str>,
+) -> DocumentImmutableOriginalMetadata {
+    let file_hash = file_hash
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase());
+    let object_hash = file_hash.as_deref().unwrap_or("unhashed");
+    DocumentImmutableOriginalMetadata {
+        original_file_name: file_name.trim().to_string(),
+        content_type: content_type.trim().to_ascii_lowercase(),
+        file_size_bytes,
+        file_hash: file_hash.clone(),
+        original_object_key: format!(
+            "documents/{}/{}/original/{}",
+            document_storage_company_slug(company_name),
+            document_id,
+            object_hash
+        ),
+    }
+}
+
+fn document_storage_company_slug(company_name: &str) -> String {
+    let slug = company_name
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    if slug.is_empty() {
+        "company".to_string()
+    } else {
+        slug
+    }
+}
+
+fn document_immutable_version_object_key(
+    company_name: &str,
+    document_id: Uuid,
+    version_number: i32,
+    version_id: Uuid,
+) -> String {
+    format!(
+        "documents/{}/{}/versions/{}/{}",
+        document_storage_company_slug(company_name),
+        document_id,
+        version_number,
+        version_id
+    )
+}
+
+fn document_storage_contract(
+    company_name: &str,
+    document_id: Uuid,
+    immutable_object_key: &str,
+    content_type: &str,
+    file_size_bytes: i64,
+    file_hash: Option<&str>,
+) -> Result<DocumentStorageContract, &'static str> {
+    document_storage_contract_for_object(
+        company_name,
+        document_id,
+        immutable_object_key,
+        content_type,
+        file_size_bytes,
+        file_hash,
+        true,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn document_storage_contract_for_object(
+    company_name: &str,
+    document_id: Uuid,
+    immutable_object_key: &str,
+    content_type: &str,
+    file_size_bytes: i64,
+    file_hash: Option<&str>,
+    immutable_original: bool,
+    version_number: Option<i32>,
+) -> Result<DocumentStorageContract, &'static str> {
+    let tenant = document_storage_company_slug(company_name);
+    let expected_prefix = format!("documents/{tenant}/");
+    if !immutable_object_key.starts_with(&expected_prefix) {
+        return Err("document_storage_key_tenant_scope_invalid");
+    }
+    let object_key = format!("tenants/{tenant}/{immutable_object_key}");
+    let mut metadata = json!({
+        "document_id": document_id.to_string(),
+        "company": tenant,
+        "content_type": content_type.trim().to_ascii_lowercase(),
+        "file_size_bytes": file_size_bytes,
+        "file_hash": file_hash.map(|value| value.trim().to_ascii_lowercase()),
+        "immutable_original": immutable_original,
+    });
+    if let Some(version_number) = version_number {
+        metadata["version_number"] = json!(version_number);
+    }
+    Ok(DocumentStorageContract {
+        bucket: "sabertms-documents",
+        object_key,
+        signed_url_policy: "session_scoped_15m",
+        encryption: "AES256",
+        metadata,
+    })
+}
+
+fn document_original_bytes_mutation_allowed(action: &str) -> bool {
+    matches!(
+        normalize_document_token(action).as_str(),
+        "version_created" | "derived_file_created"
+    )
+}
+
 fn normalize_document_token(value: &str) -> String {
     value
         .trim()
@@ -7989,6 +8385,126 @@ mod tests {
             })
             .unwrap_err(),
             "invalid_document_review_action"
+        );
+    }
+
+    #[test]
+    fn document_chain_of_custody_evidence_tracks_handler_source_and_destination() {
+        let document_id = Uuid::from_u128(55);
+        let actor_id = Uuid::from_u128(8);
+        let actor = AuthUser {
+            id: actor_id,
+            email: "custody@saber.example".to_string(),
+            display_name: "Custody Handler".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: document_id,
+            document_type: "pod".to_string(),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(9001)),
+            file_name: "pod.pdf".to_string(),
+            status: "uploaded".to_string(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+            source: "email".to_string(),
+            external_source_id: Some("msg-1".to_string()),
+            received_at: Utc.with_ymd_and_hms(2026, 5, 31, 11, 59, 0).unwrap(),
+            virus_scan_status: "pending".to_string(),
+        };
+
+        let audit = document_upload_audit_event(&actor, "Saber Logistics", &document, None);
+        assert_eq!(audit.filters["custody"]["actor"], "custody@saber.example");
+        assert_eq!(audit.filters["custody"]["action"], "upload");
+        assert_eq!(audit.filters["custody"]["source"], "email");
+        assert_eq!(audit.filters["custody"]["destination"], "documents");
+        assert!(audit.filters["custody"]["timestamp"].is_string());
+
+        let audit_record = document_audit_record_from_event(
+            Uuid::from_u128(99),
+            document_id,
+            &audit,
+            Utc.with_ymd_and_hms(2026, 5, 31, 12, 1, 0).unwrap(),
+        );
+        let custody = audit_record.custody.expect("custody record");
+        assert_eq!(custody.actor.as_deref(), Some("custody@saber.example"));
+        assert_eq!(custody.action, "upload");
+        assert_eq!(custody.source.as_deref(), Some("email"));
+        assert_eq!(custody.destination.as_deref(), Some("documents"));
+        assert!(custody.timestamp.is_some());
+    }
+
+    #[test]
+    fn document_immutable_original_metadata_is_stable_for_upload_storage() {
+        let document_id = Uuid::from_u128(77);
+        let metadata = document_immutable_original_metadata(
+            "Saber Logistics",
+            document_id,
+            " POD Final.pdf ",
+            "application/pdf",
+            2048,
+            Some("ABCDEF1234567890ABCDEF1234567890"),
+        );
+
+        assert_eq!(metadata.original_file_name, "POD Final.pdf");
+        assert_eq!(metadata.content_type, "application/pdf");
+        assert_eq!(metadata.file_size_bytes, 2048);
+        assert_eq!(
+            metadata.file_hash.as_deref(),
+            Some("abcdef1234567890abcdef1234567890")
+        );
+        assert_eq!(
+            metadata.original_object_key,
+            "documents/saber_logistics/00000000-0000-0000-0000-00000000004d/original/abcdef1234567890abcdef1234567890"
+        );
+        assert!(document_original_bytes_mutation_allowed("version_created"));
+        assert!(!document_original_bytes_mutation_allowed(
+            "replace_original"
+        ));
+        assert!(!document_original_bytes_mutation_allowed(
+            "redaction_applied"
+        ));
+    }
+
+    #[test]
+    fn document_storage_contract_is_tenant_scoped_and_metadata_backed() {
+        let contract = document_storage_contract(
+            "Saber Logistics",
+            Uuid::from_u128(88),
+            "documents/saber_logistics/00000000-0000-0000-0000-000000000058/original/hash",
+            "application/pdf",
+            4096,
+            Some("hash"),
+        )
+        .expect("storage contract");
+
+        assert_eq!(contract.bucket, "sabertms-documents");
+        assert_eq!(
+            contract.object_key,
+            "tenants/saber_logistics/documents/saber_logistics/00000000-0000-0000-0000-000000000058/original/hash"
+        );
+        assert_eq!(contract.signed_url_policy, "session_scoped_15m");
+        assert_eq!(contract.encryption, "AES256");
+        assert_eq!(
+            contract.metadata["document_id"],
+            "00000000-0000-0000-0000-000000000058"
+        );
+        assert_eq!(contract.metadata["content_type"], "application/pdf");
+        assert_eq!(contract.metadata["file_size_bytes"], 4096);
+        assert_eq!(contract.metadata["file_hash"], "hash");
+
+        assert_eq!(
+            document_storage_contract(
+                "Saber Logistics",
+                Uuid::from_u128(88),
+                "documents/other_company/doc/original/hash",
+                "application/pdf",
+                4096,
+                None,
+            )
+            .unwrap_err(),
+            "document_storage_key_tenant_scope_invalid"
         );
     }
 
@@ -9113,6 +9629,7 @@ mod tests {
             received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
             virus_scan_status: "pending".to_string(),
             review_state: "needs_review".to_string(),
+            health_state: "scan_pending".to_string(),
         };
 
         assert_eq!(record.id, id);
@@ -9122,6 +9639,7 @@ mod tests {
         assert_eq!(record.source, "upload");
         assert_eq!(record.virus_scan_status, "pending");
         assert_eq!(record.review_state, "needs_review");
+        assert_eq!(record.health_state, "scan_pending");
     }
 
     #[test]
@@ -9194,6 +9712,51 @@ mod tests {
         assert_eq!(document_review_state("approved", "pending"), "scan_pending");
         assert_eq!(document_review_state("approved", "failed"), "scan_failed");
         assert_eq!(document_review_state("approved", "infected"), "scan_failed");
+    }
+
+    #[test]
+    fn document_health_state_classifies_release_and_blocking_states() {
+        let load_id = Uuid::from_u128(9001);
+        assert_eq!(
+            document_health_state("approved", "clean", Some("Ops"), Some(load_id)),
+            "ready"
+        );
+        assert_eq!(
+            document_health_state("needs_review", "clean", Some("Ops"), Some(load_id)),
+            "needs_review"
+        );
+        assert_eq!(
+            document_health_state("approved", "clean", None, Some(load_id)),
+            "missing_data"
+        );
+        assert_eq!(
+            document_health_state("approved", "pending", Some("Ops"), Some(load_id)),
+            "scan_pending"
+        );
+        assert_eq!(
+            document_health_state("approved", "infected", Some("Ops"), Some(load_id)),
+            "scan_failed"
+        );
+        assert_eq!(
+            document_health_state("rejected", "clean", Some("Ops"), Some(load_id)),
+            "rejected"
+        );
+        assert_eq!(
+            document_health_state("expired", "clean", Some("Ops"), Some(load_id)),
+            "expired"
+        );
+        assert_eq!(
+            document_health_state("legal_hold", "clean", Some("Ops"), Some(load_id)),
+            "legal_hold"
+        );
+        assert_eq!(
+            document_health_state("archived", "clean", Some("Ops"), Some(load_id)),
+            "archived"
+        );
+        assert_eq!(
+            document_health_state("deleted", "clean", Some("Ops"), Some(load_id)),
+            "deleted"
+        );
     }
 
     #[test]

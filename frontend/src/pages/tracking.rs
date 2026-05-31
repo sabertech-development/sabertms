@@ -908,6 +908,18 @@ struct TrackingAuditEvent {
     summary: Option<String>,
     #[serde(default)]
     sensitive_value: Option<String>,
+    #[serde(default)]
+    field_name: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    original_value: Option<String>,
+    #[serde(default)]
+    corrected_value: Option<String>,
+    #[serde(default)]
+    corrected_event_id: Option<String>,
+    #[serde(default)]
+    correction_event_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1183,6 +1195,17 @@ struct TrackingCustomerUpdateSubmissionPlan {
     delivery_effect: &'static str,
     redaction_effect: &'static str,
     audit_effect: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TrackingCustomerNotificationTemplate {
+    id: &'static str,
+    category: &'static str,
+    version: &'static str,
+    approved: bool,
+    allowed_channels: &'static [&'static str],
+    redaction_profile: &'static str,
+    customer_policy_required: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3584,6 +3607,22 @@ fn tracking_error_state_model(message: &str, has_existing_rows: bool) -> Trackin
             can_retry: true,
             operator_safe: true,
         }
+    } else if normalized.contains("provider budget")
+        || normalized.contains("cost limit")
+        || normalized.contains("tracking_provider_cost_limit_exceeded")
+    {
+        TrackingErrorStateModel {
+            title: "Provider budget reached",
+            detail: "Use manual tracking or contact a supervisor.",
+            aria_label: "Tracking provider cost control",
+            severity_class: "tracking-error-rate-limit",
+            retry_label: None,
+            preserves_columns: TRACKING_COLUMNS,
+            preserve_existing_rows: has_existing_rows,
+            blocks_table: !has_existing_rows,
+            can_retry: false,
+            operator_safe: true,
+        }
     } else if normalized.contains("rate") || normalized.contains("too many") {
         TrackingErrorStateModel {
             title: "Too many requests",
@@ -3983,11 +4022,13 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
         can_view_contact: has_tracking_permission(permissions, "loads.contact")
             || has_tracking_permission(permissions, "loads.tracking.contact")
             || has_tracking_permission(permissions, "loads.admin")
-            || has_tracking_permission(permissions, "search.admin"),
+            || has_tracking_permission(permissions, "search.admin")
+            || can_admin_tracking,
         can_view_precise_location: has_tracking_permission(permissions, "loads.location.precise")
             || has_tracking_permission(permissions, "loads.tracking.map")
             || has_tracking_permission(permissions, "loads.admin")
-            || has_tracking_permission(permissions, "search.admin"),
+            || has_tracking_permission(permissions, "search.admin")
+            || can_admin_tracking,
         can_view_customer_notes: has_tracking_permission(permissions, "loads.customer_notes")
             || has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "search.admin"),
@@ -3997,7 +4038,8 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
             || has_tracking_permission(permissions, "search.admin"),
         can_view_sensitive_audit: has_tracking_permission(permissions, "loads.admin")
             || has_tracking_permission(permissions, "loads.tracking.audit")
-            || has_tracking_permission(permissions, "search.admin"),
+            || has_tracking_permission(permissions, "search.admin")
+            || can_admin_tracking,
         can_update_tracking,
         can_update_eta: can_update_tracking
             || has_tracking_permission(permissions, "loads.tracking.eta"),
@@ -6193,9 +6235,35 @@ fn tracking_audit_row(
         event.source.as_deref(),
         event.correlation_id.as_deref(),
         event.summary.as_deref(),
+        event.field_name.as_deref(),
+        event.reason.as_deref(),
     ] {
         if let Some(value) = normalized_timeline_detail(value) {
             parts.push(value);
+        }
+    }
+
+    if event.operation.as_deref() == Some("tracking_event_corrected") {
+        if let Some(value) = normalized_timeline_detail(event.corrected_event_id.as_deref()) {
+            parts.push(format!("Corrected event {value}"));
+        }
+        if let Some(value) = normalized_timeline_detail(event.correction_event_id.as_deref()) {
+            parts.push(format!("Correction event {value}"));
+        }
+        if permissions.can_view_sensitive_audit {
+            if let Some(value) = normalized_timeline_detail(event.original_value.as_deref()) {
+                parts.push(format!("Original: {value}"));
+            }
+            if let Some(value) = normalized_timeline_detail(event.corrected_value.as_deref()) {
+                parts.push(format!("Corrected: {value}"));
+            }
+        } else {
+            if event.original_value.as_deref().is_some() {
+                parts.push("Original value redacted".to_string());
+            }
+            if event.corrected_value.as_deref().is_some() {
+                parts.push("Corrected value redacted".to_string());
+            }
         }
     }
 
@@ -7359,6 +7427,13 @@ fn tracking_customer_update_submission_plan(
     let redaction_state = tracking_required_draft_value(&draft.redaction_state, "redaction_state")?;
     let idempotency_key =
         tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
+    let template = template_id
+        .as_deref()
+        .map(|template_id| {
+            tracking_customer_notification_template(template_id, &channel, &redaction_state)
+        })
+        .transpose()?;
+    let customer_policy_id = tracking_customer_update_policy_id(load);
 
     let mut fields = vec![
         format!("\"recipient\":\"{}\"", tracking_json_string(&recipient)),
@@ -7380,11 +7455,27 @@ fn tracking_customer_update_submission_plan(
             "\"redaction_state\":\"{}\"",
             tracking_json_string(&redaction_state)
         ),
+        format!(
+            "\"customer_policy_id\":\"{}\"",
+            tracking_json_string(&customer_policy_id)
+        ),
     ];
-    if let Some(template_id) = template_id {
+    if let (Some(template_id), Some(template)) = (template_id, template) {
         fields.push(format!(
             "\"template_id\":\"{}\"",
             tracking_json_string(&template_id)
+        ));
+        fields.push(format!(
+            "\"template_category\":\"{}\"",
+            tracking_json_string(template.category)
+        ));
+        fields.push(format!(
+            "\"template_version\":\"{}\"",
+            tracking_json_string(template.version)
+        ));
+        fields.push(format!(
+            "\"redaction_profile\":\"{}\"",
+            tracking_json_string(template.redaction_profile)
         ));
     }
     if let Some(customer_visible_eta) = customer_visible_eta {
@@ -7404,8 +7495,120 @@ fn tracking_customer_update_submission_plan(
         body: format!("{{{}}}", fields.join(",")),
         delivery_effect: "customer update records delivery state and recipient",
         redaction_effect: "restricted tracking fields are redacted from customer content",
-        audit_effect: "customer update requires audit event",
+        audit_effect: if message_mode.eq_ignore_ascii_case("template") {
+            "customer update template usage is audited"
+        } else {
+            "customer update requires audit event"
+        },
     })
+}
+
+fn tracking_customer_notification_templates() -> &'static [TrackingCustomerNotificationTemplate] {
+    &[
+        TrackingCustomerNotificationTemplate {
+            id: "late_risk_customer_notice",
+            category: "late_risk",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal", "sms"],
+            redaction_profile: "customer_tracking_standard",
+            customer_policy_required: true,
+        },
+        TrackingCustomerNotificationTemplate {
+            id: "eta_change_customer_notice",
+            category: "eta_change",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal", "sms", "edi"],
+            redaction_profile: "customer_tracking_standard",
+            customer_policy_required: true,
+        },
+        TrackingCustomerNotificationTemplate {
+            id: "late_eta_customer_notice",
+            category: "eta_change",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal", "sms", "edi"],
+            redaction_profile: "customer_tracking_standard",
+            customer_policy_required: true,
+        },
+        TrackingCustomerNotificationTemplate {
+            id: "delivered_customer_notice",
+            category: "delivered",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal", "sms", "edi"],
+            redaction_profile: "customer_tracking_standard",
+            customer_policy_required: true,
+        },
+        TrackingCustomerNotificationTemplate {
+            id: "missed_appointment_customer_notice",
+            category: "missed_appointment",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal"],
+            redaction_profile: "customer_tracking_exception",
+            customer_policy_required: true,
+        },
+        TrackingCustomerNotificationTemplate {
+            id: "exception_update_customer_notice",
+            category: "exception_update",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal"],
+            redaction_profile: "customer_tracking_exception",
+            customer_policy_required: true,
+        },
+        TrackingCustomerNotificationTemplate {
+            id: "tracking_restored_customer_notice",
+            category: "tracking_restored",
+            version: "v1",
+            approved: true,
+            allowed_channels: &["email", "portal"],
+            redaction_profile: "customer_tracking_standard",
+            customer_policy_required: true,
+        },
+    ]
+}
+
+fn tracking_customer_notification_template(
+    template_id: &str,
+    channel: &str,
+    redaction_state: &str,
+) -> Result<TrackingCustomerNotificationTemplate, String> {
+    let template = tracking_customer_notification_templates()
+        .iter()
+        .copied()
+        .find(|template| template.id == template_id && template.approved)
+        .ok_or_else(|| "customer_update_template_not_approved".to_string())?;
+    if !template
+        .allowed_channels
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(channel))
+    {
+        return Err("customer_update_template_channel_not_allowed".to_string());
+    }
+    if !redaction_state.eq_ignore_ascii_case("redacted") {
+        return Err("customer_update_redaction_required".to_string());
+    }
+    Ok(template)
+}
+
+fn tracking_customer_update_policy_id(load: &TrackingLoadRecord) -> String {
+    let customer = load
+        .customer
+        .as_deref()
+        .map(|value| {
+            value
+                .trim()
+                .to_ascii_lowercase()
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+                .collect::<String>()
+        })
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "default_customer".to_string());
+    format!("{customer}_tracking_policy")
 }
 
 fn tracking_validate_customer_update_channel(channel: &str) -> Result<(), String> {
@@ -11771,6 +11974,60 @@ mod tests {
     }
 
     #[test]
+    fn tracking_audit_rows_show_correction_evidence_to_authorized_users() {
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-correction",
+            "load_number": "SAB-CORRECT",
+            "status": "in_transit",
+            "tracking": "in_transit",
+            "updated_at": "2026-05-28T13:00:00Z",
+            "tracking_audit_events": [
+                {
+                    "timestamp": "2026-05-28T12:30:00Z",
+                    "operation": "tracking_event_corrected",
+                    "route": "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+                    "actor": "supervisor@saber.test",
+                    "source": "manual correction",
+                    "correlation_id": "corr-123",
+                    "summary": "ETA corrected after carrier call",
+                    "field_name": "eta",
+                    "reason": "Carrier confirmed updated appointment",
+                    "original_value": "2026-05-28T18:00:00Z",
+                    "corrected_value": "2026-05-28T20:00:00Z",
+                    "corrected_event_id": "event-123",
+                    "correction_event_id": "event-456"
+                }
+            ]
+        }))
+        .expect("tracking correction load");
+
+        let restricted = tracking_audit_rows(&load, TrackingCommandPermissions::default());
+        assert_eq!(restricted.len(), 1);
+        assert!(restricted[0].detail.contains("tracking_event_corrected"));
+        assert!(restricted[0].detail.contains("eta"));
+        assert!(restricted[0]
+            .detail
+            .contains("Carrier confirmed updated appointment"));
+        assert!(restricted[0].detail.contains("Original value redacted"));
+        assert!(restricted[0].detail.contains("Corrected value redacted"));
+
+        let authorized = tracking_audit_rows(
+            &load,
+            TrackingCommandPermissions {
+                can_view_sensitive_audit: true,
+                ..TrackingCommandPermissions::default()
+            },
+        );
+        assert!(authorized[0]
+            .detail
+            .contains("Original: 2026-05-28T18:00:00Z"));
+        assert!(authorized[0]
+            .detail
+            .contains("Corrected: 2026-05-28T20:00:00Z"));
+        assert!(authorized[0].detail.contains("Corrected event event-123"));
+    }
+
+    #[test]
     fn tracking_route_timeline_sorts_backend_events_and_shows_context() {
         let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
             "id": "load-99",
@@ -14230,7 +14487,10 @@ mod tests {
             plan.redaction_effect,
             "restricted tracking fields are redacted from customer content"
         );
-        assert_eq!(plan.audit_effect, "customer update requires audit event");
+        assert_eq!(
+            plan.audit_effect,
+            "customer update template usage is audited"
+        );
 
         let free_text = TrackingCustomerUpdateDraft {
             message_mode: "free_text".to_string(),
@@ -14266,6 +14526,73 @@ mod tests {
             tracking_customer_update_submission_plan(&load, &invalid_state, permissions)
                 .unwrap_err(),
             "invalid_customer_update_delivery_state"
+        );
+    }
+
+    #[test]
+    fn tracking_customer_notification_templates_enforce_catalog_rules_and_audit_fields() {
+        for category in [
+            "late_risk",
+            "eta_change",
+            "delivered",
+            "missed_appointment",
+            "exception_update",
+            "tracking_restored",
+        ] {
+            assert!(
+                tracking_customer_notification_templates()
+                    .iter()
+                    .any(|template| template.category == category && template.approved),
+                "missing approved customer notification template category {category}"
+            );
+        }
+
+        let load = tracking_test_load_with_id("load-template");
+        let permissions = TrackingCommandPermissions {
+            can_update_tracking: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let draft = TrackingCustomerUpdateDraft {
+            recipient: "customer@example.com".to_string(),
+            channel: "email".to_string(),
+            message_mode: "template".to_string(),
+            template_id: "eta_change_customer_notice".to_string(),
+            message: "ETA updated to 18:00".to_string(),
+            delivery_state: "queued".to_string(),
+            customer_visible_eta: "2026-05-28T18:00:00Z".to_string(),
+            requested_at: "2026-05-28T12:00:00Z".to_string(),
+            redaction_state: "redacted".to_string(),
+            idempotency_key: "customer-template-key-1".to_string(),
+        };
+        let plan = tracking_customer_update_submission_plan(&load, &draft, permissions)
+            .expect("customer template plan");
+
+        for required in [
+            "\"message_mode\":\"template\"",
+            "\"template_id\":\"eta_change_customer_notice\"",
+            "\"template_category\":\"eta_change\"",
+            "\"template_version\":\"v1\"",
+            "\"customer_policy_id\"",
+            "\"redaction_state\":\"redacted\"",
+            "\"delivery_state\":\"queued\"",
+        ] {
+            assert!(
+                plan.body.contains(required),
+                "missing plan field {required}"
+            );
+        }
+        assert_eq!(
+            plan.audit_effect,
+            "customer update template usage is audited"
+        );
+
+        let blocked = TrackingCustomerUpdateDraft {
+            template_id: "private_driver_note".to_string(),
+            ..draft
+        };
+        assert_eq!(
+            tracking_customer_update_submission_plan(&load, &blocked, permissions).unwrap_err(),
+            "customer_update_template_not_approved"
         );
     }
 
@@ -15504,6 +15831,18 @@ mod tests {
         assert_eq!(rate_limited.title, "Too many requests");
         assert_eq!(rate_limited.retry_label, Some("Retry later"));
 
+        let cost_limited =
+            tracking_error_state_model("tracking_provider_cost_limit_exceeded", true);
+        assert_eq!(cost_limited.title, "Provider budget reached");
+        assert_eq!(
+            cost_limited.detail,
+            "Use manual tracking or contact a supervisor."
+        );
+        assert_eq!(cost_limited.aria_label, "Tracking provider cost control");
+        assert_eq!(cost_limited.retry_label, None);
+        assert!(cost_limited.operator_safe);
+        assert!(cost_limited.preserve_existing_rows);
+
         let visibility = tracking_error_state_model("visibility provider unavailable", true);
         assert_eq!(visibility.title, "Visibility provider unavailable");
         assert_eq!(visibility.retry_label, Some("Retry provider"));
@@ -15711,6 +16050,144 @@ mod tests {
         assert!(tracking_admin.can_export);
         assert!(tracking_admin.can_update_tracking);
         assert!(tracking_admin.can_admin_tracking);
+    }
+
+    #[test]
+    fn tracking_role_matrix_permissions_align_with_ui_controls() {
+        let cases = [
+            (
+                "dispatcher",
+                vec![
+                    "loads.tracking.read",
+                    "loads.tracking.contact",
+                    "loads.tracking.check_call",
+                    "loads.tracking.eta",
+                    "loads.tracking.location",
+                    "loads.tracking.milestone",
+                    "loads.tracking.exception",
+                    "loads.tracking.customer_update",
+                    "loads.tracking.export",
+                ],
+                TrackingCommandPermissions {
+                    can_view_tracking: true,
+                    can_filter: true,
+                    can_export: true,
+                    can_create: false,
+                    can_view_contact: true,
+                    can_view_precise_location: false,
+                    can_view_customer_notes: false,
+                    can_view_documents: false,
+                    can_view_sensitive_audit: false,
+                    can_update_tracking: false,
+                    can_update_eta: true,
+                    can_update_location: true,
+                    can_create_check_call: true,
+                    can_update_milestone: true,
+                    can_manage_exception: true,
+                    can_send_customer_update: true,
+                    can_retry_integration: false,
+                    can_view_map: false,
+                    can_admin_tracking: false,
+                },
+            ),
+            (
+                "tracking_specialist",
+                vec![
+                    "loads.tracking.read",
+                    "loads.tracking.contact",
+                    "loads.tracking.map",
+                    "loads.tracking.check_call",
+                    "loads.tracking.eta",
+                    "loads.tracking.location",
+                    "loads.tracking.milestone",
+                    "loads.tracking.exception",
+                    "loads.tracking.customer_update",
+                    "loads.tracking.retry",
+                    "loads.tracking.export",
+                ],
+                TrackingCommandPermissions {
+                    can_view_tracking: true,
+                    can_filter: true,
+                    can_export: true,
+                    can_create: false,
+                    can_view_contact: true,
+                    can_view_precise_location: true,
+                    can_view_customer_notes: false,
+                    can_view_documents: false,
+                    can_view_sensitive_audit: false,
+                    can_update_tracking: false,
+                    can_update_eta: true,
+                    can_update_location: true,
+                    can_create_check_call: true,
+                    can_update_milestone: true,
+                    can_manage_exception: true,
+                    can_send_customer_update: true,
+                    can_retry_integration: true,
+                    can_view_map: true,
+                    can_admin_tracking: false,
+                },
+            ),
+            (
+                "supervisor",
+                vec!["loads.tracking.admin"],
+                TrackingCommandPermissions {
+                    can_view_tracking: true,
+                    can_filter: true,
+                    can_export: true,
+                    can_create: true,
+                    can_view_contact: true,
+                    can_view_precise_location: true,
+                    can_view_customer_notes: false,
+                    can_view_documents: false,
+                    can_view_sensitive_audit: true,
+                    can_update_tracking: true,
+                    can_update_eta: true,
+                    can_update_location: true,
+                    can_create_check_call: true,
+                    can_update_milestone: true,
+                    can_manage_exception: true,
+                    can_send_customer_update: true,
+                    can_retry_integration: true,
+                    can_view_map: true,
+                    can_admin_tracking: true,
+                },
+            ),
+            (
+                "read_only",
+                vec!["loads.tracking.read"],
+                TrackingCommandPermissions {
+                    can_view_tracking: true,
+                    can_filter: true,
+                    can_export: false,
+                    can_create: false,
+                    can_view_contact: false,
+                    can_view_precise_location: false,
+                    can_view_customer_notes: false,
+                    can_view_documents: false,
+                    can_view_sensitive_audit: false,
+                    can_update_tracking: false,
+                    can_update_eta: false,
+                    can_update_location: false,
+                    can_create_check_call: false,
+                    can_update_milestone: false,
+                    can_manage_exception: false,
+                    can_send_customer_update: false,
+                    can_retry_integration: false,
+                    can_view_map: false,
+                    can_admin_tracking: false,
+                },
+            ),
+        ];
+
+        for (role, permissions, expected) in cases {
+            let actual = tracking_command_permissions(
+                &permissions
+                    .iter()
+                    .map(|permission| permission.to_string())
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(actual, expected, "{role} UI permission drift");
+        }
     }
 
     #[test]

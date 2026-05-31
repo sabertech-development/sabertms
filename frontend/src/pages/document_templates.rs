@@ -299,6 +299,26 @@ struct DocumentTemplateObservabilityAlert {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateQualityCheckResult {
+    passed: bool,
+    readable_font_size: bool,
+    margins_valid: bool,
+    contrast_valid: bool,
+    page_header_valid: bool,
+    print_layout_valid: bool,
+    pdf_print_clean: bool,
+    document_type_qa_valid: bool,
+    issues: Vec<DocumentTemplateQualityIssue>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateQualityIssue {
+    code: String,
+    message: String,
+    field: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 struct DocumentTemplatePdfGenerationResponse {
     document: DocumentTemplateGeneratedDocumentMetadata,
 }
@@ -318,6 +338,8 @@ struct DocumentTemplateGeneratedDocumentMetadata {
     status: String,
     #[allow(dead_code)]
     watermarks: Vec<DocumentTemplateAppliedWatermark>,
+    #[allow(dead_code)]
+    quality_check: Option<DocumentTemplateQualityCheckResult>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -835,6 +857,65 @@ fn document_template_observability_alerts(
         });
     }
     alerts
+}
+
+fn document_template_quality_summary(result: &DocumentTemplateQualityCheckResult) -> String {
+    if result.passed {
+        return "Passed QA".to_string();
+    }
+    let failed = document_template_quality_failed_labels(result);
+    if failed.is_empty() {
+        "Needs QA".to_string()
+    } else {
+        format!("Needs QA: {}", failed.join(", "))
+    }
+}
+
+fn document_template_quality_failed_labels(
+    result: &DocumentTemplateQualityCheckResult,
+) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    if !result.readable_font_size {
+        labels.push("font size");
+    }
+    if !result.margins_valid {
+        labels.push("margins");
+    }
+    if !result.contrast_valid {
+        labels.push("contrast");
+    }
+    if !result.page_header_valid {
+        labels.push("page header");
+    }
+    if !result.print_layout_valid {
+        labels.push("print layout");
+    }
+    if !result.pdf_print_clean {
+        labels.push("clean PDF output");
+    }
+    if !result.document_type_qa_valid {
+        labels.push("document-type QA");
+    }
+    labels
+}
+
+fn document_template_quality_issue_labels(
+    result: &DocumentTemplateQualityCheckResult,
+) -> Vec<&'static str> {
+    result
+        .issues
+        .iter()
+        .map(|issue| match issue.code.as_str() {
+            "document_template_font_size_too_small" => "Font size",
+            "document_template_margin_too_small" => "Margins",
+            "document_template_contrast_too_low" => "Contrast",
+            "document_template_page_header_required" => "Page header",
+            "document_template_print_layout_marker_unresolved" => "Print layout",
+            "document_template_pdf_print_not_clean" => "Clean PDF output",
+            "document_template_common_type_qa_failed" => "Document-type QA",
+            _ => "Quality check",
+        })
+        .collect()
 }
 
 fn document_template_generation_watermark_summary(
@@ -2219,6 +2300,56 @@ mod tests {
                 "repeated_generation_failures",
                 "slow_render_time",
                 "output_validation_failures"
+            ]
+        );
+    }
+
+    #[test]
+    fn document_template_quality_summary_covers_accessibility_print_and_common_type_alerts() {
+        let result = DocumentTemplateQualityCheckResult {
+            passed: false,
+            readable_font_size: false,
+            margins_valid: true,
+            contrast_valid: false,
+            page_header_valid: true,
+            print_layout_valid: false,
+            pdf_print_clean: false,
+            document_type_qa_valid: false,
+            issues: vec![
+                DocumentTemplateQualityIssue {
+                    code: "document_template_font_size_too_small".to_string(),
+                    message: "Minimum font size is below 10px.".to_string(),
+                    field: Some("body".to_string()),
+                },
+                DocumentTemplateQualityIssue {
+                    code: "document_template_contrast_too_low".to_string(),
+                    message: "Contrast is below 4.5:1.".to_string(),
+                    field: Some("body".to_string()),
+                },
+                DocumentTemplateQualityIssue {
+                    code: "document_template_pdf_print_not_clean".to_string(),
+                    message: "Rendered PDF still contains unresolved output.".to_string(),
+                    field: Some("terms".to_string()),
+                },
+                DocumentTemplateQualityIssue {
+                    code: "document_template_common_type_qa_failed".to_string(),
+                    message: "BOL quality checks require pickup and delivery details.".to_string(),
+                    field: Some("body".to_string()),
+                },
+            ],
+        };
+
+        assert_eq!(
+            document_template_quality_summary(&result),
+            "Needs QA: font size, contrast, print layout, clean PDF output, document-type QA"
+        );
+        assert_eq!(
+            document_template_quality_issue_labels(&result),
+            vec![
+                "Font size",
+                "Contrast",
+                "Clean PDF output",
+                "Document-type QA"
             ]
         );
     }

@@ -291,6 +291,7 @@ struct DocumentLibraryRecord {
     received_at: String,
     virus_scan_status: String,
     review_state: String,
+    health_state: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +311,7 @@ struct DocumentLibraryRow {
     scan_status: String,
     external_action_state: String,
     review_state: String,
+    health_state: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1133,16 +1135,17 @@ pub fn DocumentsPage() -> impl IntoView {
                                     <th>"Scan"</th>
                                     <th>"External"</th>
                                     <th>"Review"</th>
+                                    <th>"Health"</th>
                                     <th>"Inspect"</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <Suspense fallback=move || view! {
-                                    <tr><td colspan="14" class="empty-row">"Loading"</td></tr>
+                                    <tr><td colspan="15" class="empty-row">"Loading"</td></tr>
                                 }>
                                     {move || match documents.get() {
                                         Some(Ok(records)) if records.is_empty() => view! {
-                                            <tr><td colspan="14" class="empty-row">"No documents"</td></tr>
+                                            <tr><td colspan="15" class="empty-row">"No documents"</td></tr>
                                         }.into_view(),
                                         Some(Ok(records)) => records.into_iter().map(|record| {
                                             let row = document_library_table_row(&record);
@@ -1168,6 +1171,7 @@ pub fn DocumentsPage() -> impl IntoView {
                                                     <td><span class=scan_state_class(&record.virus_scan_status)>{row.scan_status}</span></td>
                                                     <td>{row.external_action_state}</td>
                                                     <td>{row.review_state}</td>
+                                                    <td>{row.health_state}</td>
                                                     <td>
                                                         <a
                                                             aria-label=format!("Inspect {}", row.id)
@@ -1180,10 +1184,10 @@ pub fn DocumentsPage() -> impl IntoView {
                                             }
                                         }).collect_view().into_view(),
                                         Some(Err(message)) => view! {
-                                            <tr><td colspan="14" class="empty-row">{message}</td></tr>
+                                            <tr><td colspan="15" class="empty-row">{message}</td></tr>
                                         }.into_view(),
                                         None => view! {
-                                            <tr><td colspan="14" class="empty-row">"Loading"</td></tr>
+                                            <tr><td colspan="15" class="empty-row">"Loading"</td></tr>
                                         }.into_view(),
                                     }}
                                 </Suspense>
@@ -2875,6 +2879,7 @@ fn document_library_table_row(record: &DocumentLibraryRecord) -> DocumentLibrary
         external_action_state: document_external_action_state(&record.virus_scan_status)
             .to_string(),
         review_state: labelize(&record.review_state),
+        health_state: document_health_state_label(&record.health_state).to_string(),
     }
 }
 
@@ -2891,6 +2896,7 @@ fn document_inspector_rows(
         ("Document".to_string(), row.document_type),
         ("File".to_string(), row.id.clone()),
         ("Status".to_string(), row.status),
+        ("Health".to_string(), row.health_state),
         ("Scan".to_string(), row.scan_status),
         (
             "Linked record".to_string(),
@@ -3025,6 +3031,22 @@ fn document_scan_label(virus_scan_status: &str) -> &'static str {
         "clean" => "Scan clean",
         "failed" | "infected" => "Scan failed",
         _ => "Scan pending",
+    }
+}
+
+fn document_health_state_label(health_state: &str) -> &'static str {
+    match normalize_document_token(health_state).as_str() {
+        "ready" => "Ready",
+        "needs_review" => "Needs review",
+        "missing_data" => "Missing data",
+        "scan_pending" => "Scan pending",
+        "scan_failed" => "Scan failed",
+        "rejected" => "Rejected",
+        "expired" => "Expired",
+        "legal_hold" | "legalhold" | "hold" => "Legal hold",
+        "archived" => "Archived",
+        "deleted" | "purged" => "Deleted",
+        _ => "Needs review",
     }
 }
 
@@ -3809,6 +3831,7 @@ mod tests {
             received_at: "2026-05-31T11:58:00Z".to_string(),
             virus_scan_status: "clean".to_string(),
             review_state: "needs_review".to_string(),
+            health_state: "needs_review".to_string(),
         };
         let versions = vec![DocumentVersionRecord {
             id: "version-1".to_string(),
@@ -3841,6 +3864,7 @@ mod tests {
 
         let rows = document_inspector_rows(Some(&record), Some(&versions), Some(&notes));
         assert!(rows.contains(&("Document".to_string(), "POD".to_string())));
+        assert!(rows.contains(&("Health".to_string(), "Needs review".to_string())));
         assert!(rows.contains(&("Linked record".to_string(), "SBR-1001".to_string())));
         assert!(rows.contains(&("Version history".to_string(), "1 version".to_string())));
         assert!(rows.contains(&("Review history".to_string(), "1 review note".to_string())));
@@ -3914,6 +3938,7 @@ mod tests {
             received_at: "2026-05-31T11:58:00Z".to_string(),
             virus_scan_status: "clean".to_string(),
             review_state: "needs_review".to_string(),
+            health_state: "ready".to_string(),
         };
         let actions =
             document_inspector_actions(Some(&record), &[DOCUMENT_PERMISSION_VIEW.to_string()]);
@@ -4274,6 +4299,7 @@ mod tests {
             received_at: "2026-05-23T00:45:00Z".to_string(),
             virus_scan_status: "pending".to_string(),
             review_state: "pending".to_string(),
+            health_state: "scan_pending".to_string(),
         };
 
         let row = document_library_table_row(&record);
@@ -4291,6 +4317,7 @@ mod tests {
         assert_eq!(row.scan_status, "Scan pending");
         assert_eq!(row.external_action_state, "Blocked until scan clean");
         assert_eq!(row.review_state, "Pending");
+        assert_eq!(row.health_state, "Scan pending");
     }
 
     #[test]
@@ -4300,6 +4327,11 @@ mod tests {
         assert_eq!(document_scan_label("failed"), "Scan failed");
         assert_eq!(document_scan_label("infected"), "Scan failed");
         assert_eq!(document_scan_label("unknown"), "Scan pending");
+        assert_eq!(document_health_state_label("ready"), "Ready");
+        assert_eq!(document_health_state_label("missing_data"), "Missing data");
+        assert_eq!(document_health_state_label("scan_failed"), "Scan failed");
+        assert_eq!(document_health_state_label("legal-hold"), "Legal hold");
+        assert_eq!(document_health_state_label("deleted"), "Deleted");
 
         assert_eq!(document_external_action_state("clean"), "Available");
         assert_eq!(

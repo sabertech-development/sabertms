@@ -37,6 +37,12 @@ const LTL_ORDER_TARIFF_RULES_ROUTE_SUFFIX: &str = "tariff-rules";
 const LTL_ORDER_DIMENSIONAL_RATING_ROUTE_SUFFIX: &str = "dimensional-rating";
 const LTL_ORDER_LINEAR_FEET_ROUTE_SUFFIX: &str = "linear-feet";
 const LTL_ORDER_VOLUME_QUOTES_ROUTE_SUFFIX: &str = "volume-quotes";
+const LTL_ORDER_GUARANTEED_SERVICE_ROUTE_SUFFIX: &str = "guaranteed-service";
+const LTL_ORDER_APPOINTMENTS_ROUTE_SUFFIX: &str = "appointments";
+const LTL_ORDER_TERMINAL_HOLDS_ROUTE_SUFFIX: &str = "terminal-holds";
+const LTL_ORDER_BLIND_SHIPMENT_ROUTE_SUFFIX: &str = "blind-shipment";
+const LTL_ORDER_THIRD_PARTY_BILLING_ROUTE_SUFFIX: &str = "third-party-billing";
+const LTL_BILLING_TERMS: &[&str] = &["prepaid", "collect", "third_party"];
 const LTL_REWEIGH_RECLASS_TYPES: &[&str] = &["reweigh", "reclass"];
 const LTL_REWEIGH_RECLASS_APPROVAL_STATES: &[&str] = &["pending", "approved", "rejected"];
 const LTL_REWEIGH_RECLASS_DISPUTE_STATES: &[&str] = &[
@@ -605,6 +611,36 @@ struct LtlVolumeQuoteWorkflow {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlGuaranteedServiceInput {
+    order_id: String,
+    service_level: String,
+    pickup_date: String,
+    requested_delivery_date: String,
+    delivery_window: String,
+    base_rate_cents: i64,
+    carrier_supports_guaranteed: bool,
+    lane_allows_guaranteed: bool,
+    delivered_at: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlGuaranteedServiceQuote {
+    order_id: String,
+    service_level: String,
+    guarantee_type: String,
+    guaranteed: bool,
+    am_delivery: bool,
+    time_definite: bool,
+    guaranteed_cost_cents: i64,
+    total_rate_cents: i64,
+    restriction_codes: Vec<String>,
+    service_failure_eligible: bool,
+    failure_rule: String,
+    rating_label: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlTariffQuoteInput {
     order_id: String,
     customer: String,
@@ -813,6 +849,28 @@ struct LtlBillingReadinessState {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlThirdPartyBillingInput {
+    order_id: String,
+    billing_terms: String,
+    payer: String,
+    billing_account: String,
+    third_party_payer: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlThirdPartyBillingState {
+    order_id: String,
+    billing_terms: String,
+    payer: String,
+    billing_account: String,
+    third_party_payer: Option<String>,
+    third_party_required: bool,
+    validation_state: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlReweighReclassInput {
     order_id: String,
     change_type: String,
@@ -963,6 +1021,33 @@ struct LtlPickupScheduleDraft {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlAppointmentHistoryEntry {
+    operation: String,
+    appointment_date: String,
+    appointment_window: String,
+    contact: String,
+    confirmation_number: Option<String>,
+    missed_reason: Option<String>,
+    actor: String,
+    timestamp: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDeliveryAppointment {
+    appointment_id: String,
+    order_id: String,
+    appointment_date: String,
+    appointment_window: String,
+    contact: String,
+    status: String,
+    confirmation_number: Option<String>,
+    missed_reason: Option<String>,
+    actor: String,
+    updated_at: String,
+    history: Vec<LtlAppointmentHistoryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlConsolidationOrderSnapshot {
     order_id: String,
     origin: String,
@@ -1089,6 +1174,70 @@ struct LtlTerminalEvent {
     source_id: String,
     source: String,
     notes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTerminalHoldInput {
+    order_id: String,
+    terminal_id: String,
+    terminal_name: String,
+    hold_reason: String,
+    authorized_party: String,
+    terminal_contact: String,
+    will_call: bool,
+    actor: String,
+    held_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTerminalHold {
+    hold_id: String,
+    order_id: String,
+    terminal_id: String,
+    terminal_name: String,
+    hold_reason: String,
+    authorized_party: String,
+    terminal_contact: String,
+    will_call: bool,
+    release_authorized: bool,
+    release_time: Option<String>,
+    status: String,
+    actor: String,
+    history: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBlindShipmentInput {
+    order_id: String,
+    blind_shipper: bool,
+    blind_consignee: bool,
+    actual_shipper: String,
+    display_shipper: String,
+    actual_consignee: String,
+    display_consignee: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBlindShipmentControls {
+    order_id: String,
+    blind_shipper: bool,
+    blind_consignee: bool,
+    actual_shipper: String,
+    display_shipper: String,
+    actual_consignee: String,
+    display_consignee: String,
+    visibility_rules: Vec<String>,
+    restricted_document_fields: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlBlindShipmentDocument {
+    document_type: String,
+    shipper: String,
+    consignee: String,
+    redacted_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -1800,6 +1949,48 @@ fn ltl_order_volume_quote_decision_route(order_id: &str, volume_quote_id: &str) 
     )
 }
 
+fn ltl_order_guaranteed_service_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_GUARANTEED_SERVICE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_guaranteed_service_failure_route(order_id: &str) -> String {
+    format!("{}/failure", ltl_order_guaranteed_service_route(order_id))
+}
+
+fn ltl_order_appointments_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_APPOINTMENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_appointment_route(order_id: &str, appointment_id: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_appointments_route(order_id),
+        appointment_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_appointment_confirm_route(order_id: &str, appointment_id: &str) -> String {
+    format!(
+        "{}/confirm",
+        ltl_order_appointment_route(order_id, appointment_id)
+    )
+}
+
+fn ltl_order_appointment_cancel_route(order_id: &str, appointment_id: &str) -> String {
+    format!(
+        "{}/cancel",
+        ltl_order_appointment_route(order_id, appointment_id)
+    )
+}
+
 fn ltl_order_carrier_selection_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -1914,6 +2105,18 @@ fn ltl_order_billing_handoff_route(order_id: &str) -> String {
     )
 }
 
+fn ltl_order_third_party_billing_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_THIRD_PARTY_BILLING_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_third_party_billing_validation_route(order_id: &str) -> String {
+    format!("{}/validate", ltl_order_third_party_billing_route(order_id))
+}
+
 fn ltl_order_reweigh_reclass_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2024,6 +2227,34 @@ fn ltl_order_terminal_history_route(order_id: &str) -> String {
         order_id.trim_matches('/'),
         LTL_ORDER_TERMINAL_HISTORY_ROUTE_SUFFIX
     )
+}
+
+fn ltl_order_terminal_holds_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_TERMINAL_HOLDS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_terminal_hold_release_route(order_id: &str, hold_id: &str) -> String {
+    format!(
+        "{}/{}/release",
+        ltl_order_terminal_holds_route(order_id),
+        hold_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_blind_shipment_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_BLIND_SHIPMENT_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_blind_shipment_documents_route(order_id: &str) -> String {
+    format!("{}/documents", ltl_order_blind_shipment_route(order_id))
 }
 
 fn ltl_order_interline_route(order_id: &str) -> String {
@@ -2209,6 +2440,8 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "dimensional_rating",
         "linear_feet",
         "volume_quote",
+        "guaranteed_service",
+        "appointment_management",
         "tendering",
         "exception",
         "billing",
@@ -2218,6 +2451,9 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "accessorials",
         "pickup_scheduling",
         "tracking",
+        "terminal_hold",
+        "blind_shipment",
+        "third_party_billing",
         "reweigh",
         "reclass",
         "claims",
@@ -2347,6 +2583,66 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             audit_required: true,
         },
         LtlRouteContract {
+            domain: "guaranteed_service",
+            route: "/api/ltl/orders/:order_id/guaranteed-service",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,service_level,pickup_date,requested_delivery_date,delivery_window,base_rate_cents,carrier_supports_guaranteed,lane_allows_guaranteed,delivered_at,actor",
+            response_fields: "guaranteed_service,guarantee_type,guaranteed_cost_cents,total_rate_cents,restriction_codes,service_failure_eligible,failure_rule,rating_label",
+            stable_errors: "ltl_guaranteed_order_required,ltl_guaranteed_date_required,ltl_guaranteed_service_level_invalid,ltl_guaranteed_delivery_window_required,ltl_guaranteed_base_rate_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "guaranteed_service",
+            route: "/api/ltl/orders/:order_id/guaranteed-service/failure",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.rate,ltl.orders.claims",
+            request_fields: "order_id,service_level,requested_delivery_date,delivery_window,delivered_at,actor",
+            response_fields: "service_failure_eligible,failure_rule,credit_state,claim_deadline",
+            stable_errors: "ltl_guaranteed_failure_not_eligible,ltl_guaranteed_failure_delivery_required,ltl_guaranteed_failure_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "appointment_management",
+            route: "/api/ltl/orders/:order_id/appointments",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.appointments",
+            request_fields: "order_id,appointment_date,appointment_window,contact,confirmation_number,actor",
+            response_fields: "appointments,appointment,status,confirmation_number,missed_reason,history",
+            stable_errors: "ltl_appointment_order_required,ltl_appointment_date_required,ltl_appointment_window_invalid,ltl_appointment_contact_required,ltl_appointment_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "appointment_management",
+            route: "/api/ltl/orders/:order_id/appointments/:appointment_id",
+            methods: &["PATCH"],
+            permission: "ltl.orders.appointments",
+            request_fields: "order_id,appointment_id,appointment_date,appointment_window,contact,actor",
+            response_fields: "appointment,status,history",
+            stable_errors: "ltl_appointment_not_found,ltl_appointment_date_required,ltl_appointment_window_invalid,ltl_appointment_contact_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "appointment_management",
+            route: "/api/ltl/orders/:order_id/appointments/:appointment_id/confirm",
+            methods: &["POST"],
+            permission: "ltl.orders.appointments",
+            request_fields: "order_id,appointment_id,confirmation_number,actor",
+            response_fields: "appointment,status,confirmation_number,history",
+            stable_errors: "ltl_appointment_confirmation_required,ltl_appointment_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "appointment_management",
+            route: "/api/ltl/orders/:order_id/appointments/:appointment_id/cancel",
+            methods: &["POST"],
+            permission: "ltl.orders.appointments",
+            request_fields: "order_id,appointment_id,missed_reason,actor",
+            response_fields: "appointment,status,missed_reason,history",
+            stable_errors: "ltl_appointment_missed_reason_required,ltl_appointment_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
             domain: "tendering",
             route: "/api/ltl/orders/:order_id/tenders",
             methods: &["POST"],
@@ -2434,6 +2730,66 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,status,occurred_at,location,carrier,carrier_event_id,provider_event_id,source,note",
             response_fields: "tracking_events,tracking_event,history_order",
             stable_errors: "ltl_tracking_event_status_invalid,ltl_tracking_event_occurred_at_required,ltl_tracking_event_carrier_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "terminal_hold",
+            route: "/api/ltl/orders/:order_id/terminal-holds",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.tracking",
+            request_fields: "order_id,terminal_id,terminal_name,hold_reason,authorized_party,terminal_contact,will_call,actor,held_at",
+            response_fields: "terminal_holds,terminal_hold,hold_id,status,release_authorized,release_time,history",
+            stable_errors: "ltl_terminal_hold_order_required,ltl_terminal_hold_terminal_required,ltl_terminal_hold_reason_required,ltl_terminal_hold_authorized_party_required,ltl_terminal_hold_contact_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "terminal_hold",
+            route: "/api/ltl/orders/:order_id/terminal-holds/:hold_id/release",
+            methods: &["POST"],
+            permission: "ltl.orders.tracking",
+            request_fields: "order_id,hold_id,release_time,actor",
+            response_fields: "terminal_hold,status,release_authorized,release_time,history",
+            stable_errors: "ltl_terminal_hold_release_not_authorized,ltl_terminal_hold_release_time_required,ltl_terminal_hold_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "blind_shipment",
+            route: "/api/ltl/orders/:order_id/blind-shipment",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.documents",
+            request_fields: "order_id,blind_shipper,blind_consignee,actual_shipper,display_shipper,actual_consignee,display_consignee,actor",
+            response_fields: "blind_shipment,visibility_rules,restricted_document_fields",
+            stable_errors: "ltl_blind_order_required,ltl_blind_actual_shipper_required,ltl_blind_display_shipper_required,ltl_blind_actual_consignee_required,ltl_blind_display_consignee_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "blind_shipment",
+            route: "/api/ltl/orders/:order_id/blind-shipment/documents",
+            methods: &["POST"],
+            permission: "ltl.orders.documents,search.documents",
+            request_fields: "order_id,document_type,viewer,blind_shipment",
+            response_fields: "document,redacted_fields,shipper,consignee",
+            stable_errors: "ltl_blind_document_type_required,ltl_blind_document_viewer_required,ltl_blind_document_restricted_party_redacted",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "third_party_billing",
+            route: "/api/ltl/orders/:order_id/third-party-billing",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,billing_terms,payer,billing_account,third_party_payer,actor",
+            response_fields: "third_party_billing,billing_terms,payer,billing_account,third_party_payer,validation_state",
+            stable_errors: "ltl_billing_order_required,ltl_billing_terms_invalid,ltl_billing_payer_required,ltl_billing_account_required,ltl_third_party_payer_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "third_party_billing",
+            route: "/api/ltl/orders/:order_id/third-party-billing/validate",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,billing_terms,payer,billing_account,third_party_payer,actor",
+            response_fields: "third_party_billing,validation_state,billing_account",
+            stable_errors: "ltl_billing_account_required,ltl_billing_account_not_found,ltl_billing_payer_required,ltl_billing_terms_invalid",
             audit_required: true,
         },
         LtlRouteContract {
@@ -2903,6 +3259,111 @@ fn ltl_volume_quote_decision_audit_event(workflow: &LtlVolumeQuoteWorkflow) -> S
         workflow.decision_by.as_deref().unwrap_or(""),
         workflow.quoted_rate_cents.unwrap_or_default(),
         workflow.expires_at.as_deref().unwrap_or("")
+    )
+}
+
+fn ltl_guaranteed_service_profile(service_level: &str) -> Option<(&'static str, bool, bool, i64)> {
+    match service_level.trim() {
+        "guaranteed" => Some(("guaranteed_delivery", false, false, 10)),
+        "guaranteed_am" => Some(("am_delivery", true, true, 15)),
+        "time_definite" => Some(("time_definite", false, true, 20)),
+        _ => None,
+    }
+}
+
+fn ltl_apply_guaranteed_service(
+    input: &LtlGuaranteedServiceInput,
+) -> Result<LtlGuaranteedServiceQuote, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_guaranteed_order_required");
+    }
+    if input.pickup_date.trim().is_empty() || input.requested_delivery_date.trim().is_empty() {
+        return Err("ltl_guaranteed_date_required");
+    }
+    let Some((guarantee_type, am_delivery, time_definite, surcharge_percent)) =
+        ltl_guaranteed_service_profile(&input.service_level)
+    else {
+        return Err("ltl_guaranteed_service_level_invalid");
+    };
+    if time_definite && input.delivery_window.trim().is_empty() {
+        return Err("ltl_guaranteed_delivery_window_required");
+    }
+    if input.base_rate_cents <= 0 {
+        return Err("ltl_guaranteed_base_rate_required");
+    }
+
+    let mut restriction_codes = Vec::new();
+    if !input.carrier_supports_guaranteed {
+        restriction_codes.push("carrier_guaranteed_unavailable".to_string());
+    }
+    if !input.lane_allows_guaranteed {
+        restriction_codes.push("lane_guaranteed_restricted".to_string());
+    }
+
+    let guaranteed = restriction_codes.is_empty();
+    let guaranteed_cost_cents = if guaranteed {
+        input.base_rate_cents * surcharge_percent / 100
+    } else {
+        0
+    };
+    let total_rate_cents = input.base_rate_cents + guaranteed_cost_cents;
+    let service_failure_eligible = guaranteed
+        && input
+            .delivered_at
+            .as_deref()
+            .is_some_and(|delivered_at| delivered_at.trim() > input.requested_delivery_date.trim());
+    let failure_rule = if service_failure_eligible && am_delivery {
+        "missed_am_delivery_window"
+    } else if service_failure_eligible && time_definite {
+        "missed_time_definite_window"
+    } else if service_failure_eligible {
+        "missed_guaranteed_delivery_date"
+    } else {
+        "not_eligible"
+    };
+    let rating_label = if guaranteed_cost_cents > 0 {
+        format!(
+            "{} +{}",
+            match guarantee_type {
+                "am_delivery" => "Guaranteed AM",
+                "time_definite" => "Time-definite",
+                _ => "Guaranteed",
+            },
+            ltl_money(guaranteed_cost_cents)
+        )
+    } else {
+        "Guaranteed unavailable".to_string()
+    };
+
+    Ok(LtlGuaranteedServiceQuote {
+        order_id: order_id.to_string(),
+        service_level: input.service_level.trim().to_string(),
+        guarantee_type: guarantee_type.to_string(),
+        guaranteed,
+        am_delivery,
+        time_definite,
+        guaranteed_cost_cents,
+        total_rate_cents,
+        restriction_codes,
+        service_failure_eligible,
+        failure_rule: failure_rule.to_string(),
+        rating_label,
+    })
+}
+
+fn ltl_guaranteed_service_audit_event(quote: &LtlGuaranteedServiceQuote, actor: &str) -> String {
+    format!(
+        "ltl_guaranteed_service:{}:{}:{}:{}:{}",
+        quote.order_id,
+        quote.service_level,
+        quote.total_rate_cents,
+        if quote.service_failure_eligible {
+            "eligible"
+        } else {
+            "not_eligible"
+        },
+        actor.trim()
     )
 }
 
@@ -3437,6 +3898,110 @@ fn ltl_document_management_audit_event(
     )
 }
 
+fn ltl_apply_blind_shipment_controls(
+    input: &LtlBlindShipmentInput,
+) -> Result<LtlBlindShipmentControls, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_blind_order_required");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_blind_actor_required");
+    }
+    if input.blind_shipper {
+        if input.actual_shipper.trim().is_empty() {
+            return Err("ltl_blind_actual_shipper_required");
+        }
+        if input.display_shipper.trim().is_empty() {
+            return Err("ltl_blind_display_shipper_required");
+        }
+    }
+    if input.blind_consignee {
+        if input.actual_consignee.trim().is_empty() {
+            return Err("ltl_blind_actual_consignee_required");
+        }
+        if input.display_consignee.trim().is_empty() {
+            return Err("ltl_blind_display_consignee_required");
+        }
+    }
+
+    let mut visibility_rules = vec![
+        "customer:actual_parties".to_string(),
+        "internal:actual_parties".to_string(),
+    ];
+    let mut restricted_document_fields = Vec::new();
+    if input.blind_shipper || input.blind_consignee {
+        visibility_rules.push("carrier:display_parties".to_string());
+    }
+    if input.blind_consignee {
+        visibility_rules.push("consignee:display_shipper".to_string());
+    }
+    if input.blind_shipper {
+        restricted_document_fields.push("actual_shipper".to_string());
+    }
+    if input.blind_consignee {
+        restricted_document_fields.push("actual_consignee".to_string());
+    }
+
+    Ok(LtlBlindShipmentControls {
+        order_id: order_id.to_string(),
+        blind_shipper: input.blind_shipper,
+        blind_consignee: input.blind_consignee,
+        actual_shipper: input.actual_shipper.trim().to_string(),
+        display_shipper: input.display_shipper.trim().to_string(),
+        actual_consignee: input.actual_consignee.trim().to_string(),
+        display_consignee: input.display_consignee.trim().to_string(),
+        visibility_rules,
+        restricted_document_fields,
+        actor: input.actor.trim().to_string(),
+    })
+}
+
+fn ltl_blind_party_for_viewer<'a>(
+    controls: &'a LtlBlindShipmentControls,
+    viewer: &str,
+    party: &str,
+) -> Option<&'a str> {
+    match (viewer.trim(), party.trim()) {
+        ("customer" | "internal", "shipper") => Some(&controls.actual_shipper),
+        ("customer" | "internal", "consignee") => Some(&controls.actual_consignee),
+        ("carrier" | "consignee", "shipper") if controls.blind_shipper => {
+            Some(&controls.display_shipper)
+        }
+        ("carrier", "consignee") if controls.blind_consignee => Some(&controls.display_consignee),
+        (_, "shipper") => Some(&controls.actual_shipper),
+        (_, "consignee") => Some(&controls.actual_consignee),
+        _ => None,
+    }
+}
+
+fn ltl_blind_shipment_external_document(
+    controls: &LtlBlindShipmentControls,
+    document_type: &str,
+) -> LtlBlindShipmentDocument {
+    LtlBlindShipmentDocument {
+        document_type: document_type.trim().to_string(),
+        shipper: if controls.blind_shipper {
+            controls.display_shipper.clone()
+        } else {
+            controls.actual_shipper.clone()
+        },
+        consignee: if controls.blind_consignee {
+            controls.display_consignee.clone()
+        } else {
+            controls.actual_consignee.clone()
+        },
+        redacted_fields: controls.restricted_document_fields.clone(),
+    }
+}
+
+fn ltl_blind_shipment_audit_event(controls: &LtlBlindShipmentControls) -> String {
+    format!(
+        "ltl_blind_shipment:{}:shipper={}:consignee={}:{}",
+        controls.order_id, controls.blind_shipper, controls.blind_consignee, controls.actor
+    )
+}
+
 fn ltl_valid_customer_notification_events() -> Vec<&'static str> {
     LTL_CUSTOMER_NOTIFICATION_EVENTS.to_vec()
 }
@@ -3752,6 +4317,90 @@ fn ltl_billing_readiness_audit_event(readiness: &LtlBillingReadinessState, actor
         readiness.order_id,
         readiness.state,
         readiness.blockers.len(),
+        actor.trim()
+    )
+}
+
+fn ltl_valid_billing_terms(value: &str) -> bool {
+    LTL_BILLING_TERMS.contains(&value.trim())
+}
+
+fn ltl_apply_third_party_billing(
+    input: &LtlThirdPartyBillingInput,
+) -> Result<LtlThirdPartyBillingState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_billing_order_required");
+    }
+
+    let billing_terms = input.billing_terms.trim();
+    if !ltl_valid_billing_terms(billing_terms) {
+        return Err("ltl_billing_terms_invalid");
+    }
+
+    let payer = input.payer.trim();
+    if payer.is_empty() {
+        return Err("ltl_billing_payer_required");
+    }
+
+    let billing_account = input.billing_account.trim();
+    if billing_account.is_empty() {
+        return Err("ltl_billing_account_required");
+    }
+
+    let third_party_required = billing_terms == "third_party";
+    let third_party_payer = input.third_party_payer.trim();
+    if third_party_required && third_party_payer.is_empty() {
+        return Err("ltl_third_party_payer_required");
+    }
+
+    Ok(LtlThirdPartyBillingState {
+        order_id: order_id.to_string(),
+        billing_terms: billing_terms.to_string(),
+        payer: payer.to_string(),
+        billing_account: billing_account.to_string(),
+        third_party_payer: if third_party_payer.is_empty() {
+            None
+        } else {
+            Some(third_party_payer.to_string())
+        },
+        third_party_required,
+        validation_state: "valid".to_string(),
+        actor: input.actor.trim().to_string(),
+    })
+}
+
+fn ltl_validate_third_party_billing_account(
+    state: &LtlThirdPartyBillingState,
+    valid_accounts: &[&str],
+) -> Result<(), &'static str> {
+    let billing_account = state.billing_account.trim();
+    if billing_account.is_empty() {
+        return Err("ltl_billing_account_required");
+    }
+    if !valid_accounts
+        .iter()
+        .any(|account| account.trim() == billing_account)
+    {
+        return Err("ltl_billing_account_not_found");
+    }
+    Ok(())
+}
+
+fn ltl_third_party_billing_audit_event(
+    before: &LtlThirdPartyBillingState,
+    after: &LtlThirdPartyBillingState,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_third_party_billing_changed:{}:{}->{}:{}->{}:{}->{}:{}",
+        after.order_id,
+        before.billing_terms,
+        after.billing_terms,
+        before.payer,
+        after.payer,
+        before.billing_account,
+        after.billing_account,
         actor.trim()
     )
 }
@@ -4227,6 +4876,157 @@ fn ltl_pickup_schedule_audit_event(schedule: &LtlPickupScheduleDraft) -> String 
     )
 }
 
+fn ltl_appointment_history_entry(
+    operation: &str,
+    appointment: &LtlDeliveryAppointment,
+    actor: &str,
+    timestamp: &str,
+) -> LtlAppointmentHistoryEntry {
+    LtlAppointmentHistoryEntry {
+        operation: operation.to_string(),
+        appointment_date: appointment.appointment_date.clone(),
+        appointment_window: appointment.appointment_window.clone(),
+        contact: appointment.contact.clone(),
+        confirmation_number: appointment.confirmation_number.clone(),
+        missed_reason: appointment.missed_reason.clone(),
+        actor: actor.trim().to_string(),
+        timestamp: timestamp.trim().to_string(),
+    }
+}
+
+fn ltl_schedule_delivery_appointment(
+    order_id: &str,
+    appointment_date: &str,
+    appointment_window: &str,
+    contact: &str,
+    confirmation_number: Option<&str>,
+    actor: &str,
+    timestamp: &str,
+) -> Result<LtlDeliveryAppointment, &'static str> {
+    if order_id.trim().is_empty() {
+        return Err("ltl_appointment_order_required");
+    }
+    if appointment_date.trim().is_empty() {
+        return Err("ltl_appointment_date_required");
+    }
+    if !ltl_valid_pickup_window(appointment_window) {
+        return Err("ltl_appointment_window_invalid");
+    }
+    if contact.trim().is_empty() {
+        return Err("ltl_appointment_contact_required");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_appointment_actor_required");
+    }
+
+    let mut appointment = LtlDeliveryAppointment {
+        appointment_id: format!("{}-delivery-appointment", order_id.trim()),
+        order_id: order_id.trim().to_string(),
+        appointment_date: appointment_date.trim().to_string(),
+        appointment_window: appointment_window.trim().to_string(),
+        contact: contact.trim().to_string(),
+        status: "scheduled".to_string(),
+        confirmation_number: confirmation_number
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        missed_reason: None,
+        actor: actor.trim().to_string(),
+        updated_at: timestamp.trim().to_string(),
+        history: Vec::new(),
+    };
+    let history = ltl_appointment_history_entry("scheduled", &appointment, actor, timestamp);
+    appointment.history.push(history);
+    Ok(appointment)
+}
+
+fn ltl_reschedule_delivery_appointment(
+    appointment: &mut LtlDeliveryAppointment,
+    appointment_date: &str,
+    appointment_window: &str,
+    contact: &str,
+    actor: &str,
+    timestamp: &str,
+) -> Result<(), &'static str> {
+    if appointment_date.trim().is_empty() {
+        return Err("ltl_appointment_date_required");
+    }
+    if !ltl_valid_pickup_window(appointment_window) {
+        return Err("ltl_appointment_window_invalid");
+    }
+    if contact.trim().is_empty() {
+        return Err("ltl_appointment_contact_required");
+    }
+
+    appointment.appointment_date = appointment_date.trim().to_string();
+    appointment.appointment_window = appointment_window.trim().to_string();
+    appointment.contact = contact.trim().to_string();
+    appointment.status = "rescheduled".to_string();
+    appointment.actor = actor.trim().to_string();
+    appointment.updated_at = timestamp.trim().to_string();
+    appointment.missed_reason = None;
+    let history = ltl_appointment_history_entry("rescheduled", appointment, actor, timestamp);
+    appointment.history.push(history);
+    Ok(())
+}
+
+fn ltl_confirm_delivery_appointment(
+    appointment: &mut LtlDeliveryAppointment,
+    confirmation_number: &str,
+    actor: &str,
+    timestamp: &str,
+) -> Result<(), &'static str> {
+    if confirmation_number.trim().is_empty() {
+        return Err("ltl_appointment_confirmation_required");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_appointment_actor_required");
+    }
+
+    appointment.status = "confirmed".to_string();
+    appointment.confirmation_number = Some(confirmation_number.trim().to_string());
+    appointment.actor = actor.trim().to_string();
+    appointment.updated_at = timestamp.trim().to_string();
+    appointment.missed_reason = None;
+    let history = ltl_appointment_history_entry("confirmed", appointment, actor, timestamp);
+    appointment.history.push(history);
+    Ok(())
+}
+
+fn ltl_cancel_delivery_appointment(
+    appointment: &mut LtlDeliveryAppointment,
+    missed_reason: &str,
+    actor: &str,
+    timestamp: &str,
+) -> Result<(), &'static str> {
+    if missed_reason.trim().is_empty() {
+        return Err("ltl_appointment_missed_reason_required");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_appointment_actor_required");
+    }
+
+    appointment.status = "canceled".to_string();
+    appointment.missed_reason = Some(missed_reason.trim().to_string());
+    appointment.actor = actor.trim().to_string();
+    appointment.updated_at = timestamp.trim().to_string();
+    let history = ltl_appointment_history_entry("canceled", appointment, actor, timestamp);
+    appointment.history.push(history);
+    Ok(())
+}
+
+fn ltl_appointment_audit_event(appointment: &LtlDeliveryAppointment) -> String {
+    format!(
+        "ltl_appointment_{}:{}:{}:{}:{}:{}",
+        appointment.status,
+        appointment.appointment_id,
+        appointment.order_id,
+        appointment.appointment_date,
+        appointment.appointment_window,
+        appointment.actor
+    )
+}
+
 fn ltl_consolidation_match_fields(
     target: &LtlConsolidationOrderSnapshot,
     candidate: &LtlConsolidationOrderSnapshot,
@@ -4687,6 +5487,93 @@ fn ltl_terminal_history_audit_event(event: &LtlTerminalEvent, actor: &str) -> St
         event.event_type,
         event.source_id,
         actor.trim()
+    )
+}
+
+fn ltl_create_terminal_hold(input: &LtlTerminalHoldInput) -> Result<LtlTerminalHold, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_terminal_hold_order_required");
+    }
+    let terminal_id = input.terminal_id.trim();
+    if terminal_id.is_empty() {
+        return Err("ltl_terminal_hold_terminal_required");
+    }
+    let terminal_name = input.terminal_name.trim();
+    if terminal_name.is_empty() {
+        return Err("ltl_terminal_hold_terminal_name_required");
+    }
+    let hold_reason = input.hold_reason.trim();
+    if hold_reason.is_empty() {
+        return Err("ltl_terminal_hold_reason_required");
+    }
+    let authorized_party = input.authorized_party.trim();
+    if authorized_party.is_empty() {
+        return Err("ltl_terminal_hold_authorized_party_required");
+    }
+    let terminal_contact = input.terminal_contact.trim();
+    if terminal_contact.is_empty() {
+        return Err("ltl_terminal_hold_contact_required");
+    }
+    if input.held_at.trim().is_empty() {
+        return Err("ltl_terminal_hold_time_required");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_terminal_hold_actor_required");
+    }
+
+    Ok(LtlTerminalHold {
+        hold_id: format!("{}-terminal-hold-{}", order_id, terminal_id),
+        order_id: order_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_name: terminal_name.to_string(),
+        hold_reason: hold_reason.to_string(),
+        authorized_party: authorized_party.to_string(),
+        terminal_contact: terminal_contact.to_string(),
+        will_call: input.will_call,
+        release_authorized: input.will_call && !authorized_party.is_empty(),
+        release_time: None,
+        status: "held".to_string(),
+        actor: input.actor.trim().to_string(),
+        history: vec![format!("held:{}", input.held_at.trim())],
+    })
+}
+
+fn ltl_release_terminal_hold(
+    hold: &mut LtlTerminalHold,
+    release_time: &str,
+    actor: &str,
+) -> Result<(), &'static str> {
+    if !hold.release_authorized {
+        return Err("ltl_terminal_hold_release_not_authorized");
+    }
+    if release_time.trim().is_empty() {
+        return Err("ltl_terminal_hold_release_time_required");
+    }
+    if actor.trim().is_empty() {
+        return Err("ltl_terminal_hold_actor_required");
+    }
+
+    hold.status = "released".to_string();
+    hold.release_time = Some(release_time.trim().to_string());
+    hold.actor = actor.trim().to_string();
+    hold.history
+        .push(format!("released:{}", release_time.trim()));
+    Ok(())
+}
+
+fn ltl_terminal_hold_audit_event(hold: &LtlTerminalHold, operation: &str) -> String {
+    format!(
+        "ltl_terminal_hold_{}:{}:{}:{}:{}",
+        operation.trim(),
+        hold.hold_id,
+        hold.terminal_id,
+        if hold.will_call {
+            "will_call"
+        } else {
+            "terminal_hold"
+        },
+        hold.actor
     )
 }
 
@@ -7685,6 +8572,85 @@ mod tests {
     }
 
     #[test]
+    fn ltl_guaranteed_service_applies_cost_restrictions_and_service_failure_eligibility() {
+        assert_eq!(
+            ltl_order_guaranteed_service_route(":order_id"),
+            "/api/ltl/orders/:order_id/guaranteed-service"
+        );
+        assert_eq!(
+            ltl_order_guaranteed_service_failure_route(":order_id"),
+            "/api/ltl/orders/:order_id/guaranteed-service/failure"
+        );
+
+        let input = LtlGuaranteedServiceInput {
+            order_id: "ltl-101".to_string(),
+            service_level: "guaranteed_am".to_string(),
+            pickup_date: "2026-06-10".to_string(),
+            requested_delivery_date: "2026-06-12".to_string(),
+            delivery_window: "10:30".to_string(),
+            base_rate_cents: 82_000,
+            carrier_supports_guaranteed: true,
+            lane_allows_guaranteed: true,
+            delivered_at: Some("2026-06-12T11:45:00Z".to_string()),
+            actor: "pricing@saber.example".to_string(),
+        };
+
+        let quote = ltl_apply_guaranteed_service(&input).expect("guaranteed service");
+        assert_eq!(quote.order_id, "ltl-101");
+        assert_eq!(quote.service_level, "guaranteed_am");
+        assert_eq!(quote.guarantee_type, "am_delivery");
+        assert!(quote.guaranteed);
+        assert!(quote.am_delivery);
+        assert!(quote.time_definite);
+        assert_eq!(quote.guaranteed_cost_cents, 12_300);
+        assert_eq!(quote.total_rate_cents, 94_300);
+        assert_eq!(quote.restriction_codes, Vec::<String>::new());
+        assert!(quote.service_failure_eligible);
+        assert_eq!(quote.failure_rule, "missed_am_delivery_window");
+        assert_eq!(quote.rating_label, "Guaranteed AM +$123.00");
+        assert_eq!(
+            ltl_guaranteed_service_audit_event(&quote, &input.actor),
+            "ltl_guaranteed_service:ltl-101:guaranteed_am:94300:eligible:pricing@saber.example"
+        );
+
+        let unsupported = LtlGuaranteedServiceInput {
+            carrier_supports_guaranteed: false,
+            lane_allows_guaranteed: false,
+            delivered_at: None,
+            ..input.clone()
+        };
+        let restricted = ltl_apply_guaranteed_service(&unsupported).expect("restricted service");
+        assert!(!restricted.guaranteed);
+        assert_eq!(
+            restricted.restriction_codes,
+            vec![
+                "carrier_guaranteed_unavailable".to_string(),
+                "lane_guaranteed_restricted".to_string()
+            ]
+        );
+        assert!(!restricted.service_failure_eligible);
+        assert_eq!(restricted.total_rate_cents, 82_000);
+
+        let invalid_service = LtlGuaranteedServiceInput {
+            service_level: "weekend_magic".to_string(),
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_apply_guaranteed_service(&invalid_service),
+            Err("ltl_guaranteed_service_level_invalid")
+        );
+
+        let missing_window = LtlGuaranteedServiceInput {
+            delivery_window: " ".to_string(),
+            ..input
+        };
+        assert_eq!(
+            ltl_apply_guaranteed_service(&missing_window),
+            Err("ltl_guaranteed_delivery_window_required")
+        );
+    }
+
+    #[test]
     fn ltl_class_nmfc_density_validation_flags_invalid_values_and_boundaries() {
         let mut line = LtlFreightLineItem {
             pieces: "1".to_string(),
@@ -8486,6 +9452,108 @@ mod tests {
     }
 
     #[test]
+    fn ltl_appointment_management_schedules_reschedules_confirms_cancels_and_audits() {
+        assert_eq!(
+            ltl_order_appointments_route(":order_id"),
+            "/api/ltl/orders/:order_id/appointments"
+        );
+        assert_eq!(
+            ltl_order_appointment_confirm_route(":order_id", ":appointment_id"),
+            "/api/ltl/orders/:order_id/appointments/:appointment_id/confirm"
+        );
+        assert_eq!(
+            ltl_order_appointment_cancel_route(":order_id", ":appointment_id"),
+            "/api/ltl/orders/:order_id/appointments/:appointment_id/cancel"
+        );
+
+        assert_eq!(
+            ltl_schedule_delivery_appointment(
+                "ltl-100",
+                "2026-06-04",
+                "16:00-12:00",
+                "Receiving Desk",
+                Some("APT-1"),
+                "operator@saber.example",
+                "2026-06-01T12:00:00Z",
+            )
+            .unwrap_err(),
+            "ltl_appointment_window_invalid"
+        );
+
+        let mut appointment = ltl_schedule_delivery_appointment(
+            "ltl-100",
+            "2026-06-04",
+            "12:00-16:00",
+            "Receiving Desk",
+            Some("APT-1"),
+            "operator@saber.example",
+            "2026-06-01T12:00:00Z",
+        )
+        .expect("delivery appointment should schedule");
+
+        assert_eq!(appointment.appointment_id, "ltl-100-delivery-appointment");
+        assert_eq!(appointment.status, "scheduled");
+        assert_eq!(appointment.confirmation_number.as_deref(), Some("APT-1"));
+        assert_eq!(appointment.history.len(), 1);
+        assert_eq!(
+            ltl_appointment_audit_event(&appointment),
+            "ltl_appointment_scheduled:ltl-100-delivery-appointment:ltl-100:2026-06-04:12:00-16:00:operator@saber.example"
+        );
+
+        ltl_reschedule_delivery_appointment(
+            &mut appointment,
+            "2026-06-05",
+            "09:00-11:00",
+            "Dock Appointment Desk",
+            "operator2@saber.example",
+            "2026-06-02T08:00:00Z",
+        )
+        .expect("appointment should reschedule");
+        assert_eq!(appointment.status, "rescheduled");
+        assert_eq!(appointment.appointment_date, "2026-06-05");
+        assert_eq!(appointment.appointment_window, "09:00-11:00");
+        assert_eq!(appointment.contact, "Dock Appointment Desk");
+        assert_eq!(appointment.history.len(), 2);
+
+        ltl_confirm_delivery_appointment(
+            &mut appointment,
+            "APT-2",
+            "operator3@saber.example",
+            "2026-06-02T09:00:00Z",
+        )
+        .expect("appointment should confirm");
+        assert_eq!(appointment.status, "confirmed");
+        assert_eq!(appointment.confirmation_number.as_deref(), Some("APT-2"));
+        assert_eq!(appointment.history[2].operation, "confirmed");
+
+        ltl_cancel_delivery_appointment(
+            &mut appointment,
+            "receiver_closed",
+            "operator4@saber.example",
+            "2026-06-04T18:00:00Z",
+        )
+        .expect("appointment should cancel");
+        assert_eq!(appointment.status, "canceled");
+        assert_eq!(
+            appointment.missed_reason.as_deref(),
+            Some("receiver_closed")
+        );
+        assert_eq!(appointment.history[3].operation, "canceled");
+
+        let mut missing_reason = appointment.clone();
+        missing_reason.status = "confirmed".to_string();
+        assert_eq!(
+            ltl_cancel_delivery_appointment(
+                &mut missing_reason,
+                " ",
+                "operator4@saber.example",
+                "2026-06-04T18:00:00Z",
+            ),
+            Err("ltl_appointment_missed_reason_required")
+        );
+    }
+
+    #[test]
     fn ltl_consolidation_planning_finds_candidates_without_auto_combining_and_audits_decisions() {
         assert_eq!(
             ltl_order_consolidation_candidates_route(":order_id"),
@@ -8920,6 +9988,160 @@ mod tests {
         assert_eq!(
             ltl_terminal_service_center_history(&[invalid_role]).unwrap_err(),
             "ltl_terminal_role_invalid"
+        );
+    }
+
+    #[test]
+    fn ltl_terminal_hold_and_will_call_tracks_authorization_release_contact_and_audit() {
+        assert_eq!(
+            ltl_order_terminal_holds_route(":order_id"),
+            "/api/ltl/orders/:order_id/terminal-holds"
+        );
+        assert_eq!(
+            ltl_order_terminal_hold_release_route(":order_id", ":hold_id"),
+            "/api/ltl/orders/:order_id/terminal-holds/:hold_id/release"
+        );
+
+        let input = LtlTerminalHoldInput {
+            order_id: "ltl-101".to_string(),
+            terminal_id: "svc-mem".to_string(),
+            terminal_name: "Memphis Breakbulk".to_string(),
+            hold_reason: "customer requested will-call".to_string(),
+            authorized_party: "Jordan Receiver".to_string(),
+            terminal_contact: "Memphis appointment desk 555-0100".to_string(),
+            will_call: true,
+            actor: "terminal@saber.example".to_string(),
+            held_at: "2026-07-03T12:45:00Z".to_string(),
+        };
+
+        let mut hold = ltl_create_terminal_hold(&input).expect("terminal hold");
+        assert_eq!(hold.hold_id, "ltl-101-terminal-hold-svc-mem");
+        assert_eq!(hold.status, "held");
+        assert_eq!(hold.hold_reason, "customer requested will-call");
+        assert_eq!(hold.authorized_party, "Jordan Receiver");
+        assert_eq!(hold.terminal_contact, "Memphis appointment desk 555-0100");
+        assert!(hold.will_call);
+        assert!(hold.release_authorized);
+        assert_eq!(hold.release_time, None);
+        assert_eq!(hold.history, vec!["held:2026-07-03T12:45:00Z"]);
+        assert_eq!(
+            ltl_terminal_hold_audit_event(&hold, "created"),
+            "ltl_terminal_hold_created:ltl-101-terminal-hold-svc-mem:svc-mem:will_call:terminal@saber.example"
+        );
+
+        ltl_release_terminal_hold(&mut hold, "2026-07-04T09:30:00Z", "release@saber.example")
+            .expect("terminal hold release");
+        assert_eq!(hold.status, "released");
+        assert_eq!(hold.release_time.as_deref(), Some("2026-07-04T09:30:00Z"));
+        assert_eq!(hold.actor, "release@saber.example");
+        assert_eq!(hold.history[1], "released:2026-07-04T09:30:00Z");
+        assert_eq!(
+            ltl_terminal_hold_audit_event(&hold, "released"),
+            "ltl_terminal_hold_released:ltl-101-terminal-hold-svc-mem:svc-mem:will_call:release@saber.example"
+        );
+
+        let missing_authorized_party = LtlTerminalHoldInput {
+            authorized_party: " ".to_string(),
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_create_terminal_hold(&missing_authorized_party),
+            Err("ltl_terminal_hold_authorized_party_required")
+        );
+
+        let missing_contact = LtlTerminalHoldInput {
+            terminal_contact: " ".to_string(),
+            ..input
+        };
+        assert_eq!(
+            ltl_create_terminal_hold(&missing_contact),
+            Err("ltl_terminal_hold_contact_required")
+        );
+    }
+
+    #[test]
+    fn ltl_blind_shipment_controls_enforce_party_visibility_and_external_document_redaction() {
+        assert_eq!(
+            ltl_order_blind_shipment_route(":order_id"),
+            "/api/ltl/orders/:order_id/blind-shipment"
+        );
+        assert_eq!(
+            ltl_order_blind_shipment_documents_route(":order_id"),
+            "/api/ltl/orders/:order_id/blind-shipment/documents"
+        );
+
+        let input = LtlBlindShipmentInput {
+            order_id: "ltl-101".to_string(),
+            blind_shipper: true,
+            blind_consignee: true,
+            actual_shipper: "Acme Secret Origin".to_string(),
+            display_shipper: "Saber Fulfillment".to_string(),
+            actual_consignee: "Sensitive Retail DC".to_string(),
+            display_consignee: "Regional Receiving".to_string(),
+            actor: "ops@saber.example".to_string(),
+        };
+
+        let controls = ltl_apply_blind_shipment_controls(&input).expect("blind controls");
+        assert_eq!(controls.order_id, "ltl-101");
+        assert_eq!(
+            controls.visibility_rules,
+            vec![
+                "customer:actual_parties",
+                "internal:actual_parties",
+                "carrier:display_parties",
+                "consignee:display_shipper"
+            ]
+        );
+        assert_eq!(
+            controls.restricted_document_fields,
+            vec!["actual_shipper", "actual_consignee"]
+        );
+        assert_eq!(
+            ltl_blind_party_for_viewer(&controls, "customer", "shipper"),
+            Some("Acme Secret Origin")
+        );
+        assert_eq!(
+            ltl_blind_party_for_viewer(&controls, "internal", "consignee"),
+            Some("Sensitive Retail DC")
+        );
+        assert_eq!(
+            ltl_blind_party_for_viewer(&controls, "carrier", "shipper"),
+            Some("Saber Fulfillment")
+        );
+        assert_eq!(
+            ltl_blind_party_for_viewer(&controls, "consignee", "shipper"),
+            Some("Saber Fulfillment")
+        );
+
+        let document = ltl_blind_shipment_external_document(&controls, "bol");
+        assert_eq!(document.document_type, "bol");
+        assert_eq!(document.shipper, "Saber Fulfillment");
+        assert_eq!(document.consignee, "Regional Receiving");
+        assert_eq!(
+            document.redacted_fields,
+            vec!["actual_shipper", "actual_consignee"]
+        );
+        assert_eq!(
+            ltl_blind_shipment_audit_event(&controls),
+            "ltl_blind_shipment:ltl-101:shipper=true:consignee=true:ops@saber.example"
+        );
+
+        let missing_display_shipper = LtlBlindShipmentInput {
+            display_shipper: " ".to_string(),
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_apply_blind_shipment_controls(&missing_display_shipper),
+            Err("ltl_blind_display_shipper_required")
+        );
+
+        let missing_display_consignee = LtlBlindShipmentInput {
+            display_consignee: " ".to_string(),
+            ..input
+        };
+        assert_eq!(
+            ltl_apply_blind_shipment_controls(&missing_display_consignee),
+            Err("ltl_blind_display_consignee_required")
         );
     }
 
@@ -9489,6 +10711,118 @@ mod tests {
     }
 
     #[test]
+    fn ltl_third_party_billing_validates_terms_account_payer_and_audits_changes() {
+        assert_eq!(
+            ltl_order_third_party_billing_route(":order_id"),
+            "/api/ltl/orders/:order_id/third-party-billing"
+        );
+        assert_eq!(
+            ltl_order_third_party_billing_validation_route(":order_id"),
+            "/api/ltl/orders/:order_id/third-party-billing/validate"
+        );
+
+        let prepaid = LtlThirdPartyBillingInput {
+            order_id: "ltl-101".to_string(),
+            billing_terms: "prepaid".to_string(),
+            payer: "Acme Foods".to_string(),
+            billing_account: "ACME-100".to_string(),
+            third_party_payer: "".to_string(),
+            actor: "billing@saber.example".to_string(),
+        };
+        let prepaid_state =
+            ltl_apply_third_party_billing(&prepaid).expect("prepaid billing validates");
+        assert_eq!(prepaid_state.billing_terms, "prepaid");
+        assert_eq!(prepaid_state.payer, "Acme Foods");
+        assert_eq!(prepaid_state.billing_account, "ACME-100");
+        assert_eq!(prepaid_state.third_party_payer, None);
+        assert_eq!(prepaid_state.third_party_required, false);
+        assert_eq!(prepaid_state.validation_state, "valid");
+        assert_eq!(
+            ltl_validate_third_party_billing_account(&prepaid_state, &["ACME-100"]),
+            Ok(())
+        );
+
+        let collect = LtlThirdPartyBillingInput {
+            billing_terms: "collect".to_string(),
+            payer: "Consignee AP".to_string(),
+            billing_account: "COL-409".to_string(),
+            ..prepaid.clone()
+        };
+        let collect_state =
+            ltl_apply_third_party_billing(&collect).expect("collect billing validates");
+        assert_eq!(collect_state.billing_terms, "collect");
+        assert_eq!(collect_state.payer, "Consignee AP");
+        assert_eq!(collect_state.billing_account, "COL-409");
+        assert_eq!(collect_state.third_party_required, false);
+
+        let third_party = LtlThirdPartyBillingInput {
+            billing_terms: "third_party".to_string(),
+            payer: "Broker Billing".to_string(),
+            billing_account: "3P-7788".to_string(),
+            third_party_payer: "Retailer AR".to_string(),
+            ..prepaid.clone()
+        };
+        let third_party_state =
+            ltl_apply_third_party_billing(&third_party).expect("third-party billing validates");
+        assert_eq!(third_party_state.billing_terms, "third_party");
+        assert_eq!(third_party_state.payer, "Broker Billing");
+        assert_eq!(third_party_state.billing_account, "3P-7788");
+        assert_eq!(
+            third_party_state.third_party_payer.as_deref(),
+            Some("Retailer AR")
+        );
+        assert_eq!(third_party_state.third_party_required, true);
+        assert_eq!(
+            ltl_validate_third_party_billing_account(&third_party_state, &["ACME-100"]),
+            Err("ltl_billing_account_not_found")
+        );
+        assert_eq!(
+            ltl_third_party_billing_audit_event(
+                &prepaid_state,
+                &third_party_state,
+                "billing@saber.example"
+            ),
+            "ltl_third_party_billing_changed:ltl-101:prepaid->third_party:Acme Foods->Broker Billing:ACME-100->3P-7788:billing@saber.example"
+        );
+
+        let invalid_terms = LtlThirdPartyBillingInput {
+            billing_terms: "bill_later".to_string(),
+            ..prepaid.clone()
+        };
+        assert_eq!(
+            ltl_apply_third_party_billing(&invalid_terms),
+            Err("ltl_billing_terms_invalid")
+        );
+
+        let missing_account = LtlThirdPartyBillingInput {
+            billing_account: " ".to_string(),
+            ..prepaid.clone()
+        };
+        assert_eq!(
+            ltl_apply_third_party_billing(&missing_account),
+            Err("ltl_billing_account_required")
+        );
+
+        let missing_payer = LtlThirdPartyBillingInput {
+            payer: " ".to_string(),
+            ..prepaid.clone()
+        };
+        assert_eq!(
+            ltl_apply_third_party_billing(&missing_payer),
+            Err("ltl_billing_payer_required")
+        );
+
+        let missing_third_party_payer = LtlThirdPartyBillingInput {
+            third_party_payer: " ".to_string(),
+            ..third_party
+        };
+        assert_eq!(
+            ltl_apply_third_party_billing(&missing_third_party_payer),
+            Err("ltl_third_party_payer_required")
+        );
+    }
+
+    #[test]
     fn ltl_reweigh_reclass_workflow_requires_evidence_approval_and_audits_decisions() {
         assert_eq!(
             ltl_order_reweigh_reclass_route(":order_id"),
@@ -9795,6 +11129,8 @@ mod tests {
                 "dimensional_rating",
                 "linear_feet",
                 "volume_quote",
+                "guaranteed_service",
+                "appointment_management",
                 "tendering",
                 "exception",
                 "billing",
@@ -9804,6 +11140,9 @@ mod tests {
                 "accessorials",
                 "pickup_scheduling",
                 "tracking",
+                "terminal_hold",
+                "blind_shipment",
+                "third_party_billing",
                 "reweigh",
                 "reclass",
                 "claims"
@@ -9825,10 +11164,22 @@ mod tests {
             "/api/ltl/orders/:order_id/volume-quotes",
             "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/response",
             "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/decision",
+            "/api/ltl/orders/:order_id/guaranteed-service",
+            "/api/ltl/orders/:order_id/guaranteed-service/failure",
+            "/api/ltl/orders/:order_id/appointments",
+            "/api/ltl/orders/:order_id/appointments/:appointment_id",
+            "/api/ltl/orders/:order_id/appointments/:appointment_id/confirm",
+            "/api/ltl/orders/:order_id/appointments/:appointment_id/cancel",
             "/api/ltl/orders/:order_id/tenders",
             "/api/ltl/orders/:order_id/documents/generate",
             "/api/ltl/orders/:order_id/pickup-schedule",
             "/api/ltl/orders/:order_id/tracking-events",
+            "/api/ltl/orders/:order_id/terminal-holds",
+            "/api/ltl/orders/:order_id/terminal-holds/:hold_id/release",
+            "/api/ltl/orders/:order_id/blind-shipment",
+            "/api/ltl/orders/:order_id/blind-shipment/documents",
+            "/api/ltl/orders/:order_id/third-party-billing",
+            "/api/ltl/orders/:order_id/third-party-billing/validate",
             "/api/ltl/orders/:order_id/exceptions",
             "/api/ltl/orders/:order_id/billing-readiness",
             "/api/ltl/orders/:order_id/claims",
