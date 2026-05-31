@@ -23653,7 +23653,7 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             route: "GET /api/loadboard/loads/preferences",
             action: "read",
             permission: LOADS_READ,
-            legacy_permissions: &[SEARCH_LOADS],
+            legacy_permissions: &[SEARCH_LOADS, LOADS_TRACKING_READ],
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/service-level",
@@ -23983,7 +23983,7 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             route: "PUT /api/loadboard/loads/preferences",
             action: "update",
             permission: LOADS_UPDATE,
-            legacy_permissions: &[SEARCH_LOADS],
+            legacy_permissions: &[SEARCH_LOADS, LOADS_TRACKING_READ],
         },
         LoadsPermissionPolicyRoute {
             route: "PUT /api/loadboard/loads/notifications/preferences",
@@ -51343,6 +51343,7 @@ mod tests {
             "Tracking user preferences:",
             "GET /api/loadboard/loads/preferences",
             "PUT /api/loadboard/loads/preferences",
+            "loads.tracking.read",
             "x-sabertms-csrf: loads.v1",
             "backend/migrations/0082_load_user_preferences.sql",
         ] {
@@ -51351,6 +51352,20 @@ mod tests {
                 "missing load preference route doc {required}"
             );
         }
+
+        let tracking_reader = user(vec![LOADS_TRACKING_READ]);
+        let preference_read_policy =
+            load_permission_route("GET /api/loadboard/loads/preferences").expect("read policy");
+        let preference_write_policy =
+            load_permission_route("PUT /api/loadboard/loads/preferences").expect("write policy");
+        assert!(load_user_has_policy_permission(
+            &tracking_reader,
+            preference_read_policy
+        ));
+        assert!(load_user_has_policy_permission(
+            &tracking_reader,
+            preference_write_policy
+        ));
     }
 
     #[test]
