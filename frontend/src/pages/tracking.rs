@@ -16,7 +16,7 @@ const TRACKING_COLUMNS: usize = 21;
 const TRACKING_DEFAULT_VIEW: &str = "active";
 const TRACKING_CUSTOM_VIEW_LIMIT: usize = 12;
 const TRACKING_SEARCH_DEBOUNCE_MS: u32 = 350;
-const TRACKING_CSRF_HEADER: (&str, &str) = ("x-sabertms-csrf", "tracking.v1");
+const TRACKING_CSRF_HEADER: (&str, &str) = ("x-sabertms-csrf", "loads.v1");
 const TRACKING_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 
 const TRACKING_BUILT_IN_VIEWS: &[TrackingSavedView] = &[

@@ -47416,7 +47416,7 @@ mod tests {
             "company scoped",
             "unauthenticated",
             "authentication_required",
-            "x-sabertms-csrf: tracking.v1",
+            "x-sabertms-csrf: loads.v1",
             "idempotency-key",
             "STLoads remains the loadboard of record",
         ] {

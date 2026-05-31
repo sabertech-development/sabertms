@@ -38,7 +38,7 @@ Required writes:
 - `POST /api/loadboard/loads/:id/tracking/integration-failures/:failure_id/suppress`
 - `PUT /api/loadboard/loads/preferences`
 
-Mutation requirements: authenticated session, non-empty company scope, route permission, `x-sabertms-csrf: tracking.v1` for browser-origin Tracking mutations, `idempotency-key`, `expected_updated_at`, stable validation errors, and route-owned audit evidence. Existing route docs also reference `loads.v1`; release must standardize browser Tracking mutations on `tracking.v1` or document a compatibility bridge before production signoff.
+Mutation requirements: authenticated session, non-empty company scope, route permission, `x-sabertms-csrf: loads.v1` for browser-origin Tracking mutations, `idempotency-key`, `expected_updated_at`, stable validation errors, and route-owned audit evidence. Existing route docs also reference `loads.v1`; release must standardize browser Tracking mutations on `loads.v1` before production signoff.
 
 ## V1 Operator Console
 
