@@ -1,4 +1,5 @@
-use chrono::{Datelike, TimeZone};
+use chrono::{Datelike, NaiveDateTime, TimeZone};
+use chrono_tz::Tz;
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use leptos::*;
@@ -12,7 +13,33 @@ const TRACKING_LOADS_ROUTE: &str =
     "/api/loadboard/loads?archive_scope=active&sort=updated_desc&limit=50";
 const TRACKING_SESSION_ROUTE: &str = "/api/auth/session";
 const TRACKING_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
-const TRACKING_COLUMNS: usize = 21;
+const TRACKING_COLUMNS: usize = 24;
+const TRACKING_ACTIVE_TABLE_HEADERS: [&str; TRACKING_COLUMNS] = [
+    "Load",
+    "Status",
+    "Customer",
+    "Carrier",
+    "Driver",
+    "Lane",
+    "Origin",
+    "Destination",
+    "Stops",
+    "Milestone",
+    "Pickup",
+    "Delivery",
+    "Location",
+    "Source",
+    "Last Update",
+    "ETA",
+    "Confidence",
+    "Next Call",
+    "GPS",
+    "Exception",
+    "Temp",
+    "Tracking",
+    "Owner",
+    "Updated By",
+];
 const TRACKING_DEFAULT_VIEW: &str = "active";
 const TRACKING_CUSTOM_VIEW_LIMIT: usize = 12;
 const TRACKING_SEARCH_DEBOUNCE_MS: u32 = 350;
@@ -185,6 +212,34 @@ struct TrackingEtaConfidenceResult {
     label: &'static str,
     row_state: &'static str,
     reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingAppointmentEtaStatus {
+    state: &'static str,
+    label: &'static str,
+    reason: String,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    confidence: String,
+    timezone_summary: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingSourceVisibility {
+    label: String,
+    freshness: String,
+    trust_level: String,
+    detail: String,
+    history: Vec<TrackingSourceHistoryRow>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingSourceHistoryRow {
+    label: String,
+    detail: String,
+    conflict: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -446,6 +501,10 @@ struct TrackingLoadRecord {
     #[serde(default)]
     customer_update_sla_timezone: Option<String>,
     #[serde(default)]
+    carrier_timezone: Option<String>,
+    #[serde(default)]
+    system_timezone: Option<String>,
+    #[serde(default)]
     customer_update_sla_business_days: Vec<String>,
     #[serde(default)]
     customer_update_sla_business_start: Option<String>,
@@ -569,6 +628,14 @@ struct TrackingNextStopRisk {
     stop_sequence: u32,
     filter_value: &'static str,
     reason: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingMilestoneStatus {
+    state: &'static str,
+    label: String,
+    detail: String,
+    saved_view_id: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1197,6 +1264,18 @@ struct TrackingCustomerUpdateSubmissionPlan {
     audit_effect: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingCustomerCommunicationWorkflowItem {
+    category: &'static str,
+    template_id: &'static str,
+    trigger: &'static str,
+    enabled: bool,
+    permission: &'static str,
+    redaction_required: bool,
+    audit_operation: &'static str,
+    reason: Option<&'static str>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct TrackingCustomerNotificationTemplate {
     id: &'static str,
@@ -1605,19 +1684,18 @@ pub fn TrackingPage() -> impl IntoView {
                 return;
             };
             let filters = command_filters.get();
-            if filters.selected_id.is_empty()
-                || tracking_selected_load(&state.loads, &filters.selected_id).is_some()
-            {
+            let Some(recovery_url) = tracking_selection_recovery_url(
+                &state.loads,
+                &filters,
+                &selected_view.get_untracked(),
+            ) else {
                 return;
-            }
+            };
 
             let mut next = filters;
             next.selected_id.clear();
-            command_filters.set(next.clone());
-            navigate(
-                &tracking_page_url(&selected_view.get_untracked(), &next),
-                Default::default(),
-            );
+            command_filters.set(next);
+            navigate(&recovery_url, Default::default());
         });
     }
 
@@ -2339,27 +2417,9 @@ pub fn TrackingPage() -> impl IntoView {
                             <caption class="sr-only">"Tracking records"</caption>
                             <thead>
                                 <tr>
-                                    <th scope="col">"Load"</th>
-                                    <th scope="col">"Status"</th>
-                                    <th scope="col">"Customer"</th>
-                                    <th scope="col">"Carrier"</th>
-                                    <th scope="col">"Driver"</th>
-                                    <th scope="col">"Origin"</th>
-                                    <th scope="col">"Destination"</th>
-                                    <th scope="col">"Stops"</th>
-                                    <th scope="col">"Pickup"</th>
-                                    <th scope="col">"Delivery"</th>
-                                    <th scope="col">"Location"</th>
-                                    <th scope="col">"Last Update"</th>
-                                    <th scope="col">"ETA"</th>
-                                    <th scope="col">"Confidence"</th>
-                                    <th scope="col">"Next Call"</th>
-                                    <th scope="col">"GPS"</th>
-                                    <th scope="col">"Exception"</th>
-                                    <th scope="col">"Temp"</th>
-                                    <th scope="col">"Tracking"</th>
-                                    <th scope="col">"Owner"</th>
-                                    <th scope="col">"Updated By"</th>
+                                    {TRACKING_ACTIVE_TABLE_HEADERS.into_iter().map(|header| view! {
+                                        <th scope="col">{header}</th>
+                                    }).collect_view()}
                                 </tr>
                             </thead>
                             <tbody>
@@ -2415,6 +2475,7 @@ pub fn TrackingPage() -> impl IntoView {
                                             tracking_row(
                                                 load,
                                                 is_selected,
+                                                tracking_command_permissions(&permissions.get()),
                                                 move || {
                                                     let mut next = command_filters.get_untracked();
                                                     next.selected_id = select_id.clone();
@@ -2548,6 +2609,7 @@ pub fn TrackingPage() -> impl IntoView {
 fn tracking_row(
     load: TrackingLoadRecord,
     is_selected: bool,
+    permissions: TrackingCommandPermissions,
     on_select: impl Fn() + 'static,
     on_clear: impl Fn() + 'static,
     on_move: impl Fn(i32) + 'static,
@@ -2555,6 +2617,10 @@ fn tracking_row(
     let detail_href = format!("/loads/{}", urlencoding::encode(&load.id));
     let row_class = tracking_row_class(&load);
     let eta_confidence = tracking_eta_confidence_display(&load);
+    let lane = tracking_lane(load.origin.as_deref(), load.destination.as_deref());
+    let current_location = tracking_location_display_for_permissions(&load, permissions);
+    let source_visibility = tracking_source_visibility(&load);
+    let milestone_status = tracking_milestone_status(&load);
     let on_select = Rc::new(on_select);
     let on_clear = Rc::new(on_clear);
     let on_move = Rc::new(on_move);
@@ -2607,12 +2673,15 @@ fn tracking_row(
             <td data-label="Customer">{operator_text(load.customer.as_deref())}</td>
             <td data-label="Carrier">{operator_text(load.carrier.as_deref())}</td>
             <td data-label="Driver">{operator_text(load.driver_contact.as_deref())}</td>
+            <td data-label="Lane">{lane}</td>
             <td data-label="Origin">{operator_text(load.origin.as_deref())}</td>
             <td data-label="Destination">{operator_text(load.destination.as_deref())}</td>
             <td data-label="Stops">{tracking_stop_summary(&load)}</td>
+            <td data-label="Milestone">{milestone_status.label}</td>
             <td data-label="Pickup">{format_optional_timestamp(load.pickup_at.as_deref())}</td>
             <td data-label="Delivery">{format_optional_timestamp(load.delivery_at.as_deref())}</td>
-            <td data-label="Location">{operator_text(load.current_location.as_deref())}</td>
+            <td data-label="Location">{current_location}</td>
+            <td data-label="Source">{source_visibility.label}</td>
             <td data-label="Last Update">{format_short_timestamp(&load.updated_at)}</td>
             <td data-label="ETA">{format_optional_timestamp(load.eta.as_deref())}</td>
             <td data-label="Confidence">{eta_confidence}</td>
@@ -2660,6 +2729,7 @@ fn tracking_inspector(
         })
         .collect::<Vec<_>>();
     let current_location_rows = tracking_current_location_rows(&load, permissions);
+    let source_visibility = tracking_source_visibility(&load);
     let document_rows = tracking_document_rows(&load, permissions);
     let related_task_rows = tracking_related_task_rows(&load, permissions);
     let related_task_create_route = tracking_related_task_create_route(&load, permissions);
@@ -2676,6 +2746,7 @@ fn tracking_inspector(
     let eta_history_rows = tracking_eta_history_rows(&load, permissions);
     let timeline_rows = tracking_inspector_timeline_rows(&load);
     let action_links = tracking_inspector_action_links(&load, permissions);
+    let milestone_status = tracking_milestone_status(&load);
 
     view! {
         <div class="inspector-header">
@@ -2757,10 +2828,14 @@ fn tracking_inspector(
                 }).collect_view()}
                 <dt>"ETA"</dt>
                 <dd>{format_optional_timestamp(load.eta.as_deref())}</dd>
+                <dt>"ETA Status"</dt>
+                <dd>{tracking_eta_status_detail(&load)}</dd>
                 <dt>"Confidence"</dt>
                 <dd>{tracking_eta_confidence_detail(&load)}</dd>
                 <dt>"GPS"</dt>
                 <dd>{operator_text(load.gps_status.as_deref())}</dd>
+                <dt>"Milestone Status"</dt>
+                <dd>{format!("{} | {}", milestone_status.label, milestone_status.detail)}</dd>
                 <dt>"Customer Update SLA"</dt>
                 <dd>{tracking_customer_update_sla_detail(&load)}</dd>
                 <dt>"Next Call"</dt>
@@ -2772,6 +2847,32 @@ fn tracking_inspector(
                 <dt>"Temp"</dt>
                 <dd>{operator_text(load.temperature_status.as_deref())}</dd>
             </dl>
+        </section>
+
+        <section class="tracking-inspector-section">
+            <h3>"Source Visibility"</h3>
+            <dl class="tracking-inspector-details">
+                <dt>"Active Source"</dt>
+                <dd>{source_visibility.label.clone()}</dd>
+                <dt>"Freshness"</dt>
+                <dd>{source_visibility.freshness.clone()}</dd>
+                <dt>"Trust"</dt>
+                <dd>{source_visibility.trust_level.clone()}</dd>
+                <dt>"Detail"</dt>
+                <dd>{source_visibility.detail.clone()}</dd>
+            </dl>
+            <div class="tracking-inspector-list">
+                {if source_visibility.history.is_empty() {
+                    view! { <p class="tracking-inspector-empty">"No tracking source history returned."</p> }.into_view()
+                } else {
+                    source_visibility.history.into_iter().map(|row| view! {
+                        <div class="tracking-inspector-list-row" class:tracking-inspector-list-row-alert=row.conflict>
+                            <span>{row.label}</span>
+                            <strong>{row.detail}</strong>
+                        </div>
+                    }).collect_view().into_view()
+                }}
+            </div>
         </section>
 
         <section class="tracking-inspector-section">
@@ -4111,12 +4212,15 @@ fn tracking_default_columns() -> Vec<String> {
         "customer",
         "carrier",
         "driver",
+        "lane",
         "origin",
         "destination",
         "stops",
+        "milestone",
         "pickup",
         "delivery",
         "location",
+        "source",
         "last_update",
         "eta",
         "confidence",
@@ -4362,6 +4466,21 @@ fn tracking_selected_load(
     loads.iter().find(|load| load.id == selected_id).cloned()
 }
 
+fn tracking_selection_recovery_url(
+    loads: &[TrackingLoadRecord],
+    filters: &TrackingCommandFilters,
+    selected_view: &str,
+) -> Option<String> {
+    let selected_id = filters.selected_id.trim();
+    if selected_id.is_empty() || tracking_selected_load(loads, selected_id).is_some() {
+        return None;
+    }
+
+    let mut next = filters.clone();
+    next.selected_id.clear();
+    Some(tracking_page_url(selected_view, &next))
+}
+
 fn tracking_inspector_timeline_rows(load: &TrackingLoadRecord) -> Vec<(String, String)> {
     if !load.route_timeline.is_empty() {
         let mut timeline = load.route_timeline.clone();
@@ -4520,6 +4639,102 @@ fn tracking_stop_summary(load: &TrackingLoadRecord) -> String {
     }
 }
 
+fn tracking_milestone_status(load: &TrackingLoadRecord) -> TrackingMilestoneStatus {
+    if let Some(risk) = tracking_next_stop_risk_filter(load) {
+        return TrackingMilestoneStatus {
+            state: "next_stop_risk",
+            label: format!("Stop {} needs review", risk.stop_sequence),
+            detail: format!(
+                "{} | Stop {} {}",
+                tracking_route_milestone_phase(load),
+                risk.stop_sequence,
+                risk.reason
+            ),
+            saved_view_id: Some(risk.filter_value),
+        };
+    }
+
+    let phase = tracking_route_milestone_phase(load);
+    let state = match phase.as_str() {
+        "Route complete" => "complete",
+        "Delivery arrived" | "Delivery departed" => "delivery",
+        "Pickup arrived" | "Pickup departed" | "In transit" => "in_progress",
+        _ => "pending",
+    };
+
+    TrackingMilestoneStatus {
+        state,
+        label: phase.clone(),
+        detail: tracking_route_milestone_detail(load, &phase),
+        saved_view_id: None,
+    }
+}
+
+fn tracking_route_milestone_phase(load: &TrackingLoadRecord) -> String {
+    if tracking_milestone_is_recorded(load.delivery_departure_status.as_deref()) {
+        return "Route complete".to_string();
+    }
+    if tracking_milestone_is_recorded(load.delivery_arrival_status.as_deref()) {
+        return "Delivery arrived".to_string();
+    }
+    if tracking_milestone_is_recorded(load.pickup_departure_status.as_deref()) {
+        return "Pickup departed".to_string();
+    }
+    if tracking_milestone_is_recorded(load.pickup_arrival_status.as_deref()) {
+        return "Pickup arrived".to_string();
+    }
+
+    let mut events = load.route_timeline.clone();
+    events.sort_by(|left, right| right.timestamp.cmp(&left.timestamp));
+    if let Some(event) = events.into_iter().find(|event| {
+        let label = tracking_policy_token(&event.label);
+        label.contains("pickup_arrived")
+            || label.contains("pickup_arrival")
+            || label.contains("pickup_departed")
+            || label.contains("pickup_departure")
+            || label.contains("delivery_arrived")
+            || label.contains("delivery_arrival")
+            || label.contains("delivery_departed")
+            || label.contains("delivery_departure")
+            || label.contains("delivered")
+    }) {
+        let label = tracking_policy_token(&event.label);
+        if label.contains("delivery_departed")
+            || label.contains("delivery_departure")
+            || label == "delivered"
+        {
+            "Route complete".to_string()
+        } else if label.contains("delivery_arrived") || label.contains("delivery_arrival") {
+            "Delivery arrived".to_string()
+        } else if label.contains("pickup_departed") || label.contains("pickup_departure") {
+            "Pickup departed".to_string()
+        } else {
+            "Pickup arrived".to_string()
+        }
+    } else if load.tracking_stops.is_empty() {
+        "-".to_string()
+    } else {
+        "Awaiting pickup".to_string()
+    }
+}
+
+fn tracking_route_milestone_detail(load: &TrackingLoadRecord, phase: &str) -> String {
+    let stop_count = load.tracking_stops.len();
+    let timeline_count = load.route_timeline.len();
+    let mut parts = vec![phase.to_string()];
+    if stop_count > 0 {
+        parts.push(format!("{stop_count} stops"));
+    }
+    if timeline_count > 0 {
+        parts.push(format!("{timeline_count} timeline events"));
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
 fn tracking_next_stop_risk_filter(load: &TrackingLoadRecord) -> Option<TrackingNextStopRisk> {
     let mut stops = load.tracking_stops.clone();
     stops.sort_by_key(|stop| stop.stop_sequence);
@@ -4598,8 +4813,8 @@ fn tracking_map_panel_model(
 
     let service_unavailable =
         tracking_map_service_unavailable(load.location_service_state.as_deref());
-    let current_location = operator_text(load.current_location.as_deref());
-    let route_context = tracking_map_route_context(load);
+    let current_location = tracking_location_display_for_permissions(load, permissions);
+    let route_context = tracking_map_route_context(load, permissions);
     let mut context_rows = Vec::new();
 
     for (label, value) in [
@@ -4709,10 +4924,14 @@ fn tracking_map_service_unavailable(value: Option<&str>) -> bool {
     )
 }
 
-fn tracking_map_route_context(load: &TrackingLoadRecord) -> Vec<String> {
+fn tracking_map_route_context(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Vec<String> {
+    let current_location = tracking_location_display_for_permissions(load, permissions);
     let route = [
         normalized_timeline_detail(load.origin.as_deref()),
-        normalized_timeline_detail(load.current_location.as_deref()),
+        normalized_timeline_detail(Some(current_location.as_str())),
         normalized_timeline_detail(load.destination.as_deref()),
     ]
     .into_iter()
@@ -4870,7 +5089,10 @@ fn tracking_current_location_rows(
     permissions: TrackingCommandPermissions,
 ) -> Vec<(String, String)> {
     vec![
-        ("Location".to_string(), tracking_location_display(load)),
+        (
+            "Location".to_string(),
+            tracking_location_display_for_permissions(load, permissions),
+        ),
         (
             "Coordinates".to_string(),
             tracking_coordinates_display(load, permissions),
@@ -5013,6 +5235,33 @@ fn tracking_dependency_unavailable(value: Option<&str>) -> bool {
 }
 
 fn tracking_location_display(load: &TrackingLoadRecord) -> String {
+    tracking_safe_location_label(load).unwrap_or_else(|| {
+        normalized_timeline_detail(load.current_location.as_deref())
+            .unwrap_or_else(|| "Missing".to_string())
+    })
+}
+
+fn tracking_location_display_for_permissions(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> String {
+    if permissions.can_view_precise_location {
+        return tracking_location_display(load);
+    }
+
+    if let Some(label) = tracking_safe_location_label(load) {
+        return label;
+    }
+
+    if tracking_location_text_contains_precise_coordinates(load) {
+        "Restricted".to_string()
+    } else {
+        normalized_timeline_detail(load.current_location.as_deref())
+            .unwrap_or_else(|| "Missing".to_string())
+    }
+}
+
+fn tracking_safe_location_label(load: &TrackingLoadRecord) -> Option<String> {
     let city_state = match (
         normalized_timeline_detail(load.current_location_city.as_deref()),
         normalized_timeline_detail(load.current_location_state.as_deref()),
@@ -5024,8 +5273,31 @@ fn tracking_location_display(load: &TrackingLoadRecord) -> String {
     };
 
     city_state
-        .or_else(|| normalized_timeline_detail(load.current_location.as_deref()))
-        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn tracking_location_text_contains_precise_coordinates(load: &TrackingLoadRecord) -> bool {
+    let location = load
+        .current_location
+        .as_deref()
+        .unwrap_or_default()
+        .replace(' ', "");
+    if location.is_empty() {
+        return false;
+    }
+
+    let latitude = normalized_timeline_detail(load.current_location_latitude.as_deref())
+        .map(|value| value.replace(' ', ""));
+    let longitude = normalized_timeline_detail(load.current_location_longitude.as_deref())
+        .map(|value| value.replace(' ', ""));
+
+    match (latitude, longitude) {
+        (Some(latitude), Some(longitude)) => {
+            location.contains(&latitude) || location.contains(&longitude)
+        }
+        (Some(latitude), None) => location.contains(&latitude),
+        (None, Some(longitude)) => location.contains(&longitude),
+        (None, None) => false,
+    }
 }
 
 fn tracking_coordinates_display(
@@ -5055,6 +5327,242 @@ fn tracking_location_signal(value: Option<&str>) -> String {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
         None => value,
     }
+}
+
+fn tracking_source_visibility(load: &TrackingLoadRecord) -> TrackingSourceVisibility {
+    let label = tracking_source_label(load.current_location_source.as_deref());
+    let freshness = tracking_source_freshness_label(load.current_location_freshness.as_deref());
+    let trust_level = tracking_source_trust_level(
+        load.current_location_source.as_deref(),
+        load.current_location_freshness.as_deref(),
+        load.current_location_confidence.as_deref(),
+    );
+    let updated = format_optional_timestamp(load.current_location_at.as_deref());
+    let mut detail_parts = vec![format!("{freshness} | {trust_level}")];
+    if updated != "-" {
+        detail_parts.push(format!("updated {updated}"));
+    }
+    if let Some(confidence) =
+        normalized_timeline_detail(load.current_location_confidence.as_deref())
+    {
+        detail_parts.push(format!(
+            "confidence {}",
+            tracking_source_freshness_label(Some(&confidence))
+        ));
+    }
+
+    TrackingSourceVisibility {
+        label,
+        freshness,
+        trust_level,
+        detail: detail_parts.join(" | "),
+        history: tracking_source_history_rows(load),
+    }
+}
+
+fn tracking_source_history_rows(load: &TrackingLoadRecord) -> Vec<TrackingSourceHistoryRow> {
+    let mut rows = Vec::new();
+
+    for ping in &load.gps_pings {
+        let timestamp = format_optional_timestamp(Some(&ping.timestamp));
+        if timestamp == "-" {
+            continue;
+        }
+        let source = tracking_source_label(ping.source.as_deref());
+        let mut parts = vec![source.clone()];
+        for value in [
+            ping.freshness.as_deref(),
+            ping.status.as_deref(),
+            ping.movement_state.as_deref(),
+        ] {
+            if let Some(value) = normalized_timeline_detail(value) {
+                parts.push(tracking_source_freshness_label(Some(&value)));
+            }
+        }
+        if let Some(audit_id) = normalized_timeline_detail(ping.audit_id.as_deref()) {
+            parts.push(format!("Audit {audit_id}"));
+        }
+        rows.push(TrackingSourceHistoryRow {
+            label: timestamp,
+            detail: parts.join(" | "),
+            conflict: false,
+        });
+    }
+
+    for call in &load.check_calls {
+        let timestamp = format_optional_timestamp(Some(&call.timestamp));
+        if timestamp == "-" {
+            continue;
+        }
+        let source = tracking_source_label(call.source.as_deref().or(Some("manual_check_call")));
+        let mut parts = vec![source];
+        for value in [
+            call.contact_method.as_deref(),
+            call.contact_result.as_deref(),
+            call.location.as_deref(),
+        ] {
+            if let Some(value) = normalized_timeline_detail(value) {
+                parts.push(tracking_operator_label(&value));
+            }
+        }
+        if let Some(audit_id) = normalized_timeline_detail(call.audit_id.as_deref()) {
+            parts.push(format!("Audit {audit_id}"));
+        }
+        rows.push(TrackingSourceHistoryRow {
+            label: timestamp,
+            detail: parts.join(" | "),
+            conflict: false,
+        });
+    }
+
+    for event in &load.route_timeline {
+        let timestamp = format_optional_timestamp(Some(&event.timestamp));
+        if timestamp == "-" {
+            continue;
+        }
+        let mut parts = vec![tracking_source_label(event.source.as_deref())];
+        for value in [
+            Some(event.label.as_str()),
+            event.location.as_deref(),
+            event.actor.as_deref(),
+        ] {
+            if let Some(value) = normalized_timeline_detail(value) {
+                parts.push(tracking_operator_label(&value));
+            }
+        }
+        rows.push(TrackingSourceHistoryRow {
+            label: timestamp,
+            detail: parts.join(" | "),
+            conflict: false,
+        });
+    }
+
+    for event in &load.tracking_audit_events {
+        let conflict = tracking_source_audit_conflict(event);
+        if !conflict {
+            continue;
+        }
+        let timestamp = format_optional_timestamp(Some(&event.timestamp));
+        if timestamp == "-" {
+            continue;
+        }
+        let mut parts = vec![
+            "Conflict preserved".to_string(),
+            tracking_source_label(event.source.as_deref()),
+        ];
+        for value in [
+            event.summary.as_deref(),
+            event.reason.as_deref(),
+            event.original_value.as_deref(),
+            event.corrected_value.as_deref(),
+        ] {
+            if let Some(value) = normalized_timeline_detail(value) {
+                parts.push(tracking_operator_label(&value));
+            }
+        }
+        rows.push(TrackingSourceHistoryRow {
+            label: timestamp,
+            detail: parts.join(" | "),
+            conflict,
+        });
+    }
+
+    rows.sort_by(|left, right| {
+        right
+            .label
+            .cmp(&left.label)
+            .then_with(|| right.detail.cmp(&left.detail))
+    });
+    rows
+}
+
+fn tracking_source_label(value: Option<&str>) -> String {
+    match value
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "gps" | "provider_gps" | "gps_provider" | "eld" | "telematics" => "GPS / ELD".to_string(),
+        "driver_mobile" | "driver_app" => "Driver mobile".to_string(),
+        "carrier_portal" => "Carrier portal".to_string(),
+        "manual" | "phone" | "email" | "operator" | "manual_check_call" => {
+            "Manual check call".to_string()
+        }
+        "edi" | "edi_214" => "EDI 214".to_string(),
+        "provider_webhook" | "webhook" | "api" | "stloads" => "Webhook / API".to_string(),
+        "geofence" | "verified_geofence" => "Geofence".to_string(),
+        "customer_update" => "Customer update".to_string(),
+        "weather" | "traffic" | "road_closure" | "external_context" => {
+            "External context".to_string()
+        }
+        "supervisor_override" | "correction" | "override" => "Supervisor override".to_string(),
+        other if !other.is_empty() => tracking_operator_label(other),
+        _ => "-".to_string(),
+    }
+}
+
+fn tracking_source_freshness_label(value: Option<&str>) -> String {
+    normalized_timeline_detail(value)
+        .map(|value| tracking_operator_label(&value))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn tracking_source_trust_level(
+    source: Option<&str>,
+    freshness: Option<&str>,
+    confidence: Option<&str>,
+) -> String {
+    let source = source.unwrap_or_default().trim().to_ascii_lowercase();
+    let freshness = freshness.unwrap_or_default().trim().to_ascii_lowercase();
+    let confidence = confidence.unwrap_or_default().trim().to_ascii_lowercase();
+    let stale = freshness.contains("stale")
+        || freshness.contains("expired")
+        || freshness.contains("offline")
+        || freshness.contains("failed");
+    if stale {
+        return "Low trust".to_string();
+    }
+    if confidence.contains("low") || confidence.contains("review") {
+        return "Review".to_string();
+    }
+    if confidence.contains("high")
+        || matches!(
+            source.as_str(),
+            "gps" | "provider_gps" | "gps_provider" | "eld" | "telematics" | "geofence"
+        )
+    {
+        return "High trust".to_string();
+    }
+    if matches!(
+        source.as_str(),
+        "driver_mobile" | "carrier_portal" | "edi" | "edi_214" | "provider_webhook" | "webhook"
+    ) {
+        return "Medium trust".to_string();
+    }
+    if source.is_empty() && confidence.is_empty() {
+        "-".to_string()
+    } else {
+        "Review".to_string()
+    }
+}
+
+fn tracking_source_audit_conflict(event: &TrackingAuditEvent) -> bool {
+    [
+        event.operation.as_deref(),
+        event.summary.as_deref(),
+        event.reason.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_ascii_lowercase)
+    .any(|value| {
+        value.contains("conflict")
+            || value.contains("lower_priority")
+            || value.contains("conflicting_source")
+            || value.contains("preserved")
+    })
 }
 
 fn tracking_eta_history_rows(
@@ -7407,8 +7915,8 @@ fn tracking_customer_update_submission_plan(
     draft: &TrackingCustomerUpdateDraft,
     permissions: TrackingCommandPermissions,
 ) -> Result<TrackingCustomerUpdateSubmissionPlan, String> {
-    if !permissions.can_update_tracking {
-        return Err("tracking_update_not_permitted".to_string());
+    if !permissions.can_send_customer_update {
+        return Err("customer_update_not_permitted".to_string());
     }
 
     let recipient = tracking_required_draft_value(&draft.recipient, "recipient")?;
@@ -7425,6 +7933,7 @@ fn tracking_customer_update_submission_plan(
     let requested_at = tracking_required_draft_timestamp(&draft.requested_at, "requested_at")?;
     tracking_validate_customer_update_redaction(&draft.redaction_state)?;
     let redaction_state = tracking_required_draft_value(&draft.redaction_state, "redaction_state")?;
+    let message = tracking_redact_customer_update_message(&message, &redaction_state)?;
     let idempotency_key =
         tracking_required_draft_value(&draft.idempotency_key, "tracking_idempotency_key")?;
     let template = template_id
@@ -7501,6 +8010,72 @@ fn tracking_customer_update_submission_plan(
             "customer update requires audit event"
         },
     })
+}
+
+fn tracking_customer_communication_workflow(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Vec<TrackingCustomerCommunicationWorkflowItem> {
+    let _route = format!(
+        "POST /api/loadboard/loads/{}/tracking/customer-updates",
+        urlencoding::encode(&load.id)
+    );
+    let enabled = permissions.can_send_customer_update;
+    let reason = if enabled {
+        None
+    } else {
+        Some("Customer update permission required")
+    };
+
+    [
+        (
+            "eta_change",
+            "eta_change_customer_notice",
+            "ETA change approved for customer notice",
+        ),
+        (
+            "late_risk",
+            "late_risk_customer_notice",
+            "Late risk approved for customer notice",
+        ),
+        (
+            "delivered",
+            "delivered_customer_notice",
+            "Delivered status approved for customer notice",
+        ),
+        (
+            "exception_update",
+            "exception_update_customer_notice",
+            "Exception update approved for customer notice",
+        ),
+        (
+            "tracking_restored",
+            "tracking_restored_customer_notice",
+            "Tracking restored approved for customer notice",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(category, template_id, trigger)| {
+        tracking_customer_notification_templates()
+            .iter()
+            .any(|template| {
+                template.category == category
+                    && template.id == template_id
+                    && template.approved
+                    && template.customer_policy_required
+            })
+            .then_some(TrackingCustomerCommunicationWorkflowItem {
+                category,
+                template_id,
+                trigger,
+                enabled,
+                permission: "loads.tracking.customer_update",
+                redaction_required: true,
+                audit_operation: "tracking_customer_update_logged",
+                reason,
+            })
+    })
+    .collect()
 }
 
 fn tracking_customer_notification_templates() -> &'static [TrackingCustomerNotificationTemplate] {
@@ -7649,6 +8224,44 @@ fn tracking_validate_customer_update_redaction(redaction_state: &str) -> Result<
         Ok(())
     } else {
         Err("customer_update_redaction_required".to_string())
+    }
+}
+
+fn tracking_redact_customer_update_message(
+    message: &str,
+    redaction_state: &str,
+) -> Result<String, String> {
+    if !redaction_state.eq_ignore_ascii_case("redacted") {
+        return Err("customer_update_redaction_required".to_string());
+    }
+
+    let normalized = message.to_ascii_lowercase();
+    let restricted_markers = [
+        "driver_phone",
+        "driver phone",
+        "driver_email",
+        "driver email",
+        "internal note",
+        "internal_notes",
+        "rate ",
+        "rate:",
+        "margin",
+        "cost",
+        "precise coordinate",
+        "gps coordinate",
+    ];
+    let contains_restricted_marker = restricted_markers
+        .iter()
+        .any(|marker| normalized.contains(marker));
+    let contains_phone_like_value = normalized
+        .split_whitespace()
+        .any(|token| token.chars().filter(|ch| ch.is_ascii_digit()).count() >= 7);
+    let contains_money_like_value = normalized.contains('$');
+
+    if contains_restricted_marker || contains_phone_like_value || contains_money_like_value {
+        Ok("[redacted]".to_string())
+    } else {
+        Ok(message.to_string())
     }
 }
 
@@ -8703,6 +9316,12 @@ fn tracking_inspector_action_links(
             "Check call permission required",
         ),
         tracking_permission_action(
+            permissions.can_update_tracking,
+            "Request carrier update",
+            format!("/loads/{encoded_id}?section=tracking&action=carrier_update_request"),
+            "Tracking update permission required",
+        ),
+        tracking_permission_action(
             permissions.can_update_eta,
             "Update ETA",
             format!("/loads/{encoded_id}?section=tracking&action=eta"),
@@ -8716,8 +9335,26 @@ fn tracking_inspector_action_links(
         ),
         tracking_permission_action(
             permissions.can_update_milestone,
-            "Milestone",
-            format!("/loads/{encoded_id}?section=tracking&action=milestone"),
+            "Mark pickup arrived",
+            format!("/loads/{encoded_id}?section=tracking&action=pickup_arrival"),
+            "Milestone permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_update_milestone,
+            "Mark pickup departed",
+            format!("/loads/{encoded_id}?section=tracking&action=pickup_departure"),
+            "Milestone permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_update_milestone,
+            "Mark delivery arrived",
+            format!("/loads/{encoded_id}?section=tracking&action=delivery_arrival"),
+            "Milestone permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_update_milestone,
+            "Mark delivery departed",
+            format!("/loads/{encoded_id}?section=tracking&action=delivery_departure"),
             "Milestone permission required",
         ),
         tracking_permission_action(
@@ -8728,8 +9365,14 @@ fn tracking_inspector_action_links(
         ),
         tracking_permission_action(
             permissions.can_manage_exception,
-            "Exception",
-            format!("/loads/{encoded_id}?section=tracking&action=exception"),
+            "Escalate exception",
+            format!("/loads/{encoded_id}?section=tracking&action=exception_escalation"),
+            "Exception permission required",
+        ),
+        tracking_permission_action(
+            permissions.can_manage_exception,
+            "Resolve exception",
+            format!("/loads/{encoded_id}?section=tracking&action=exception_resolution"),
             "Exception permission required",
         ),
         tracking_permission_action(
@@ -8857,6 +9500,8 @@ fn tracking_row_severity(load: &TrackingLoadRecord) -> &'static str {
         || values.contains("missing tracking")
     {
         "stale"
+    } else if let Ok(status) = tracking_appointment_eta_status_for_load(load) {
+        status.row_severity
     } else {
         ""
     }
@@ -9485,9 +10130,30 @@ fn tracking_late_delivery_result(
 fn tracking_eta_confidence_for_load(
     load: &TrackingLoadRecord,
 ) -> Result<TrackingEtaConfidenceResult, String> {
+    let appointment_timezone = load.appointment_timezone.as_deref();
+    let eta = tracking_normalized_load_timestamp(
+        load.eta.as_deref(),
+        appointment_timezone,
+        "invalid_eta",
+    );
+    let pickup_at = tracking_normalized_load_timestamp(
+        load.pickup_window_end
+            .as_deref()
+            .or(load.pickup_at.as_deref()),
+        appointment_timezone,
+        "invalid_pickup_at",
+    );
+    let delivery_at = tracking_normalized_load_timestamp(
+        load.delivery_window_end
+            .as_deref()
+            .or(load.delivery_at.as_deref()),
+        appointment_timezone,
+        "invalid_delivery_at",
+    );
+
     tracking_eta_confidence_score(&TrackingEtaConfidenceInput {
         now: load.updated_at.clone(),
-        eta: load.eta.clone(),
+        eta,
         current_location_at: load.current_location_at.clone(),
         current_location_freshness: load.current_location_freshness.clone(),
         gps_status: load.gps_status.clone(),
@@ -9495,11 +10161,21 @@ fn tracking_eta_confidence_for_load(
         last_check_call_at: tracking_latest_check_call_timestamp(load),
         route_progress_state: load.route_progress_state.clone(),
         route_progress_percent: load.route_progress_percent,
-        pickup_at: load.pickup_at.clone(),
-        delivery_at: load.delivery_at.clone(),
+        pickup_at,
+        delivery_at,
         carrier_response_state: load.carrier_response_state.clone(),
         manual_override_state: load.eta_manual_override_state.clone(),
     })
+}
+
+fn tracking_normalized_load_timestamp(
+    value: Option<&str>,
+    timezone: Option<&str>,
+    error: &'static str,
+) -> Option<String> {
+    value
+        .and_then(|value| tracking_parse_local_or_rfc3339(value, timezone, error).ok())
+        .map(|value| value.to_rfc3339())
 }
 
 fn tracking_eta_confidence_display(load: &TrackingLoadRecord) -> String {
@@ -9523,6 +10199,282 @@ fn tracking_eta_confidence_detail(load: &TrackingLoadRecord) -> String {
             }
         })
         .unwrap_or_else(|_| operator_text(load.eta_confidence.as_deref()))
+}
+
+fn tracking_eta_status_detail(load: &TrackingLoadRecord) -> String {
+    tracking_appointment_eta_status_for_load(load)
+        .map(|status| {
+            format!(
+                "{} | {} | {} | {}",
+                status.label, status.reason, status.confidence, status.timezone_summary
+            )
+        })
+        .unwrap_or_else(|_| "Status unavailable".to_string())
+}
+
+fn tracking_appointment_eta_status_for_load(
+    load: &TrackingLoadRecord,
+) -> Result<TrackingAppointmentEtaStatus, String> {
+    let facility_timezone = normalized_timeline_detail(load.appointment_timezone.as_deref())
+        .unwrap_or_else(|| "UTC".to_string());
+    let customer_timezone =
+        normalized_timeline_detail(load.customer_update_sla_timezone.as_deref())
+            .unwrap_or_else(|| facility_timezone.clone());
+    let carrier_timezone = normalized_timeline_detail(load.carrier_timezone.as_deref())
+        .unwrap_or_else(|| facility_timezone.clone());
+    let system_timezone = normalized_timeline_detail(load.system_timezone.as_deref())
+        .unwrap_or_else(|| "UTC".to_string());
+
+    for timezone in [
+        facility_timezone.as_str(),
+        customer_timezone.as_str(),
+        carrier_timezone.as_str(),
+        system_timezone.as_str(),
+    ] {
+        tracking_parse_timezone(timezone)?;
+    }
+
+    let timezone_summary = format!(
+        "facility {facility_timezone} | customer {customer_timezone} | carrier {carrier_timezone} | system {system_timezone}"
+    );
+    let confidence = tracking_eta_confidence_display(load);
+    let now = tracking_parse_local_or_rfc3339(
+        &load.updated_at,
+        Some(&system_timezone),
+        "invalid_tracking_now",
+    )?;
+
+    if tracking_terminal_status(&load.status)
+        || tracking_token_matches(
+            load.delivery_arrival_status.as_deref(),
+            &["arrived", "departed", "delivered", "complete", "completed"],
+        )
+    {
+        return Ok(tracking_appointment_eta_status(
+            "complete",
+            "Complete",
+            "Delivery is complete or load is closed",
+            "",
+            None,
+            None,
+            confidence,
+            timezone_summary,
+        ));
+    }
+
+    let eta = match normalized_timeline_detail(load.eta.as_deref()) {
+        Some(eta) => {
+            tracking_parse_local_or_rfc3339(&eta, Some(&facility_timezone), "invalid_eta")?
+        }
+        None => {
+            return Ok(tracking_appointment_eta_status(
+                "stale_data_risk",
+                "ETA missing",
+                "ETA is missing",
+                "stale",
+                Some("needs_update"),
+                Some("stale_tracking"),
+                confidence,
+                timezone_summary,
+            ));
+        }
+    };
+
+    let pickup_start = tracking_optional_local_or_rfc3339(
+        load.pickup_window_start
+            .as_deref()
+            .or(load.pickup_at.as_deref()),
+        Some(&facility_timezone),
+        "invalid_pickup_window",
+    )?;
+    let pickup_end = tracking_optional_local_or_rfc3339(
+        load.pickup_window_end
+            .as_deref()
+            .or(load.pickup_at.as_deref()),
+        Some(&facility_timezone),
+        "invalid_pickup_window",
+    )?
+    .or(pickup_start);
+    let delivery_start = tracking_optional_local_or_rfc3339(
+        load.delivery_window_start
+            .as_deref()
+            .or(load.delivery_at.as_deref()),
+        Some(&facility_timezone),
+        "invalid_delivery_window",
+    )?;
+    let delivery_end = tracking_optional_local_or_rfc3339(
+        load.delivery_window_end
+            .as_deref()
+            .or(load.delivery_at.as_deref()),
+        Some(&facility_timezone),
+        "invalid_delivery_window",
+    )?
+    .or(delivery_start);
+
+    if pickup_start.is_none() && delivery_start.is_none() {
+        return Ok(tracking_appointment_eta_status(
+            "stale_data_risk",
+            "Appointment missing",
+            "Pickup and delivery appointment windows are missing",
+            "stale",
+            Some("needs_update"),
+            Some("stale_tracking"),
+            confidence,
+            timezone_summary,
+        ));
+    }
+
+    let pickup_complete = tracking_token_matches(
+        load.pickup_arrival_status.as_deref(),
+        &["arrived", "departed", "complete", "completed"],
+    );
+    if !pickup_complete {
+        if let Some(pickup_deadline) = pickup_end.or(pickup_start) {
+            if now > pickup_deadline {
+                return Ok(tracking_appointment_eta_status(
+                    "late_pickup",
+                    "Late pickup",
+                    "Pickup appointment is past due",
+                    "late-risk",
+                    Some("late_pickup"),
+                    Some("late_risk"),
+                    confidence,
+                    timezone_summary,
+                ));
+            }
+            if eta > pickup_deadline {
+                return Ok(tracking_appointment_eta_status(
+                    "late_pickup_risk",
+                    "Late pickup risk",
+                    "ETA is after the pickup appointment",
+                    "late-risk",
+                    Some("late_pickup"),
+                    Some("late_risk"),
+                    confidence,
+                    timezone_summary,
+                ));
+            }
+        }
+    }
+
+    if let Some(delivery_deadline) = delivery_end.or(delivery_start) {
+        if now > delivery_deadline {
+            return Ok(tracking_appointment_eta_status(
+                "late_delivery",
+                "Late delivery",
+                "Delivery appointment is past due",
+                "late-risk",
+                Some("late_delivery"),
+                Some("late_risk"),
+                confidence,
+                timezone_summary,
+            ));
+        }
+        if eta > delivery_deadline {
+            return Ok(tracking_appointment_eta_status(
+                "late_delivery_risk",
+                "Late delivery risk",
+                "ETA is after the delivery appointment",
+                "late-risk",
+                Some("late_delivery"),
+                Some("late_risk"),
+                confidence,
+                timezone_summary,
+            ));
+        }
+    }
+
+    if tracking_token_matches(
+        load.current_location_freshness.as_deref(),
+        &["missing", "stale", "offline"],
+    ) || tracking_optional_timestamp_age_minutes(load.current_location_at.as_deref(), now)?
+        > Some(240)
+    {
+        return Ok(tracking_appointment_eta_status(
+            "stale_data_risk",
+            "Stale data risk",
+            "Current location or tracking signal is stale",
+            "stale",
+            Some("needs_update"),
+            Some("stale_tracking"),
+            confidence,
+            timezone_summary,
+        ));
+    }
+
+    Ok(tracking_appointment_eta_status(
+        "on_time",
+        "On time",
+        "ETA is inside the appointment window",
+        "",
+        None,
+        None,
+        confidence,
+        timezone_summary,
+    ))
+}
+
+fn tracking_appointment_eta_status(
+    state: &'static str,
+    label: &'static str,
+    reason: impl Into<String>,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<&str>,
+    confidence: String,
+    timezone_summary: String,
+) -> TrackingAppointmentEtaStatus {
+    TrackingAppointmentEtaStatus {
+        state,
+        label,
+        reason: reason.into(),
+        row_severity,
+        saved_view_id,
+        task_condition: task_condition.map(str::to_string),
+        confidence,
+        timezone_summary,
+    }
+}
+
+fn tracking_optional_local_or_rfc3339(
+    value: Option<&str>,
+    timezone: Option<&str>,
+    error: &'static str,
+) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    tracking_parse_local_or_rfc3339(value, timezone, error).map(Some)
+}
+
+fn tracking_parse_local_or_rfc3339(
+    value: &str,
+    timezone: Option<&str>,
+    error: &'static str,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    let value = value.trim();
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Ok(parsed);
+    }
+
+    let naive = NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M"))
+        .map_err(|_| error.to_string())?;
+    let timezone = tracking_parse_timezone(timezone.unwrap_or("UTC"))?;
+    match timezone.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(value) => Ok(value.fixed_offset()),
+        chrono::LocalResult::Ambiguous(_, _) => Err("ambiguous_local_time".to_string()),
+        chrono::LocalResult::None => Err("invalid_local_time".to_string()),
+    }
+}
+
+fn tracking_parse_timezone(value: &str) -> Result<Tz, String> {
+    match value.trim() {
+        "UTC" | "Etc/UTC" | "GMT" => Ok(chrono_tz::UTC),
+        value => value
+            .parse::<Tz>()
+            .map_err(|_| "invalid_timezone".to_string()),
+    }
 }
 
 fn tracking_eta_confidence_score(
@@ -10804,7 +11756,51 @@ mod tests {
 
     #[test]
     fn tracking_table_column_count_matches_rendered_headers() {
-        assert_eq!(TRACKING_COLUMNS, 21);
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let expected_headers = [
+            "Load",
+            "Status",
+            "Customer",
+            "Carrier",
+            "Driver",
+            "Lane",
+            "Origin",
+            "Destination",
+            "Source",
+            "Pickup",
+            "Delivery",
+            "Location",
+            "Last Update",
+            "ETA",
+            "Confidence",
+            "Next Call",
+            "GPS",
+            "Exception",
+            "Owner",
+        ];
+
+        assert_eq!(TRACKING_COLUMNS, TRACKING_ACTIVE_TABLE_HEADERS.len());
+        for expected in expected_headers {
+            assert!(
+                TRACKING_ACTIVE_TABLE_HEADERS.contains(&expected),
+                "missing Tracking table header {expected}"
+            );
+            assert!(
+                source.contains(&format!("data-label=\"{expected}\"")),
+                "missing Tracking table cell label {expected}"
+            );
+        }
+        assert!(
+            source.contains("tracking_lane(load.origin.as_deref(), load.destination.as_deref())")
+        );
+        assert!(source.contains("tracking_location_display_for_permissions(&load, permissions)"));
+        assert!(styles.contains(".tracking-table-scroll"));
+        assert!(styles.contains("overflow-x: auto"));
+        assert!(styles.contains("min-width: 3000px"));
+        assert!(routes.contains("Tracking active operations table"));
+        assert!(routes.contains("backend tracking records only"));
     }
 
     #[test]
@@ -10817,7 +11813,7 @@ mod tests {
             "grid-template-columns: minmax(0, 1fr) minmax(300px, 360px)",
             ".tracking-table-scroll",
             "overflow-x: auto",
-            "min-width: 2380px",
+            "min-width: 3000px",
             "@media (max-width: 1100px)",
             ".tracking-command-bar > *",
             "@media (max-width: 760px)",
@@ -11332,6 +12328,175 @@ mod tests {
             tracking_eta_confidence_score(&invalid_progress).unwrap_err(),
             "invalid_route_progress_percent"
         );
+    }
+
+    #[test]
+    fn tracking_appointment_eta_status_is_timezone_aware_and_operator_visible() {
+        let source = include_str!("tracking.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let mut load = tracking_test_load_with_id("load-eta-status");
+        load.updated_at = "2026-05-27T12:00:00Z".to_string();
+        load.pickup_window_start = Some("2026-05-27T08:00:00".to_string());
+        load.pickup_window_end = Some("2026-05-27T09:00:00".to_string());
+        load.delivery_window_start = Some("2026-05-27T17:00:00".to_string());
+        load.delivery_window_end = Some("2026-05-27T18:00:00".to_string());
+        load.pickup_at = Some("2026-05-27T09:00:00-05:00".to_string());
+        load.delivery_at = Some("2026-05-27T18:00:00-05:00".to_string());
+        load.appointment_timezone = Some("America/Chicago".to_string());
+        load.customer_update_sla_timezone = Some("America/New_York".to_string());
+        load.carrier_timezone = Some("America/Denver".to_string());
+        load.system_timezone = Some("UTC".to_string());
+        load.pickup_arrival_status = Some("arrived".to_string());
+        load.current_location_at = Some("2026-05-27T11:30:00Z".to_string());
+        load.current_location_freshness = Some("fresh".to_string());
+        load.gps_status = Some("current".to_string());
+        load.current_location_source = Some("gps".to_string());
+        load.route_progress_state = Some("on_track".to_string());
+        load.route_progress_percent = Some(80);
+        load.carrier_response_state = Some("responsive".to_string());
+        load.check_calls = vec![TrackingCheckCall {
+            timestamp: "2026-05-27T11:45:00Z".to_string(),
+            caller: Some("ops".to_string()),
+            contact_method: Some("phone".to_string()),
+            contact_result: Some("answered".to_string()),
+            location: Some("Joplin, MO".to_string()),
+            eta: Some("2026-05-27T17:30:00".to_string()),
+            notes: None,
+            source: Some("manual".to_string()),
+            audit_id: None,
+        }];
+        load.eta = Some("2026-05-27T17:30:00".to_string());
+
+        let on_time = tracking_appointment_eta_status_for_load(&load).expect("on-time ETA");
+        assert_eq!(on_time.state, "on_time");
+        assert_eq!(on_time.row_severity, "");
+        assert_eq!(on_time.saved_view_id, None);
+        assert_eq!(on_time.task_condition, None);
+        assert!(on_time.confidence.starts_with("High "));
+        assert!(on_time
+            .timezone_summary
+            .contains("facility America/Chicago"));
+        assert!(on_time
+            .timezone_summary
+            .contains("customer America/New_York"));
+        assert!(on_time.timezone_summary.contains("carrier America/Denver"));
+        assert!(on_time.timezone_summary.contains("system UTC"));
+
+        let mut late_delivery = load.clone();
+        late_delivery.eta = Some("2026-05-27T18:30:00".to_string());
+        let delivery_risk =
+            tracking_appointment_eta_status_for_load(&late_delivery).expect("late delivery ETA");
+        assert_eq!(delivery_risk.state, "late_delivery_risk");
+        assert_eq!(delivery_risk.row_severity, "late-risk");
+        assert_eq!(delivery_risk.saved_view_id, Some("late_delivery"));
+        assert_eq!(delivery_risk.task_condition, Some("late_risk".to_string()));
+
+        let mut stale = load.clone();
+        stale.current_location_freshness = Some("stale".to_string());
+        stale.current_location_at = Some("2026-05-27T07:00:00Z".to_string());
+        let stale_status =
+            tracking_appointment_eta_status_for_load(&stale).expect("stale data ETA");
+        assert_eq!(stale_status.state, "stale_data_risk");
+        assert_eq!(stale_status.row_severity, "stale");
+        assert_eq!(stale_status.saved_view_id, Some("needs_update"));
+        assert_eq!(
+            stale_status.task_condition,
+            Some("stale_tracking".to_string())
+        );
+
+        let mut late_pickup = load;
+        late_pickup.pickup_arrival_status = None;
+        late_pickup.eta = Some("2026-05-27T09:30:00".to_string());
+        let pickup_risk =
+            tracking_appointment_eta_status_for_load(&late_pickup).expect("late pickup ETA");
+        assert_eq!(pickup_risk.state, "late_pickup_risk");
+        assert_eq!(pickup_risk.saved_view_id, Some("late_pickup"));
+
+        assert!(source.contains("tracking_eta_status_detail(&load)"));
+        assert!(source.contains("tracking_appointment_eta_status_for_load(load)"));
+        assert!(routes.contains("Appointment-aware ETA status"));
+        assert!(routes.contains("customer, carrier, facility, and system time zones"));
+    }
+
+    #[test]
+    fn tracking_source_visibility_shows_freshness_trust_conflicts_and_priority_contract() {
+        let source = include_str!("tracking.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let backend = include_str!("../../../backend/src/api/loadboard.rs");
+
+        let mut load = tracking_test_load_with_id("source-visible");
+        load.current_location_source = Some("gps".to_string());
+        load.current_location_freshness = Some("fresh".to_string());
+        load.current_location_confidence = Some("high".to_string());
+        load.current_location_at = Some("2026-05-27T12:00:00Z".to_string());
+        load.gps_pings = vec![TrackingGpsPing {
+            timestamp: "2026-05-27T12:00:00Z".to_string(),
+            source: Some("eld".to_string()),
+            latitude: Some("35.10".to_string()),
+            longitude: Some("-90.20".to_string()),
+            freshness: Some("fresh".to_string()),
+            status: Some("accepted".to_string()),
+            movement_state: Some("moving".to_string()),
+            audit_id: Some("audit-gps".to_string()),
+        }];
+        load.check_calls = vec![TrackingCheckCall {
+            timestamp: "2026-05-27T11:45:00Z".to_string(),
+            caller: Some("Ops".to_string()),
+            contact_method: Some("phone".to_string()),
+            contact_result: Some("answered".to_string()),
+            location: Some("Memphis, TN".to_string()),
+            eta: Some("2026-05-27T18:00:00Z".to_string()),
+            notes: None,
+            source: Some("manual_check_call".to_string()),
+            audit_id: Some("audit-manual".to_string()),
+        }];
+        load.route_timeline = vec![TrackingTimelineEvent {
+            label: "Webhook update".to_string(),
+            timestamp: "2026-05-27T11:55:00Z".to_string(),
+            actor: Some("STLoads".to_string()),
+            source: Some("provider_webhook".to_string()),
+            stop_sequence: None,
+            location: Some("West Memphis, AR".to_string()),
+        }];
+        load.tracking_audit_events = vec![TrackingAuditEvent {
+            timestamp: "2026-05-27T11:58:00Z".to_string(),
+            operation: Some("tracking_source_conflict".to_string()),
+            route: Some("/api/loadboard/loads/source-visible/tracking/events".to_string()),
+            actor: Some("system".to_string()),
+            source: Some("manual_check_call".to_string()),
+            correlation_id: Some("corr-source".to_string()),
+            summary: Some("Manual check call preserved; GPS provider kept active.".to_string()),
+            sensitive_value: None,
+            field_name: Some("current_location".to_string()),
+            reason: Some("incoming_source_lower_priority".to_string()),
+            original_value: Some("gps_provider".to_string()),
+            corrected_value: Some("manual_check_call".to_string()),
+            corrected_event_id: Some("event-manual".to_string()),
+            correction_event_id: Some("event-gps".to_string()),
+        }];
+
+        let visibility = tracking_source_visibility(&load);
+        assert_eq!(visibility.label, "GPS / ELD");
+        assert_eq!(visibility.freshness, "Fresh");
+        assert_eq!(visibility.trust_level, "High trust");
+        assert!(visibility.detail.contains("updated 2026-05-27 12:00"));
+        assert_eq!(visibility.history.len(), 4);
+        assert!(visibility
+            .history
+            .iter()
+            .any(|row| row.detail.contains("Conflict preserved")));
+        assert!(tracking_source_history_rows(&load)
+            .iter()
+            .any(|row| row.detail.contains("Manual check call")));
+
+        assert!(source.contains("data-label=\"Source\""));
+        assert!(source.contains("tracking_source_visibility(&load)"));
+        assert!(source.contains("\"Source Visibility\""));
+        assert!(routes.contains("Tracking source visibility:"));
+        assert!(routes.contains("source freshness and trust level"));
+        assert!(routes.contains("conflicting lower-priority updates remain in history"));
+        assert!(backend.contains("tracking_source_priority_rules_are_applied_to_event_writes"));
+        assert!(backend.contains("conflicting_source_preserved"));
     }
 
     #[test]
@@ -12164,6 +13329,76 @@ mod tests {
     }
 
     #[test]
+    fn tracking_milestone_status_is_visible_for_multistop_geofence_and_sequence_state() {
+        let source = include_str!("tracking.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let backend = include_str!("../../../backend/src/api/loadboard.rs");
+
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-ms-visible",
+            "load_number": "SAB-MS-1",
+            "status": "in_transit",
+            "updated_at": "2026-05-27T12:00:00Z",
+            "pickup_arrival_status": "arrived",
+            "pickup_departure_status": "departed",
+            "delivery_arrival_status": "pending",
+            "delivery_departure_status": "pending",
+            "tracking_stops": [
+                {
+                    "stop_sequence": 1,
+                    "stop_type": "pickup",
+                    "location": "Dallas, TX",
+                    "arrival_status": "arrived",
+                    "departure_status": "departed",
+                    "exception_state": "clear"
+                },
+                {
+                    "stop_sequence": 2,
+                    "stop_type": "delivery",
+                    "location": "Tulsa, OK",
+                    "arrival_status": "pending",
+                    "departure_status": "pending",
+                    "exception_state": "stop_sequence_mismatch"
+                }
+            ],
+            "route_timeline": [
+                {
+                    "label": "Pickup arrived",
+                    "timestamp": "2026-05-27T08:00:00Z",
+                    "source": "geofence",
+                    "stop_sequence": 1,
+                    "location": "Dallas, TX"
+                },
+                {
+                    "label": "Pickup departed",
+                    "timestamp": "2026-05-27T09:00:00Z",
+                    "source": "geofence",
+                    "stop_sequence": 1,
+                    "location": "Dallas, TX"
+                }
+            ]
+        }))
+        .expect("tracking milestone load");
+
+        let milestone = tracking_milestone_status(&load);
+        assert_eq!(milestone.state, "next_stop_risk");
+        assert_eq!(milestone.label, "Stop 2 needs review");
+        assert!(milestone.detail.contains("Pickup departed"));
+        assert!(milestone.detail.contains("Stop 2 Stop sequence mismatch"));
+        assert_eq!(milestone.saved_view_id, Some("next_stop_risk"));
+
+        assert!(source.contains("data-label=\"Milestone\""));
+        assert!(source.contains("tracking_milestone_status(&load)"));
+        assert!(source.contains("<dt>\"Milestone Status\"</dt>"));
+        assert!(routes.contains("Tracking geofence and milestone visibility:"));
+        assert!(routes.contains("Milestone column"));
+        assert!(backend.contains(
+            "tracking_geofence_event_detection_is_idempotent_ordered_and_milestone_linked"
+        ));
+        assert!(backend.contains("tracking_geofence_event_duplicate"));
+    }
+
+    #[test]
     fn tracking_next_stop_risk_filter_maps_to_backend_tracking_state() {
         let filters = TrackingCommandFilters {
             exception: "next_stop_risk".to_string(),
@@ -12368,6 +13603,63 @@ mod tests {
         assert!(stale_rows.contains(&("Freshness".to_string(), "Stale".to_string())));
         assert!(stale_rows.contains(&("Confidence".to_string(), "Low".to_string())));
         assert!(stale_rows.contains(&("Service".to_string(), "Provider unavailable".to_string())));
+    }
+
+    #[test]
+    fn tracking_map_privacy_mode_hides_precise_location_strings_for_restricted_users() {
+        let load: TrackingLoadRecord = serde_json::from_value(serde_json::json!({
+            "id": "load-private-map",
+            "load_number": "SAB-PRIVATE",
+            "status": "in_transit",
+            "updated_at": "2026-05-27T12:00:00Z",
+            "origin": "Dallas, TX",
+            "destination": "Tulsa, OK",
+            "current_location": "32.7767,-96.7970 dock door 4",
+            "current_location_city": "Dallas",
+            "current_location_state": "TX",
+            "current_location_latitude": "32.7767",
+            "current_location_longitude": "-96.7970",
+            "current_location_source": "gps",
+            "current_location_at": "2026-05-27T11:45:00Z",
+            "current_location_freshness": "fresh",
+            "location_service_state": "available"
+        }))
+        .expect("tracking load with precise location text");
+
+        let restricted_rows =
+            tracking_current_location_rows(&load, TrackingCommandPermissions::default());
+        assert!(restricted_rows.contains(&("Location".to_string(), "Dallas, TX".to_string())));
+        assert!(!restricted_rows
+            .iter()
+            .any(|(_, value)| value.contains("32.7767") || value.contains("-96.7970")));
+
+        let restricted_map =
+            tracking_map_panel_model(Some(&load), TrackingCommandPermissions::default(), false)
+                .expect("restricted map model");
+        assert_eq!(restricted_map.status, "Precise location restricted");
+        assert!(restricted_map.current_point.is_none());
+        assert!(!restricted_map
+            .context_rows
+            .iter()
+            .any(|(_, value)| value.contains("32.7767") || value.contains("-96.7970")));
+        assert!(!restricted_map
+            .route_context
+            .iter()
+            .any(|value| value.contains("32.7767") || value.contains("-96.7970")));
+
+        let permitted_map = tracking_map_panel_model(
+            Some(&load),
+            TrackingCommandPermissions {
+                can_view_precise_location: true,
+                ..TrackingCommandPermissions::default()
+            },
+            false,
+        )
+        .expect("permitted map model");
+        assert!(permitted_map
+            .current_point
+            .as_ref()
+            .is_some_and(|point| point.latitude == "32.7767" && point.longitude == "-96.7970"));
     }
 
     #[test]
@@ -14449,11 +15741,11 @@ mod tests {
                 TrackingCommandPermissions::default()
             )
             .unwrap_err(),
-            "tracking_update_not_permitted"
+            "customer_update_not_permitted"
         );
 
         let permissions = TrackingCommandPermissions {
-            can_update_tracking: true,
+            can_send_customer_update: true,
             ..TrackingCommandPermissions::default()
         };
         let plan = tracking_customer_update_submission_plan(&load, &draft, permissions)
@@ -14549,7 +15841,7 @@ mod tests {
 
         let load = tracking_test_load_with_id("load-template");
         let permissions = TrackingCommandPermissions {
-            can_update_tracking: true,
+            can_send_customer_update: true,
             ..TrackingCommandPermissions::default()
         };
         let draft = TrackingCustomerUpdateDraft {
@@ -14594,6 +15886,108 @@ mod tests {
             tracking_customer_update_submission_plan(&load, &blocked, permissions).unwrap_err(),
             "customer_update_template_not_approved"
         );
+    }
+
+    #[test]
+    fn tracking_customer_communication_workflow_uses_customer_permission_redaction_and_audit() {
+        let source = include_str!("tracking.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let backend = include_str!("../../../backend/src/api/loadboard.rs");
+
+        let mut load = tracking_test_load_with_id("load-customer-workflow");
+        load.customer = Some("Acme Foods".to_string());
+        load.eta = Some("2026-05-28T18:00:00Z".to_string());
+        load.exception_state = Some("late_delivery_risk".to_string());
+        load.current_location_freshness = Some("fresh".to_string());
+        load.delivery_departure_status = Some("departed".to_string());
+
+        let customer_permissions = TrackingCommandPermissions {
+            can_send_customer_update: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let workflow = tracking_customer_communication_workflow(&load, customer_permissions);
+        for (category, template_id) in [
+            ("eta_change", "eta_change_customer_notice"),
+            ("late_risk", "late_risk_customer_notice"),
+            ("delivered", "delivered_customer_notice"),
+            ("exception_update", "exception_update_customer_notice"),
+            ("tracking_restored", "tracking_restored_customer_notice"),
+        ] {
+            let item = workflow
+                .iter()
+                .find(|item| item.category == category)
+                .unwrap_or_else(|| panic!("missing workflow category {category}"));
+            assert_eq!(item.template_id, template_id);
+            assert!(item.enabled, "workflow item {category} should be enabled");
+            assert!(item.redaction_required);
+            assert_eq!(item.permission, "loads.tracking.customer_update");
+            assert_eq!(item.audit_operation, "tracking_customer_update_logged");
+        }
+
+        let restricted = tracking_customer_communication_workflow(
+            &load,
+            TrackingCommandPermissions {
+                can_update_tracking: true,
+                ..TrackingCommandPermissions::default()
+            },
+        );
+        assert!(restricted.iter().all(|item| !item.enabled));
+        assert!(restricted
+            .iter()
+            .all(|item| item.reason == Some("Customer update permission required")));
+
+        let draft = TrackingCustomerUpdateDraft {
+            recipient: "customer.ops@example.com".to_string(),
+            channel: "email".to_string(),
+            message_mode: "template".to_string(),
+            template_id: "late_risk_customer_notice".to_string(),
+            message: "driver_phone 555-1212 internal note rate $500".to_string(),
+            delivery_state: "queued".to_string(),
+            customer_visible_eta: "2026-05-28T18:00:00Z".to_string(),
+            requested_at: "2026-05-28T12:00:00Z".to_string(),
+            redaction_state: "redacted".to_string(),
+            idempotency_key: "customer-workflow-key-1".to_string(),
+        };
+        let plan = tracking_customer_update_submission_plan(&load, &draft, customer_permissions)
+            .expect("customer workflow plan");
+        assert!(plan
+            .body
+            .contains("\"template_id\":\"late_risk_customer_notice\""));
+        assert!(plan.body.contains("\"template_category\":\"late_risk\""));
+        assert!(plan
+            .body
+            .contains("\"customer_policy_id\":\"acme_foods_tracking_policy\""));
+        assert!(plan.body.contains("\"message\":\"[redacted]\""));
+        assert!(!plan.body.contains("driver_phone"));
+        assert!(!plan.body.contains("555-1212"));
+        assert!(!plan.body.contains("$500"));
+        assert_eq!(
+            plan.audit_effect,
+            "customer update template usage is audited"
+        );
+
+        assert_eq!(
+            tracking_customer_update_submission_plan(
+                &load,
+                &draft,
+                TrackingCommandPermissions {
+                    can_update_tracking: true,
+                    ..TrackingCommandPermissions::default()
+                }
+            )
+            .unwrap_err(),
+            "customer_update_not_permitted"
+        );
+
+        assert!(source.contains("tracking_customer_communication_workflow("));
+        assert!(source.contains("tracking_redact_customer_update_message("));
+        assert!(routes.contains("Tracking customer communication workflow:"));
+        assert!(routes.contains(
+            "ETA changes, late risk, delivered status, exception updates, and tracking restored"
+        ));
+        assert!(backend.contains(
+            "tracking_customer_notification_templates_are_approved_redacted_and_audited"
+        ));
     }
 
     #[test]
@@ -15228,6 +16622,10 @@ mod tests {
                     "/loads/load%2077?section=tracking&action=check_call"
                 ),
                 tracking_enabled_action(
+                    "Request carrier update",
+                    "/loads/load%2077?section=tracking&action=carrier_update_request"
+                ),
+                tracking_enabled_action(
                     "Update ETA",
                     "/loads/load%2077?section=tracking&action=eta"
                 ),
@@ -15236,16 +16634,32 @@ mod tests {
                     "/loads/load%2077?section=tracking&action=location"
                 ),
                 tracking_enabled_action(
-                    "Milestone",
-                    "/loads/load%2077?section=tracking&action=milestone"
+                    "Mark pickup arrived",
+                    "/loads/load%2077?section=tracking&action=pickup_arrival"
+                ),
+                tracking_enabled_action(
+                    "Mark pickup departed",
+                    "/loads/load%2077?section=tracking&action=pickup_departure"
+                ),
+                tracking_enabled_action(
+                    "Mark delivery arrived",
+                    "/loads/load%2077?section=tracking&action=delivery_arrival"
+                ),
+                tracking_enabled_action(
+                    "Mark delivery departed",
+                    "/loads/load%2077?section=tracking&action=delivery_departure"
                 ),
                 tracking_enabled_action(
                     "Customer update",
                     "/loads/load%2077?section=events&category=customer_update"
                 ),
                 tracking_enabled_action(
-                    "Exception",
-                    "/loads/load%2077?section=tracking&action=exception"
+                    "Escalate exception",
+                    "/loads/load%2077?section=tracking&action=exception_escalation"
+                ),
+                tracking_enabled_action(
+                    "Resolve exception",
+                    "/loads/load%2077?section=tracking&action=exception_resolution"
                 ),
                 tracking_enabled_action(
                     "Retry integration",
@@ -15257,6 +16671,88 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn tracking_core_operator_action_bundle_is_complete_audited_and_idempotent() {
+        let source = include_str!("tracking.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let load = tracking_test_load_with_id("load-actions");
+        let permissions = TrackingCommandPermissions {
+            can_create: true,
+            can_update_tracking: true,
+            can_update_eta: true,
+            can_update_location: true,
+            can_create_check_call: true,
+            can_update_milestone: true,
+            can_manage_exception: true,
+            can_send_customer_update: true,
+            can_retry_integration: true,
+            can_view_sensitive_audit: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let links = tracking_inspector_action_links(&load, permissions);
+        let labels = links
+            .iter()
+            .map(|link| link.label.as_str())
+            .collect::<Vec<_>>();
+
+        for expected in [
+            "Create task",
+            "Check call",
+            "Request carrier update",
+            "Customer update",
+            "Update ETA",
+            "Update location",
+            "Mark pickup arrived",
+            "Mark pickup departed",
+            "Mark delivery arrived",
+            "Mark delivery departed",
+            "Escalate exception",
+            "Resolve exception",
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "missing operator action {expected}"
+            );
+        }
+
+        for plan_fn in [
+            "tracking_manual_check_call_submission_plan",
+            "tracking_carrier_update_request_submission_plan",
+            "tracking_customer_update_submission_plan",
+            "tracking_eta_update_submission_plan",
+            "tracking_location_update_submission_plan",
+            "tracking_pickup_milestone_submission_plan",
+            "tracking_delivery_milestone_submission_plan",
+            "tracking_task_creation_submission_plan",
+            "tracking_exception_escalation_submission_plan",
+            "tracking_exception_resolution_submission_plan",
+        ] {
+            assert!(source.contains(plan_fn), "missing plan function {plan_fn}");
+        }
+
+        for route in [
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/carrier-update-requests",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "POST /api/loadboard/loads/:id/tracking/eta",
+            "POST /api/loadboard/loads/:id/tracking/location",
+            "POST /api/loadboard/loads/:id/tracking/pickup-arrival",
+            "POST /api/loadboard/loads/:id/tracking/pickup-departure",
+            "POST /api/loadboard/loads/:id/tracking/delivery-arrival",
+            "POST /api/loadboard/loads/:id/tracking/delivery-departure",
+            "POST /api/loadboard/loads/:id/tracking/exceptions",
+            "POST /api/loadboard/loads/:id/tracking/exceptions/:exception_id/resolve",
+        ] {
+            assert!(routes.contains(route), "missing route doc {route}");
+        }
+
+        assert!(routes.contains("Core tracking operator actions"));
+        assert!(routes.contains("Every core tracking operator mutation requires"));
+        assert!(routes.contains("reason"));
+        assert!(routes.contains("idempotency-key"));
+        assert!(routes.contains("audit"));
     }
 
     #[test]
@@ -15306,15 +16802,28 @@ mod tests {
         assert!(allowed
             .iter()
             .any(|link| link.label == "Update location" && link.enabled));
-        assert!(allowed
-            .iter()
-            .any(|link| link.label == "Milestone" && link.enabled));
+        for expected in [
+            "Mark pickup arrived",
+            "Mark pickup departed",
+            "Mark delivery arrived",
+            "Mark delivery departed",
+        ] {
+            assert!(
+                allowed
+                    .iter()
+                    .any(|link| link.label == expected && link.enabled),
+                "missing enabled milestone action {expected}"
+            );
+        }
         assert!(allowed
             .iter()
             .any(|link| link.label == "Customer update" && link.enabled));
         assert!(allowed
             .iter()
-            .any(|link| link.label == "Exception" && link.enabled));
+            .any(|link| link.label == "Escalate exception" && link.enabled));
+        assert!(allowed
+            .iter()
+            .any(|link| link.label == "Resolve exception" && link.enabled));
         assert!(!allowed.iter().any(|link| link.label == "Admin"));
 
         let admin = tracking_command_permissions(&["loads.tracking.admin".to_string()]);
@@ -15383,7 +16892,7 @@ mod tests {
             "Create task",
             "Check call",
             "Update ETA",
-            "Exception",
+            "Escalate exception",
             "Retry integration",
             "Customer update",
         ] {
@@ -15468,6 +16977,51 @@ mod tests {
         assert!(empty_rows.contains(&("Equipment".to_string(), "Missing".to_string())));
         assert!(empty_rows.contains(&("Pickup".to_string(), "Missing".to_string())));
         assert!(empty_rows.contains(&("Delivery".to_string(), "Missing".to_string())));
+    }
+
+    #[test]
+    fn tracking_right_inspector_covers_required_sections_permissions_scroll_and_stale_selection() {
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "\"Summary\"",
+            "\"Route Timeline\"",
+            "\"GPS Pings\"",
+            "\"Check Calls\"",
+            "\"Customer Updates\"",
+            "\"Documents\"",
+            "\"Tasks\"",
+            "\"Audit Trail\"",
+            "\"Actions\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing inspector section {required}"
+            );
+        }
+
+        assert!(source.contains("tracking_inspector_action_links(&load, permissions)"));
+        assert!(source.contains("tracking_selected_load(&state.loads, &filters.selected_id)"));
+        assert!(styles.contains(".tracking-inspector"));
+        assert!(styles.contains("max-height: calc(100vh - 140px)"));
+        assert!(styles.contains("overflow: auto"));
+        assert!(styles.contains("overscroll-behavior: contain"));
+        assert!(routes.contains("Tracking right inspector"));
+        assert!(routes.contains("clears stale selected_id values"));
+
+        let loads = vec![tracking_test_load_with_id("load-present")];
+        let mut filters = TrackingCommandFilters {
+            selected_id: "load-missing".to_string(),
+            ..TrackingCommandFilters::default()
+        };
+        let recovery =
+            tracking_selection_recovery_url(&loads, &filters, "active").expect("stale selection");
+        assert_eq!(recovery, "/tracking");
+
+        filters.selected_id = "load-present".to_string();
+        assert!(tracking_selection_recovery_url(&loads, &filters, "active").is_none());
     }
 
     #[test]
@@ -15631,6 +17185,8 @@ mod tests {
                 customer_update_sla_holiday_dates: Vec::new(),
                 customer_update_sla_interval_minutes: None,
                 customer_update_sla_due_soon_minutes: None,
+                carrier_timezone: None,
+                system_timezone: None,
                 customer_escalations: Vec::new(),
                 stloads_visibility_issues: Vec::new(),
                 integration_failures: Vec::new(),
@@ -16349,6 +17905,8 @@ mod tests {
             check_calls: Vec::new(),
             customer_updates: Vec::new(),
             customer_update_sla_timezone: None,
+            carrier_timezone: None,
+            system_timezone: None,
             customer_update_sla_business_days: Vec::new(),
             customer_update_sla_business_start: None,
             customer_update_sla_business_end: None,

@@ -42,7 +42,38 @@ const LTL_ORDER_APPOINTMENTS_ROUTE_SUFFIX: &str = "appointments";
 const LTL_ORDER_TERMINAL_HOLDS_ROUTE_SUFFIX: &str = "terminal-holds";
 const LTL_ORDER_BLIND_SHIPMENT_ROUTE_SUFFIX: &str = "blind-shipment";
 const LTL_ORDER_THIRD_PARTY_BILLING_ROUTE_SUFFIX: &str = "third-party-billing";
+const LTL_ORDER_CARRIER_INVOICE_AUDIT_ROUTE_SUFFIX: &str = "carrier-invoice-audit";
+const LTL_ORDER_OVERCHARGE_DISPUTES_ROUTE_SUFFIX: &str = "overcharge-disputes";
+const LTL_ORDER_CUSTOMER_REBILLS_ROUTE_SUFFIX: &str = "customer-rebills";
+const LTL_ORDER_DELIVERY_RECEIPTS_ROUTE_SUFFIX: &str = "delivery-receipts";
+const LTL_ORDER_OSD_DETAILS_ROUTE_SUFFIX: &str = "osd-details";
 const LTL_BILLING_TERMS: &[&str] = &["prepaid", "collect", "third_party"];
+const LTL_DELIVERY_RECEIPT_STATES: &[&str] = &[
+    "signed",
+    "short",
+    "damaged",
+    "clear",
+    "refused",
+    "exception",
+];
+const LTL_OSD_TYPES: &[&str] = &[
+    "overage",
+    "shortage",
+    "damage",
+    "concealed_damage",
+    "refused",
+    "lost",
+];
+const LTL_CUSTOMER_REBILL_SOURCES: &[&str] = &["reweigh", "reclass", "accessorial"];
+const LTL_CUSTOMER_REBILL_APPROVAL_STATES: &[&str] = &["pending", "approved", "rejected"];
+const LTL_OVERCHARGE_DISPUTE_STATUSES: &[&str] = &[
+    "draft",
+    "submitted",
+    "carrier_review",
+    "accepted",
+    "denied",
+    "closed",
+];
 const LTL_REWEIGH_RECLASS_TYPES: &[&str] = &["reweigh", "reclass"];
 const LTL_REWEIGH_RECLASS_APPROVAL_STATES: &[&str] = &["pending", "approved", "rejected"];
 const LTL_REWEIGH_RECLASS_DISPUTE_STATES: &[&str] = &[
@@ -693,6 +724,37 @@ struct LtlCarrierSelectionDraft {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCommodityRestrictionProfile {
+    commodity: String,
+    hazmat: bool,
+    food_grade: bool,
+    temperature_controlled: bool,
+    oversized: bool,
+    high_value: bool,
+    declared_value_cents: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierCommodityCapability {
+    carrier: String,
+    supports_hazmat: bool,
+    supports_food_grade: bool,
+    supports_temperature_control: bool,
+    supports_oversized: bool,
+    supports_high_value: bool,
+    prohibited_commodities: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCommodityRestrictionResult {
+    carrier: String,
+    commodity: String,
+    blocked: bool,
+    restriction_codes: Vec<String>,
+    plain_reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlTenderDraft {
     tender_id: Option<String>,
     carrier: String,
@@ -867,6 +929,162 @@ struct LtlThirdPartyBillingState {
     third_party_payer: Option<String>,
     third_party_required: bool,
     validation_state: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierInvoiceAuditInput {
+    order_id: String,
+    invoice_id: String,
+    carrier: String,
+    carrier_invoice_cents: i64,
+    quoted_total_cents: i64,
+    tariff_total_cents: i64,
+    approved_accessorial_cents: i64,
+    reweigh_adjustment_cents: i64,
+    reclass_adjustment_cents: i64,
+    document_ids: Vec<String>,
+    matched_invoice: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierInvoiceAuditResult {
+    order_id: String,
+    invoice_id: String,
+    carrier: String,
+    carrier_invoice_cents: i64,
+    expected_total_cents: i64,
+    tariff_expected_total_cents: i64,
+    overcharge_cents: i64,
+    flags: Vec<String>,
+    result_state: String,
+    reason: String,
+    document_count: usize,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOverchargeDisputeInput {
+    order_id: String,
+    invoice_id: String,
+    carrier: String,
+    audit_result_id: String,
+    dispute_amount_cents: i64,
+    reason: String,
+    deadline: String,
+    status: String,
+    evidence_documents: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOverchargeDispute {
+    dispute_id: String,
+    order_id: String,
+    invoice_id: String,
+    carrier: String,
+    audit_result_id: String,
+    dispute_amount_cents: i64,
+    reason: String,
+    deadline: String,
+    status: String,
+    evidence_documents: Vec<String>,
+    evidence_count: usize,
+    link_state: String,
+    actor: String,
+    status_note: Option<String>,
+    updated_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerRebillInput {
+    order_id: String,
+    invoice_id: String,
+    source_type: String,
+    carrier_cost_delta_cents: i64,
+    customer_rebill_cents: i64,
+    explanation: String,
+    approval_state: String,
+    approved_by: String,
+    evidence_documents: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerRebill {
+    rebill_id: String,
+    order_id: String,
+    invoice_id: String,
+    source_type: String,
+    carrier_cost_delta_cents: i64,
+    customer_rebill_cents: i64,
+    explanation: String,
+    approval_state: String,
+    approved_by: Option<String>,
+    approval_note: Option<String>,
+    evidence_documents: Vec<String>,
+    evidence_count: usize,
+    release_state: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDeliveryReceiptInput {
+    order_id: String,
+    receipt_state: String,
+    signer: String,
+    signature_time: String,
+    notation: String,
+    delivery_condition: String,
+    document_id: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDeliveryReceipt {
+    receipt_id: String,
+    order_id: String,
+    receipt_state: String,
+    signer: String,
+    signature_time: String,
+    notation: Option<String>,
+    delivery_condition: String,
+    document_id: String,
+    review_required: bool,
+    review_reason: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOsdDetailInput {
+    order_id: String,
+    osd_type: String,
+    carrier: String,
+    pieces_affected: i32,
+    description: String,
+    photos: Vec<String>,
+    documents: Vec<String>,
+    liability_notes: String,
+    claim_id: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOsdDetail {
+    osd_id: String,
+    order_id: String,
+    osd_type: String,
+    carrier: String,
+    pieces_affected: i32,
+    description: String,
+    photos: Vec<String>,
+    documents: Vec<String>,
+    photo_count: usize,
+    document_count: usize,
+    liability_notes: String,
+    claim_id: Option<String>,
+    claim_link_state: String,
     actor: String,
 }
 
@@ -2117,6 +2335,78 @@ fn ltl_order_third_party_billing_validation_route(order_id: &str) -> String {
     format!("{}/validate", ltl_order_third_party_billing_route(order_id))
 }
 
+fn ltl_order_carrier_invoice_audit_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CARRIER_INVOICE_AUDIT_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_overcharge_disputes_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_OVERCHARGE_DISPUTES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_overcharge_dispute_route(order_id: &str, dispute_id: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_overcharge_disputes_route(order_id),
+        dispute_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_customer_rebills_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CUSTOMER_REBILLS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_customer_rebill_approval_route(order_id: &str, rebill_id: &str) -> String {
+    format!(
+        "{}/{}/approval",
+        ltl_order_customer_rebills_route(order_id),
+        rebill_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_delivery_receipts_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DELIVERY_RECEIPTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_delivery_receipt_review_route(order_id: &str, receipt_id: &str) -> String {
+    format!(
+        "{}/{}/review",
+        ltl_order_delivery_receipts_route(order_id),
+        receipt_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_osd_details_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_OSD_DETAILS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_osd_claim_link_route(order_id: &str, osd_id: &str) -> String {
+    format!(
+        "{}/{}/claim-link",
+        ltl_order_osd_details_route(order_id),
+        osd_id.trim_matches('/')
+    )
+}
+
 fn ltl_order_reweigh_reclass_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2454,6 +2744,11 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "terminal_hold",
         "blind_shipment",
         "third_party_billing",
+        "carrier_invoice_audit",
+        "overcharge_dispute",
+        "customer_rebill",
+        "delivery_receipt",
+        "osd_detail",
         "reweigh",
         "reclass",
         "claims",
@@ -2507,9 +2802,9 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/carrier-selection",
             methods: &["POST"],
             permission: "ltl.orders.select_carrier",
-            request_fields: "order_id,carrier,reason,quote_id,rate_id,service_level,override_reason",
-            response_fields: "selection,override_state,audit_state",
-            stable_errors: "ltl_carrier_selection_rate_required,ltl_carrier_selection_rate_expired,ltl_carrier_selection_override_reason_required",
+            request_fields: "order_id,carrier,reason,quote_id,rate_id,service_level,override_reason,commodity,hazmat,food_grade,temperature_controlled,oversized,high_value,declared_value_cents",
+            response_fields: "selection,override_state,restriction_codes,plain_restriction_reason,audit_state",
+            stable_errors: "ltl_carrier_selection_rate_required,ltl_carrier_selection_rate_expired,ltl_carrier_selection_override_reason_required,ltl_carrier_selection_commodity_restricted",
             audit_required: true,
         },
         LtlRouteContract {
@@ -2790,6 +3085,96 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,billing_terms,payer,billing_account,third_party_payer,actor",
             response_fields: "third_party_billing,validation_state,billing_account",
             stable_errors: "ltl_billing_account_required,ltl_billing_account_not_found,ltl_billing_payer_required,ltl_billing_terms_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_id,carrier,carrier_invoice_cents,quoted_total_cents,tariff_total_cents,approved_accessorial_cents,reweigh_adjustment_cents,reclass_adjustment_cents,document_ids,matched_invoice,actor",
+            response_fields: "carrier_invoice_audit,expected_total_cents,tariff_expected_total_cents,overcharge_cents,flags,result_state,reason",
+            stable_errors: "ltl_carrier_invoice_order_required,ltl_carrier_invoice_id_required,ltl_carrier_invoice_carrier_required,ltl_carrier_invoice_amount_invalid,ltl_carrier_invoice_actor_required,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_id,carrier,audit_result_id,dispute_amount_cents,reason,deadline,status,evidence_documents,actor",
+            response_fields: "overcharge_disputes,overcharge_dispute,dispute_id,invoice_id,dispute_amount_cents,deadline,status,evidence_count,link_state",
+            stable_errors: "ltl_overcharge_dispute_order_required,ltl_overcharge_dispute_invoice_required,ltl_overcharge_dispute_amount_required,ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_deadline_required,ltl_overcharge_dispute_evidence_required,ltl_overcharge_dispute_status_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id",
+            methods: &["PATCH"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,dispute_id,status,status_note,actor",
+            response_fields: "overcharge_dispute,dispute_id,status,status_note,updated_by",
+            stable_errors: "ltl_overcharge_dispute_status_invalid,ltl_overcharge_dispute_status_note_required,ltl_overcharge_dispute_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_id,source_type,carrier_cost_delta_cents,customer_rebill_cents,explanation,approval_state,approved_by,evidence_documents,actor",
+            response_fields: "customer_rebills,customer_rebill,rebill_id,invoice_id,source_type,customer_rebill_cents,approval_state,release_state,evidence_count",
+            stable_errors: "ltl_customer_rebill_order_required,ltl_customer_rebill_invoice_required,ltl_customer_rebill_source_invalid,ltl_customer_rebill_amount_required,ltl_customer_rebill_explanation_required,ltl_customer_rebill_evidence_required,ltl_customer_rebill_approval_state_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,rebill_id,approval_state,approved_by,approval_note",
+            response_fields: "customer_rebill,rebill_id,approval_state,approved_by,release_state",
+            stable_errors: "ltl_customer_rebill_approval_state_invalid,ltl_customer_rebill_approver_required,ltl_customer_rebill_approval_note_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "delivery_receipt",
+            route: "/api/ltl/orders/:order_id/delivery-receipts",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,receipt_state,signer,signature_time,notation,delivery_condition,document_id,actor",
+            response_fields: "delivery_receipts,delivery_receipt,receipt_id,receipt_state,signer,signature_time,notation,delivery_condition,review_required,review_reason",
+            stable_errors: "ltl_delivery_receipt_order_required,ltl_delivery_receipt_state_invalid,ltl_delivery_receipt_signer_required,ltl_delivery_receipt_signature_time_required,ltl_delivery_receipt_condition_required,ltl_delivery_receipt_document_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "delivery_receipt",
+            route: "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,receipt_id,review_state,review_reason,actor",
+            response_fields: "delivery_receipt,receipt_id,review_required,review_reason",
+            stable_errors: "ltl_delivery_receipt_review_required,ltl_delivery_receipt_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_type,carrier,pieces_affected,description,photos,documents,liability_notes,claim_id,actor",
+            response_fields: "osd_details,osd_detail,osd_id,osd_type,pieces_affected,photo_count,document_count,liability_notes,claim_link_state",
+            stable_errors: "ltl_osd_order_required,ltl_osd_type_invalid,ltl_osd_carrier_required,ltl_osd_pieces_required,ltl_osd_description_required,ltl_osd_evidence_required,ltl_osd_liability_notes_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details/:osd_id/claim-link",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_id,claim_id,actor",
+            response_fields: "osd_detail,osd_id,claim_id,claim_link_state",
+            stable_errors: "ltl_osd_claim_required,ltl_osd_actor_required",
             audit_required: true,
         },
         LtlRouteContract {
@@ -3523,6 +3908,7 @@ fn ltl_rate_comparison_highlight(row: &LtlRateComparisonRow) -> Option<&'static 
     match row.selection_state.as_str() {
         "expired" => Some("expired"),
         "invalid" => Some("invalid"),
+        "restricted" => Some("restricted"),
         _ => None,
     }
 }
@@ -3536,6 +3922,83 @@ fn ltl_lowest_cost_rate_id(rows: &[LtlRateComparisonRow]) -> Option<&str> {
         .filter(|row| ltl_rate_selection_allowed(row))
         .min_by_key(|row| row.total_cents)
         .map(|row| row.rate_id.as_str())
+}
+
+fn ltl_commodity_is_prohibited(commodity: &str, prohibited_commodities: &[String]) -> bool {
+    let commodity = commodity.trim().to_ascii_lowercase();
+    prohibited_commodities
+        .iter()
+        .any(|prohibited| prohibited.trim().eq_ignore_ascii_case(&commodity))
+}
+
+fn ltl_evaluate_commodity_restrictions(
+    profile: &LtlCommodityRestrictionProfile,
+    capability: &LtlCarrierCommodityCapability,
+) -> Result<LtlCommodityRestrictionResult, &'static str> {
+    let commodity = profile.commodity.trim();
+    if commodity.is_empty() {
+        return Err("ltl_commodity_restriction_commodity_required");
+    }
+    let carrier = capability.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_commodity_restriction_carrier_required");
+    }
+
+    let mut restriction_codes = Vec::new();
+    let mut reasons = Vec::new();
+
+    if profile.hazmat && !capability.supports_hazmat {
+        restriction_codes.push("hazmat_not_supported".to_string());
+        reasons.push("hazmat not supported".to_string());
+    }
+    if profile.food_grade && !capability.supports_food_grade {
+        restriction_codes.push("food_grade_not_supported".to_string());
+        reasons.push("food grade not supported".to_string());
+    }
+    if profile.temperature_controlled && !capability.supports_temperature_control {
+        restriction_codes.push("temperature_not_supported".to_string());
+        reasons.push("temperature control not supported".to_string());
+    }
+    if profile.oversized && !capability.supports_oversized {
+        restriction_codes.push("oversized_not_supported".to_string());
+        reasons.push("oversized freight not supported".to_string());
+    }
+    if (profile.high_value || profile.declared_value_cents > 0) && !capability.supports_high_value {
+        restriction_codes.push("high_value_not_supported".to_string());
+        reasons.push("high value freight not supported".to_string());
+    }
+    if ltl_commodity_is_prohibited(commodity, &capability.prohibited_commodities) {
+        restriction_codes.push("commodity_prohibited".to_string());
+        reasons.push(format!("{commodity} is prohibited"));
+    }
+
+    let blocked = !restriction_codes.is_empty();
+    let plain_reason = if blocked {
+        format!("{carrier} cannot be selected: {}.", reasons.join("; "))
+    } else {
+        format!("{carrier} accepts {commodity}.")
+    };
+
+    Ok(LtlCommodityRestrictionResult {
+        carrier: carrier.to_string(),
+        commodity: commodity.to_string(),
+        blocked,
+        restriction_codes,
+        plain_reason,
+    })
+}
+
+fn ltl_apply_commodity_restrictions_to_rate(
+    row: &LtlRateComparisonRow,
+    profile: &LtlCommodityRestrictionProfile,
+    capability: &LtlCarrierCommodityCapability,
+) -> Result<LtlRateComparisonRow, &'static str> {
+    let restriction = ltl_evaluate_commodity_restrictions(profile, capability)?;
+    let mut restricted = row.clone();
+    if restriction.blocked {
+        restricted.selection_state = "restricted".to_string();
+    }
+    Ok(restricted)
 }
 
 fn ltl_select_carrier_from_rate(
@@ -4401,6 +4864,575 @@ fn ltl_third_party_billing_audit_event(
         after.payer,
         before.billing_account,
         after.billing_account,
+        actor.trim()
+    )
+}
+
+fn ltl_audit_carrier_invoice(
+    input: &LtlCarrierInvoiceAuditInput,
+) -> Result<LtlCarrierInvoiceAuditResult, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_carrier_invoice_order_required");
+    }
+
+    let invoice_id = input.invoice_id.trim();
+    if invoice_id.is_empty() {
+        return Err("ltl_carrier_invoice_id_required");
+    }
+
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_carrier_invoice_carrier_required");
+    }
+
+    if input.carrier_invoice_cents < 0
+        || input.quoted_total_cents < 0
+        || input.tariff_total_cents < 0
+        || input.approved_accessorial_cents < 0
+        || input.reweigh_adjustment_cents < 0
+        || input.reclass_adjustment_cents < 0
+    {
+        return Err("ltl_carrier_invoice_amount_invalid");
+    }
+
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_carrier_invoice_actor_required");
+    }
+
+    let adjustments = input.approved_accessorial_cents
+        + input.reweigh_adjustment_cents
+        + input.reclass_adjustment_cents;
+    let expected_total_cents = input.quoted_total_cents + adjustments;
+    let tariff_expected_total_cents = input.tariff_total_cents + adjustments;
+    let mut flags = Vec::new();
+    let overcharge_cents = (input.carrier_invoice_cents - expected_total_cents).max(0);
+
+    if overcharge_cents > 0 {
+        flags.push(format!("overcharge:{overcharge_cents}"));
+    }
+
+    let tariff_delta = (input.quoted_total_cents - input.tariff_total_cents).abs();
+    if tariff_delta > 0 {
+        flags.push(format!("tariff_mismatch:{tariff_delta}"));
+    }
+
+    let document_count = input
+        .document_ids
+        .iter()
+        .filter(|document_id| !document_id.trim().is_empty())
+        .count();
+    if document_count == 0 {
+        flags.push("missing_documents".to_string());
+    }
+    if !input.matched_invoice {
+        flags.push("unmatched_invoice".to_string());
+    }
+
+    let result_state = if flags.is_empty() {
+        "matched"
+    } else {
+        "review_required"
+    };
+    let reason = if flags.is_empty() {
+        "carrier_invoice_matches_quote_tariff_and_adjustments".to_string()
+    } else {
+        flags.join(",")
+    };
+
+    Ok(LtlCarrierInvoiceAuditResult {
+        order_id: order_id.to_string(),
+        invoice_id: invoice_id.to_string(),
+        carrier: carrier.to_string(),
+        carrier_invoice_cents: input.carrier_invoice_cents,
+        expected_total_cents,
+        tariff_expected_total_cents,
+        overcharge_cents,
+        flags,
+        result_state: result_state.to_string(),
+        reason,
+        document_count,
+        actor: actor.to_string(),
+    })
+}
+
+fn ltl_carrier_invoice_audit_event(result: &LtlCarrierInvoiceAuditResult, actor: &str) -> String {
+    format!(
+        "ltl_carrier_invoice_audit:{}:{}:{}:{}:{}:{}",
+        result.order_id,
+        result.invoice_id,
+        result.result_state,
+        result.flags.len(),
+        result.overcharge_cents,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_overcharge_dispute_status(status: &str) -> bool {
+    LTL_OVERCHARGE_DISPUTE_STATUSES.contains(&status.trim())
+}
+
+fn ltl_create_overcharge_dispute(
+    input: &LtlOverchargeDisputeInput,
+) -> Result<LtlOverchargeDispute, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_overcharge_dispute_order_required");
+    }
+
+    let invoice_id = input.invoice_id.trim();
+    if invoice_id.is_empty() {
+        return Err("ltl_overcharge_dispute_invoice_required");
+    }
+
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_overcharge_dispute_carrier_required");
+    }
+
+    if input.dispute_amount_cents <= 0 {
+        return Err("ltl_overcharge_dispute_amount_required");
+    }
+
+    let reason = input.reason.trim();
+    if reason.is_empty() {
+        return Err("ltl_overcharge_dispute_reason_required");
+    }
+
+    let deadline = input.deadline.trim();
+    if deadline.is_empty() {
+        return Err("ltl_overcharge_dispute_deadline_required");
+    }
+
+    let status = input.status.trim();
+    if !ltl_valid_overcharge_dispute_status(status) {
+        return Err("ltl_overcharge_dispute_status_invalid");
+    }
+
+    let evidence_documents = ltl_trimmed_nonempty_documents(&input.evidence_documents);
+    if evidence_documents.is_empty() {
+        return Err("ltl_overcharge_dispute_evidence_required");
+    }
+
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_overcharge_dispute_actor_required");
+    }
+
+    Ok(LtlOverchargeDispute {
+        dispute_id: format!("{order_id}-{invoice_id}-overcharge-dispute"),
+        order_id: order_id.to_string(),
+        invoice_id: invoice_id.to_string(),
+        carrier: carrier.to_string(),
+        audit_result_id: input.audit_result_id.trim().to_string(),
+        dispute_amount_cents: input.dispute_amount_cents,
+        reason: reason.to_string(),
+        deadline: deadline.to_string(),
+        status: status.to_string(),
+        evidence_count: evidence_documents.len(),
+        evidence_documents,
+        link_state: "linked_to_ltl_order_and_invoice".to_string(),
+        actor: actor.to_string(),
+        status_note: None,
+        updated_by: None,
+    })
+}
+
+fn ltl_update_overcharge_dispute_status(
+    dispute: &LtlOverchargeDispute,
+    status: &str,
+    status_note: &str,
+    actor: &str,
+) -> Result<LtlOverchargeDispute, &'static str> {
+    let status = status.trim();
+    if !ltl_valid_overcharge_dispute_status(status) {
+        return Err("ltl_overcharge_dispute_status_invalid");
+    }
+    let status_note = status_note.trim();
+    if status_note.is_empty() {
+        return Err("ltl_overcharge_dispute_status_note_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_overcharge_dispute_actor_required");
+    }
+
+    let mut next = dispute.clone();
+    next.status = status.to_string();
+    next.status_note = Some(status_note.to_string());
+    next.updated_by = Some(actor.to_string());
+    Ok(next)
+}
+
+fn ltl_overcharge_dispute_audit_event(
+    dispute: &LtlOverchargeDispute,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_overcharge_dispute_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        dispute.dispute_id,
+        dispute.order_id,
+        dispute.invoice_id,
+        dispute.status,
+        dispute.dispute_amount_cents,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_customer_rebill_source(source_type: &str) -> bool {
+    LTL_CUSTOMER_REBILL_SOURCES.contains(&source_type.trim())
+}
+
+fn ltl_valid_customer_rebill_approval_state(approval_state: &str) -> bool {
+    LTL_CUSTOMER_REBILL_APPROVAL_STATES.contains(&approval_state.trim())
+}
+
+fn ltl_create_customer_rebill(
+    input: &LtlCustomerRebillInput,
+) -> Result<LtlCustomerRebill, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_customer_rebill_order_required");
+    }
+
+    let invoice_id = input.invoice_id.trim();
+    if invoice_id.is_empty() {
+        return Err("ltl_customer_rebill_invoice_required");
+    }
+
+    let source_type = input.source_type.trim();
+    if !ltl_valid_customer_rebill_source(source_type) {
+        return Err("ltl_customer_rebill_source_invalid");
+    }
+
+    if input.carrier_cost_delta_cents <= 0 || input.customer_rebill_cents <= 0 {
+        return Err("ltl_customer_rebill_amount_required");
+    }
+
+    let explanation = input.explanation.trim();
+    if explanation.is_empty() {
+        return Err("ltl_customer_rebill_explanation_required");
+    }
+
+    let approval_state = input.approval_state.trim();
+    if !ltl_valid_customer_rebill_approval_state(approval_state) {
+        return Err("ltl_customer_rebill_approval_state_invalid");
+    }
+
+    let approved_by = input.approved_by.trim();
+    if approval_state == "approved" && approved_by.is_empty() {
+        return Err("ltl_customer_rebill_approver_required");
+    }
+
+    let evidence_documents = ltl_trimmed_nonempty_documents(&input.evidence_documents);
+    if evidence_documents.is_empty() {
+        return Err("ltl_customer_rebill_evidence_required");
+    }
+
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_customer_rebill_actor_required");
+    }
+
+    Ok(LtlCustomerRebill {
+        rebill_id: format!("{order_id}-{invoice_id}-{source_type}-rebill"),
+        order_id: order_id.to_string(),
+        invoice_id: invoice_id.to_string(),
+        source_type: source_type.to_string(),
+        carrier_cost_delta_cents: input.carrier_cost_delta_cents,
+        customer_rebill_cents: input.customer_rebill_cents,
+        explanation: explanation.to_string(),
+        approval_state: approval_state.to_string(),
+        approved_by: if approved_by.is_empty() {
+            None
+        } else {
+            Some(approved_by.to_string())
+        },
+        approval_note: None,
+        evidence_count: evidence_documents.len(),
+        evidence_documents,
+        release_state: if approval_state == "approved" {
+            "rebill_ready".to_string()
+        } else {
+            "approval_required".to_string()
+        },
+        actor: actor.to_string(),
+    })
+}
+
+fn ltl_approve_customer_rebill(
+    rebill: &LtlCustomerRebill,
+    approval_state: &str,
+    approved_by: &str,
+    approval_note: &str,
+) -> Result<LtlCustomerRebill, &'static str> {
+    let approval_state = approval_state.trim();
+    if !ltl_valid_customer_rebill_approval_state(approval_state) {
+        return Err("ltl_customer_rebill_approval_state_invalid");
+    }
+    let approved_by = approved_by.trim();
+    if approved_by.is_empty() {
+        return Err("ltl_customer_rebill_approver_required");
+    }
+    let approval_note = approval_note.trim();
+    if approval_note.is_empty() {
+        return Err("ltl_customer_rebill_approval_note_required");
+    }
+
+    let mut next = rebill.clone();
+    next.approval_state = approval_state.to_string();
+    next.approved_by = Some(approved_by.to_string());
+    next.approval_note = Some(approval_note.to_string());
+    next.release_state = if approval_state == "approved" {
+        "rebill_ready".to_string()
+    } else {
+        "approval_required".to_string()
+    };
+    Ok(next)
+}
+
+fn ltl_customer_rebill_audit_event(
+    rebill: &LtlCustomerRebill,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_customer_rebill_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        rebill.rebill_id,
+        rebill.order_id,
+        rebill.invoice_id,
+        rebill.approval_state,
+        rebill.customer_rebill_cents,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_delivery_receipt_states() -> Vec<&'static str> {
+    LTL_DELIVERY_RECEIPT_STATES.to_vec()
+}
+
+fn ltl_valid_delivery_receipt_state(receipt_state: &str) -> bool {
+    LTL_DELIVERY_RECEIPT_STATES.contains(&receipt_state.trim())
+}
+
+fn ltl_delivery_receipt_review_reason(
+    receipt_state: &str,
+    notation: &Option<String>,
+) -> Option<String> {
+    match receipt_state {
+        "signed" | "clear" => None,
+        "short" if notation.is_none() => Some("unclear_receipt".to_string()),
+        "short" => Some("short_delivery".to_string()),
+        "damaged" if notation.is_none() => Some("unclear_receipt".to_string()),
+        "damaged" => Some("damaged_delivery".to_string()),
+        "refused" if notation.is_none() => Some("unclear_receipt".to_string()),
+        "refused" => Some("refused_delivery".to_string()),
+        "exception" if notation.is_none() => Some("unclear_receipt".to_string()),
+        "exception" => Some("delivery_exception".to_string()),
+        _ => Some("unclear_receipt".to_string()),
+    }
+}
+
+fn ltl_parse_delivery_receipt(
+    input: &LtlDeliveryReceiptInput,
+) -> Result<LtlDeliveryReceipt, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_delivery_receipt_order_required");
+    }
+
+    let receipt_state = input.receipt_state.trim();
+    if !ltl_valid_delivery_receipt_state(receipt_state) {
+        return Err("ltl_delivery_receipt_state_invalid");
+    }
+
+    let signer = input.signer.trim();
+    if signer.is_empty() {
+        return Err("ltl_delivery_receipt_signer_required");
+    }
+
+    let signature_time = input.signature_time.trim();
+    if signature_time.is_empty() {
+        return Err("ltl_delivery_receipt_signature_time_required");
+    }
+
+    let delivery_condition = input.delivery_condition.trim();
+    if delivery_condition.is_empty() {
+        return Err("ltl_delivery_receipt_condition_required");
+    }
+
+    let document_id = input.document_id.trim();
+    if document_id.is_empty() {
+        return Err("ltl_delivery_receipt_document_required");
+    }
+
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_delivery_receipt_actor_required");
+    }
+
+    let notation = match input.notation.trim() {
+        "" => None,
+        notation => Some(notation.to_string()),
+    };
+    let review_reason = ltl_delivery_receipt_review_reason(receipt_state, &notation);
+    let review_required = review_reason.is_some();
+
+    Ok(LtlDeliveryReceipt {
+        receipt_id: format!("{order_id}-delivery-receipt-{document_id}"),
+        order_id: order_id.to_string(),
+        receipt_state: receipt_state.to_string(),
+        signer: signer.to_string(),
+        signature_time: signature_time.to_string(),
+        notation,
+        delivery_condition: delivery_condition.to_string(),
+        document_id: document_id.to_string(),
+        review_required,
+        review_reason,
+        actor: actor.to_string(),
+    })
+}
+
+fn ltl_delivery_receipt_audit_event(
+    receipt: &LtlDeliveryReceipt,
+    operation: &str,
+    actor: &str,
+) -> String {
+    let review_state = if receipt.review_required {
+        "review_required"
+    } else {
+        "review_clear"
+    };
+    format!(
+        "ltl_delivery_receipt_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        receipt.receipt_id,
+        receipt.order_id,
+        receipt.receipt_state,
+        review_state,
+        actor.trim()
+    )
+}
+
+fn ltl_valid_osd_types() -> Vec<&'static str> {
+    LTL_OSD_TYPES.to_vec()
+}
+
+fn ltl_valid_osd_type(osd_type: &str) -> bool {
+    LTL_OSD_TYPES.contains(&osd_type.trim())
+}
+
+fn ltl_osd_claim_link_state(claim_id: &Option<String>) -> String {
+    if claim_id
+        .as_ref()
+        .is_some_and(|claim_id| !claim_id.trim().is_empty())
+    {
+        "linked_to_claim".to_string()
+    } else {
+        "claim_link_available".to_string()
+    }
+}
+
+fn ltl_create_osd_detail(input: &LtlOsdDetailInput) -> Result<LtlOsdDetail, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_osd_order_required");
+    }
+
+    let osd_type = input.osd_type.trim();
+    if !ltl_valid_osd_type(osd_type) {
+        return Err("ltl_osd_type_invalid");
+    }
+
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_osd_carrier_required");
+    }
+
+    if input.pieces_affected <= 0 {
+        return Err("ltl_osd_pieces_required");
+    }
+
+    let description = input.description.trim();
+    if description.is_empty() {
+        return Err("ltl_osd_description_required");
+    }
+
+    let liability_notes = input.liability_notes.trim();
+    if liability_notes.is_empty() {
+        return Err("ltl_osd_liability_notes_required");
+    }
+
+    let photos = ltl_trimmed_nonempty_documents(&input.photos);
+    let documents = ltl_trimmed_nonempty_documents(&input.documents);
+    if photos.is_empty() && documents.is_empty() {
+        return Err("ltl_osd_evidence_required");
+    }
+
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_osd_actor_required");
+    }
+
+    let claim_id = input
+        .claim_id
+        .as_ref()
+        .map(|claim_id| claim_id.trim())
+        .filter(|claim_id| !claim_id.is_empty())
+        .map(str::to_string);
+
+    Ok(LtlOsdDetail {
+        osd_id: format!("{order_id}-{osd_type}-osd"),
+        order_id: order_id.to_string(),
+        osd_type: osd_type.to_string(),
+        carrier: carrier.to_string(),
+        pieces_affected: input.pieces_affected,
+        description: description.to_string(),
+        photo_count: photos.len(),
+        document_count: documents.len(),
+        photos,
+        documents,
+        liability_notes: liability_notes.to_string(),
+        claim_link_state: ltl_osd_claim_link_state(&claim_id),
+        claim_id,
+        actor: actor.to_string(),
+    })
+}
+
+fn ltl_link_osd_detail_to_claim(
+    detail: &LtlOsdDetail,
+    claim_id: &str,
+    actor: &str,
+) -> Result<LtlOsdDetail, &'static str> {
+    let claim_id = claim_id.trim();
+    if claim_id.is_empty() {
+        return Err("ltl_osd_claim_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_osd_actor_required");
+    }
+
+    let mut next = detail.clone();
+    next.claim_id = Some(claim_id.to_string());
+    next.claim_link_state = "linked_to_claim".to_string();
+    next.actor = actor.to_string();
+    Ok(next)
+}
+
+fn ltl_osd_detail_audit_event(detail: &LtlOsdDetail, operation: &str, actor: &str) -> String {
+    format!(
+        "ltl_osd_detail_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        detail.osd_id,
+        detail.order_id,
+        detail.osd_type,
+        detail.pieces_affected,
+        detail.claim_link_state,
         actor.trim()
     )
 }
@@ -9166,6 +10198,101 @@ mod tests {
     }
 
     #[test]
+    fn ltl_commodity_restrictions_block_incompatible_carrier_selection_with_plain_reasons() {
+        let profile = LtlCommodityRestrictionProfile {
+            commodity: "Lithium Batteries".to_string(),
+            hazmat: true,
+            food_grade: true,
+            temperature_controlled: true,
+            oversized: true,
+            high_value: true,
+            declared_value_cents: 2_500_000,
+        };
+        let capability = LtlCarrierCommodityCapability {
+            carrier: "Carrier Restricted".to_string(),
+            supports_hazmat: false,
+            supports_food_grade: false,
+            supports_temperature_control: false,
+            supports_oversized: false,
+            supports_high_value: false,
+            prohibited_commodities: vec!["lithium batteries".to_string()],
+        };
+
+        let restriction = ltl_evaluate_commodity_restrictions(&profile, &capability)
+            .expect("commodity restrictions evaluate");
+        assert!(restriction.blocked);
+        assert_eq!(
+            restriction.restriction_codes,
+            vec![
+                "hazmat_not_supported",
+                "food_grade_not_supported",
+                "temperature_not_supported",
+                "oversized_not_supported",
+                "high_value_not_supported",
+                "commodity_prohibited"
+            ]
+        );
+        assert_eq!(
+            restriction.plain_reason,
+            "Carrier Restricted cannot be selected: hazmat not supported; food grade not supported; temperature control not supported; oversized freight not supported; high value freight not supported; Lithium Batteries is prohibited."
+        );
+
+        let rate = LtlRateComparisonRow {
+            carrier: "Carrier Restricted".to_string(),
+            service_level: "Standard".to_string(),
+            transit_days: 3,
+            cost_cents: 100_000,
+            fuel_cents: 15_000,
+            accessorial_cents: 5_000,
+            total_cents: 120_000,
+            liability_limit_cents: 1_000_000,
+            reliability_score: 90,
+            quote_id: "quote-restricted".to_string(),
+            rate_id: "rate-restricted".to_string(),
+            expires_at: "2026-06-05T12:00:00Z".to_string(),
+            selection_state: "selectable".to_string(),
+        };
+        let restricted_rate =
+            ltl_apply_commodity_restrictions_to_rate(&rate, &profile, &capability)
+                .expect("rate restriction applies");
+        assert_eq!(restricted_rate.selection_state, "restricted");
+        assert!(!ltl_rate_selection_allowed(&restricted_rate));
+        assert_eq!(
+            ltl_rate_comparison_highlight(&restricted_rate),
+            Some("restricted")
+        );
+        assert_eq!(
+            ltl_select_carrier_from_rate(
+                &[restricted_rate],
+                "rate-restricted",
+                "lowest_cost",
+                "routing_guide",
+                true,
+                "Override unavailable",
+            )
+            .unwrap_err(),
+            "carrier_selection_rate_invalid"
+        );
+
+        let approved = LtlCarrierCommodityCapability {
+            carrier: "Carrier Approved".to_string(),
+            supports_hazmat: true,
+            supports_food_grade: true,
+            supports_temperature_control: true,
+            supports_oversized: true,
+            supports_high_value: true,
+            prohibited_commodities: vec!["explosives".to_string()],
+        };
+        let allowed = ltl_evaluate_commodity_restrictions(&profile, &approved)
+            .expect("approved carrier evaluates");
+        assert!(!allowed.blocked);
+        assert_eq!(
+            allowed.plain_reason,
+            "Carrier Approved accepts Lithium Batteries."
+        );
+    }
+
+    #[test]
     fn ltl_tender_workflow_records_status_confirmation_actor_response_and_retry_rules() {
         assert_eq!(
             ltl_order_tender_route(":order_id"),
@@ -10823,6 +11950,515 @@ mod tests {
     }
 
     #[test]
+    fn ltl_carrier_invoice_audit_flags_overcharges_missing_docs_and_unmatched_invoices() {
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_route(":order_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit"
+        );
+
+        let clean = LtlCarrierInvoiceAuditInput {
+            order_id: "ltl-101".to_string(),
+            invoice_id: "inv-7001".to_string(),
+            carrier: "Carrier A".to_string(),
+            carrier_invoice_cents: 129_500,
+            quoted_total_cents: 120_000,
+            tariff_total_cents: 120_000,
+            approved_accessorial_cents: 5_000,
+            reweigh_adjustment_cents: 3_000,
+            reclass_adjustment_cents: 1_500,
+            document_ids: vec!["pod-1".to_string(), "invoice-pdf-1".to_string()],
+            matched_invoice: true,
+            actor: "audit@saber.example".to_string(),
+        };
+        let clean_audit = ltl_audit_carrier_invoice(&clean).expect("clean invoice audit validates");
+        assert_eq!(clean_audit.expected_total_cents, 129_500);
+        assert_eq!(clean_audit.overcharge_cents, 0);
+        assert_eq!(clean_audit.flags, Vec::<String>::new());
+        assert_eq!(clean_audit.result_state, "matched");
+        assert_eq!(
+            clean_audit.reason,
+            "carrier_invoice_matches_quote_tariff_and_adjustments"
+        );
+
+        let overcharge = LtlCarrierInvoiceAuditInput {
+            carrier_invoice_cents: 139_500,
+            document_ids: vec![],
+            matched_invoice: false,
+            ..clean
+        };
+        let overcharge_audit =
+            ltl_audit_carrier_invoice(&overcharge).expect("overcharge audit validates");
+        assert_eq!(overcharge_audit.expected_total_cents, 129_500);
+        assert_eq!(overcharge_audit.overcharge_cents, 10_000);
+        assert_eq!(
+            overcharge_audit.flags,
+            vec![
+                "overcharge:10000".to_string(),
+                "missing_documents".to_string(),
+                "unmatched_invoice".to_string()
+            ]
+        );
+        assert_eq!(overcharge_audit.result_state, "review_required");
+        assert_eq!(
+            overcharge_audit.reason,
+            "overcharge:10000,missing_documents,unmatched_invoice"
+        );
+        assert_eq!(
+            ltl_carrier_invoice_audit_event(&overcharge_audit, "audit@saber.example"),
+            "ltl_carrier_invoice_audit:ltl-101:inv-7001:review_required:3:10000:audit@saber.example"
+        );
+
+        let tariff_mismatch = LtlCarrierInvoiceAuditInput {
+            tariff_total_cents: 112_000,
+            carrier_invoice_cents: 129_500,
+            ..overcharge.clone()
+        };
+        assert!(ltl_audit_carrier_invoice(&tariff_mismatch)
+            .expect("tariff mismatch audit validates")
+            .flags
+            .contains(&"tariff_mismatch:8000".to_string()));
+
+        let missing_invoice = LtlCarrierInvoiceAuditInput {
+            invoice_id: " ".to_string(),
+            ..overcharge
+        };
+        assert_eq!(
+            ltl_audit_carrier_invoice(&missing_invoice),
+            Err("ltl_carrier_invoice_id_required")
+        );
+    }
+
+    #[test]
+    fn ltl_overcharge_dispute_workflow_links_invoice_evidence_deadline_and_status() {
+        assert_eq!(
+            ltl_order_overcharge_disputes_route(":order_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id"
+        );
+
+        let request = LtlOverchargeDisputeInput {
+            order_id: "ltl-101".to_string(),
+            invoice_id: "inv-7001".to_string(),
+            carrier: "Carrier A".to_string(),
+            audit_result_id: "audit-7001".to_string(),
+            dispute_amount_cents: 10_000,
+            reason: "Carrier invoice exceeds quote and approved adjustments".to_string(),
+            deadline: "2026-07-31".to_string(),
+            status: "draft".to_string(),
+            evidence_documents: vec!["invoice-pdf-1".to_string(), "rate-proof-1".to_string()],
+            actor: "billing@saber.example".to_string(),
+        };
+        let dispute =
+            ltl_create_overcharge_dispute(&request).expect("overcharge dispute validates");
+        assert_eq!(dispute.dispute_id, "ltl-101-inv-7001-overcharge-dispute");
+        assert_eq!(dispute.order_id, "ltl-101");
+        assert_eq!(dispute.invoice_id, "inv-7001");
+        assert_eq!(dispute.audit_result_id, "audit-7001");
+        assert_eq!(dispute.dispute_amount_cents, 10_000);
+        assert_eq!(dispute.evidence_count, 2);
+        assert_eq!(dispute.status, "draft");
+        assert_eq!(dispute.link_state, "linked_to_ltl_order_and_invoice");
+
+        let submitted = ltl_update_overcharge_dispute_status(
+            &dispute,
+            "submitted",
+            "Submitted to carrier AP",
+            "manager@saber.example",
+        )
+        .expect("status update validates");
+        assert_eq!(submitted.status, "submitted");
+        assert_eq!(
+            submitted.status_note.as_deref(),
+            Some("Submitted to carrier AP")
+        );
+        assert_eq!(
+            submitted.updated_by.as_deref(),
+            Some("manager@saber.example")
+        );
+        assert_eq!(
+            ltl_overcharge_dispute_audit_event(&submitted, "status", "manager@saber.example"),
+            "ltl_overcharge_dispute_status:ltl-101-inv-7001-overcharge-dispute:ltl-101:inv-7001:submitted:10000:manager@saber.example"
+        );
+
+        let missing_evidence = LtlOverchargeDisputeInput {
+            evidence_documents: vec![],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_overcharge_dispute(&missing_evidence),
+            Err("ltl_overcharge_dispute_evidence_required")
+        );
+
+        let missing_deadline = LtlOverchargeDisputeInput {
+            deadline: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_overcharge_dispute(&missing_deadline),
+            Err("ltl_overcharge_dispute_deadline_required")
+        );
+
+        let invalid_amount = LtlOverchargeDisputeInput {
+            dispute_amount_cents: 0,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_overcharge_dispute(&invalid_amount),
+            Err("ltl_overcharge_dispute_amount_required")
+        );
+
+        assert_eq!(
+            ltl_update_overcharge_dispute_status(
+                &dispute,
+                "needs_magic",
+                "bad status",
+                "manager@saber.example",
+            ),
+            Err("ltl_overcharge_dispute_status_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_customer_rebill_workflow_requires_approval_explanation_and_audits_decisions() {
+        assert_eq!(
+            ltl_order_customer_rebills_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-rebills"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_approval_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval"
+        );
+
+        let request = LtlCustomerRebillInput {
+            order_id: "ltl-101".to_string(),
+            invoice_id: "inv-7001".to_string(),
+            source_type: "reweigh".to_string(),
+            carrier_cost_delta_cents: 8_500,
+            customer_rebill_cents: 8_500,
+            explanation: "Carrier reweigh increased billable weight after delivery".to_string(),
+            approval_state: "pending".to_string(),
+            approved_by: "".to_string(),
+            evidence_documents: vec!["scale-ticket-1".to_string()],
+            actor: "billing@saber.example".to_string(),
+        };
+        let rebill = ltl_create_customer_rebill(&request).expect("rebill validates");
+        assert_eq!(rebill.rebill_id, "ltl-101-inv-7001-reweigh-rebill");
+        assert_eq!(rebill.order_id, "ltl-101");
+        assert_eq!(rebill.invoice_id, "inv-7001");
+        assert_eq!(rebill.source_type, "reweigh");
+        assert_eq!(rebill.carrier_cost_delta_cents, 8_500);
+        assert_eq!(rebill.customer_rebill_cents, 8_500);
+        assert_eq!(rebill.evidence_count, 1);
+        assert_eq!(rebill.approval_state, "pending");
+        assert_eq!(rebill.release_state, "approval_required");
+
+        let approved = ltl_approve_customer_rebill(
+            &rebill,
+            "approved",
+            "manager@saber.example",
+            "Approved with scale ticket evidence",
+        )
+        .expect("approval validates");
+        assert_eq!(approved.approval_state, "approved");
+        assert_eq!(approved.release_state, "rebill_ready");
+        assert_eq!(
+            approved.approved_by.as_deref(),
+            Some("manager@saber.example")
+        );
+        assert_eq!(
+            approved.approval_note.as_deref(),
+            Some("Approved with scale ticket evidence")
+        );
+        assert_eq!(
+            ltl_customer_rebill_audit_event(&approved, "approval", "manager@saber.example"),
+            "ltl_customer_rebill_approval:ltl-101-inv-7001-reweigh-rebill:ltl-101:inv-7001:approved:8500:manager@saber.example"
+        );
+
+        let reclass = LtlCustomerRebillInput {
+            source_type: "reclass".to_string(),
+            evidence_documents: vec!["inspection-cert-1".to_string()],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_customer_rebill(&reclass)
+                .expect("reclass rebill validates")
+                .source_type,
+            "reclass"
+        );
+
+        let accessorial = LtlCustomerRebillInput {
+            source_type: "accessorial".to_string(),
+            evidence_documents: vec!["lumper-receipt-1".to_string()],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_customer_rebill(&accessorial)
+                .expect("accessorial rebill validates")
+                .source_type,
+            "accessorial"
+        );
+
+        let missing_explanation = LtlCustomerRebillInput {
+            explanation: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_customer_rebill(&missing_explanation),
+            Err("ltl_customer_rebill_explanation_required")
+        );
+
+        let missing_evidence = LtlCustomerRebillInput {
+            evidence_documents: vec![],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_customer_rebill(&missing_evidence),
+            Err("ltl_customer_rebill_evidence_required")
+        );
+
+        let invalid_amount = LtlCustomerRebillInput {
+            customer_rebill_cents: 0,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_customer_rebill(&invalid_amount),
+            Err("ltl_customer_rebill_amount_required")
+        );
+
+        assert_eq!(
+            ltl_approve_customer_rebill(&rebill, "approved", " ", "Approved"),
+            Err("ltl_customer_rebill_approver_required")
+        );
+    }
+
+    #[test]
+    fn ltl_osd_detail_model_tracks_damage_shortage_overage_refusal_loss_and_claim_links() {
+        assert_eq!(
+            ltl_order_osd_details_route(":order_id"),
+            "/api/ltl/orders/:order_id/osd-details"
+        );
+        assert_eq!(
+            ltl_order_osd_claim_link_route(":order_id", ":osd_id"),
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/claim-link"
+        );
+        assert_eq!(
+            ltl_valid_osd_types(),
+            vec![
+                "overage",
+                "shortage",
+                "damage",
+                "concealed_damage",
+                "refused",
+                "lost"
+            ]
+        );
+
+        let request = LtlOsdDetailInput {
+            order_id: "ltl-101".to_string(),
+            osd_type: "damage".to_string(),
+            carrier: "Carrier A".to_string(),
+            pieces_affected: 2,
+            description: "Two cartons crushed at delivery".to_string(),
+            photos: vec!["photo-1".to_string(), "photo-2".to_string()],
+            documents: vec!["delivery-receipt-1".to_string()],
+            liability_notes: "Carrier liability review required".to_string(),
+            claim_id: None,
+            actor: "claims@saber.example".to_string(),
+        };
+        let detail = ltl_create_osd_detail(&request).expect("osd detail validates");
+        assert_eq!(detail.osd_id, "ltl-101-damage-osd");
+        assert_eq!(detail.order_id, "ltl-101");
+        assert_eq!(detail.osd_type, "damage");
+        assert_eq!(detail.pieces_affected, 2);
+        assert_eq!(detail.photo_count, 2);
+        assert_eq!(detail.document_count, 1);
+        assert_eq!(detail.claim_link_state, "claim_link_available");
+        assert_eq!(detail.claim_id, None);
+
+        let linked = ltl_link_osd_detail_to_claim(
+            &detail,
+            "ltl-101-damage-claim",
+            "claims-manager@saber.example",
+        )
+        .expect("claim link validates");
+        assert_eq!(linked.claim_id.as_deref(), Some("ltl-101-damage-claim"));
+        assert_eq!(linked.claim_link_state, "linked_to_claim");
+        assert_eq!(
+            ltl_osd_detail_audit_event(&linked, "claim_link", "claims-manager@saber.example"),
+            "ltl_osd_detail_claim_link:ltl-101-damage-osd:ltl-101:damage:2:linked_to_claim:claims-manager@saber.example"
+        );
+
+        for osd_type in ["overage", "shortage", "concealed_damage", "refused", "lost"] {
+            let typed = LtlOsdDetailInput {
+                osd_type: osd_type.to_string(),
+                claim_id: Some(format!("ltl-101-{osd_type}-claim")),
+                ..request.clone()
+            };
+            assert_eq!(
+                ltl_create_osd_detail(&typed)
+                    .expect("typed osd detail validates")
+                    .osd_type,
+                osd_type
+            );
+        }
+
+        let missing_description = LtlOsdDetailInput {
+            description: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_osd_detail(&missing_description),
+            Err("ltl_osd_description_required")
+        );
+
+        let missing_evidence = LtlOsdDetailInput {
+            photos: vec![],
+            documents: vec![],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_osd_detail(&missing_evidence),
+            Err("ltl_osd_evidence_required")
+        );
+
+        let invalid_pieces = LtlOsdDetailInput {
+            pieces_affected: 0,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_osd_detail(&invalid_pieces),
+            Err("ltl_osd_pieces_required")
+        );
+
+        let invalid_type = LtlOsdDetailInput {
+            osd_type: "weather".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_create_osd_detail(&invalid_type),
+            Err("ltl_osd_type_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_delivery_receipt_parsing_extracts_signer_condition_and_routes_unclear_receipts() {
+        assert_eq!(
+            ltl_order_delivery_receipts_route(":order_id"),
+            "/api/ltl/orders/:order_id/delivery-receipts"
+        );
+        assert_eq!(
+            ltl_order_delivery_receipt_review_route(":order_id", ":receipt_id"),
+            "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review"
+        );
+        assert_eq!(
+            ltl_valid_delivery_receipt_states(),
+            vec![
+                "signed",
+                "short",
+                "damaged",
+                "clear",
+                "refused",
+                "exception"
+            ]
+        );
+
+        let request = LtlDeliveryReceiptInput {
+            order_id: "ltl-101".to_string(),
+            receipt_state: "damaged".to_string(),
+            signer: "Jordan Receiver".to_string(),
+            signature_time: "2026-05-29T14:45:00-05:00".to_string(),
+            notation: "Two cartons crushed".to_string(),
+            delivery_condition: "damage visible at delivery".to_string(),
+            document_id: "pod-77".to_string(),
+            actor: "claims@saber.example".to_string(),
+        };
+        let receipt = ltl_parse_delivery_receipt(&request).expect("delivery receipt parses");
+        assert_eq!(receipt.receipt_id, "ltl-101-delivery-receipt-pod-77");
+        assert_eq!(receipt.order_id, "ltl-101");
+        assert_eq!(receipt.receipt_state, "damaged");
+        assert_eq!(receipt.signer, "Jordan Receiver");
+        assert_eq!(receipt.signature_time, "2026-05-29T14:45:00-05:00");
+        assert_eq!(receipt.notation.as_deref(), Some("Two cartons crushed"));
+        assert_eq!(receipt.delivery_condition, "damage visible at delivery");
+        assert!(receipt.review_required);
+        assert_eq!(receipt.review_reason.as_deref(), Some("damaged_delivery"));
+        assert_eq!(
+            ltl_delivery_receipt_audit_event(&receipt, "review", "claims@saber.example"),
+            "ltl_delivery_receipt_review:ltl-101-delivery-receipt-pod-77:ltl-101:damaged:review_required:claims@saber.example"
+        );
+
+        let clear = LtlDeliveryReceiptInput {
+            receipt_state: "clear".to_string(),
+            notation: " ".to_string(),
+            delivery_condition: "Clean POD".to_string(),
+            ..request.clone()
+        };
+        let clear_receipt = ltl_parse_delivery_receipt(&clear).expect("clear receipt parses");
+        assert!(!clear_receipt.review_required);
+        assert_eq!(clear_receipt.review_reason, None);
+        assert_eq!(clear_receipt.notation, None);
+
+        for (receipt_state, review_reason) in [
+            ("signed", None),
+            ("short", Some("short_delivery")),
+            ("refused", Some("refused_delivery")),
+            ("exception", Some("delivery_exception")),
+        ] {
+            let typed = LtlDeliveryReceiptInput {
+                receipt_state: receipt_state.to_string(),
+                notation: "Receiver notation".to_string(),
+                ..request.clone()
+            };
+            let parsed = ltl_parse_delivery_receipt(&typed).expect("typed receipt parses");
+            assert_eq!(parsed.receipt_state, receipt_state);
+            assert_eq!(parsed.review_reason.as_deref(), review_reason);
+        }
+
+        let unclear = LtlDeliveryReceiptInput {
+            receipt_state: "short".to_string(),
+            notation: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_parse_delivery_receipt(&unclear)
+                .expect("unclear exception receipt parses")
+                .review_reason
+                .as_deref(),
+            Some("unclear_receipt")
+        );
+
+        let missing_signer = LtlDeliveryReceiptInput {
+            signer: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_parse_delivery_receipt(&missing_signer),
+            Err("ltl_delivery_receipt_signer_required")
+        );
+
+        let missing_condition = LtlDeliveryReceiptInput {
+            delivery_condition: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_parse_delivery_receipt(&missing_condition),
+            Err("ltl_delivery_receipt_condition_required")
+        );
+
+        let invalid_state = LtlDeliveryReceiptInput {
+            receipt_state: "pending".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_parse_delivery_receipt(&invalid_state),
+            Err("ltl_delivery_receipt_state_invalid")
+        );
+    }
+
+    #[test]
     fn ltl_reweigh_reclass_workflow_requires_evidence_approval_and_audits_decisions() {
         assert_eq!(
             ltl_order_reweigh_reclass_route(":order_id"),
@@ -11143,6 +12779,11 @@ mod tests {
                 "terminal_hold",
                 "blind_shipment",
                 "third_party_billing",
+                "carrier_invoice_audit",
+                "overcharge_dispute",
+                "customer_rebill",
+                "delivery_receipt",
+                "osd_detail",
                 "reweigh",
                 "reclass",
                 "claims"
@@ -11180,6 +12821,15 @@ mod tests {
             "/api/ltl/orders/:order_id/blind-shipment/documents",
             "/api/ltl/orders/:order_id/third-party-billing",
             "/api/ltl/orders/:order_id/third-party-billing/validate",
+            "/api/ltl/orders/:order_id/carrier-invoice-audit",
+            "/api/ltl/orders/:order_id/overcharge-disputes",
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id",
+            "/api/ltl/orders/:order_id/customer-rebills",
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval",
+            "/api/ltl/orders/:order_id/delivery-receipts",
+            "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
+            "/api/ltl/orders/:order_id/osd-details",
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/claim-link",
             "/api/ltl/orders/:order_id/exceptions",
             "/api/ltl/orders/:order_id/billing-readiness",
             "/api/ltl/orders/:order_id/claims",

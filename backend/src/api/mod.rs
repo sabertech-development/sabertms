@@ -657,6 +657,40 @@ mod route_integration_tests {
             ),
             (
                 Method::GET,
+                "/api/loadboard/loads/tracking/provider-health".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/tracking/geofences".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/loadboard/loads/tracking/geofences".to_string(),
+                Some(
+                    r#"{"facility_name":"Dallas Yard","geofence_type":"pickup","latitude":32.7767,"longitude":-96.7970,"radius_meters":250}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/loadboard/loads/tracking/geofences/{id}"),
+                Some(r#"{"active":false}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/geofence-events"),
+                Some(
+                    r#"{"geofence_id":"00000000-0000-0000-0000-000000000001","provider_event_id":"evt-1","event_type":"enter","occurred_at":"2026-05-30T12:00:00Z","source":"gps","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/loadboard/loads/tracking/manual-overrides".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
                 format!("/api/loadboard/loads/{id}/documents"),
                 None,
             ),

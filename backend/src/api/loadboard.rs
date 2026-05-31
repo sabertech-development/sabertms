@@ -1016,6 +1016,27 @@ fn tracking_v1_cut_line() -> &'static [TrackingV1CutLineItem] {
             visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
+            item: "operator_console_table_saved_views_filters_inspector",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "operator_console_check_call_eta_risk_stale_no_gps",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "operator_console_customer_updates_audit_trail",
+            phase: TrackingReleasePhase::V1,
+            scope_label: "scope: v1",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
             item: "tracking_mutation_auth_csrf_idempotency_audit",
             phase: TrackingReleasePhase::V1Blocker,
             scope_label: "scope: v1 blocker",
@@ -1107,7 +1128,21 @@ fn tracking_v1_cut_line() -> &'static [TrackingV1CutLineItem] {
             visible_in_tracker: true,
         },
         TrackingV1CutLineItem {
+            item: "provider_automation",
+            phase: TrackingReleasePhase::Hardening,
+            scope_label: "scope: hardening",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
             item: "advanced_provider_replay",
+            phase: TrackingReleasePhase::Hardening,
+            scope_label: "scope: hardening",
+            approval_required_to_defer: false,
+            visible_in_tracker: true,
+        },
+        TrackingV1CutLineItem {
+            item: "legal_hold_workflow",
             phase: TrackingReleasePhase::Hardening,
             scope_label: "scope: hardening",
             approval_required_to_defer: false,
@@ -1980,6 +2015,48 @@ fn tracking_backend_route_contracts() -> &'static [TrackingBackendRouteContract]
             path: "/loads/tracking/dashboard",
             handler: "get_tracking_dashboard",
             operation: "tracking_dashboard",
+            writes_event: false,
+        },
+        TrackingBackendRouteContract {
+            method: "GET",
+            path: "/loads/tracking/provider-health",
+            handler: "get_tracking_provider_health",
+            operation: "tracking_provider_health",
+            writes_event: false,
+        },
+        TrackingBackendRouteContract {
+            method: "GET",
+            path: "/loads/tracking/geofences",
+            handler: "list_tracking_geofences",
+            operation: "tracking_geofence_list",
+            writes_event: false,
+        },
+        TrackingBackendRouteContract {
+            method: "POST",
+            path: "/loads/tracking/geofences",
+            handler: "create_tracking_geofence",
+            operation: "tracking_geofence_created",
+            writes_event: true,
+        },
+        TrackingBackendRouteContract {
+            method: "PATCH",
+            path: "/loads/tracking/geofences/:geofence_id",
+            handler: "update_tracking_geofence",
+            operation: "tracking_geofence_updated",
+            writes_event: true,
+        },
+        TrackingBackendRouteContract {
+            method: "POST",
+            path: "/loads/:id/tracking/geofence-events",
+            handler: "create_tracking_geofence_event",
+            operation: "tracking_geofence_event",
+            writes_event: true,
+        },
+        TrackingBackendRouteContract {
+            method: "GET",
+            path: "/loads/tracking/manual-overrides",
+            handler: "list_tracking_manual_overrides",
+            operation: "tracking_manual_override_query",
             writes_event: false,
         },
     ]
@@ -30201,6 +30278,9 @@ fn tracking_customer_visibility_field_allowed(
             | "eta"
             | "city"
             | "state"
+            | "city_state"
+            | "geofence_label"
+            | "lane_segment"
             | "location"
     ) {
         return true;
@@ -30210,9 +30290,16 @@ fn tracking_customer_visibility_field_allowed(
     };
     match token.as_str() {
         "public_notes" | "customer_note" | "customer_notes" => rule.share_public_notes,
-        "precise_coordinates" | "latitude" | "longitude" | "coordinates" => {
-            rule.share_precise_coordinates
-        }
+        "precise_coordinates"
+        | "latitude"
+        | "longitude"
+        | "coordinates"
+        | "current_location_latitude"
+        | "current_location_longitude"
+        | "gps_coordinates"
+        | "raw_coordinates"
+        | "map_url"
+        | "tooltip_coordinates" => rule.share_precise_coordinates,
         "driver_contact" | "driver_phone" | "driver_email" => rule.share_driver_contact,
         "carrier_contact" | "carrier_phone" | "carrier_email" => rule.share_carrier_contact,
         "internal_exception" | "internal_exception_details" => rule.share_internal_exceptions,
@@ -36853,6 +36940,10 @@ fn load_audit_text_is_sensitive(value: &str) -> bool {
         "longitude",
         "coordinate",
         "coordinates",
+        "gps_coordinates",
+        "raw_coordinates",
+        "map_url",
+        "tooltip_coordinates",
         "current_location",
         "exact_location",
         "customer_message",
@@ -42949,7 +43040,7 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let contracts = tracking_backend_route_contracts();
 
-        assert_eq!(contracts.len(), 19);
+        assert_eq!(contracts.len(), 25);
         for contract in contracts {
             assert!(
                 source.contains(&format!("\"{}\"", contract.path)),
@@ -42995,6 +43086,65 @@ mod tests {
         assert!(source.contains("insert into load_events"));
         assert!(source.contains("tracking_dashboard_query_failed"));
         assert!(route_docs.contains("Tracking backend routes"));
+    }
+
+    #[test]
+    fn tracking_production_api_coverage_includes_all_required_route_families() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let contracts = tracking_backend_route_contracts();
+        let full_routes = contracts
+            .iter()
+            .map(|contract| format!("{} /api/loadboard{}", contract.method, contract.path))
+            .collect::<Vec<_>>();
+
+        for required in [
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/eta",
+            "POST /api/loadboard/loads/:id/tracking/location",
+            "POST /api/loadboard/loads/:id/tracking/milestones",
+            "POST /api/loadboard/loads/:id/tracking/exceptions",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "GET /api/loadboard/loads/tracking/geofences",
+            "POST /api/loadboard/loads/tracking/geofences",
+            "PATCH /api/loadboard/loads/tracking/geofences/:geofence_id",
+            "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            "GET /api/loadboard/loads/tracking/export",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "GET /api/loadboard/loads/tracking/manual-overrides",
+            "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+        ] {
+            assert!(
+                full_routes.iter().any(|route| route == required),
+                "missing production tracking API contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing production tracking API route doc {required}"
+            );
+            let policy = load_permission_route(required)
+                .unwrap_or_else(|| panic!("missing permission policy for {required}"));
+            assert!(
+                load_policy_is_tracking(policy),
+                "production tracking route {required} must use tracking permission policy"
+            );
+        }
+
+        assert!(route_docs.contains("Tracking production API coverage"));
+        assert!(route_docs.contains("route documentation and tests diverge"));
+        assert!(route_docs.contains("Production readiness is blocked"));
+        assert!(
+            contracts.iter().all(|contract| !contract.handler.is_empty()
+                && !contract.operation.is_empty()
+                && route_docs.contains(&format!(
+                    "{} /api/loadboard{}",
+                    contract.method, contract.path
+                ))),
+            "every tracking route contract must have handler, operation, and route docs"
+        );
     }
 
     #[test]
@@ -43936,6 +44086,7 @@ mod tests {
                 .replace(":id", "{id}")
                 .replace(":event_id", "{id}")
                 .replace(":exception_id", "{id}")
+                .replace(":geofence_id", "{id}")
                 .replace(":failure_id", "{id}");
             assert!(
                 api_source.contains(&mounted_path),
@@ -49386,6 +49537,93 @@ mod tests {
     }
 
     #[test]
+    fn tracking_map_privacy_mode_blocks_coordinate_aliases_in_customer_updates_and_audit() {
+        let rule = TrackingCustomerVisibilityRuleRow {
+            rule_id: Uuid::from_u128(929),
+            customer_name: "Restricted Customer".to_string(),
+            share_eta: true,
+            share_status: true,
+            share_public_notes: false,
+            share_city_state_location: true,
+            share_precise_coordinates: false,
+            share_driver_contact: false,
+            share_carrier_contact: false,
+            share_internal_exceptions: false,
+            share_financials: false,
+            created_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+            updated_at: DateTime::from_timestamp(1_769_500_000, 0).unwrap(),
+        };
+
+        for field in [
+            "latitude",
+            "longitude",
+            "coordinates",
+            "precise_coordinates",
+            "current_location_latitude",
+            "current_location_longitude",
+            "gps_coordinates",
+            "raw_coordinates",
+            "map_url",
+            "tooltip_coordinates",
+        ] {
+            let payload = serde_json::json!({
+                "recipient": "customer",
+                "channel": "email",
+                "message": "Location update",
+                "requested_at": "2026-05-27T11:45:00Z",
+                field: "32.7767,-96.7970"
+            });
+            assert!(
+                validate_tracking_customer_update_visibility_payload_for_rule(
+                    &payload,
+                    Some(&rule),
+                )
+                .is_err(),
+                "customer update accepted restricted map privacy field {field}"
+            );
+        }
+
+        for field in [
+            "city",
+            "state",
+            "city_state",
+            "geofence_label",
+            "lane_segment",
+        ] {
+            let payload = serde_json::json!({
+                "recipient": "customer",
+                "channel": "email",
+                "message": "Location update",
+                "requested_at": "2026-05-27T11:45:00Z",
+                field: "Dallas, TX"
+            });
+            assert!(
+                validate_tracking_customer_update_visibility_payload_for_rule(
+                    &payload,
+                    Some(&rule),
+                )
+                .is_ok(),
+                "customer update rejected safe map privacy field {field}"
+            );
+        }
+
+        let audit = redact_load_audit_value(serde_json::json!({
+            "map_url": "https://maps.example.test/?q=32.7767,-96.7970",
+            "tooltip_coordinates": "32.7767,-96.7970",
+            "current_location_latitude": "32.7767",
+            "current_location_longitude": "-96.7970",
+            "city_state": "Dallas, TX",
+            "geofence_label": "Dallas market"
+        }));
+        assert_eq!(audit["map_url"], "[redacted]");
+        assert_eq!(audit["tooltip_coordinates"], "[redacted]");
+        assert_eq!(audit["current_location_latitude"], "[redacted]");
+        assert_eq!(audit["current_location_longitude"], "[redacted]");
+        assert_eq!(audit["city_state"], "Dallas, TX");
+        assert_eq!(audit["geofence_label"], "Dallas market");
+    }
+
+    #[test]
     fn tracking_location_trust_scoring_flags_low_trust_and_blocks_automatic_milestones() {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -49966,6 +50204,9 @@ mod tests {
         }
         for required_v1 in [
             "company_scoped_tracking_list",
+            "operator_console_table_saved_views_filters_inspector",
+            "operator_console_check_call_eta_risk_stale_no_gps",
+            "operator_console_customer_updates_audit_trail",
             "tracking_detail_event_history",
             "check_calls_eta_location_milestones",
             "exceptions_customer_updates_export_dashboard",
@@ -50009,7 +50250,15 @@ mod tests {
                 && item.phase == TrackingReleasePhase::Hardening));
         assert!(cut_line
             .iter()
+            .any(|item| item.item == "provider_automation"
+                && item.phase == TrackingReleasePhase::Hardening));
+        assert!(cut_line
+            .iter()
             .any(|item| item.item == "advanced_provider_replay"
+                && item.phase == TrackingReleasePhase::Hardening));
+        assert!(cut_line
+            .iter()
+            .any(|item| item.item == "legal_hold_workflow"
                 && item.phase == TrackingReleasePhase::Hardening));
         assert!(cut_line
             .iter()
@@ -50022,8 +50271,13 @@ mod tests {
         assert!(docs.contains("Moving a v1 blocker"));
         assert!(docs.contains("business owner approval"));
         assert!(docs.contains("rollback plan"));
+        assert!(docs.contains("saved views, filters, inspector"));
+        assert!(docs.contains("stale tracking, no GPS"));
+        assert!(docs.contains("legal hold workflow"));
         assert!(route_docs.contains("Tracking v1 cut line"));
         assert!(route_docs.contains("cannot backfill fake tracking data"));
+        assert!(route_docs.contains("Tracking v1 operator console"));
+        assert!(route_docs.contains("Scope drift approval"));
     }
 
     #[test]

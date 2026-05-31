@@ -31,6 +31,12 @@ pub fn document_routes() -> Router<AppState> {
         )
         .route("/bulk", post(bulk_document_action))
         .route("/duplicates/validate", post(validate_document_duplicate))
+        .route("/packages", post(create_document_package))
+        .route(
+            "/packages/:package_id/download",
+            post(download_document_package),
+        )
+        .route("/merge", post(merge_documents))
         .route(
             "/:id/notes",
             get(list_document_notes).post(create_document_note),
@@ -41,11 +47,17 @@ pub fn document_routes() -> Router<AppState> {
         )
         .route("/:id/audit", get(get_document_audit))
         .route("/:id", get(get_document))
+        .route(
+            "/:id/photo-metadata",
+            get(get_document_photo_metadata).put(update_document_photo_metadata),
+        )
         .route("/:id/duplicates/mark", post(mark_document_duplicate))
         .route("/:id/archive", post(archive_document))
         .route("/:id/delete", post(delete_document))
         .route("/:id/restore", post(restore_document))
         .route("/:id/download", post(download_document))
+        .route("/:id/split", post(split_document))
+        .route("/:id/share", post(share_document))
         .route("/:id/links", post(link_document))
         .route("/:id/links/:link_id", delete(unlink_document))
         .route("/:id/preview", get(preview_document))
@@ -88,6 +100,7 @@ const DOCUMENT_PERMISSION_PURGE: &str = "documents.purge";
 const DOCUMENT_PERMISSION_OCR: &str = "documents.ocr";
 const DOCUMENT_PERMISSION_LINK: &str = "documents.link";
 const DOCUMENT_PERMISSION_EXPORT: &str = "documents.export";
+const DOCUMENT_PERMISSION_SHARE: &str = "documents.share";
 const DOCUMENT_PERMISSION_ADMIN: &str = "documents.admin";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,6 +118,7 @@ enum DocumentPermission {
     Ocr,
     Link,
     Export,
+    Share,
     Admin,
 }
 
@@ -210,6 +224,56 @@ pub struct DocumentComplianceHandoffRequest {
 pub struct DocumentReviewRequest {
     pub action: String,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentShareRequest {
+    pub recipient_type: String,
+    pub recipient: String,
+    pub channel: Option<String>,
+    pub message_id: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPackageRequest {
+    pub package_name: String,
+    pub package_type: String,
+    pub document_ids: Vec<Uuid>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentSplitRequest {
+    pub reason: String,
+    pub parts: Vec<DocumentSplitPartRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentSplitPartRequest {
+    pub file_name: String,
+    pub document_type: Option<String>,
+    pub page_start: i32,
+    pub page_end: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentMergeRequest {
+    pub file_name: String,
+    pub document_type: String,
+    pub document_ids: Vec<Uuid>,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPhotoMetadataRequest {
+    pub captured_at: Option<String>,
+    pub location_latitude: Option<f64>,
+    pub location_longitude: Option<f64>,
+    pub source: Option<String>,
+    pub uploader: Option<String>,
+    pub exif_policy: Option<String>,
+    pub exif_present: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -412,6 +476,56 @@ struct NormalizedDocumentLink {
     linked_record_type: String,
     linked_record_id: Uuid,
     reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentShare {
+    recipient_type: String,
+    recipient: String,
+    channel: String,
+    message_id: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentPackage {
+    package_name: String,
+    package_type: String,
+    document_ids: Vec<Uuid>,
+    reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentSplit {
+    reason: String,
+    parts: Vec<NormalizedDocumentSplitPart>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentSplitPart {
+    file_name: String,
+    document_type: String,
+    page_start: i32,
+    page_end: i32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentMerge {
+    file_name: String,
+    document_type: String,
+    document_ids: Vec<Uuid>,
+    reason: String,
+}
+
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentPhotoMetadata {
+    captured_at: Option<DateTime<Utc>>,
+    location_latitude: Option<f64>,
+    location_longitude: Option<f64>,
+    source: String,
+    uploader: String,
+    exif_policy: String,
+    exif_present: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -640,7 +754,9 @@ pub struct DocumentPreviewResponse {
     pub preview_kind: &'static str,
     pub available: bool,
     pub unavailable_reason: Option<&'static str>,
+    pub signed_url: Option<DocumentSignedUrl>,
     pub redaction: DocumentRedactionSummary,
+    pub watermark: DocumentWatermarkSummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -649,7 +765,130 @@ pub struct DocumentDownloadResponse {
     pub file_name: String,
     pub content_type: String,
     pub download_state: &'static str,
+    pub signed_url: DocumentSignedUrl,
     pub redaction: DocumentRedactionSummary,
+    pub watermark: DocumentWatermarkSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentShareResponse {
+    pub share_id: Uuid,
+    pub document_id: Uuid,
+    pub recipient_type: String,
+    pub recipient: String,
+    pub channel: String,
+    pub delivery_state: String,
+    pub sent_at: DateTime<Utc>,
+    pub actor: String,
+    pub message_id: String,
+    pub redaction: DocumentRedactionSummary,
+    pub watermark: DocumentWatermarkSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPackageResponse {
+    pub package_id: Uuid,
+    pub package_name: String,
+    pub package_type: String,
+    pub package_state: &'static str,
+    pub document_count: usize,
+    pub created_at: DateTime<Utc>,
+    pub created_by: String,
+    pub reason: Option<String>,
+    pub documents: Vec<DocumentPackageItemResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentPackageItemResponse {
+    pub package_order: i32,
+    pub document_id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub status: String,
+    pub redaction: DocumentRedactionSummary,
+    pub watermark: DocumentWatermarkSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPackageDownloadResponse {
+    pub package_id: Uuid,
+    pub download_state: &'static str,
+    pub document_count: i64,
+    pub downloaded_at: DateTime<Utc>,
+    pub downloaded_by: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentSplitResponse {
+    pub operation_id: Uuid,
+    pub source_document_id: Uuid,
+    pub action: &'static str,
+    pub reason: String,
+    pub derived_documents: Vec<DocumentSplitPartResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentSplitPartResponse {
+    pub document: DocumentRecord,
+    pub source_document_id: Uuid,
+    pub page_start: i32,
+    pub page_end: i32,
+    pub package_order: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentMergeResponse {
+    pub operation_id: Uuid,
+    pub action: &'static str,
+    pub merged_document: DocumentRecord,
+    pub source_document_ids: Vec<Uuid>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
+pub struct DocumentPhotoMetadataRecord {
+    pub document_id: Uuid,
+    pub captured_at: Option<DateTime<Utc>>,
+    pub location_latitude: Option<f64>,
+    pub location_longitude: Option<f64>,
+    pub source: String,
+    pub uploader: String,
+    pub exif_policy: String,
+    pub exif_present: bool,
+    pub exif_preserved: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPhotoMetadataResponse {
+    pub metadata: DocumentPhotoMetadataRecord,
+}
+
+#[derive(Debug, FromRow)]
+struct DocumentPackageDownloadRecord {
+    package_id: Uuid,
+    document_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentSignedUrl {
+    pub url: String,
+    pub expires_at: DateTime<Utc>,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentWatermarkSummary {
+    pub applied: bool,
+    pub code: &'static str,
+    pub label: &'static str,
+    pub blocks_external_share: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentWatermarkRecipient {
+    Internal,
+    Customer,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -3498,6 +3737,298 @@ async fn bulk_document_action(
     .into_response()
 }
 
+async fn create_document_package(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentPackageRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let package = match validate_document_package_request(&request) {
+        Ok(package) => package,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let documents =
+        match fetch_document_package_documents(db, company_name, &package.document_ids).await {
+            Ok(documents) => documents,
+            Err("not_found") => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        };
+
+    let response =
+        match document_package_response(&package, &documents, &user, Uuid::new_v4(), Utc::now()) {
+            Ok(response) => response,
+            Err(error) => return api_error(StatusCode::CONFLICT, error),
+        };
+
+    if insert_document_package(db, company_name, &response)
+        .await
+        .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_package_failed");
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit =
+        document_package_audit_event(&user, company_name, &response, correlation_id.as_deref());
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_package_audit_failed",
+        );
+    }
+
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn download_document_package(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(package_id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let package = match fetch_document_package_download_record(db, company_name, package_id).await {
+        Ok(Some(package)) => package,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_package_download_failed",
+            )
+        }
+    };
+
+    let response = document_package_download_response(
+        package.package_id,
+        package.document_count,
+        &user,
+        Utc::now(),
+    );
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_package_download_audit_event(
+        &user,
+        company_name,
+        &response,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_package_download_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+async fn split_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentSplitRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let split = match validate_document_split_request(&request) {
+        Ok(split) => split,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let source = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_split_failed"),
+    };
+    let response = match document_split_response(&source, &split, Uuid::new_v4(), Utc::now()) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::CONFLICT, error),
+    };
+    if insert_document_split_operation(db, company_name, &response)
+        .await
+        .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_split_failed");
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit =
+        document_split_audit_event(&user, company_name, &response, correlation_id.as_deref());
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_split_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn merge_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentMergeRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let merge = match validate_document_merge_request(&request) {
+        Ok(merge) => merge,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let documents =
+        match fetch_document_package_documents(db, company_name, &merge.document_ids).await {
+            Ok(documents) => documents,
+            Err("not_found") => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        };
+    let response = match document_merge_response(&documents, &merge, Uuid::new_v4(), Utc::now()) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::CONFLICT, error),
+    };
+    if insert_document_merge_operation(db, company_name, &response)
+        .await
+        .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_merge_failed");
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit =
+        document_merge_audit_event(&user, company_name, &response, correlation_id.as_deref());
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_merge_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn get_document_photo_metadata(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_photo_metadata(db, company_name, id).await {
+        Ok(Some(metadata)) => Json(DocumentPhotoMetadataResponse { metadata }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_photo_metadata_query_failed",
+        ),
+    }
+}
+
+async fn update_document_photo_metadata(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentPhotoMetadataRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let metadata = match validate_document_photo_metadata_request(&request) {
+        Ok(metadata) => metadata,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_photo_metadata_query_failed",
+            )
+        }
+    };
+    let response = match document_photo_metadata_response(&document, &metadata, Utc::now()) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if upsert_document_photo_metadata(db, company_name, &response.metadata)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_photo_metadata_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_photo_metadata_audit_event(
+        &user,
+        company_name,
+        &response.metadata,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_photo_metadata_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
 async fn archive_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3715,7 +4246,7 @@ async fn preview_document(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_preview_failed"),
     };
 
-    let response = document_preview_response(&record);
+    let response = document_preview_response_for_user(&record, company_name, &user, Utc::now());
     let correlation_id = correlation_id_from_headers(&headers);
     let audit = document_preview_audit_event(
         &user,
@@ -3782,7 +4313,7 @@ async fn download_document(
         }
     };
 
-    let response = match document_download_response(&record) {
+    let response = match document_download_response(&record, company_name, &user, Utc::now()) {
         Ok(response) => response,
         Err(error) => return api_error(StatusCode::CONFLICT, error),
     };
@@ -3793,12 +4324,94 @@ async fn download_document(
         company_name,
         id,
         &record.file_name,
+        &response.signed_url,
+        &response.watermark,
         correlation_id.as_deref(),
     );
     if write_search_audit(db, audit).await.is_err() {
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "document_download_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+async fn share_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentShareRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Share).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let share = match validate_document_share_request(&request) {
+        Ok(share) => share,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let record = match sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        select id, entity_type, entity_id, file_name, document_type, status,
+               coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
+               coalesce(nullif(source, ''), 'upload') as source,
+               external_source_id,
+               coalesce(received_at, created_at) as received_at,
+               created_at, updated_at
+        from documents
+        where id = $1
+          and company_name = $2
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_share_failed"),
+    };
+
+    let share_id = Uuid::new_v4();
+    let response = match document_share_response(&record, &share, &user, share_id, Utc::now()) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::CONFLICT, error),
+    };
+
+    if insert_document_external_share(db, company_name, &record, &response, share.note.as_deref())
+        .await
+        .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_share_failed");
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_share_audit_event(
+        &user,
+        company_name,
+        &record,
+        &response,
+        share.note.as_deref(),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_share_audit_failed",
         );
     }
 
@@ -4427,6 +5040,66 @@ async fn fetch_document_record(
     .await
 }
 
+async fn fetch_document_package_documents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_ids: &[Uuid],
+) -> Result<Vec<DocumentRecord>, &'static str> {
+    let mut documents = Vec::with_capacity(document_ids.len());
+    for document_id in document_ids {
+        match fetch_document_record(db, company_name, *document_id).await {
+            Ok(Some(document)) => documents.push(document),
+            Ok(None) => return Err("not_found"),
+            Err(_) => return Err("document_package_document_query_failed"),
+        }
+    }
+    Ok(documents)
+}
+
+async fn fetch_document_package_download_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    package_id: Uuid,
+) -> Result<Option<DocumentPackageDownloadRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentPackageDownloadRecord>(
+        r#"
+        select p.id as package_id,
+               count(i.document_id)::bigint as document_count
+        from document_packages p
+        left join document_package_items i
+          on i.package_id = p.id
+         and i.company_name = p.company_name
+        where p.company_name = $1
+          and p.id = $2
+        group by p.id
+        "#,
+    )
+    .bind(company_name)
+    .bind(package_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_document_photo_metadata(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentPhotoMetadataRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentPhotoMetadataRecord>(
+        r#"
+        select document_id, captured_at, location_latitude, location_longitude,
+               source, uploader, exif_policy, exif_present, exif_preserved, updated_at
+        from document_photo_metadata
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
 async fn document_bulk_owner_exists(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -4580,7 +5253,7 @@ async fn apply_document_bulk_download_action(
     document: DocumentRecord,
     correlation_id: Option<&str>,
 ) -> DocumentBulkActionResult {
-    let download = match document_download_response(&document) {
+    let download = match document_download_response(&document, company_name, user, Utc::now()) {
         Ok(response) => response,
         Err(error) => return document_bulk_failure(document.id, bulk.action_token, error),
     };
@@ -4589,6 +5262,8 @@ async fn apply_document_bulk_download_action(
         company_name,
         document.id,
         &document.file_name,
+        &download.signed_url,
+        &download.watermark,
         correlation_id,
     );
     if write_search_audit(db, audit).await.is_err() {
@@ -4940,6 +5615,7 @@ fn document_permission_name(permission: DocumentPermission) -> &'static str {
         DocumentPermission::Ocr => DOCUMENT_PERMISSION_OCR,
         DocumentPermission::Link => DOCUMENT_PERMISSION_LINK,
         DocumentPermission::Export => DOCUMENT_PERMISSION_EXPORT,
+        DocumentPermission::Share => DOCUMENT_PERMISSION_SHARE,
         DocumentPermission::Admin => DOCUMENT_PERMISSION_ADMIN,
     }
 }
@@ -5574,6 +6250,9 @@ fn document_review_audit_event(
 
 fn document_download_response(
     record: &DocumentRecord,
+    company_name: &str,
+    user: &AuthUser,
+    now: DateTime<Utc>,
 ) -> Result<DocumentDownloadResponse, &'static str> {
     match document_download_block_reason(record) {
         Some(reason) => Err(reason),
@@ -5582,7 +6261,16 @@ fn document_download_response(
             file_name: document_redacted_display_file_name(record),
             content_type: document_preview_content_type(&record.file_name),
             download_state: "ready",
+            signed_url: document_signed_url(
+                company_name,
+                record.id,
+                user,
+                "download",
+                &document_signed_url_object_key(company_name, record.id),
+                now,
+            ),
             redaction: document_redaction_summary(record, DocumentRedactionSurface::Download),
+            watermark: document_watermark_summary(record, DocumentWatermarkRecipient::Internal),
         }),
     }
 }
@@ -5609,6 +6297,8 @@ fn document_download_audit_event(
     company_name: &str,
     document_id: Uuid,
     file_name: &str,
+    signed_url: &DocumentSignedUrl,
+    watermark: &DocumentWatermarkSummary,
     correlation_id: Option<&str>,
 ) -> SearchAuditEvent {
     SearchAuditEvent::new(
@@ -5619,6 +6309,10 @@ fn document_download_audit_event(
             "file_name": redact_document_sensitive_text(file_name),
             "downloaded_by": user.email,
             "downloaded_at": Utc::now().to_rfc3339(),
+            "signed_url_action": signed_url.action,
+            "signed_url_expires_at": signed_url.expires_at.to_rfc3339(),
+            "watermark_code": watermark.code,
+            "watermark_blocks_external_share": watermark.blocks_external_share,
             "custody": document_custody_evidence(user, "download", "documents", "operator_download"),
         }),
         1,
@@ -5651,7 +6345,11 @@ fn document_preview_audit_event(
             "preview_kind": preview.preview_kind,
             "available": preview.available,
             "unavailable_reason": preview.unavailable_reason,
+            "signed_url_action": preview.signed_url.as_ref().map(|url| url.action.as_str()),
+            "signed_url_expires_at": preview.signed_url.as_ref().map(|url| url.expires_at.to_rfc3339()),
             "redaction_policy": preview.redaction.policy,
+            "watermark_code": preview.watermark.code,
+            "watermark_blocks_external_share": preview.watermark.blocks_external_share,
             "previewed_by": user.email.as_str(),
             "previewed_at": Utc::now().to_rfc3339(),
             "custody": document_custody_evidence(user, "preview", "documents", "preview_panel"),
@@ -5663,6 +6361,230 @@ fn document_preview_audit_event(
     .with_route("/api/documents/:id/preview")
     .with_operation("document_previewed")
     .with_record(Some("document"), Some(&document.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_share_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document: &DocumentRecord,
+    share: &DocumentShareResponse,
+    note: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("share"),
+        "documents",
+        json!({
+            "action": "external_share",
+            "share_id": share.share_id,
+            "document_id": document.id,
+            "document_type": document.document_type.as_str(),
+            "file_name": redact_document_sensitive_text(&document.file_name),
+            "recipient_type": share.recipient_type,
+            "recipient": redact_document_sensitive_text(&share.recipient),
+            "channel": share.channel,
+            "delivery_state": share.delivery_state,
+            "sent_at": share.sent_at.to_rfc3339(),
+            "actor": share.actor,
+            "message_id": share.message_id,
+            "note": note.map(redact_document_sensitive_text),
+            "redaction_policy": share.redaction.policy,
+            "watermark_code": share.watermark.code,
+            "watermark_blocks_external_share": share.watermark.blocks_external_share,
+            "custody": document_custody_evidence(user, "share", "documents", share.recipient_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/share")
+    .with_operation("document_external_shared")
+    .with_record(Some("document"), Some(&document.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_package_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    package: &DocumentPackageResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let document_ids = package
+        .documents
+        .iter()
+        .map(|item| item.document_id.to_string())
+        .collect::<Vec<_>>();
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("package"),
+        "documents",
+        json!({
+            "action": "package_created",
+            "package_id": package.package_id,
+            "package_name": redact_document_sensitive_text(&package.package_name),
+            "package_type": package.package_type,
+            "package_state": package.package_state,
+            "document_count": package.document_count,
+            "document_ids": document_ids,
+            "reason": package.reason.as_deref().map(redact_document_sensitive_text),
+            "created_by": package.created_by,
+            "created_at": package.created_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "package", "documents", package.package_type.as_str()),
+        }),
+        package.document_count,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/packages")
+    .with_operation("document_package_created")
+    .with_record(Some("document_package"), Some(&package.package_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_package_download_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    download: &DocumentPackageDownloadResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("package_download"),
+        "documents",
+        json!({
+            "action": "package_download",
+            "package_id": download.package_id,
+            "download_state": download.download_state,
+            "document_count": download.document_count,
+            "downloaded_by": download.downloaded_by,
+            "downloaded_at": download.downloaded_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "package_download", "document_packages", "operator_download"),
+        }),
+        download.document_count.max(0) as usize,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/packages/:package_id/download")
+    .with_operation("document_package_downloaded")
+    .with_record(Some("document_package"), Some(&download.package_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_split_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    split: &DocumentSplitResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let derived_document_ids = split
+        .derived_documents
+        .iter()
+        .map(|item| item.document.id.to_string())
+        .collect::<Vec<_>>();
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("split"),
+        "documents",
+        json!({
+            "action": "split",
+            "operation_id": split.operation_id,
+            "source_document_id": split.source_document_id,
+            "derived_document_ids": derived_document_ids,
+            "derived_document_count": split.derived_documents.len(),
+            "reason": redact_document_sensitive_text(&split.reason),
+            "actor": user.email,
+            "custody": document_custody_evidence(user, "split", "documents", "derived_documents"),
+        }),
+        split.derived_documents.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/split")
+    .with_operation("document_split")
+    .with_record(
+        Some("document"),
+        Some(&split.source_document_id.to_string()),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_merge_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    merge: &DocumentMergeResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let source_document_ids = merge
+        .source_document_ids
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>();
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("merge"),
+        "documents",
+        json!({
+            "action": "merge",
+            "operation_id": merge.operation_id,
+            "merged_document_id": merge.merged_document.id,
+            "source_document_ids": source_document_ids,
+            "source_document_count": merge.source_document_ids.len(),
+            "reason": redact_document_sensitive_text(&merge.reason),
+            "actor": user.email,
+            "custody": document_custody_evidence(user, "merge", "documents", "merged_document"),
+        }),
+        merge.source_document_ids.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/merge")
+    .with_operation("document_merged")
+    .with_record(
+        Some("document"),
+        Some(&merge.merged_document.id.to_string()),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_photo_metadata_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    metadata: &DocumentPhotoMetadataRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("photo_metadata"),
+        "documents",
+        json!({
+            "action": "photo_metadata_updated",
+            "document_id": metadata.document_id,
+            "captured_at": metadata.captured_at.map(|value| value.to_rfc3339()),
+            "location_latitude": metadata.location_latitude,
+            "location_longitude": metadata.location_longitude,
+            "source": metadata.source,
+            "uploader": redact_document_sensitive_text(&metadata.uploader),
+            "exif_policy": metadata.exif_policy,
+            "exif_present": metadata.exif_present,
+            "exif_preserved": metadata.exif_preserved,
+            "updated_at": metadata.updated_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "photo_metadata", "documents", "photo_inspector"),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/photo-metadata")
+    .with_operation("document_photo_metadata_updated")
+    .with_record(Some("document"), Some(&metadata.document_id.to_string()))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -6351,6 +7273,254 @@ fn document_requires_restricted_redaction(record: &DocumentRecord) -> bool {
     document_redaction_policy(record) != "standard"
 }
 
+fn document_watermark_summary(
+    record: &DocumentRecord,
+    recipient: DocumentWatermarkRecipient,
+) -> DocumentWatermarkSummary {
+    let status = normalize_document_token(&record.status);
+    let (code, label, blocks_external_share) = match status.as_str() {
+        "legal_hold" | "legalhold" | "hold" => ("legal_hold", "LEGAL HOLD", true),
+        "void" | "voided" | "cancelled" | "canceled" => ("void", "VOID", true),
+        "archived" => ("archived", "ARCHIVED", false),
+        "duplicate" | "duplicated" => ("duplicate", "DUPLICATE", false),
+        _ => match recipient {
+            DocumentWatermarkRecipient::Internal => ("internal", "INTERNAL", true),
+            DocumentWatermarkRecipient::Customer => ("customer_copy", "CUSTOMER COPY", false),
+        },
+    };
+
+    DocumentWatermarkSummary {
+        applied: true,
+        code,
+        label,
+        blocks_external_share,
+    }
+}
+
+fn document_watermark_allows_external_share(
+    record: &DocumentRecord,
+    recipient: DocumentWatermarkRecipient,
+) -> bool {
+    !document_watermark_summary(record, recipient).blocks_external_share
+}
+
+fn document_share_response(
+    record: &DocumentRecord,
+    share: &NormalizedDocumentShare,
+    user: &AuthUser,
+    share_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<DocumentShareResponse, &'static str> {
+    if !document_scan_allows_external_action(&record.virus_scan_status) {
+        return Err("document_share_scan_not_clean");
+    }
+
+    let watermark = document_watermark_summary(record, DocumentWatermarkRecipient::Customer);
+    if watermark.blocks_external_share {
+        return Err("document_share_watermark_blocked");
+    }
+
+    Ok(DocumentShareResponse {
+        share_id,
+        document_id: record.id,
+        recipient_type: share.recipient_type.clone(),
+        recipient: share.recipient.clone(),
+        channel: share.channel.clone(),
+        delivery_state: "sent".to_string(),
+        sent_at: now,
+        actor: user.email.clone(),
+        message_id: share
+            .message_id
+            .clone()
+            .unwrap_or_else(|| format!("document-share-{share_id}")),
+        redaction: document_redaction_summary(record, DocumentRedactionSurface::ExternalShare),
+        watermark,
+    })
+}
+
+fn document_package_response(
+    package: &NormalizedDocumentPackage,
+    documents: &[DocumentRecord],
+    user: &AuthUser,
+    package_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<DocumentPackageResponse, &'static str> {
+    if documents.len() != package.document_ids.len() {
+        return Err("document_package_document_not_found");
+    }
+
+    let mut items = Vec::with_capacity(documents.len());
+    for (index, document) in documents.iter().enumerate() {
+        if !document_scan_allows_external_action(&document.virus_scan_status) {
+            return Err("document_package_scan_not_clean");
+        }
+        items.push(DocumentPackageItemResponse {
+            package_order: (index + 1) as i32,
+            document_id: document.id,
+            file_name: document_redacted_display_file_name(document),
+            document_type: document.document_type.clone(),
+            status: document.status.clone(),
+            redaction: document_redaction_summary(document, DocumentRedactionSurface::Download),
+            watermark: document_watermark_summary(document, DocumentWatermarkRecipient::Internal),
+        });
+    }
+
+    Ok(DocumentPackageResponse {
+        package_id,
+        package_name: package.package_name.clone(),
+        package_type: package.package_type.clone(),
+        package_state: "ready",
+        document_count: items.len(),
+        created_at: now,
+        created_by: user.email.clone(),
+        reason: package.reason.clone(),
+        documents: items,
+    })
+}
+
+fn document_package_download_response(
+    package_id: Uuid,
+    document_count: i64,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentPackageDownloadResponse {
+    DocumentPackageDownloadResponse {
+        package_id,
+        download_state: "ready",
+        document_count,
+        downloaded_at: now,
+        downloaded_by: user.email.clone(),
+    }
+}
+
+fn document_split_response(
+    source: &DocumentRecord,
+    split: &NormalizedDocumentSplit,
+    operation_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<DocumentSplitResponse, &'static str> {
+    if document_preview_content_type(&source.file_name) != "application/pdf" {
+        return Err("document_split_pdf_required");
+    }
+    if !document_scan_allows_external_action(&source.virus_scan_status) {
+        return Err("document_split_scan_not_clean");
+    }
+
+    let mut derived_documents = Vec::with_capacity(split.parts.len());
+    for (index, part) in split.parts.iter().enumerate() {
+        let document = DocumentRecord {
+            id: Uuid::from_u128(operation_id.as_u128().saturating_add(index as u128 + 1)),
+            entity_type: source.entity_type.clone(),
+            entity_id: source.entity_id,
+            file_name: part.file_name.clone(),
+            document_type: part.document_type.clone(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "pending".to_string(),
+            source: "split".to_string(),
+            external_source_id: Some(source.id.to_string()),
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        derived_documents.push(DocumentSplitPartResponse {
+            document,
+            source_document_id: source.id,
+            page_start: part.page_start,
+            page_end: part.page_end,
+            package_order: (index + 1) as i32,
+        });
+    }
+
+    Ok(DocumentSplitResponse {
+        operation_id,
+        source_document_id: source.id,
+        action: "split",
+        reason: split.reason.clone(),
+        derived_documents,
+    })
+}
+
+fn document_merge_response(
+    documents: &[DocumentRecord],
+    merge: &NormalizedDocumentMerge,
+    operation_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<DocumentMergeResponse, &'static str> {
+    if documents.len() != merge.document_ids.len() {
+        return Err("document_merge_document_not_found");
+    }
+    for document in documents {
+        if !document_scan_allows_external_action(&document.virus_scan_status) {
+            return Err("document_merge_scan_not_clean");
+        }
+    }
+    let first = documents
+        .first()
+        .ok_or("document_merge_document_count_invalid")?;
+    let source_document_ids = documents
+        .iter()
+        .map(|document| document.id)
+        .collect::<Vec<_>>();
+    let merged_document = DocumentRecord {
+        id: operation_id,
+        entity_type: first.entity_type.clone(),
+        entity_id: first.entity_id,
+        file_name: merge.file_name.clone(),
+        document_type: merge.document_type.clone(),
+        status: "uploaded".to_string(),
+        virus_scan_status: "pending".to_string(),
+        source: "merge".to_string(),
+        external_source_id: Some(
+            source_document_ids
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        received_at: now,
+        created_at: now,
+        updated_at: now,
+    };
+
+    Ok(DocumentMergeResponse {
+        operation_id,
+        action: "merge",
+        merged_document,
+        source_document_ids,
+        reason: merge.reason.clone(),
+    })
+}
+
+fn document_photo_metadata_response(
+    document: &DocumentRecord,
+    metadata: &NormalizedDocumentPhotoMetadata,
+    now: DateTime<Utc>,
+) -> Result<DocumentPhotoMetadataResponse, &'static str> {
+    if !document_is_photo_or_image(document) {
+        return Err("document_photo_metadata_photo_required");
+    }
+    let exif_preserved = metadata.exif_present && metadata.exif_policy == "preserve";
+    Ok(DocumentPhotoMetadataResponse {
+        metadata: DocumentPhotoMetadataRecord {
+            document_id: document.id,
+            captured_at: metadata.captured_at,
+            location_latitude: metadata.location_latitude,
+            location_longitude: metadata.location_longitude,
+            source: metadata.source.clone(),
+            uploader: metadata.uploader.clone(),
+            exif_policy: metadata.exif_policy.clone(),
+            exif_present: metadata.exif_present,
+            exif_preserved,
+            updated_at: now,
+        },
+    })
+}
+
+fn document_is_photo_or_image(document: &DocumentRecord) -> bool {
+    normalize_document_token(&document.document_type) == "photo"
+        || document_preview_kind(&document_preview_content_type(&document.file_name)) == "image"
+}
+
 fn document_redacted_display_file_name(record: &DocumentRecord) -> String {
     if document_requires_restricted_redaction(record) {
         format!(
@@ -6383,17 +7553,44 @@ fn document_file_extension(file_name: &str) -> String {
 }
 
 fn document_preview_response(record: &DocumentRecord) -> DocumentPreviewResponse {
+    document_preview_response_inner(record, None)
+}
+
+fn document_preview_response_for_user(
+    record: &DocumentRecord,
+    company_name: &str,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentPreviewResponse {
+    document_preview_response_inner(
+        record,
+        Some(document_signed_url(
+            company_name,
+            record.id,
+            user,
+            "preview",
+            &document_signed_url_object_key(company_name, record.id),
+            now,
+        )),
+    )
+}
+
+fn document_preview_response_inner(
+    record: &DocumentRecord,
+    signed_url: Option<DocumentSignedUrl>,
+) -> DocumentPreviewResponse {
     let content_type = document_preview_content_type(&record.file_name);
     let preview_kind = document_preview_kind(&content_type);
     let scan_clean = document_scan_allows_external_action(&record.virus_scan_status);
     let supported = preview_kind != "unsupported";
+    let available = scan_clean && supported;
 
     DocumentPreviewResponse {
         document_id: record.id,
         file_name: document_redacted_display_file_name(record),
         content_type,
         preview_kind,
-        available: scan_clean && supported,
+        available,
         unavailable_reason: if !scan_clean {
             Some("scan_not_clean")
         } else if !supported {
@@ -6401,7 +7598,9 @@ fn document_preview_response(record: &DocumentRecord) -> DocumentPreviewResponse
         } else {
             None
         },
+        signed_url: available.then_some(()).and(signed_url),
         redaction: document_redaction_summary(record, DocumentRedactionSurface::Preview),
+        watermark: document_watermark_summary(record, DocumentWatermarkRecipient::Internal),
     }
 }
 
@@ -7105,6 +8304,262 @@ fn validate_document_note_request(
     })
 }
 
+fn validate_document_share_request(
+    request: &DocumentShareRequest,
+) -> Result<NormalizedDocumentShare, &'static str> {
+    let recipient_type = normalize_document_share_recipient_type(&request.recipient_type)
+        .ok_or("invalid_document_share_recipient_type")?;
+    let channel = normalize_document_share_channel(request.channel.as_deref())?;
+    let recipient = request.recipient.trim().to_ascii_lowercase();
+    if !document_share_recipient_is_valid(&recipient, &channel) {
+        return Err("invalid_document_share_recipient");
+    }
+    let message_id = request
+        .message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(160).collect::<String>());
+    let note = request
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentShare {
+        recipient_type,
+        recipient,
+        channel,
+        message_id,
+        note,
+    })
+}
+
+fn validate_document_package_request(
+    request: &DocumentPackageRequest,
+) -> Result<NormalizedDocumentPackage, &'static str> {
+    let package_name = request
+        .package_name
+        .trim()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    if package_name.is_empty() {
+        return Err("document_package_name_required");
+    }
+    let package_type = normalize_document_package_type(&request.package_type)
+        .ok_or("invalid_document_package_type")?;
+    if request.document_ids.is_empty() {
+        return Err("document_package_document_required");
+    }
+    if request.document_ids.len() > 50 {
+        return Err("document_package_document_limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    for document_id in &request.document_ids {
+        if !seen.insert(*document_id) {
+            return Err("document_package_duplicate_document");
+        }
+    }
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentPackage {
+        package_name,
+        package_type,
+        document_ids: request.document_ids.clone(),
+        reason,
+    })
+}
+
+fn validate_document_split_request(
+    request: &DocumentSplitRequest,
+) -> Result<NormalizedDocumentSplit, &'static str> {
+    let reason = normalize_document_required_reason(
+        Some(&request.reason),
+        "document_split_reason_required",
+    )?;
+    if request.parts.is_empty() {
+        return Err("document_split_part_required");
+    }
+    if request.parts.len() > 50 {
+        return Err("document_split_part_limit_exceeded");
+    }
+    let mut parts = Vec::with_capacity(request.parts.len());
+    for part in &request.parts {
+        if part.page_start < 1 || part.page_end < part.page_start {
+            return Err("invalid_document_split_page_range");
+        }
+        if document_preview_content_type(&part.file_name) != "application/pdf" {
+            return Err("document_split_pdf_required");
+        }
+        let file_name = normalize_document_file_name(&part.file_name)?;
+        let document_type = match part.document_type.as_deref() {
+            Some(value) if !value.trim().is_empty() => normalize_document_classification(value)?,
+            _ => "custom".to_string(),
+        };
+        parts.push(NormalizedDocumentSplitPart {
+            file_name,
+            document_type,
+            page_start: part.page_start,
+            page_end: part.page_end,
+        });
+    }
+    Ok(NormalizedDocumentSplit { reason, parts })
+}
+
+fn validate_document_merge_request(
+    request: &DocumentMergeRequest,
+) -> Result<NormalizedDocumentMerge, &'static str> {
+    if request.document_ids.len() < 2 {
+        return Err("document_merge_document_count_invalid");
+    }
+    if request.document_ids.len() > 50 {
+        return Err("document_merge_document_limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    for document_id in &request.document_ids {
+        if !seen.insert(*document_id) {
+            return Err("document_merge_duplicate_document");
+        }
+    }
+    if document_preview_content_type(&request.file_name) != "application/pdf" {
+        return Err("document_merge_pdf_required");
+    }
+    let file_name = normalize_document_file_name(&request.file_name)?;
+    let document_type = normalize_document_classification(&request.document_type)?;
+    let reason = normalize_document_required_reason(
+        Some(&request.reason),
+        "document_merge_reason_required",
+    )?;
+    Ok(NormalizedDocumentMerge {
+        file_name,
+        document_type,
+        document_ids: request.document_ids.clone(),
+        reason,
+    })
+}
+
+fn validate_document_photo_metadata_request(
+    request: &DocumentPhotoMetadataRequest,
+) -> Result<NormalizedDocumentPhotoMetadata, &'static str> {
+    let captured_at = match request.captured_at.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => Some(
+            DateTime::parse_from_rfc3339(value)
+                .map(|value| value.with_timezone(&Utc))
+                .map_err(|_| "invalid_document_photo_captured_at")?,
+        ),
+        _ => None,
+    };
+    let location_latitude = request.location_latitude;
+    if let Some(latitude) = location_latitude {
+        if !(-90.0..=90.0).contains(&latitude) {
+            return Err("invalid_document_photo_latitude");
+        }
+    }
+    let location_longitude = request.location_longitude;
+    if let Some(longitude) = location_longitude {
+        if !(-180.0..=180.0).contains(&longitude) {
+            return Err("invalid_document_photo_longitude");
+        }
+    }
+    let source = normalize_document_photo_source(request.source.as_deref())?;
+    let uploader = request
+        .uploader
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(200).collect::<String>())
+        .unwrap_or_else(|| "unknown".to_string());
+    let exif_policy = normalize_document_photo_exif_policy(request.exif_policy.as_deref())?;
+    let exif_present = request.exif_present.unwrap_or(false);
+
+    Ok(NormalizedDocumentPhotoMetadata {
+        captured_at,
+        location_latitude,
+        location_longitude,
+        source,
+        uploader,
+        exif_policy,
+        exif_present,
+    })
+}
+
+fn normalize_document_photo_source(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("upload") => Ok("upload".to_string()),
+        Some("driver_mobile")
+        | Some("customer_portal")
+        | Some("carrier_portal")
+        | Some("api")
+        | Some("email")
+        | Some("import") => Ok(normalize_document_token(value.unwrap_or_default())),
+        _ => Err("invalid_document_photo_source"),
+    }
+}
+
+fn normalize_document_photo_exif_policy(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("strip") => Ok("strip".to_string()),
+        Some("preserve") => Ok("preserve".to_string()),
+        _ => Err("invalid_document_photo_exif_policy"),
+    }
+}
+
+fn normalize_document_package_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "billing" | "claims" | "carrier_onboarding" | "customer_request" => {
+            Some(normalize_document_token(value))
+        }
+        "claim" => Some("claims".to_string()),
+        "carrier" | "carrier_packet" => Some("carrier_onboarding".to_string()),
+        "customer" => Some("customer_request".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_document_share_recipient_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "customer" | "carrier" | "driver" | "accounting" | "compliance" | "claims" => {
+            Some(normalize_document_token(value))
+        }
+        "claim" => Some("claims".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_document_share_channel(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("email") => Ok("email".to_string()),
+        Some("portal") | Some("api") => Ok(normalize_document_token(value.unwrap_or_default())),
+        _ => Err("invalid_document_share_channel"),
+    }
+}
+
+fn document_share_recipient_is_valid(recipient: &str, channel: &str) -> bool {
+    if recipient.is_empty() || recipient.len() > 320 {
+        return false;
+    }
+    if channel == "email" {
+        let Some((local, domain)) = recipient.split_once('@') else {
+            return false;
+        };
+        return !local.is_empty()
+            && domain.contains('.')
+            && domain
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'));
+    }
+    recipient
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.' | '@'))
+}
+
 fn validate_document_note_update_request(
     request: &DocumentNoteUpdateRequest,
     current_visibility: &str,
@@ -7160,6 +8615,26 @@ fn normalize_document_note_text(
         .filter(|value| !value.is_empty())
         .ok_or(missing_error)?;
     Ok(note.chars().take(2_000).collect())
+}
+
+fn normalize_document_required_reason(
+    value: Option<&str>,
+    missing_error: &'static str,
+) -> Result<String, &'static str> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>())
+        .ok_or(missing_error)
+}
+
+fn normalize_document_file_name(value: &str) -> Result<String, &'static str> {
+    let file_name = value.trim().chars().take(255).collect::<String>();
+    if file_name.is_empty() {
+        Err("file_name_required")
+    } else {
+        Ok(file_name)
+    }
 }
 
 fn normalize_document_note_reason(
@@ -7371,6 +8846,262 @@ async fn insert_document_lifecycle_action(
     .bind(reason)
     .bind(user.id)
     .bind(&user.email)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_document_external_share(
+    db: &PgPool,
+    company_name: &str,
+    document: &DocumentRecord,
+    share: &DocumentShareResponse,
+    note: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_external_shares (
+            id, company_name, document_id, recipient_type, recipient, channel,
+            delivery_state, sent_at, actor_email, message_id, note,
+            redaction_policy, watermark_code
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(share.share_id)
+    .bind(company_name)
+    .bind(document.id)
+    .bind(&share.recipient_type)
+    .bind(&share.recipient)
+    .bind(&share.channel)
+    .bind(&share.delivery_state)
+    .bind(share.sent_at)
+    .bind(&share.actor)
+    .bind(&share.message_id)
+    .bind(note)
+    .bind(share.redaction.policy)
+    .bind(share.watermark.code)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_document_package(
+    db: &PgPool,
+    company_name: &str,
+    package: &DocumentPackageResponse,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into document_packages (
+            id, company_name, package_name, package_type, package_state,
+            document_count, created_by_email, reason, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "#,
+    )
+    .bind(package.package_id)
+    .bind(company_name)
+    .bind(&package.package_name)
+    .bind(&package.package_type)
+    .bind(package.package_state)
+    .bind(package.document_count as i32)
+    .bind(&package.created_by)
+    .bind(package.reason.as_deref())
+    .bind(package.created_at)
+    .execute(&mut *tx)
+    .await?;
+
+    for item in &package.documents {
+        sqlx::query(
+            r#"
+            insert into document_package_items (
+                id, company_name, package_id, package_order, document_id,
+                file_name, document_type, document_status, redaction_policy, watermark_code
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(package.package_id)
+        .bind(item.package_order)
+        .bind(item.document_id)
+        .bind(&item.file_name)
+        .bind(&item.document_type)
+        .bind(&item.status)
+        .bind(item.redaction.policy)
+        .bind(item.watermark.code)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+async fn insert_document_split_operation(
+    db: &PgPool,
+    company_name: &str,
+    split: &DocumentSplitResponse,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into document_derived_operations (
+            id, company_name, operation_type, source_document_id, result_document_id,
+            reason, created_at
+        )
+        values ($1, $2, 'split', $3, null, $4, now())
+        "#,
+    )
+    .bind(split.operation_id)
+    .bind(company_name)
+    .bind(split.source_document_id)
+    .bind(&split.reason)
+    .execute(&mut *tx)
+    .await?;
+
+    for item in &split.derived_documents {
+        insert_derived_document_row(&mut tx, company_name, &item.document).await?;
+        sqlx::query(
+            r#"
+            insert into document_derived_operation_items (
+                id, company_name, operation_id, source_document_id, result_document_id,
+                item_order, page_start, page_end
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(split.operation_id)
+        .bind(split.source_document_id)
+        .bind(item.document.id)
+        .bind(item.package_order)
+        .bind(item.page_start)
+        .bind(item.page_end)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+async fn insert_document_merge_operation(
+    db: &PgPool,
+    company_name: &str,
+    merge: &DocumentMergeResponse,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    insert_derived_document_row(&mut tx, company_name, &merge.merged_document).await?;
+    sqlx::query(
+        r#"
+        insert into document_derived_operations (
+            id, company_name, operation_type, source_document_id, result_document_id,
+            reason, created_at
+        )
+        values ($1, $2, 'merge', null, $3, $4, now())
+        "#,
+    )
+    .bind(merge.operation_id)
+    .bind(company_name)
+    .bind(merge.merged_document.id)
+    .bind(&merge.reason)
+    .execute(&mut *tx)
+    .await?;
+
+    for (index, document_id) in merge.source_document_ids.iter().enumerate() {
+        sqlx::query(
+            r#"
+            insert into document_derived_operation_items (
+                id, company_name, operation_id, source_document_id, result_document_id,
+                item_order, page_start, page_end
+            )
+            values ($1, $2, $3, $4, $5, $6, null, null)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(merge.operation_id)
+        .bind(*document_id)
+        .bind(merge.merged_document.id)
+        .bind((index + 1) as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+async fn insert_derived_document_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    document: &DocumentRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into documents (
+            id, company_name, entity_type, entity_id, file_name, document_type,
+            status, virus_scan_status, source, external_source_id, received_at,
+            created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(document.id)
+    .bind(company_name)
+    .bind(&document.entity_type)
+    .bind(document.entity_id)
+    .bind(&document.file_name)
+    .bind(&document.document_type)
+    .bind(&document.status)
+    .bind(&document.virus_scan_status)
+    .bind(&document.source)
+    .bind(document.external_source_id.as_deref())
+    .bind(document.received_at)
+    .bind(document.created_at)
+    .bind(document.updated_at)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+async fn upsert_document_photo_metadata(
+    db: &PgPool,
+    company_name: &str,
+    metadata: &DocumentPhotoMetadataRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_photo_metadata (
+            company_name, document_id, captured_at, location_latitude, location_longitude,
+            source, uploader, exif_policy, exif_present, exif_preserved, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        on conflict (company_name, document_id) do update set
+            captured_at = excluded.captured_at,
+            location_latitude = excluded.location_latitude,
+            location_longitude = excluded.location_longitude,
+            source = excluded.source,
+            uploader = excluded.uploader,
+            exif_policy = excluded.exif_policy,
+            exif_present = excluded.exif_present,
+            exif_preserved = excluded.exif_preserved,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(metadata.document_id)
+    .bind(metadata.captured_at)
+    .bind(metadata.location_latitude)
+    .bind(metadata.location_longitude)
+    .bind(&metadata.source)
+    .bind(&metadata.uploader)
+    .bind(&metadata.exif_policy)
+    .bind(metadata.exif_present)
+    .bind(metadata.exif_preserved)
+    .bind(metadata.updated_at)
     .execute(db)
     .await
     .map(|_| ())
@@ -7880,6 +9611,38 @@ fn document_storage_contract_for_object(
         encryption: "AES256",
         metadata,
     })
+}
+
+fn document_signed_url(
+    company_name: &str,
+    document_id: Uuid,
+    user: &AuthUser,
+    action: &str,
+    object_key: &str,
+    now: DateTime<Utc>,
+) -> DocumentSignedUrl {
+    let action = normalize_document_token(action);
+    let expires_at = now + Duration::minutes(15);
+    let tenant = document_storage_company_slug(company_name);
+    let url = format!(
+        "/api/documents/{}/signed-url?tenant={}&action={}&user={}&object={}&expires={}",
+        document_id,
+        urlencoding::encode(&tenant),
+        urlencoding::encode(&action),
+        user.id,
+        urlencoding::encode(object_key),
+        urlencoding::encode(&expires_at.to_rfc3339())
+    );
+    DocumentSignedUrl {
+        url,
+        expires_at,
+        action,
+    }
+}
+
+fn document_signed_url_object_key(company_name: &str, document_id: Uuid) -> String {
+    let tenant = document_storage_company_slug(company_name);
+    format!("tenants/{tenant}/documents/{tenant}/{document_id}/original/unhashed")
 }
 
 fn document_original_bytes_mutation_allowed(action: &str) -> bool {
@@ -8509,6 +10272,47 @@ mod tests {
     }
 
     #[test]
+    fn document_signed_urls_are_action_user_and_expiration_scoped() {
+        let document_id = Uuid::from_u128(91);
+        let user = AuthUser {
+            id: Uuid::from_u128(12),
+            email: "signed@saber.example".to_string(),
+            display_name: "Signed URL User".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_PREVIEW.to_string()],
+        };
+        let now = Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap();
+
+        let preview = document_signed_url(
+            "Saber Logistics",
+            document_id,
+            &user,
+            "preview",
+            "tenants/saber_logistics/documents/saber_logistics/doc/original/hash",
+            now,
+        );
+        let download = document_signed_url(
+            "Saber Logistics",
+            document_id,
+            &user,
+            "download",
+            "tenants/saber_logistics/documents/saber_logistics/doc/original/hash",
+            now,
+        );
+
+        assert_eq!(preview.action, "preview");
+        assert_eq!(preview.expires_at, now + Duration::minutes(15));
+        assert!(preview.url.contains("action=preview"));
+        assert!(preview
+            .url
+            .contains("user=00000000-0000-0000-0000-00000000000c"));
+        assert!(preview
+            .url
+            .contains("expires=2026-05-31T12%3A15%3A00%2B00%3A00"));
+        assert_ne!(preview.url, download.url);
+    }
+
+    #[test]
     fn document_permission_model_gates_view_upload_actions_and_admin_overrides() {
         let view_user = AuthUser {
             id: Uuid::from_u128(201),
@@ -8977,6 +10781,591 @@ mod tests {
     }
 
     #[test]
+    fn document_watermark_policy_applies_state_and_recipient_controls() {
+        let base = DocumentRecord {
+            id: Uuid::from_u128(50),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+
+        let internal = document_watermark_summary(&base, DocumentWatermarkRecipient::Internal);
+        assert_eq!(internal.code, "internal");
+        assert_eq!(internal.label, "INTERNAL");
+        assert!(internal.applied);
+        assert!(internal.blocks_external_share);
+        assert!(!document_watermark_allows_external_share(
+            &base,
+            DocumentWatermarkRecipient::Internal
+        ));
+
+        let customer = document_watermark_summary(&base, DocumentWatermarkRecipient::Customer);
+        assert_eq!(customer.code, "customer_copy");
+        assert_eq!(customer.label, "CUSTOMER COPY");
+        assert!(customer.applied);
+        assert!(!customer.blocks_external_share);
+        assert!(document_watermark_allows_external_share(
+            &base,
+            DocumentWatermarkRecipient::Customer
+        ));
+
+        for (status, code, label, blocks_external_share) in [
+            ("duplicate", "duplicate", "DUPLICATE", false),
+            ("voided", "void", "VOID", true),
+            ("archived", "archived", "ARCHIVED", false),
+            ("legal_hold", "legal_hold", "LEGAL HOLD", true),
+        ] {
+            let record = DocumentRecord {
+                status: status.to_string(),
+                ..base.clone()
+            };
+            let watermark =
+                document_watermark_summary(&record, DocumentWatermarkRecipient::Customer);
+            assert_eq!(watermark.code, code);
+            assert_eq!(watermark.label, label);
+            assert!(watermark.applied);
+            assert_eq!(watermark.blocks_external_share, blocks_external_share);
+            assert_eq!(
+                document_watermark_allows_external_share(
+                    &record,
+                    DocumentWatermarkRecipient::Customer
+                ),
+                !blocks_external_share
+            );
+        }
+
+        let preview = document_preview_response(&base);
+        assert_eq!(preview.watermark.code, "internal");
+    }
+
+    #[test]
+    fn document_external_share_validates_recipient_policy_and_audit_contract() {
+        let document_id = Uuid::from_u128(51);
+        let actor = AuthUser {
+            id: Uuid::from_u128(13),
+            email: "share@saber.example".to_string(),
+            display_name: "Document Sharer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: document_id,
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+
+        let share = validate_document_share_request(&DocumentShareRequest {
+            recipient_type: "customer".to_string(),
+            recipient: "ap@example.com".to_string(),
+            channel: Some("email".to_string()),
+            message_id: Some("MSG-123".to_string()),
+            note: Some("Customer POD copy".to_string()),
+        })
+        .expect("valid customer share");
+        assert_eq!(share.recipient_type, "customer");
+        assert_eq!(share.recipient, "ap@example.com");
+        assert_eq!(share.channel, "email");
+        assert_eq!(share.message_id.as_deref(), Some("MSG-123"));
+        assert_eq!(share.note.as_deref(), Some("Customer POD copy"));
+
+        assert_eq!(
+            validate_document_share_request(&DocumentShareRequest {
+                recipient_type: "vendor".to_string(),
+                recipient: "vendor@example.com".to_string(),
+                channel: Some("email".to_string()),
+                message_id: None,
+                note: None,
+            })
+            .unwrap_err(),
+            "invalid_document_share_recipient_type"
+        );
+        assert_eq!(
+            validate_document_share_request(&DocumentShareRequest {
+                recipient_type: "customer".to_string(),
+                recipient: "not an email".to_string(),
+                channel: Some("email".to_string()),
+                message_id: None,
+                note: None,
+            })
+            .unwrap_err(),
+            "invalid_document_share_recipient"
+        );
+
+        let response = document_share_response(
+            &document,
+            &share,
+            &actor,
+            Uuid::from_u128(52),
+            Utc.with_ymd_and_hms(2026, 5, 31, 13, 0, 0).unwrap(),
+        )
+        .expect("share allowed");
+        assert_eq!(response.document_id, document_id);
+        assert_eq!(response.delivery_state, "sent");
+        assert_eq!(response.actor, "share@saber.example");
+        assert_eq!(response.message_id, "MSG-123");
+        assert_eq!(response.watermark.code, "customer_copy");
+        assert_eq!(response.redaction.policy, "standard");
+
+        let legal_hold = DocumentRecord {
+            status: "legal_hold".to_string(),
+            ..document.clone()
+        };
+        assert_eq!(
+            document_share_response(
+                &legal_hold,
+                &share,
+                &actor,
+                Uuid::from_u128(53),
+                Utc.with_ymd_and_hms(2026, 5, 31, 13, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
+            "document_share_watermark_blocked"
+        );
+
+        let pending_scan = DocumentRecord {
+            virus_scan_status: "pending".to_string(),
+            ..document.clone()
+        };
+        assert_eq!(
+            document_share_response(
+                &pending_scan,
+                &share,
+                &actor,
+                Uuid::from_u128(54),
+                Utc.with_ymd_and_hms(2026, 5, 31, 13, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
+            "document_share_scan_not_clean"
+        );
+
+        let audit = document_share_audit_event(
+            &actor,
+            "Saber Logistics",
+            &document,
+            &response,
+            share.note.as_deref(),
+            Some("corr-share"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/share");
+        assert_eq!(audit.operation, "document_external_shared");
+        assert_eq!(audit.filters["recipient_type"], "customer");
+        assert_eq!(audit.filters["recipient"], "[redacted-email]");
+        assert_eq!(audit.filters["delivery_state"], "sent");
+        assert_eq!(audit.filters["message_id"], "MSG-123");
+        assert_eq!(audit.filters["watermark_code"], "customer_copy");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-share"));
+    }
+
+    #[test]
+    fn document_package_creation_preserves_order_metadata_and_audits_download() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(14),
+            email: "packages@saber.example".to_string(),
+            display_name: "Package Builder".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let first = DocumentRecord {
+            id: Uuid::from_u128(61),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "invoice.pdf".to_string(),
+            document_type: "invoice".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+        let second = DocumentRecord {
+            id: Uuid::from_u128(62),
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            ..first.clone()
+        };
+
+        let package = validate_document_package_request(&DocumentPackageRequest {
+            package_name: " Billing packet ".to_string(),
+            package_type: "billing".to_string(),
+            document_ids: vec![second.id, first.id],
+            reason: Some("Customer billing request".to_string()),
+        })
+        .expect("valid package");
+        assert_eq!(package.package_name, "Billing packet");
+        assert_eq!(package.package_type, "billing");
+        assert_eq!(package.document_ids, vec![second.id, first.id]);
+
+        assert_eq!(
+            validate_document_package_request(&DocumentPackageRequest {
+                package_name: "Duplicate packet".to_string(),
+                package_type: "claims".to_string(),
+                document_ids: vec![first.id, first.id],
+                reason: None,
+            })
+            .unwrap_err(),
+            "document_package_duplicate_document"
+        );
+
+        let response = document_package_response(
+            &package,
+            &[second.clone(), first.clone()],
+            &actor,
+            Uuid::from_u128(63),
+            Utc.with_ymd_and_hms(2026, 5, 31, 14, 0, 0).unwrap(),
+        )
+        .expect("package response");
+        assert_eq!(response.package_state, "ready");
+        assert_eq!(response.document_count, 2);
+        assert_eq!(response.documents[0].package_order, 1);
+        assert_eq!(response.documents[0].document_id, second.id);
+        assert_eq!(response.documents[0].file_name, "pod.pdf");
+        assert_eq!(response.documents[1].package_order, 2);
+        assert_eq!(response.documents[1].document_id, first.id);
+        assert_eq!(
+            response.documents[1].redaction.policy,
+            "payment_details_redacted"
+        );
+
+        let pending_scan = DocumentRecord {
+            virus_scan_status: "pending".to_string(),
+            ..second
+        };
+        assert_eq!(
+            document_package_response(
+                &package,
+                &[pending_scan, first],
+                &actor,
+                Uuid::from_u128(64),
+                Utc.with_ymd_and_hms(2026, 5, 31, 14, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
+            "document_package_scan_not_clean"
+        );
+
+        let audit = document_package_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response,
+            Some("corr-package"),
+        );
+        assert_eq!(audit.route, "/api/documents/packages");
+        assert_eq!(audit.operation, "document_package_created");
+        assert_eq!(audit.filters["package_type"], "billing");
+        assert_eq!(audit.filters["document_count"], 2);
+        assert_eq!(
+            audit.filters["document_ids"][0],
+            response.documents[0].document_id.to_string()
+        );
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-package"));
+
+        let download = document_package_download_response(
+            response.package_id,
+            response.document_count as i64,
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 14, 15, 0).unwrap(),
+        );
+        assert_eq!(download.download_state, "ready");
+        assert_eq!(download.document_count, 2);
+        let download_audit = document_package_download_audit_event(
+            &actor,
+            "Saber Logistics",
+            &download,
+            Some("corr-package-download"),
+        );
+        assert_eq!(
+            download_audit.route,
+            "/api/documents/packages/:package_id/download"
+        );
+        assert_eq!(download_audit.operation, "document_package_downloaded");
+        assert_eq!(download_audit.filters["document_count"], 2);
+    }
+
+    #[test]
+    fn document_split_and_merge_preserve_source_references_and_audit() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(15),
+            email: "splitmerge@saber.example".to_string(),
+            display_name: "Split Merge".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let source = DocumentRecord {
+            id: Uuid::from_u128(71),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "combined-pod-invoice.pdf".to_string(),
+            document_type: "custom".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+
+        let split = validate_document_split_request(&DocumentSplitRequest {
+            reason: "Separate invoice and POD pages".to_string(),
+            parts: vec![
+                DocumentSplitPartRequest {
+                    file_name: "pod-pages.pdf".to_string(),
+                    document_type: Some("pod".to_string()),
+                    page_start: 1,
+                    page_end: 2,
+                },
+                DocumentSplitPartRequest {
+                    file_name: "invoice-pages.pdf".to_string(),
+                    document_type: Some("invoice".to_string()),
+                    page_start: 3,
+                    page_end: 4,
+                },
+            ],
+        })
+        .expect("valid split");
+        assert_eq!(split.parts[0].page_start, 1);
+        assert_eq!(split.parts[1].document_type, "invoice");
+        assert_eq!(
+            validate_document_split_request(&DocumentSplitRequest {
+                reason: "bad range".to_string(),
+                parts: vec![DocumentSplitPartRequest {
+                    file_name: "bad.pdf".to_string(),
+                    document_type: Some("pod".to_string()),
+                    page_start: 5,
+                    page_end: 4,
+                }],
+            })
+            .unwrap_err(),
+            "invalid_document_split_page_range"
+        );
+
+        let split_response = document_split_response(
+            &source,
+            &split,
+            Uuid::from_u128(72),
+            Utc.with_ymd_and_hms(2026, 5, 31, 15, 0, 0).unwrap(),
+        )
+        .expect("split response");
+        assert_eq!(split_response.action, "split");
+        assert_eq!(split_response.derived_documents.len(), 2);
+        assert_eq!(
+            split_response.derived_documents[0].source_document_id,
+            source.id
+        );
+        assert_eq!(split_response.derived_documents[0].document.source, "split");
+        assert_eq!(
+            split_response.derived_documents[0]
+                .document
+                .external_source_id
+                .as_deref(),
+            Some(source.id.to_string().as_str())
+        );
+
+        let split_audit = document_split_audit_event(
+            &actor,
+            "Saber Logistics",
+            &split_response,
+            Some("corr-split"),
+        );
+        assert_eq!(split_audit.route, "/api/documents/:id/split");
+        assert_eq!(split_audit.operation, "document_split");
+        assert_eq!(split_audit.filters["derived_document_count"], 2);
+        assert_eq!(
+            split_audit.filters["derived_document_ids"][0],
+            split_response.derived_documents[0].document.id.to_string()
+        );
+
+        let merge = validate_document_merge_request(&DocumentMergeRequest {
+            file_name: "billing-packet.pdf".to_string(),
+            document_type: "custom".to_string(),
+            document_ids: split_response
+                .derived_documents
+                .iter()
+                .map(|item| item.document.id)
+                .collect(),
+            reason: "Merge billing packet".to_string(),
+        })
+        .expect("valid merge");
+        assert_eq!(
+            validate_document_merge_request(&DocumentMergeRequest {
+                file_name: "bad.txt".to_string(),
+                document_type: "custom".to_string(),
+                document_ids: vec![source.id],
+                reason: "not enough docs".to_string(),
+            })
+            .unwrap_err(),
+            "document_merge_document_count_invalid"
+        );
+        let merge_sources = split_response
+            .derived_documents
+            .iter()
+            .map(|item| DocumentRecord {
+                virus_scan_status: "clean".to_string(),
+                ..item.document.clone()
+            })
+            .collect::<Vec<_>>();
+        let merge_response = document_merge_response(
+            &merge_sources,
+            &merge,
+            Uuid::from_u128(80),
+            Utc.with_ymd_and_hms(2026, 5, 31, 15, 5, 0).unwrap(),
+        )
+        .expect("merge response");
+        assert_eq!(merge_response.action, "merge");
+        assert_eq!(merge_response.source_document_ids, merge.document_ids);
+        assert_eq!(merge_response.merged_document.source, "merge");
+        let expected_source_ids = split_response
+            .derived_documents
+            .iter()
+            .map(|item| item.document.id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            merge_response.merged_document.external_source_id.as_deref(),
+            Some(expected_source_ids.as_str())
+        );
+
+        let merge_audit = document_merge_audit_event(
+            &actor,
+            "Saber Logistics",
+            &merge_response,
+            Some("corr-merge"),
+        );
+        assert_eq!(merge_audit.route, "/api/documents/merge");
+        assert_eq!(merge_audit.operation, "document_merged");
+        assert_eq!(merge_audit.filters["source_document_count"], 2);
+    }
+
+    #[test]
+    fn document_photo_metadata_captures_location_source_uploader_and_exif_policy() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(16),
+            email: "photos@saber.example".to_string(),
+            display_name: "Photo Metadata".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let photo = DocumentRecord {
+            id: Uuid::from_u128(81),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "damage-photo.jpg".to_string(),
+            document_type: "photo".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+
+        let metadata = validate_document_photo_metadata_request(&DocumentPhotoMetadataRequest {
+            captured_at: Some("2026-05-31T15:30:00Z".to_string()),
+            location_latitude: Some(35.4676),
+            location_longitude: Some(-97.5164),
+            source: Some("driver_mobile".to_string()),
+            uploader: Some("driver@example.com".to_string()),
+            exif_policy: Some("strip".to_string()),
+            exif_present: Some(true),
+        })
+        .expect("valid photo metadata");
+        assert_eq!(metadata.source, "driver_mobile");
+        assert_eq!(metadata.uploader, "driver@example.com");
+        assert_eq!(metadata.exif_policy, "strip");
+        assert!(metadata.exif_present);
+
+        assert_eq!(
+            validate_document_photo_metadata_request(&DocumentPhotoMetadataRequest {
+                captured_at: None,
+                location_latitude: Some(95.0),
+                location_longitude: Some(-97.5164),
+                source: None,
+                uploader: None,
+                exif_policy: Some("strip".to_string()),
+                exif_present: Some(false),
+            })
+            .unwrap_err(),
+            "invalid_document_photo_latitude"
+        );
+
+        let response = document_photo_metadata_response(
+            &photo,
+            &metadata,
+            Utc.with_ymd_and_hms(2026, 5, 31, 15, 45, 0).unwrap(),
+        )
+        .expect("photo metadata response");
+        assert_eq!(response.metadata.document_id, photo.id);
+        assert_eq!(response.metadata.location_latitude, Some(35.4676));
+        assert_eq!(response.metadata.exif_policy, "strip");
+        assert!(response.metadata.exif_present);
+        assert!(!response.metadata.exif_preserved);
+
+        let preserve = validate_document_photo_metadata_request(&DocumentPhotoMetadataRequest {
+            captured_at: None,
+            location_latitude: None,
+            location_longitude: None,
+            source: Some("customer_portal".to_string()),
+            uploader: Some("customer@example.com".to_string()),
+            exif_policy: Some("preserve".to_string()),
+            exif_present: Some(true),
+        })
+        .expect("preserve exif");
+        let preserved = document_photo_metadata_response(
+            &photo,
+            &preserve,
+            Utc.with_ymd_and_hms(2026, 5, 31, 15, 50, 0).unwrap(),
+        )
+        .expect("preserved metadata");
+        assert!(preserved.metadata.exif_preserved);
+
+        let non_photo = DocumentRecord {
+            document_type: "invoice".to_string(),
+            file_name: "invoice.pdf".to_string(),
+            ..photo.clone()
+        };
+        assert_eq!(
+            document_photo_metadata_response(
+                &non_photo,
+                &metadata,
+                Utc.with_ymd_and_hms(2026, 5, 31, 15, 45, 0).unwrap(),
+            )
+            .unwrap_err(),
+            "document_photo_metadata_photo_required"
+        );
+
+        let audit = document_photo_metadata_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.metadata,
+            Some("corr-photo"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/photo-metadata");
+        assert_eq!(audit.operation, "document_photo_metadata_updated");
+        assert_eq!(audit.filters["exif_policy"], "strip");
+        assert_eq!(audit.filters["exif_preserved"], false);
+        assert_eq!(audit.filters["source"], "driver_mobile");
+    }
+
+    #[test]
     fn document_preview_classifies_pdf_images_and_safe_unavailable_states() {
         let pdf = DocumentRecord {
             id: Uuid::from_u128(1),
@@ -9077,7 +11466,13 @@ mod tests {
             updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
         };
 
-        let allowed = document_download_response(&ready).expect("download allowed");
+        let allowed = document_download_response(
+            &ready,
+            "Saber Logistics",
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+        )
+        .expect("download allowed");
         assert_eq!(allowed.document_id, document_id);
         assert_eq!(allowed.file_name, "pod.pdf");
         assert_eq!(allowed.content_type, "application/pdf");
@@ -9089,8 +11484,13 @@ mod tests {
             document_type: "invoice".to_string(),
             ..ready.clone()
         };
-        let restricted_download =
-            document_download_response(&restricted_ready).expect("restricted download metadata");
+        let restricted_download = document_download_response(
+            &restricted_ready,
+            "Saber Logistics",
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+        )
+        .expect("restricted download metadata");
         assert_eq!(
             restricted_download.file_name,
             "payment_details_redacted-document.pdf"
@@ -9109,7 +11509,13 @@ mod tests {
             ..ready
         };
         assert_eq!(
-            document_download_response(&pending_scan).unwrap_err(),
+            document_download_response(
+                &pending_scan,
+                "Saber Logistics",
+                &actor,
+                Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
             "document_download_scan_not_clean"
         );
 
@@ -9119,7 +11525,13 @@ mod tests {
             ..pending_scan
         };
         assert_eq!(
-            document_download_response(&expired).unwrap_err(),
+            document_download_response(
+                &expired,
+                "Saber Logistics",
+                &actor,
+                Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
             "document_download_retention_blocked"
         );
 
@@ -9128,7 +11540,13 @@ mod tests {
             ..expired
         };
         assert_eq!(
-            document_download_response(&legal_hold).unwrap_err(),
+            document_download_response(
+                &legal_hold,
+                "Saber Logistics",
+                &actor,
+                Utc.with_ymd_and_hms(2026, 5, 31, 12, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
             "document_download_legal_hold"
         );
 
@@ -9137,6 +11555,8 @@ mod tests {
             "Saber Logistics",
             document_id,
             "pod.pdf",
+            &allowed.signed_url,
+            &allowed.watermark,
             Some("corr-download"),
         );
         assert_eq!(audit.user_id, Some(actor_id));
@@ -9156,6 +11576,8 @@ mod tests {
             "Saber Logistics",
             document_id,
             "internal note jane@example.com 555-222-3333.pdf",
+            &allowed.signed_url,
+            &allowed.watermark,
             None,
         );
         assert_eq!(

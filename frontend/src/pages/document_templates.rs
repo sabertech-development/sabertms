@@ -140,6 +140,129 @@ struct DocumentTemplateRow {
     usage_count: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateSessionResponse {
+    user: Option<DocumentTemplateSessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DocumentTemplateSessionUser {
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTemplateInspectorSection {
+    label: String,
+    value: String,
+    route: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTemplateInspectorAction {
+    label: String,
+    action: &'static str,
+    route: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTemplateInspectorState {
+    title: String,
+    empty_message: Option<String>,
+    sections: Vec<DocumentTemplateInspectorSection>,
+    actions: Vec<DocumentTemplateInspectorAction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTemplateBulkActionOption {
+    label: &'static str,
+    action: &'static str,
+    required_action: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentTemplateBulkTemplateInput {
+    template_id: String,
+    template_name: String,
+    status: String,
+    template_type: String,
+    owner: Option<String>,
+    approval_status: Option<String>,
+    usage_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DocumentTemplateBulkActionRequest {
+    action: String,
+    templates: Vec<DocumentTemplateBulkTemplateInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateBulkActionResult {
+    template_id: String,
+    template_name: String,
+    status: String,
+    operation: String,
+    error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateBulkActionSummary {
+    total: usize,
+    succeeded: usize,
+    failed: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateBulkActionResponse {
+    action: String,
+    summary: DocumentTemplateBulkActionSummary,
+    results: Vec<DocumentTemplateBulkActionResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateValidationDashboardIssue {
+    kind: String,
+    message: String,
+    route: String,
+    blocks_publish: bool,
+    blocks_generation: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateValidationDashboardCard {
+    template_id: String,
+    template_name: String,
+    status: String,
+    publish_blocked: bool,
+    generation_blocked: bool,
+    issues: Vec<DocumentTemplateValidationDashboardIssue>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateValidationDashboardSummary {
+    total_templates: usize,
+    blocked_templates: usize,
+    publish_blocked: usize,
+    generation_blocked: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateValidationDashboardResponse {
+    summary: DocumentTemplateValidationDashboardSummary,
+    templates: Vec<DocumentTemplateValidationDashboardCard>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentTemplateValidationDashboardViewCard {
+    title: String,
+    badge: String,
+    issue_links: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct DocumentTemplateEditorDraft {
     template_type: String,
@@ -471,8 +594,151 @@ fn template_sort_query(sort: TemplateSort) -> &'static str {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DocumentTemplateLibraryFilters {
+    query: String,
+    template_type: String,
+    status: String,
+    owner: String,
+    customer: String,
+    carrier: String,
+    branch: String,
+    usage: String,
+    approval_state: String,
+    updated: String,
+}
+
+fn encode_document_template_query_value(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.trim().bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
+            b' ' => encoded.push_str("%20"),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn push_document_template_filter_param(params: &mut Vec<String>, key: &str, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() {
+        params.push(format!(
+            "{key}={}",
+            encode_document_template_query_value(value)
+        ));
+    }
+}
+
+fn document_template_library_query_params(
+    sort: TemplateSort,
+    filters: &DocumentTemplateLibraryFilters,
+) -> String {
+    let mut params = vec![format!("sort={}", template_sort_query(sort))];
+    push_document_template_filter_param(&mut params, "q", &filters.query);
+    push_document_template_filter_param(&mut params, "type", &filters.template_type);
+    push_document_template_filter_param(&mut params, "status", &filters.status);
+    push_document_template_filter_param(&mut params, "owner", &filters.owner);
+    push_document_template_filter_param(&mut params, "customer", &filters.customer);
+    push_document_template_filter_param(&mut params, "carrier", &filters.carrier);
+    push_document_template_filter_param(&mut params, "branch", &filters.branch);
+    push_document_template_filter_param(&mut params, "usage", &filters.usage);
+    push_document_template_filter_param(&mut params, "approval_state", &filters.approval_state);
+    push_document_template_filter_param(&mut params, "updated", &filters.updated);
+    params.join("&")
+}
+
 fn document_template_library_route(sort: TemplateSort) -> String {
-    format!("/api/document-templates?sort={}", template_sort_query(sort))
+    document_template_library_route_with_filters(sort, &DocumentTemplateLibraryFilters::default())
+}
+
+fn document_template_library_route_with_filters(
+    sort: TemplateSort,
+    filters: &DocumentTemplateLibraryFilters,
+) -> String {
+    format!(
+        "/api/document-templates?{}",
+        document_template_library_query_params(sort, filters)
+    )
+}
+
+fn document_template_library_browser_route_with_filters(
+    sort: TemplateSort,
+    filters: &DocumentTemplateLibraryFilters,
+) -> String {
+    format!(
+        "/document-templates?{}",
+        document_template_library_query_params(sort, filters)
+    )
+}
+
+fn decode_document_template_query_value(value: &str) -> String {
+    let mut decoded = String::new();
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(hex) = u8::from_str_radix(&value[index + 1..index + 3], 16) {
+                decoded.push(hex as char);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(if bytes[index] == b'+' {
+            ' '
+        } else {
+            bytes[index] as char
+        });
+        index += 1;
+    }
+    decoded
+}
+
+fn document_template_library_filters_from_query(search: &str) -> DocumentTemplateLibraryFilters {
+    let mut filters = DocumentTemplateLibraryFilters::default();
+    for pair in search.trim_start_matches('?').split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let value = decode_document_template_query_value(value);
+        match key {
+            "q" => filters.query = value,
+            "type" => filters.template_type = value,
+            "status" => filters.status = value,
+            "owner" => filters.owner = value,
+            "customer" => filters.customer = value,
+            "carrier" => filters.carrier = value,
+            "branch" => filters.branch = value,
+            "usage" => filters.usage = value,
+            "approval_state" => filters.approval_state = value,
+            "updated" => filters.updated = value,
+            _ => {}
+        }
+    }
+    filters
+}
+
+fn read_document_template_library_filters_from_url() -> DocumentTemplateLibraryFilters {
+    web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .map(|search| document_template_library_filters_from_query(&search))
+        .unwrap_or_default()
+}
+
+fn update_document_template_library_browser_url(
+    sort: TemplateSort,
+    filters: &DocumentTemplateLibraryFilters,
+) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let route = document_template_library_browser_route_with_filters(sort, filters);
+    let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&route));
 }
 
 fn document_template_permissions_route() -> &'static str {
@@ -507,6 +773,14 @@ fn document_template_archive_dependency_route(template_id: &str) -> String {
 
 fn document_template_usage_route(template_id: &str) -> String {
     format!("/api/document-templates/{}/usage", template_id.trim())
+}
+
+fn document_template_bulk_route() -> &'static str {
+    "/api/document-templates/bulk"
+}
+
+fn document_template_validation_dashboard_route() -> &'static str {
+    "/api/document-templates/validation-dashboard"
 }
 
 fn document_template_assignment_specificity_fields() -> Vec<&'static str> {
@@ -1000,6 +1274,153 @@ fn document_template_retirement_state_request(
     }
 }
 
+fn document_template_bulk_action_options(
+    user_permissions: &[String],
+) -> Vec<DocumentTemplateBulkActionOption> {
+    [
+        DocumentTemplateBulkActionOption {
+            label: "Archive",
+            action: "archive",
+            required_action: "archive",
+        },
+        DocumentTemplateBulkActionOption {
+            label: "Assign owner",
+            action: "assign_owner",
+            required_action: "edit",
+        },
+        DocumentTemplateBulkActionOption {
+            label: "Request approval",
+            action: "request_approval",
+            required_action: "edit",
+        },
+        DocumentTemplateBulkActionOption {
+            label: "Export",
+            action: "export",
+            required_action: "view",
+        },
+        DocumentTemplateBulkActionOption {
+            label: "Retire",
+            action: "retire",
+            required_action: "archive",
+        },
+        DocumentTemplateBulkActionOption {
+            label: "Validate",
+            action: "validate",
+            required_action: "view",
+        },
+    ]
+    .into_iter()
+    .filter(|option| document_template_action_enabled(user_permissions, option.required_action))
+    .collect()
+}
+
+fn document_template_bulk_template_input(
+    record: &DocumentTemplateRecord,
+) -> DocumentTemplateBulkTemplateInput {
+    DocumentTemplateBulkTemplateInput {
+        template_id: record.id.trim().to_string(),
+        template_name: record.template_name.trim().to_string(),
+        status: record.status.trim().to_string(),
+        template_type: record.document_type.trim().to_string(),
+        owner: record.owner.clone(),
+        approval_status: record.approver.as_ref().map(|value| {
+            if value.trim().is_empty() {
+                "pending"
+            } else {
+                "assigned"
+            }
+            .to_string()
+        }),
+        usage_count: record.usage_count,
+    }
+}
+
+fn document_template_bulk_action_request(
+    action: &str,
+    selected: &[DocumentTemplateRecord],
+    owner: Option<&str>,
+    reason: Option<&str>,
+) -> (String, DocumentTemplateBulkActionRequest) {
+    (
+        document_template_bulk_route().to_string(),
+        DocumentTemplateBulkActionRequest {
+            action: action.trim().to_string(),
+            templates: selected
+                .iter()
+                .map(document_template_bulk_template_input)
+                .collect(),
+            owner: owner
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            reason: reason
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+        },
+    )
+}
+
+fn document_template_bulk_result_message(response: &DocumentTemplateBulkActionResponse) -> String {
+    let label = document_template_bulk_action_options(&["search.documents".to_string()])
+        .into_iter()
+        .find(|option| option.action == response.action)
+        .map(|option| option.label)
+        .unwrap_or("Bulk action");
+    if response.summary.failed == 0 {
+        format!(
+            "{label} completed for {} of {} templates.",
+            response.summary.succeeded, response.summary.total
+        )
+    } else {
+        format!(
+            "{label} completed for {} of {} templates; {} needs attention.",
+            response.summary.succeeded, response.summary.total, response.summary.failed
+        )
+    }
+}
+
+fn document_template_validation_dashboard_summary(
+    dashboard: &DocumentTemplateValidationDashboardResponse,
+) -> String {
+    format!(
+        "{} of {} templates blocked | {} publish blockers | {} generation blockers",
+        dashboard.summary.blocked_templates,
+        dashboard.summary.total_templates,
+        dashboard.summary.publish_blocked,
+        dashboard.summary.generation_blocked
+    )
+}
+
+fn document_template_validation_dashboard_badge(
+    card: &DocumentTemplateValidationDashboardCard,
+) -> &'static str {
+    match (card.publish_blocked, card.generation_blocked) {
+        (true, true) => "Publish and generation blocked",
+        (true, false) => "Publish blocked",
+        (false, true) => "Generation blocked",
+        (false, false) => "Needs review",
+    }
+}
+
+fn document_template_validation_dashboard_cards(
+    dashboard: &DocumentTemplateValidationDashboardResponse,
+) -> Vec<DocumentTemplateValidationDashboardViewCard> {
+    dashboard
+        .templates
+        .iter()
+        .map(|card| DocumentTemplateValidationDashboardViewCard {
+            title: card.template_name.clone(),
+            badge: document_template_validation_dashboard_badge(card).to_string(),
+            issue_links: card
+                .issues
+                .iter()
+                .map(|issue| (issue.message.clone(), issue.route.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
 fn document_template_company_branding_request(
     logo_url: &str,
     legal_name: &str,
@@ -1167,6 +1588,163 @@ fn document_template_ownership_summary(record: &DocumentTemplateRecord) -> Strin
         "No backup, reviewer, or approver assigned".to_string()
     } else {
         parts.join(" | ")
+    }
+}
+
+fn document_template_inspector_section(
+    label: &str,
+    value: impl Into<String>,
+    route: Option<String>,
+) -> DocumentTemplateInspectorSection {
+    DocumentTemplateInspectorSection {
+        label: label.to_string(),
+        value: value.into(),
+        route,
+    }
+}
+
+fn document_template_usage_summary(usage_count: u32) -> String {
+    match usage_count {
+        1 => "1 generated document".to_string(),
+        count => format!("{count} generated documents"),
+    }
+}
+
+fn push_document_template_inspector_action(
+    actions: &mut Vec<DocumentTemplateInspectorAction>,
+    user_permissions: &[String],
+    label: &str,
+    action: &'static str,
+    route: String,
+) {
+    if document_template_action_enabled(user_permissions, action) {
+        actions.push(DocumentTemplateInspectorAction {
+            label: label.to_string(),
+            action,
+            route,
+        });
+    }
+}
+
+fn document_template_inspector_actions(
+    record: &DocumentTemplateRecord,
+    user_permissions: &[String],
+) -> Vec<DocumentTemplateInspectorAction> {
+    let mut actions = Vec::new();
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Preview",
+        "view",
+        document_template_preview_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Edit",
+        "edit",
+        format!("/document-templates?selected_id={}", record.id.trim()),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Generate PDF",
+        "generate",
+        document_template_pdf_generation_route(&record.id),
+    );
+    if !record.status.trim().eq_ignore_ascii_case("active") {
+        push_document_template_inspector_action(
+            &mut actions,
+            user_permissions,
+            "Publish",
+            "publish",
+            document_template_state_route(&record.id),
+        );
+    }
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Archive",
+        "archive",
+        document_template_state_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Clone",
+        "create",
+        document_template_clone_route(&record.id),
+    );
+    actions
+}
+
+fn document_template_inspector_state(
+    selected: Option<&DocumentTemplateRecord>,
+    user_permissions: &[String],
+) -> DocumentTemplateInspectorState {
+    let Some(record) = selected else {
+        return DocumentTemplateInspectorState {
+            title: "Select a template".to_string(),
+            empty_message: Some(
+                "Choose a template from the library to inspect its versions, dependencies, assignments, usage, approvals, audit, and available actions."
+                    .to_string(),
+            ),
+            sections: Vec::new(),
+            actions: Vec::new(),
+        };
+    };
+
+    let row = document_template_table_row(record);
+    let sections = vec![
+        document_template_inspector_section("Template", row.template_name, None),
+        document_template_inspector_section("Type", row.category, None),
+        document_template_inspector_section("Status", row.status, None),
+        document_template_inspector_section("Owner", row.owner, None),
+        document_template_inspector_section("Ownership", row.ownership_summary, None),
+        document_template_inspector_section(
+            "Versions",
+            record.version.clone(),
+            Some(document_template_versions_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Dependencies",
+            "Required document and shared component checks",
+            Some(document_template_archive_dependency_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Assignments",
+            "Default assignment rules",
+            Some(document_template_assignments_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Usage",
+            document_template_usage_summary(record.usage_count),
+            Some(document_template_usage_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Approvals",
+            format!(
+                "Reviewer {} | Approver {}",
+                record.reviewer.as_deref().unwrap_or("Unassigned"),
+                record.approver.as_deref().unwrap_or("Unassigned")
+            ),
+            Some(document_template_approval_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Audit",
+            format!("Updated {}", row.updated_at),
+            Some(format!(
+                "/document-templates?selected_id={}",
+                record.id.trim()
+            )),
+        ),
+    ];
+
+    DocumentTemplateInspectorState {
+        title: record.template_name.clone(),
+        empty_message: None,
+        sections,
+        actions: document_template_inspector_actions(record, user_permissions),
     }
 }
 
@@ -1373,6 +1951,15 @@ fn document_template_merge_field_label(field: &str) -> String {
 #[component]
 pub fn DocumentTemplatesPage() -> impl IntoView {
     let selected_sort = create_rw_signal(TemplateSort::UpdatedDesc);
+    let library_filters = create_rw_signal(read_document_template_library_filters_from_url());
+    let user_permissions = create_rw_signal(Vec::<String>::new());
+    let selected_template_ids = create_rw_signal(Vec::<String>::new());
+    let bulk_action = create_rw_signal("validate".to_string());
+    let bulk_owner = create_rw_signal(String::new());
+    let bulk_reason = create_rw_signal(String::new());
+    let bulk_result = create_rw_signal(None::<String>);
+    let validation_dashboard =
+        create_rw_signal(DocumentTemplateValidationDashboardResponse::default());
     let templates = create_rw_signal(Vec::<DocumentTemplateRecord>::new());
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
@@ -1388,14 +1975,53 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
     let docx_error = create_rw_signal(None::<String>);
 
     create_effect(move |_| {
-        let sort = selected_sort.get();
-        loading.set(true);
-        error.set(None);
-
         spawn_local(async move {
-            match Request::get(&document_template_library_route(sort))
+            if let Ok(response) = Request::get("/api/auth/session").send().await {
+                if response.ok() {
+                    if let Ok(session) = response.json::<DocumentTemplateSessionResponse>().await {
+                        user_permissions.try_set(
+                            session
+                                .user
+                                .map(|user| user.permissions)
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+            }
+        });
+    });
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            if let Ok(response) = Request::get(document_template_validation_dashboard_route())
                 .send()
                 .await
+            {
+                if response.ok() {
+                    if let Ok(body) = response
+                        .json::<DocumentTemplateValidationDashboardResponse>()
+                        .await
+                    {
+                        validation_dashboard.set(body);
+                    }
+                }
+            }
+        });
+    });
+
+    create_effect(move |_| {
+        let sort = selected_sort.get();
+        let filters = library_filters.get();
+        loading.set(true);
+        error.set(None);
+        update_document_template_library_browser_url(sort, &filters);
+
+        spawn_local(async move {
+            match Request::get(&document_template_library_route_with_filters(
+                sort, &filters,
+            ))
+            .send()
+            .await
             {
                 Ok(response) if response.ok() => {
                     match response.json::<DocumentTemplateListResponse>().await {
@@ -1457,6 +2083,127 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                             }).collect_view()}
                         </select>
                     </div>
+                    <div class="document-template-filter-bar" aria-label="Template filters">
+                        <input
+                            type="search"
+                            aria-label="Search templates"
+                            placeholder="Search templates"
+                            prop:value=move || library_filters.get().query
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.query = value);
+                            }
+                        />
+                        <select
+                            aria-label="Template type"
+                            prop:value=move || library_filters.get().template_type
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.template_type = value);
+                            }
+                        >
+                            <option value="">"All types"</option>
+                            {DOCUMENT_TEMPLATE_CATEGORIES.iter().map(|(value, label)| view! {
+                                <option value=*value>{*label}</option>
+                            }).collect_view()}
+                        </select>
+                        <select
+                            aria-label="Template status"
+                            prop:value=move || library_filters.get().status
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.status = value);
+                            }
+                        >
+                            <option value="">"All statuses"</option>
+                            <option value="draft">"Draft"</option>
+                            <option value="active">"Active"</option>
+                            <option value="published">"Published"</option>
+                            <option value="archived">"Archived"</option>
+                            <option value="retired">"Retired"</option>
+                        </select>
+                        <input
+                            type="text"
+                            aria-label="Template owner"
+                            placeholder="Owner"
+                            prop:value=move || library_filters.get().owner
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.owner = value);
+                            }
+                        />
+                        <input
+                            type="text"
+                            aria-label="Template customer"
+                            placeholder="Customer"
+                            prop:value=move || library_filters.get().customer
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.customer = value);
+                            }
+                        />
+                        <input
+                            type="text"
+                            aria-label="Template carrier"
+                            placeholder="Carrier"
+                            prop:value=move || library_filters.get().carrier
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.carrier = value);
+                            }
+                        />
+                        <input
+                            type="text"
+                            aria-label="Template branch"
+                            placeholder="Branch"
+                            prop:value=move || library_filters.get().branch
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.branch = value);
+                            }
+                        />
+                        <select
+                            aria-label="Template usage"
+                            prop:value=move || library_filters.get().usage
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.usage = value);
+                            }
+                        >
+                            <option value="">"Any usage"</option>
+                            <option value="used">"Used"</option>
+                            <option value="unused">"Unused"</option>
+                        </select>
+                        <select
+                            aria-label="Template approval state"
+                            prop:value=move || library_filters.get().approval_state
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.approval_state = value);
+                            }
+                        >
+                            <option value="">"Any approval"</option>
+                            <option value="approved">"Approved"</option>
+                            <option value="pending">"Pending"</option>
+                            <option value="required">"Required"</option>
+                            <option value="rejected">"Rejected"</option>
+                            <option value="not_required">"Not required"</option>
+                        </select>
+                        <select
+                            aria-label="Template updated time"
+                            prop:value=move || library_filters.get().updated
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                library_filters.update(|filters| filters.updated = value);
+                            }
+                        >
+                            <option value="">"Any update"</option>
+                            <option value="today">"Today"</option>
+                            <option value="last_7_days">"Last 7 days"</option>
+                            <option value="last_30_days">"Last 30 days"</option>
+                            <option value="older_30_days">"Older than 30 days"</option>
+                        </select>
+                    </div>
                     <div class="grid-header">
                         <h2>"Template Library"</h2>
                         <div class="grid-tools">
@@ -1474,10 +2221,117 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                             }).collect_view()}
                         </div>
                     </div>
+                    <section class="document-template-validation-dashboard" aria-label="Template validation dashboard">
+                        <div>
+                            <h3>"Validation Dashboard"</h3>
+                            <p>{move || document_template_validation_dashboard_summary(&validation_dashboard.get())}</p>
+                        </div>
+                        <div class="document-template-validation-cards">
+                            {move || {
+                                let dashboard = validation_dashboard.get();
+                                let cards = document_template_validation_dashboard_cards(&dashboard);
+                                if cards.is_empty() {
+                                    view! {
+                                        <p class="document-template-validation-empty">"No publish or generation blockers"</p>
+                                    }.into_view()
+                                } else {
+                                    cards.into_iter().map(|card| view! {
+                                        <article class="document-template-validation-card">
+                                            <div>
+                                                <h4>{card.title}</h4>
+                                                <span>{card.badge}</span>
+                                            </div>
+                                            <ul>
+                                                {card.issue_links.into_iter().map(|(message, route)| view! {
+                                                    <li><a href=route>{message}</a></li>
+                                                }).collect_view()}
+                                            </ul>
+                                        </article>
+                                    }).collect_view().into_view()
+                                }
+                            }}
+                        </div>
+                    </section>
+                    <div class="document-template-bulk-bar" aria-label="Bulk template actions">
+                        <span>{move || format!("{} selected", selected_template_ids.get().len())}</span>
+                        <select
+                            aria-label="Bulk action"
+                            prop:value=move || bulk_action.get()
+                            on:change=move |event| bulk_action.set(event_target_value(&event))
+                        >
+                            {move || document_template_bulk_action_options(&user_permissions.get())
+                                .into_iter()
+                                .map(|option| view! {
+                                    <option value=option.action>{option.label}</option>
+                                })
+                                .collect_view()}
+                        </select>
+                        <input
+                            type="text"
+                            aria-label="Bulk owner"
+                            placeholder="Owner"
+                            prop:value=move || bulk_owner.get()
+                            on:input=move |event| bulk_owner.set(event_target_value(&event))
+                        />
+                        <input
+                            type="text"
+                            aria-label="Bulk reason"
+                            placeholder="Reason"
+                            prop:value=move || bulk_reason.get()
+                            on:input=move |event| bulk_reason.set(event_target_value(&event))
+                        />
+                        <button
+                            type="button"
+                            disabled=move || selected_template_ids.get().is_empty()
+                            on:click=move |_| {
+                                let selected_ids = selected_template_ids.get();
+                                let selected = templates
+                                    .get()
+                                    .into_iter()
+                                    .filter(|template| selected_ids.iter().any(|id| id == &template.id))
+                                    .collect::<Vec<_>>();
+                                if selected.is_empty() {
+                                    bulk_result.set(Some("Select templates before running a bulk action.".to_string()));
+                                    return;
+                                }
+                                let (route, request) = document_template_bulk_action_request(
+                                    &bulk_action.get(),
+                                    &selected,
+                                    Some(&bulk_owner.get()),
+                                    Some(&bulk_reason.get()),
+                                );
+                                spawn_local(async move {
+                                    let builder = match Request::post(&route).json(&request) {
+                                        Ok(builder) => builder,
+                                        Err(_) => {
+                                            bulk_result.set(Some("Bulk action unavailable".to_string()));
+                                            return;
+                                        }
+                                    };
+                                    match builder.send().await {
+                                        Ok(response) if response.ok() => {
+                                            match response.json::<DocumentTemplateBulkActionResponse>().await {
+                                                Ok(body) => bulk_result.set(Some(document_template_bulk_result_message(&body))),
+                                                Err(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                                            }
+                                        }
+                                        Ok(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                                        Err(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                                    }
+                                });
+                            }
+                        >
+                            "Run"
+                        </button>
+                        {move || bulk_result.get().map(|message| view! {
+                            <span class="document-template-bulk-result">{message}</span>
+                        })}
+                    </div>
                     <div class="table-wrap document-template-library-wrap">
                         <table class="document-template-library-table">
                             <thead>
                                 <tr>
+                                    <th>"Select"</th>
                                     {DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.iter().map(|column| view! {
                                         <th>{*column}</th>
                                     }).collect_view()}
@@ -1488,19 +2342,19 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                     if loading.get() {
                                         view! {
                                             <tr>
-                                                <td colspan=DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len().to_string() class="empty-row">"Loading templates"</td>
+                                                <td colspan=(DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len() + 1).to_string() class="empty-row">"Loading templates"</td>
                                             </tr>
                                         }.into_view()
                                     } else if let Some(message) = error.get() {
                                         view! {
                                             <tr>
-                                                <td colspan=DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len().to_string() class="empty-row">{message}</td>
+                                                <td colspan=(DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len() + 1).to_string() class="empty-row">{message}</td>
                                             </tr>
                                         }.into_view()
                                     } else if templates.get().is_empty() {
                                         view! {
                                             <tr>
-                                                <td colspan=DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len().to_string() class="empty-row">"No templates"</td>
+                                                <td colspan=(DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len() + 1).to_string() class="empty-row">"No templates"</td>
                                             </tr>
                                         }.into_view()
                                     } else {
@@ -1509,6 +2363,31 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                             let record_id = record.id.clone();
                                             view! {
                                                 <tr data-template-id=record_id.clone()>
+                                                    <td>
+                                                        <input
+                                                            type="checkbox"
+                                                            aria-label=format!("Select {}", row.template_name)
+                                                            prop:checked={
+                                                                let checked_record_id = record_id.clone();
+                                                                move || selected_template_ids.get().iter().any(|id| id == &checked_record_id)
+                                                            }
+                                                            on:change={
+                                                                let record_id = record_id.clone();
+                                                                move |event| {
+                                                                    let checked = event_target_checked(&event);
+                                                                    selected_template_ids.update(|ids| {
+                                                                        if checked {
+                                                                            if !ids.iter().any(|id| id == &record_id) {
+                                                                                ids.push(record_id.clone());
+                                                                            }
+                                                                        } else {
+                                                                            ids.retain(|id| id != &record_id);
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        />
+                                                    </td>
                                                     <td class="document-template-name">
                                                         <button
                                                             type="button"
@@ -1542,18 +2421,65 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                 </section>
 
                 <aside class="inspector">
-                    <div class="inspector-header">
-                        <p class="eyebrow">"Inspector"</p>
-                        <h2>"No selection"</h2>
-                    </div>
-                    <dl class="inspector-list">
-                        {INSPECTOR.iter().map(|field| view! {
-                            <div>
-                                <dt>{*field}</dt>
-                                <dd>"-"</dd>
+                    {move || {
+                        let selected = templates
+                            .get()
+                            .into_iter()
+                            .find(|template| template.id == active_template_id.get());
+                        let inspector = document_template_inspector_state(
+                            selected.as_ref(),
+                            &user_permissions.get(),
+                        );
+
+                        view! {
+                            <div class="document-template-inspector-panel">
+                                <div class="inspector-header">
+                                    <p class="eyebrow">"Inspector"</p>
+                                    <h2>{inspector.title.clone()}</h2>
+                                </div>
+                                {if let Some(message) = inspector.empty_message.clone() {
+                                    view! {
+                                        <p class="document-template-inspector-empty">{message}</p>
+                                    }.into_view()
+                                } else {
+                                    view! {
+                                        <dl class="inspector-list document-template-inspector-list">
+                                            {inspector.sections.iter().map(|section| {
+                                                let route = section.route.clone();
+                                                view! {
+                                                    <div>
+                                                        <dt>{section.label.clone()}</dt>
+                                                        <dd>
+                                                            {if let Some(route) = route {
+                                                                view! {
+                                                                    <a href=route>{section.value.clone()}</a>
+                                                                }.into_view()
+                                                            } else {
+                                                                view! {
+                                                                    <span>{section.value.clone()}</span>
+                                                                }.into_view()
+                                                            }}
+                                                        </dd>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </dl>
+                                    }.into_view()
+                                }}
+                                {if inspector.actions.is_empty() {
+                                    view! {}.into_view()
+                                } else {
+                                    view! {
+                                        <div class="document-template-inspector-actions" aria-label="Template actions">
+                                            {inspector.actions.iter().map(|action| view! {
+                                                <a href=action.route.clone() data-action=action.action>{action.label.clone()}</a>
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_view()
+                                }}
                             </div>
-                        }).collect_view()}
-                    </dl>
+                        }
+                    }}
                     <section class="document-template-editor" aria-label="Template editor">
                         <div class="document-template-preview-controls">
                             <label>
@@ -1856,6 +2782,33 @@ mod tests {
     }
 
     #[test]
+    fn document_template_library_route_preserves_search_and_filters_in_query_state() {
+        let filters = DocumentTemplateLibraryFilters {
+            query: "rate acme".to_string(),
+            template_type: "rate_confirmation".to_string(),
+            status: "active".to_string(),
+            owner: "ops@saber.test".to_string(),
+            customer: "Acme Foods".to_string(),
+            carrier: "Blue Line Trucking".to_string(),
+            branch: "Dallas".to_string(),
+            usage: "used".to_string(),
+            approval_state: "approved".to_string(),
+            updated: "last_7_days".to_string(),
+        };
+
+        assert_eq!(
+            document_template_library_route_with_filters(TemplateSort::UsageDesc, &filters),
+            "/api/document-templates?sort=usage_desc&q=rate%20acme&type=rate_confirmation&status=active&owner=ops%40saber.test&customer=Acme%20Foods&carrier=Blue%20Line%20Trucking&branch=Dallas&usage=used&approval_state=approved&updated=last_7_days"
+        );
+
+        let empty = DocumentTemplateLibraryFilters::default();
+        assert_eq!(
+            document_template_library_route_with_filters(TemplateSort::UpdatedDesc, &empty),
+            "/api/document-templates?sort=updated_desc"
+        );
+    }
+
+    #[test]
     fn document_template_rows_are_dense_and_operator_readable() {
         let record = DocumentTemplateRecord {
             id: "tmpl-1".to_string(),
@@ -1912,6 +2865,283 @@ mod tests {
             "Backup backup@saber.test | Reviewer reviewer@saber.test | Approver approver@saber.test"
         );
         assert!(INSPECTOR.contains(&"Ownership"));
+    }
+
+    #[test]
+    fn document_template_inspector_hydrates_selected_template_sections_without_placeholders() {
+        let record = DocumentTemplateRecord {
+            id: "tmpl-inspector".to_string(),
+            template_name: "Customer Invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "active".to_string(),
+            version: "v4".to_string(),
+            owner: Some("owner@saber.test".to_string()),
+            backup_owner: Some("backup@saber.test".to_string()),
+            reviewer: Some("reviewer@saber.test".to_string()),
+            approver: Some("approver@saber.test".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 17,
+        };
+
+        let inspector = document_template_inspector_state(
+            Some(&record),
+            &[
+                "document_templates.view".to_string(),
+                "document_templates.edit".to_string(),
+                "document_templates.generate".to_string(),
+            ],
+        );
+
+        assert_eq!(inspector.title, "Customer Invoice");
+        assert_eq!(inspector.empty_message, None);
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Versions"
+                && section.value == "v4"
+                && section.route
+                    == Some("/api/document-templates/tmpl-inspector/versions".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Dependencies"
+                && section.route
+                    == Some("/api/document-templates/tmpl-inspector/archive-check".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Assignments"
+                && section.route == Some("/api/document-templates/assignments".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Usage"
+                && section.value == "17 generated documents"
+                && section.route == Some("/api/document-templates/tmpl-inspector/usage".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Approvals" && section.value.contains("Approver approver@saber.test")
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Audit" && section.value == "Updated 2026-05-31 12:00:00"
+        }));
+        assert!(!inspector
+            .sections
+            .iter()
+            .any(|section| section.value.trim() == "-"));
+    }
+
+    #[test]
+    fn document_template_inspector_actions_are_permission_gated() {
+        let record = DocumentTemplateRecord {
+            id: "tmpl-actions".to_string(),
+            template_name: "Rate Confirmation".to_string(),
+            category: "rate_confirmation".to_string(),
+            document_type: "rate_confirmation".to_string(),
+            status: "draft".to_string(),
+            version: "v1".to_string(),
+            owner: Some("owner@saber.test".to_string()),
+            backup_owner: None,
+            reviewer: None,
+            approver: None,
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 0,
+        };
+
+        let view_only = document_template_inspector_state(
+            Some(&record),
+            &["document_templates.view".to_string()],
+        );
+        assert_eq!(
+            view_only
+                .actions
+                .iter()
+                .map(|action| action.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Preview"]
+        );
+
+        let publisher = document_template_inspector_state(
+            Some(&record),
+            &[
+                "document_templates.view".to_string(),
+                "document_templates.publish".to_string(),
+                "document_templates.archive".to_string(),
+                "document_templates.create".to_string(),
+            ],
+        );
+        assert_eq!(
+            publisher
+                .actions
+                .iter()
+                .map(|action| action.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Preview", "Publish", "Archive", "Clone"]
+        );
+    }
+
+    #[test]
+    fn document_template_inspector_empty_state_avoids_placeholder_rows() {
+        let inspector = document_template_inspector_state(None, &[]);
+
+        assert_eq!(inspector.title, "Select a template");
+        assert_eq!(
+            inspector.empty_message.as_deref(),
+            Some("Choose a template from the library to inspect its versions, dependencies, assignments, usage, approvals, audit, and available actions.")
+        );
+        assert!(inspector.sections.is_empty());
+        assert!(inspector.actions.is_empty());
+    }
+
+    #[test]
+    fn document_template_bulk_action_request_preserves_selection_and_payload() {
+        let selected = vec![
+            DocumentTemplateRecord {
+                id: "tmpl-1".to_string(),
+                template_name: "Invoice".to_string(),
+                category: "invoice".to_string(),
+                document_type: "invoice".to_string(),
+                status: "active".to_string(),
+                version: "v2".to_string(),
+                owner: Some("ops@saber.test".to_string()),
+                backup_owner: None,
+                reviewer: None,
+                approver: Some("approver@saber.test".to_string()),
+                updated_at: "2026-05-31T12:00:00Z".to_string(),
+                usage_count: 4,
+            },
+            DocumentTemplateRecord {
+                id: "tmpl-2".to_string(),
+                template_name: "BOL".to_string(),
+                category: "bol".to_string(),
+                document_type: "bol".to_string(),
+                status: "draft".to_string(),
+                version: "v1".to_string(),
+                owner: None,
+                backup_owner: None,
+                reviewer: None,
+                approver: None,
+                updated_at: "2026-05-30T12:00:00Z".to_string(),
+                usage_count: 0,
+            },
+        ];
+
+        let (route, request) = document_template_bulk_action_request(
+            " assign_owner ",
+            &selected,
+            Some("new-owner@saber.test"),
+            Some("Rebalance ownership"),
+        );
+
+        assert_eq!(route, "/api/document-templates/bulk");
+        assert_eq!(request.action, "assign_owner");
+        assert_eq!(request.templates.len(), 2);
+        assert_eq!(request.templates[0].template_id, "tmpl-1");
+        assert_eq!(
+            request.templates[0].approval_status.as_deref(),
+            Some("assigned")
+        );
+        assert_eq!(request.owner.as_deref(), Some("new-owner@saber.test"));
+        assert_eq!(request.reason.as_deref(), Some("Rebalance ownership"));
+    }
+
+    #[test]
+    fn document_template_bulk_actions_are_permission_gated_and_report_partial_results() {
+        let user_permissions = vec![
+            "document_templates.view".to_string(),
+            "document_templates.archive".to_string(),
+        ];
+        let actions = document_template_bulk_action_options(&user_permissions);
+
+        assert!(actions.iter().any(|action| action.action == "archive"));
+        assert!(actions.iter().any(|action| action.action == "export"));
+        assert!(!actions.iter().any(|action| action.action == "assign_owner"));
+
+        let summary = document_template_bulk_result_message(&DocumentTemplateBulkActionResponse {
+            action: "archive".to_string(),
+            summary: DocumentTemplateBulkActionSummary {
+                total: 3,
+                succeeded: 2,
+                failed: 1,
+            },
+            results: vec![
+                DocumentTemplateBulkActionResult {
+                    template_id: "tmpl-1".to_string(),
+                    template_name: "Invoice".to_string(),
+                    status: "succeeded".to_string(),
+                    operation: "document_template_bulk_archived".to_string(),
+                    error: None,
+                },
+                DocumentTemplateBulkActionResult {
+                    template_id: "tmpl-2".to_string(),
+                    template_name: "BOL".to_string(),
+                    status: "failed".to_string(),
+                    operation: "document_template_bulk_archived".to_string(),
+                    error: Some("document_template_retired_state_final".to_string()),
+                },
+            ],
+        });
+
+        assert_eq!(
+            summary,
+            "Archive completed for 2 of 3 templates; 1 needs attention."
+        );
+    }
+
+    #[test]
+    fn document_template_validation_dashboard_cards_explain_blockers_and_links() {
+        let dashboard = DocumentTemplateValidationDashboardResponse {
+            summary: DocumentTemplateValidationDashboardSummary {
+                total_templates: 2,
+                blocked_templates: 1,
+                publish_blocked: 1,
+                generation_blocked: 1,
+            },
+            templates: vec![DocumentTemplateValidationDashboardCard {
+                template_id: "tmpl-invoice".to_string(),
+                template_name: "Customer Invoice".to_string(),
+                status: "draft".to_string(),
+                publish_blocked: true,
+                generation_blocked: true,
+                issues: vec![
+                    DocumentTemplateValidationDashboardIssue {
+                        kind: "approval".to_string(),
+                        message: "Approval is required before publish.".to_string(),
+                        route: "/api/document-templates/tmpl-invoice/approval".to_string(),
+                        blocks_publish: true,
+                        blocks_generation: false,
+                    },
+                    DocumentTemplateValidationDashboardIssue {
+                        kind: "output".to_string(),
+                        message: "Rendered body still contains unresolved template output."
+                            .to_string(),
+                        route: "/document-templates?selected_id=tmpl-invoice&field=body"
+                            .to_string(),
+                        blocks_publish: false,
+                        blocks_generation: true,
+                    },
+                ],
+            }],
+        };
+
+        let cards = document_template_validation_dashboard_cards(&dashboard);
+
+        assert_eq!(
+            document_template_validation_dashboard_summary(&dashboard),
+            "1 of 2 templates blocked | 1 publish blockers | 1 generation blockers"
+        );
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Customer Invoice");
+        assert_eq!(cards[0].badge, "Publish and generation blocked");
+        assert_eq!(
+            cards[0].issue_links,
+            vec![
+                (
+                    "Approval is required before publish.".to_string(),
+                    "/api/document-templates/tmpl-invoice/approval".to_string()
+                ),
+                (
+                    "Rendered body still contains unresolved template output.".to_string(),
+                    "/document-templates?selected_id=tmpl-invoice&field=body".to_string()
+                ),
+            ]
+        );
     }
 
     #[test]
