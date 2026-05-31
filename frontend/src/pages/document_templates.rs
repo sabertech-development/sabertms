@@ -10,13 +10,14 @@ const TABS: &[&str] = &[
     "BOL",
     "Email",
 ];
-const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 8] = [
+const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 9] = [
     "Template",
     "Category",
     "Status",
     "Version",
     "Owner",
     "Ownership",
+    "Assignment",
     "Last updated",
     "Usage",
 ];
@@ -127,6 +128,8 @@ struct DocumentTemplateRecord {
     approver: Option<String>,
     updated_at: String,
     usage_count: u32,
+    #[serde(default)]
+    assignment_health: Option<DocumentTemplateAssignmentHealth>,
 }
 
 struct DocumentTemplateRow {
@@ -138,6 +141,14 @@ struct DocumentTemplateRow {
     ownership_summary: String,
     updated_at: String,
     usage_count: String,
+    assignment_health: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateAssignmentHealth {
+    broken: bool,
+    reason: Option<String>,
+    route: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1554,6 +1565,15 @@ fn document_template_table_row(record: &DocumentTemplateRecord) -> DocumentTempl
         ownership_summary: document_template_ownership_summary(record),
         updated_at: compact_date(&record.updated_at),
         usage_count: record.usage_count.to_string(),
+        assignment_health: document_template_assignment_health_label(record),
+    }
+}
+
+fn document_template_assignment_health_label(record: &DocumentTemplateRecord) -> String {
+    match record.assignment_health.as_ref() {
+        Some(health) if health.broken => "Broken assignment".to_string(),
+        Some(_) => "Assignment OK".to_string(),
+        None => "Not checked".to_string(),
     }
 }
 
@@ -1713,8 +1733,24 @@ fn document_template_inspector_state(
         ),
         document_template_inspector_section(
             "Assignments",
-            "Default assignment rules",
+            record
+                .assignment_health
+                .as_ref()
+                .and_then(|health| health.reason.clone())
+                .unwrap_or_else(|| "Default assignment rules".to_string()),
             Some(document_template_assignments_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Assignment health",
+            record
+                .assignment_health
+                .as_ref()
+                .and_then(|health| health.reason.clone())
+                .unwrap_or_else(|| document_template_assignment_health_label(record)),
+            record
+                .assignment_health
+                .as_ref()
+                .and_then(|health| health.route.clone()),
         ),
         document_template_inspector_section(
             "Usage",
@@ -2408,6 +2444,7 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                                     <td>{row.version}</td>
                                                     <td>{row.owner}</td>
                                                     <td>{row.ownership_summary}</td>
+                                                    <td>{row.assignment_health}</td>
                                                     <td>{row.updated_at}</td>
                                                     <td class="document-template-usage">{row.usage_count}</td>
                                                 </tr>
@@ -2767,6 +2804,7 @@ mod tests {
                 "Version",
                 "Owner",
                 "Ownership",
+                "Assignment",
                 "Last updated",
                 "Usage"
             ]
@@ -2823,6 +2861,7 @@ mod tests {
             approver: None,
             updated_at: "2026-05-27T22:10:00Z".to_string(),
             usage_count: 42,
+            assignment_health: None,
         };
 
         let row = document_template_table_row(&record);
@@ -2855,6 +2894,7 @@ mod tests {
             approver: Some("approver@saber.test".to_string()),
             updated_at: "2026-05-31T12:00:00Z".to_string(),
             usage_count: 17,
+            assignment_health: None,
         };
 
         let row = document_template_table_row(&record);
@@ -2882,6 +2922,7 @@ mod tests {
             approver: Some("approver@saber.test".to_string()),
             updated_at: "2026-05-31T12:00:00Z".to_string(),
             usage_count: 17,
+            assignment_health: None,
         };
 
         let inspector = document_template_inspector_state(
@@ -2942,6 +2983,7 @@ mod tests {
             approver: None,
             updated_at: "2026-05-31T12:00:00Z".to_string(),
             usage_count: 0,
+            assignment_health: None,
         };
 
         let view_only = document_template_inspector_state(
@@ -3005,6 +3047,7 @@ mod tests {
                 approver: Some("approver@saber.test".to_string()),
                 updated_at: "2026-05-31T12:00:00Z".to_string(),
                 usage_count: 4,
+                assignment_health: None,
             },
             DocumentTemplateRecord {
                 id: "tmpl-2".to_string(),
@@ -3019,6 +3062,7 @@ mod tests {
                 approver: None,
                 updated_at: "2026-05-30T12:00:00Z".to_string(),
                 usage_count: 0,
+                assignment_health: None,
             },
         ];
 
@@ -3142,6 +3186,42 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn document_template_broken_assignment_badges_surface_in_library_and_inspector() {
+        let record = DocumentTemplateRecord {
+            id: "tmpl-broken".to_string(),
+            template_name: "Invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "active".to_string(),
+            version: "v2".to_string(),
+            owner: Some("ops@saber.test".to_string()),
+            backup_owner: None,
+            reviewer: None,
+            approver: Some("approver@saber.test".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 4,
+            assignment_health: Some(DocumentTemplateAssignmentHealth {
+                broken: true,
+                reason: Some("Default assignment points to an archived template.".to_string()),
+                route: Some("/api/document-templates/assignments".to_string()),
+            }),
+        };
+
+        let row = document_template_table_row(&record);
+        let inspector = document_template_inspector_state(
+            Some(&record),
+            &["document_templates.view".to_string()],
+        );
+
+        assert_eq!(row.assignment_health, "Broken assignment");
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Assignment health"
+                && section.value == "Default assignment points to an archived template."
+                && section.route == Some("/api/document-templates/assignments".to_string())
+        }));
     }
 
     #[test]

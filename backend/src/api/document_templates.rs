@@ -1060,6 +1060,39 @@ pub struct DocumentTemplateAssignmentResolvedResponse {
     pub matched_specificity: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentTemplateAssignmentTarget {
+    pub template_id: String,
+    pub template_name: String,
+    pub status: String,
+    pub approval_status: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateBrokenAssignmentIssue {
+    pub assignment_id: String,
+    pub template_id: String,
+    pub template_name: Option<String>,
+    pub reason_code: &'static str,
+    pub message: String,
+    pub route: String,
+    pub blocks_generation: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateBrokenAssignmentSummary {
+    pub total_assignments: usize,
+    pub broken_assignments: usize,
+    pub generation_blocking_assignments: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateBrokenAssignmentReport {
+    pub summary: DocumentTemplateBrokenAssignmentSummary,
+    pub assignments: Vec<DocumentTemplateBrokenAssignmentIssue>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DocumentTemplateCloneRequest {
     pub new_template_name: String,
@@ -1307,6 +1340,14 @@ pub struct DocumentTemplateLibraryRecord {
     pub carrier: Option<String>,
     pub branch: Option<String>,
     pub approval_state: Option<String>,
+    pub assignment_health: Option<DocumentTemplateAssignmentHealth>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateAssignmentHealth {
+    pub broken: bool,
+    pub reason: Option<String>,
+    pub route: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2832,6 +2873,7 @@ fn document_template_import_package(
             carrier: None,
             branch: None,
             approval_state: Some("pending".to_string()),
+            assignment_health: None,
         },
         version: imported_version,
         imported_versions: package.versions.len(),
@@ -3268,6 +3310,7 @@ fn document_template_clone_template(
             carrier: None,
             branch: None,
             approval_state: Some("pending".to_string()),
+            assignment_health: None,
         },
         version,
         branding: request.branding,
@@ -4689,6 +4732,187 @@ fn document_template_resolve_default_assignment(
                 .then_with(|| right.assignment_id.cmp(&left.assignment_id))
         })
         .map(|(_, resolved)| resolved)
+}
+
+fn document_template_assignment_target<'a>(
+    template_id: &str,
+    targets: &'a [DocumentTemplateAssignmentTarget],
+) -> Option<&'a DocumentTemplateAssignmentTarget> {
+    let template_id = template_id.trim();
+    targets
+        .iter()
+        .find(|target| target.template_id.trim().eq_ignore_ascii_case(template_id))
+}
+
+fn document_template_assignment_expired(
+    target: &DocumentTemplateAssignmentTarget,
+    now: &str,
+) -> bool {
+    let Some(expires_at) = target
+        .expires_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    let Ok(expires_at) = DateTime::parse_from_rfc3339(expires_at) else {
+        return false;
+    };
+    let Ok(now) = DateTime::parse_from_rfc3339(now) else {
+        return false;
+    };
+    expires_at < now
+}
+
+fn document_template_broken_assignment_reason(
+    assignment: &DocumentTemplateAssignmentRecord,
+    target: Option<&DocumentTemplateAssignmentTarget>,
+    now: &str,
+) -> Option<(&'static str, String, Option<String>)> {
+    let Some(target) = target else {
+        return Some((
+            "document_template_assignment_missing_template",
+            "Default assignment points to a missing template.".to_string(),
+            None,
+        ));
+    };
+
+    let status = target.status.trim();
+    if status.eq_ignore_ascii_case("archived") {
+        return Some((
+            "document_template_assignment_archived_template",
+            "Default assignment points to an archived template.".to_string(),
+            Some(target.template_name.clone()),
+        ));
+    }
+    if status.eq_ignore_ascii_case("retired") {
+        return Some((
+            "document_template_assignment_retired_template",
+            "Default assignment points to a retired template.".to_string(),
+            Some(target.template_name.clone()),
+        ));
+    }
+    if document_template_assignment_expired(target, now) {
+        return Some((
+            "document_template_assignment_expired_template",
+            "Default assignment points to an expired template.".to_string(),
+            Some(target.template_name.clone()),
+        ));
+    }
+    if target
+        .approval_status
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|approval| !approval.eq_ignore_ascii_case("approved"))
+    {
+        return Some((
+            "document_template_assignment_unapproved_template",
+            "Default assignment points to a template awaiting approval.".to_string(),
+            Some(target.template_name.clone()),
+        ));
+    }
+    if target.approval_status.is_none()
+        && document_template_approval_required(
+            assignment
+                .criteria
+                .document_type
+                .as_deref()
+                .unwrap_or_default(),
+        )
+    {
+        return Some((
+            "document_template_assignment_unapproved_template",
+            "Default assignment points to a template awaiting approval.".to_string(),
+            Some(target.template_name.clone()),
+        ));
+    }
+
+    None
+}
+
+fn document_template_detect_broken_assignments(
+    assignments: &[DocumentTemplateAssignmentRecord],
+    targets: &[DocumentTemplateAssignmentTarget],
+    now: &str,
+) -> DocumentTemplateBrokenAssignmentReport {
+    let assignments_out = assignments
+        .iter()
+        .filter(|assignment| assignment.active)
+        .filter_map(|assignment| {
+            let target = document_template_assignment_target(&assignment.template_id, targets);
+            let (reason_code, message, template_name) =
+                document_template_broken_assignment_reason(assignment, target, now)?;
+            Some(DocumentTemplateBrokenAssignmentIssue {
+                assignment_id: assignment.assignment_id.clone(),
+                template_id: assignment.template_id.clone(),
+                template_name,
+                reason_code,
+                message,
+                route: "/api/document-templates/assignments".to_string(),
+                blocks_generation: true,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    DocumentTemplateBrokenAssignmentReport {
+        summary: DocumentTemplateBrokenAssignmentSummary {
+            total_assignments: assignments
+                .iter()
+                .filter(|assignment| assignment.active)
+                .count(),
+            broken_assignments: assignments_out.len(),
+            generation_blocking_assignments: assignments_out
+                .iter()
+                .filter(|assignment| assignment.blocks_generation)
+                .count(),
+        },
+        assignments: assignments_out,
+    }
+}
+
+fn document_template_apply_assignment_health_to_library(
+    templates: &[DocumentTemplateLibraryRecord],
+    assignments: &[DocumentTemplateAssignmentRecord],
+    targets: &[DocumentTemplateAssignmentTarget],
+    now: &str,
+) -> Vec<DocumentTemplateLibraryRecord> {
+    let report = document_template_detect_broken_assignments(assignments, targets, now);
+    templates
+        .iter()
+        .map(|template| {
+            let mut template = template.clone();
+            template.assignment_health = report
+                .assignments
+                .iter()
+                .find(|issue| issue.template_id == template.id)
+                .map(|issue| DocumentTemplateAssignmentHealth {
+                    broken: true,
+                    reason: Some(issue.message.clone()),
+                    route: Some(issue.route.clone()),
+                });
+            template
+        })
+        .collect()
+}
+
+fn document_template_validate_resolved_assignment_generation(
+    assignments: &[DocumentTemplateAssignmentRecord],
+    targets: &[DocumentTemplateAssignmentTarget],
+    criteria: &DocumentTemplateAssignmentCriteria,
+    now: &str,
+) -> Result<DocumentTemplateAssignmentResolvedResponse, &'static str> {
+    let resolved = document_template_resolve_default_assignment(assignments, criteria)
+        .ok_or("document_template_assignment_not_found")?;
+    let target = document_template_assignment_target(&resolved.template_id, targets);
+    if let Some((reason_code, _, _)) = assignments
+        .iter()
+        .find(|assignment| assignment.assignment_id == resolved.assignment_id)
+        .and_then(|assignment| document_template_broken_assignment_reason(assignment, target, now))
+    {
+        return Err(reason_code);
+    }
+    Ok(resolved)
 }
 
 fn document_template_save_default_assignment(
@@ -7608,6 +7832,7 @@ async fn create_document_template(
         carrier: None,
         branch: None,
         approval_state: Some("pending".to_string()),
+        assignment_health: None,
     };
 
     let correlation_id = correlation_id_from_headers(&headers);
@@ -9019,6 +9244,7 @@ mod tests {
             carrier: None,
             branch: None,
             approval_state: Some("approved".to_string()),
+            assignment_health: None,
         };
 
         assert_eq!(record.template_name, "BOL Standard");
@@ -9056,6 +9282,7 @@ mod tests {
                     carrier: Some("Blue Line Trucking".to_string()),
                     branch: Some("Dallas".to_string()),
                     approval_state: Some("approved".to_string()),
+                    assignment_health: None,
                 },
             },
             DocumentTemplateScopedLibraryRecord {
@@ -9078,6 +9305,7 @@ mod tests {
                     carrier: Some("Any Carrier".to_string()),
                     branch: Some("Austin".to_string()),
                     approval_state: Some("pending".to_string()),
+                    assignment_health: None,
                 },
             },
         ];
@@ -9307,6 +9535,7 @@ mod tests {
             carrier: None,
             branch: None,
             approval_state: Some("approved".to_string()),
+            assignment_health: None,
         };
 
         let ownership =
@@ -9366,6 +9595,7 @@ mod tests {
                     carrier: None,
                     branch: branch.map(str::to_string),
                     approval_state: Some("approved".to_string()),
+                    assignment_health: None,
                 },
             }
         };
@@ -11821,6 +12051,183 @@ mod tests {
     }
 
     #[test]
+    fn document_template_broken_assignment_detection_flags_bad_default_targets() {
+        let assignments = vec![
+            document_template_default_assignment_record(
+                "assign-archived",
+                "tmpl-archived",
+                DocumentTemplateAssignmentCriteria {
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+            document_template_default_assignment_record(
+                "assign-missing",
+                "tmpl-missing",
+                DocumentTemplateAssignmentCriteria {
+                    customer_id: Some("cust-1".to_string()),
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+            document_template_default_assignment_record(
+                "assign-expired",
+                "tmpl-expired",
+                DocumentTemplateAssignmentCriteria {
+                    carrier_id: Some("carrier-1".to_string()),
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+            document_template_default_assignment_record(
+                "assign-unapproved",
+                "tmpl-unapproved",
+                DocumentTemplateAssignmentCriteria {
+                    branch: Some("chicago".to_string()),
+                    document_type: Some("invoice".to_string()),
+                    ..DocumentTemplateAssignmentCriteria::default()
+                },
+            ),
+        ];
+        let templates = vec![
+            DocumentTemplateAssignmentTarget {
+                template_id: "tmpl-archived".to_string(),
+                template_name: "Archived invoice".to_string(),
+                status: "archived".to_string(),
+                approval_status: Some("approved".to_string()),
+                expires_at: None,
+            },
+            DocumentTemplateAssignmentTarget {
+                template_id: "tmpl-expired".to_string(),
+                template_name: "Expired invoice".to_string(),
+                status: "active".to_string(),
+                approval_status: Some("approved".to_string()),
+                expires_at: Some("2026-05-01T00:00:00Z".to_string()),
+            },
+            DocumentTemplateAssignmentTarget {
+                template_id: "tmpl-unapproved".to_string(),
+                template_name: "Unapproved invoice".to_string(),
+                status: "active".to_string(),
+                approval_status: Some("pending".to_string()),
+                expires_at: None,
+            },
+        ];
+
+        let report = document_template_detect_broken_assignments(
+            &assignments,
+            &templates,
+            "2026-05-31T00:00:00Z",
+        );
+
+        assert_eq!(report.summary.total_assignments, 4);
+        assert_eq!(report.summary.broken_assignments, 4);
+        assert!(report.assignments.iter().any(|issue| {
+            issue.assignment_id == "assign-archived"
+                && issue.reason_code == "document_template_assignment_archived_template"
+        }));
+        assert!(report.assignments.iter().any(|issue| {
+            issue.assignment_id == "assign-missing"
+                && issue.reason_code == "document_template_assignment_missing_template"
+        }));
+        assert!(report.assignments.iter().any(|issue| {
+            issue.assignment_id == "assign-expired"
+                && issue.reason_code == "document_template_assignment_expired_template"
+        }));
+        assert!(report.assignments.iter().any(|issue| {
+            issue.assignment_id == "assign-unapproved"
+                && issue.reason_code == "document_template_assignment_unapproved_template"
+        }));
+    }
+
+    #[test]
+    fn document_template_broken_assignment_health_surfaces_on_library_records() {
+        let template = DocumentTemplateLibraryRecord {
+            id: "tmpl-archived".to_string(),
+            template_name: "Archived invoice".to_string(),
+            category: "invoice".to_string(),
+            document_type: "invoice".to_string(),
+            status: "archived".to_string(),
+            version: "v4".to_string(),
+            owner: Some("ops@saber.test".to_string()),
+            backup_owner: None,
+            reviewer: None,
+            approver: Some("approver@saber.test".to_string()),
+            updated_at: "2026-05-31T12:00:00Z".to_string(),
+            usage_count: 8,
+            customer: None,
+            carrier: None,
+            branch: None,
+            approval_state: Some("approved".to_string()),
+            assignment_health: None,
+        };
+        let assignments = vec![document_template_default_assignment_record(
+            "assign-archived",
+            "tmpl-archived",
+            DocumentTemplateAssignmentCriteria {
+                document_type: Some("invoice".to_string()),
+                ..DocumentTemplateAssignmentCriteria::default()
+            },
+        )];
+        let targets = vec![DocumentTemplateAssignmentTarget {
+            template_id: "tmpl-archived".to_string(),
+            template_name: "Archived invoice".to_string(),
+            status: "archived".to_string(),
+            approval_status: Some("approved".to_string()),
+            expires_at: None,
+        }];
+
+        let templates = document_template_apply_assignment_health_to_library(
+            &[template],
+            &assignments,
+            &targets,
+            "2026-05-31T00:00:00Z",
+        );
+
+        assert_eq!(
+            templates[0].assignment_health,
+            Some(DocumentTemplateAssignmentHealth {
+                broken: true,
+                reason: Some("Default assignment points to an archived template.".to_string()),
+                route: Some("/api/document-templates/assignments".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn document_template_broken_assignment_blocks_generation_for_resolved_default() {
+        let assignments = vec![document_template_default_assignment_record(
+            "assign-retired",
+            "tmpl-retired",
+            DocumentTemplateAssignmentCriteria {
+                document_type: Some("invoice".to_string()),
+                ..DocumentTemplateAssignmentCriteria::default()
+            },
+        )];
+        let templates = vec![DocumentTemplateAssignmentTarget {
+            template_id: "tmpl-retired".to_string(),
+            template_name: "Retired invoice".to_string(),
+            status: "retired".to_string(),
+            approval_status: Some("approved".to_string()),
+            expires_at: None,
+        }];
+        let criteria = DocumentTemplateAssignmentCriteria {
+            document_type: Some("invoice".to_string()),
+            ..DocumentTemplateAssignmentCriteria::default()
+        };
+
+        assert_eq!(
+            document_template_validate_resolved_assignment_generation(
+                &assignments,
+                &templates,
+                &criteria,
+                "2026-05-31T00:00:00Z",
+            )
+            .unwrap_err(),
+            "document_template_assignment_retired_template"
+        );
+    }
+
+    #[test]
     fn document_template_clone_creates_new_draft_and_preserves_source_content() {
         let source_draft = DocumentTemplateEditorDraft {
             template_type: Some("invoice".to_string()),
@@ -11955,6 +12362,7 @@ mod tests {
             carrier: None,
             branch: None,
             approval_state: Some("approved".to_string()),
+            assignment_health: None,
         };
         let assignment = document_template_default_assignment_record(
             "assign-invoice",
@@ -12024,6 +12432,7 @@ mod tests {
             carrier: None,
             branch: None,
             approval_state: Some("approved".to_string()),
+            assignment_health: None,
         };
         let package = document_template_export_package(
             template,
@@ -12090,6 +12499,7 @@ mod tests {
             carrier: None,
             branch: None,
             approval_state: Some("approved".to_string()),
+            assignment_health: None,
         };
         let assignment = document_template_default_assignment_record(
             "assign-invoice",

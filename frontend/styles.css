@@ -467,7 +467,8 @@
 }
 
 .tracking-row-temperature td,
-.tracking-row-stloads td {
+.tracking-row-stloads td,
+.tracking-row-notification td {
   border-bottom-color: #5b3749;
   box-shadow: inset 3px 0 0 #c66f96;
   background: rgba(175, 68, 112, 0.09);
@@ -487,9 +488,59 @@
 .tracking-row-route:hover td,
 .tracking-row-temperature:hover td,
 .tracking-row-stloads:hover td,
+.tracking-row-notification:hover td,
 .tracking-row-customer:hover td,
 .tracking-row-detention:hover td {
   background: #121d27;
+}
+
+.tracking-freshness-banner {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.35fr) minmax(320px, 1fr);
+  gap: 14px;
+  align-items: start;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid #4d3f2b;
+  background: #15140f;
+  color: #e8edf3;
+}
+
+.tracking-freshness-banner strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.96rem;
+}
+
+.tracking-freshness-banner span,
+.tracking-freshness-banner dd {
+  color: #aeb8c4;
+}
+
+.tracking-freshness-banner dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.tracking-freshness-row {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.tracking-freshness-row dt,
+.tracking-freshness-row dd {
+  margin: 0;
+}
+
+.tracking-freshness-row dt {
+  color: #dbe5ef;
+  font-weight: 700;
+}
+
+.tracking-freshness-banner-warning {
+  box-shadow: inset 3px 0 0 #b18b3d;
 }
 
 .tracking-load-cell {

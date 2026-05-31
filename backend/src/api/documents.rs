@@ -51,6 +51,14 @@ pub fn document_routes() -> Router<AppState> {
             "/:id/photo-metadata",
             get(get_document_photo_metadata).put(update_document_photo_metadata),
         )
+        .route(
+            "/:id/photo-evidence",
+            get(get_document_photo_evidence).put(update_document_photo_evidence),
+        )
+        .route(
+            "/:id/quality",
+            get(get_document_quality).put(update_document_quality),
+        )
         .route("/:id/duplicates/mark", post(mark_document_duplicate))
         .route("/:id/archive", post(archive_document))
         .route("/:id/delete", post(delete_document))
@@ -277,6 +285,15 @@ pub struct DocumentPhotoMetadataRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentPhotoEvidenceRequest {
+    pub evidence_type: String,
+    pub linked_record_type: String,
+    pub linked_record_id: Option<Uuid>,
+    pub review_state: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentLinkRequest {
     pub linked_record_type: String,
     pub linked_record_id: Option<Uuid>,
@@ -305,6 +322,18 @@ pub struct DocumentTextExtractionRequest {
     pub extracted_text: Option<String>,
     pub failure_reason: Option<String>,
     pub extraction_source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentQualityCheckRequest {
+    pub unreadable_scan: Option<bool>,
+    pub missing_pages: Option<bool>,
+    pub wrong_document_type: Option<bool>,
+    pub blank_file: Option<bool>,
+    pub low_confidence_ocr: Option<bool>,
+    pub ocr_confidence: Option<f64>,
+    pub quality_score: Option<i32>,
+    pub failure_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -529,6 +558,15 @@ struct NormalizedDocumentPhotoMetadata {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentPhotoEvidence {
+    evidence_type: String,
+    linked_record_type: String,
+    linked_record_id: Uuid,
+    review_state: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentVersion {
     document_type: Option<String>,
     file_name: String,
@@ -551,6 +589,21 @@ struct NormalizedDocumentTextExtraction {
     redacted_text: Option<String>,
     failure_reason: Option<String>,
     extraction_source: String,
+}
+
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentQualityCheck {
+    unreadable_scan: bool,
+    missing_pages: bool,
+    wrong_document_type: bool,
+    blank_file: bool,
+    low_confidence_ocr: bool,
+    ocr_confidence: Option<f64>,
+    quality_score: i32,
+    quality_state: String,
+    review_state: String,
+    failure_codes: Vec<String>,
+    failure_reason: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -864,6 +917,22 @@ pub struct DocumentPhotoMetadataResponse {
     pub metadata: DocumentPhotoMetadataRecord,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentPhotoEvidenceRecord {
+    pub document_id: Uuid,
+    pub evidence_type: String,
+    pub linked_record_type: String,
+    pub linked_record_id: Uuid,
+    pub review_state: String,
+    pub note: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPhotoEvidenceResponse {
+    pub evidence: DocumentPhotoEvidenceRecord,
+}
+
 #[derive(Debug, FromRow)]
 struct DocumentPackageDownloadRecord {
     package_id: Uuid,
@@ -995,6 +1064,31 @@ pub struct DocumentTextExtractionResponse {
     pub extraction: DocumentTextExtractionRecord,
     pub redacted: bool,
     pub redaction: DocumentRedactionSummary,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct DocumentQualityCheckRecord {
+    pub document_id: Uuid,
+    pub unreadable_scan: bool,
+    pub missing_pages: bool,
+    pub wrong_document_type: bool,
+    pub blank_file: bool,
+    pub low_confidence_ocr: bool,
+    pub ocr_confidence: Option<f64>,
+    pub quality_score: i32,
+    pub quality_state: String,
+    pub review_state: String,
+    pub failure_codes: Vec<String>,
+    pub failure_reason: Option<String>,
+    pub checked_by_email: String,
+    pub checked_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentQualityCheckResponse {
+    pub quality: DocumentQualityCheckRecord,
+    pub route_to_review: bool,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -4029,6 +4123,207 @@ async fn update_document_photo_metadata(
     Json(response).into_response()
 }
 
+async fn get_document_photo_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_photo_evidence(db, company_name, id).await {
+        Ok(Some(evidence)) => Json(DocumentPhotoEvidenceResponse { evidence }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_photo_evidence_query_failed",
+        ),
+    }
+}
+
+async fn update_document_photo_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentPhotoEvidenceRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let evidence = match validate_document_photo_evidence_request(&request) {
+        Ok(evidence) => evidence,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_photo_evidence_query_failed",
+            )
+        }
+    };
+    match photo_evidence_linked_record_exists(
+        db,
+        company_name,
+        &evidence.linked_record_type,
+        evidence.linked_record_id,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_photo_evidence_link_lookup_failed",
+            )
+        }
+    }
+    let response = match document_photo_evidence_response(&document, &evidence, Utc::now()) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if upsert_document_photo_evidence(db, company_name, &response.evidence)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_photo_evidence_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_photo_evidence_audit_event(
+        &user,
+        company_name,
+        &response.evidence,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_photo_evidence_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn get_document_quality(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_quality(db, company_name, id).await {
+        Ok(Some(quality)) => Json(DocumentQualityCheckResponse {
+            route_to_review: quality.review_state == "needs_review",
+            quality,
+        })
+        .into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_quality_query_failed",
+        ),
+    }
+}
+
+async fn update_document_quality(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentQualityCheckRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let quality = match validate_document_quality_request(&request) {
+        Ok(quality) => quality,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_quality_query_failed",
+            )
+        }
+    };
+    let response = document_quality_response(&document, &quality, &user, Utc::now());
+    if upsert_document_quality(db, company_name, &response.quality)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_quality_update_failed",
+        );
+    }
+    if response.route_to_review
+        && route_document_quality_failure_to_review(db, company_name, id)
+            .await
+            .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_quality_review_route_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_quality_audit_event(
+        &user,
+        company_name,
+        &response.quality,
+        response.route_to_review,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_quality_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
 async fn archive_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5090,6 +5385,48 @@ async fn fetch_document_photo_metadata(
         select document_id, captured_at, location_latitude, location_longitude,
                source, uploader, exif_policy, exif_present, exif_preserved, updated_at
         from document_photo_metadata
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_document_photo_evidence(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentPhotoEvidenceRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentPhotoEvidenceRecord>(
+        r#"
+        select document_id, evidence_type, linked_record_type, linked_record_id,
+               review_state, note, updated_at
+        from document_photo_evidence
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_document_quality(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentQualityCheckRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentQualityCheckRecord>(
+        r#"
+        select document_id, unreadable_scan, missing_pages, wrong_document_type,
+               blank_file, low_confidence_ocr, ocr_confidence, quality_score,
+               quality_state, review_state, failure_codes, failure_reason,
+               checked_by_email, checked_at, updated_at
+        from document_quality_checks
         where company_name = $1
           and document_id = $2
         "#,
@@ -6589,6 +6926,79 @@ fn document_photo_metadata_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_photo_evidence_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    evidence: &DocumentPhotoEvidenceRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("photo_evidence"),
+        "documents",
+        json!({
+            "action": "photo_evidence_reviewed",
+            "document_id": evidence.document_id,
+            "evidence_type": evidence.evidence_type,
+            "linked_record_type": evidence.linked_record_type,
+            "linked_record_id": evidence.linked_record_id,
+            "review_state": evidence.review_state,
+            "note": evidence.note.as_deref().map(redact_document_sensitive_text),
+            "updated_at": evidence.updated_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "photo_evidence", "documents", evidence.evidence_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/photo-evidence")
+    .with_operation("document_photo_evidence_reviewed")
+    .with_record(Some("document"), Some(&evidence.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_quality_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    quality: &DocumentQualityCheckRecord,
+    route_to_review: bool,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("quality_check"),
+        "documents",
+        json!({
+            "action": "quality_check",
+            "document_id": quality.document_id,
+            "unreadable_scan": quality.unreadable_scan,
+            "missing_pages": quality.missing_pages,
+            "wrong_document_type": quality.wrong_document_type,
+            "blank_file": quality.blank_file,
+            "low_confidence_ocr": quality.low_confidence_ocr,
+            "ocr_confidence": quality.ocr_confidence,
+            "quality_score": quality.quality_score,
+            "quality_state": quality.quality_state,
+            "review_state": quality.review_state,
+            "failure_codes": quality.failure_codes,
+            "failure_reason": quality.failure_reason.as_deref().map(redact_document_sensitive_text),
+            "route_to_review": route_to_review,
+            "checked_by": quality.checked_by_email,
+            "checked_at": quality.checked_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "quality_check", "documents", quality.quality_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/quality")
+    .with_operation("document_quality_checked")
+    .with_record(Some("document"), Some(&quality.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn document_link_audit_event(
     user: &AuthUser,
@@ -7514,6 +7924,56 @@ fn document_photo_metadata_response(
             updated_at: now,
         },
     })
+}
+
+fn document_photo_evidence_response(
+    document: &DocumentRecord,
+    evidence: &NormalizedDocumentPhotoEvidence,
+    now: DateTime<Utc>,
+) -> Result<DocumentPhotoEvidenceResponse, &'static str> {
+    if !document_is_photo_or_image(document) {
+        return Err("document_photo_evidence_photo_required");
+    }
+    Ok(DocumentPhotoEvidenceResponse {
+        evidence: DocumentPhotoEvidenceRecord {
+            document_id: document.id,
+            evidence_type: evidence.evidence_type.clone(),
+            linked_record_type: evidence.linked_record_type.clone(),
+            linked_record_id: evidence.linked_record_id,
+            review_state: evidence.review_state.clone(),
+            note: evidence.note.clone(),
+            updated_at: now,
+        },
+    })
+}
+
+fn document_quality_response(
+    document: &DocumentRecord,
+    quality: &NormalizedDocumentQualityCheck,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentQualityCheckResponse {
+    let route_to_review = quality.review_state == "needs_review";
+    DocumentQualityCheckResponse {
+        quality: DocumentQualityCheckRecord {
+            document_id: document.id,
+            unreadable_scan: quality.unreadable_scan,
+            missing_pages: quality.missing_pages,
+            wrong_document_type: quality.wrong_document_type,
+            blank_file: quality.blank_file,
+            low_confidence_ocr: quality.low_confidence_ocr,
+            ocr_confidence: quality.ocr_confidence,
+            quality_score: quality.quality_score,
+            quality_state: quality.quality_state.clone(),
+            review_state: quality.review_state.clone(),
+            failure_codes: quality.failure_codes.clone(),
+            failure_reason: quality.failure_reason.clone(),
+            checked_by_email: user.email.clone(),
+            checked_at: now,
+            updated_at: now,
+        },
+        route_to_review,
+    }
 }
 
 fn document_is_photo_or_image(document: &DocumentRecord) -> bool {
@@ -8511,6 +8971,194 @@ fn normalize_document_photo_exif_policy(value: Option<&str>) -> Result<String, &
     }
 }
 
+fn validate_document_quality_request(
+    request: &DocumentQualityCheckRequest,
+) -> Result<NormalizedDocumentQualityCheck, &'static str> {
+    let unreadable_scan = request.unreadable_scan.unwrap_or(false);
+    let missing_pages = request.missing_pages.unwrap_or(false);
+    let wrong_document_type = request.wrong_document_type.unwrap_or(false);
+    let blank_file = request.blank_file.unwrap_or(false);
+    let mut low_confidence_ocr = request.low_confidence_ocr.unwrap_or(false);
+    let ocr_confidence = request.ocr_confidence;
+    if let Some(confidence) = ocr_confidence {
+        if !(0.0..=1.0).contains(&confidence) {
+            return Err("invalid_document_quality_ocr_confidence");
+        }
+        if confidence < 0.70 {
+            low_confidence_ocr = true;
+        }
+    }
+
+    let mut failure_codes = Vec::new();
+    if unreadable_scan {
+        failure_codes.push("unreadable_scan".to_string());
+    }
+    if missing_pages {
+        failure_codes.push("missing_pages".to_string());
+    }
+    if wrong_document_type {
+        failure_codes.push("wrong_document_type".to_string());
+    }
+    if blank_file {
+        failure_codes.push("blank_file".to_string());
+    }
+    if low_confidence_ocr {
+        failure_codes.push("low_confidence_ocr".to_string());
+    }
+
+    let failure_reason = request
+        .failure_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    if !failure_codes.is_empty() && failure_reason.is_none() {
+        return Err("document_quality_failure_reason_required");
+    }
+
+    let quality_score = request
+        .quality_score
+        .unwrap_or_else(|| document_quality_score_from_failures(&failure_codes, ocr_confidence));
+    if !(0..=100).contains(&quality_score) {
+        return Err("invalid_document_quality_score");
+    }
+
+    let quality_state = if failure_codes.is_empty() && quality_score >= 70 {
+        "passed"
+    } else {
+        "failed"
+    }
+    .to_string();
+    let review_state = if quality_state == "failed" {
+        "needs_review"
+    } else {
+        "ready"
+    }
+    .to_string();
+
+    Ok(NormalizedDocumentQualityCheck {
+        unreadable_scan,
+        missing_pages,
+        wrong_document_type,
+        blank_file,
+        low_confidence_ocr,
+        ocr_confidence,
+        quality_score,
+        quality_state,
+        review_state,
+        failure_codes,
+        failure_reason,
+    })
+}
+
+fn document_quality_score_from_failures(
+    failure_codes: &[String],
+    ocr_confidence: Option<f64>,
+) -> i32 {
+    let penalty = failure_codes.iter().fold(0, |score, code| {
+        score
+            + match code.as_str() {
+                "blank_file" => 100,
+                "unreadable_scan" => 40,
+                "missing_pages" => 30,
+                "wrong_document_type" => 35,
+                "low_confidence_ocr" => 25,
+                _ => 0,
+            }
+    });
+    let ocr_penalty = ocr_confidence
+        .filter(|confidence| *confidence < 0.70)
+        .map(|confidence| ((0.70 - confidence) * 50.0).round() as i32)
+        .unwrap_or(0);
+    (100 - penalty - ocr_penalty).clamp(0, 100)
+}
+
+fn validate_document_photo_evidence_request(
+    request: &DocumentPhotoEvidenceRequest,
+) -> Result<NormalizedDocumentPhotoEvidence, &'static str> {
+    let evidence_type = normalize_document_photo_evidence_type(&request.evidence_type)?;
+    let linked_record_type =
+        normalize_document_photo_evidence_link_type(&request.linked_record_type)?;
+    if !document_photo_evidence_link_allowed(&evidence_type, &linked_record_type) {
+        return Err("invalid_document_photo_evidence_link_type");
+    }
+    let linked_record_id = request
+        .linked_record_id
+        .ok_or("document_photo_evidence_record_required")?;
+    let review_state =
+        normalize_document_photo_evidence_review_state(request.review_state.as_deref())?;
+    let note = request
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentPhotoEvidence {
+        evidence_type,
+        linked_record_type,
+        linked_record_id,
+        review_state,
+        note,
+    })
+}
+
+fn normalize_document_photo_evidence_type(value: &str) -> Result<String, &'static str> {
+    match normalize_document_token(value).as_str() {
+        "load_stop" | "stop" => Ok("load_stop".to_string()),
+        "tracking_event" | "tracking" => Ok("tracking_event".to_string()),
+        "osd" | "os&d" | "os_d" | "os_and_d" | "over_short_damaged" => Ok("osd".to_string()),
+        "claim" => Ok("claim".to_string()),
+        "detention" => Ok("detention".to_string()),
+        "accessorial_proof" | "accessorial" => Ok("accessorial_proof".to_string()),
+        _ => Err("invalid_document_photo_evidence_type"),
+    }
+}
+
+fn normalize_document_photo_evidence_link_type(value: &str) -> Result<String, &'static str> {
+    match normalize_document_token(value).as_str() {
+        "load_stop" | "stop" => Ok("load_stop".to_string()),
+        "load" => Ok("load".to_string()),
+        "tracking_event" | "tracking" => Ok("tracking_event".to_string()),
+        "claim" => Ok("claim".to_string()),
+        "task" => Ok("task".to_string()),
+        "invoice" => Ok("invoice".to_string()),
+        _ => Err("invalid_document_photo_evidence_link_type"),
+    }
+}
+
+fn document_photo_evidence_link_allowed(evidence_type: &str, linked_record_type: &str) -> bool {
+    matches!(
+        (evidence_type, linked_record_type),
+        ("load_stop", "load_stop")
+            | ("load_stop", "load")
+            | ("tracking_event", "tracking_event")
+            | ("osd", "claim")
+            | ("osd", "task")
+            | ("osd", "tracking_event")
+            | ("claim", "claim")
+            | ("detention", "task")
+            | ("detention", "load")
+            | ("accessorial_proof", "invoice")
+            | ("accessorial_proof", "task")
+            | ("accessorial_proof", "load")
+    )
+}
+
+fn normalize_document_photo_evidence_review_state(
+    value: Option<&str>,
+) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("pending_review") | Some("pending") => {
+            Ok("pending_review".to_string())
+        }
+        Some("reviewed") => Ok("reviewed".to_string()),
+        Some("approved") => Ok("approved".to_string()),
+        Some("rejected") => Ok("rejected".to_string()),
+        _ => Err("invalid_document_photo_evidence_review_state"),
+    }
+}
+
 fn normalize_document_package_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
         "billing" | "claims" | "carrier_onboarding" | "customer_request" => {
@@ -9107,6 +9755,113 @@ async fn upsert_document_photo_metadata(
     .map(|_| ())
 }
 
+async fn upsert_document_photo_evidence(
+    db: &PgPool,
+    company_name: &str,
+    evidence: &DocumentPhotoEvidenceRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_photo_evidence (
+            company_name, document_id, evidence_type, linked_record_type, linked_record_id,
+            review_state, note, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
+        on conflict (company_name, document_id) do update set
+            evidence_type = excluded.evidence_type,
+            linked_record_type = excluded.linked_record_type,
+            linked_record_id = excluded.linked_record_id,
+            review_state = excluded.review_state,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(evidence.document_id)
+    .bind(&evidence.evidence_type)
+    .bind(&evidence.linked_record_type)
+    .bind(evidence.linked_record_id)
+    .bind(&evidence.review_state)
+    .bind(&evidence.note)
+    .bind(evidence.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn upsert_document_quality(
+    db: &PgPool,
+    company_name: &str,
+    quality: &DocumentQualityCheckRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_quality_checks (
+            company_name, document_id, unreadable_scan, missing_pages, wrong_document_type,
+            blank_file, low_confidence_ocr, ocr_confidence, quality_score, quality_state,
+            review_state, failure_codes, failure_reason, checked_by_email, checked_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        on conflict (company_name, document_id) do update set
+            unreadable_scan = excluded.unreadable_scan,
+            missing_pages = excluded.missing_pages,
+            wrong_document_type = excluded.wrong_document_type,
+            blank_file = excluded.blank_file,
+            low_confidence_ocr = excluded.low_confidence_ocr,
+            ocr_confidence = excluded.ocr_confidence,
+            quality_score = excluded.quality_score,
+            quality_state = excluded.quality_state,
+            review_state = excluded.review_state,
+            failure_codes = excluded.failure_codes,
+            failure_reason = excluded.failure_reason,
+            checked_by_email = excluded.checked_by_email,
+            checked_at = excluded.checked_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(quality.document_id)
+    .bind(quality.unreadable_scan)
+    .bind(quality.missing_pages)
+    .bind(quality.wrong_document_type)
+    .bind(quality.blank_file)
+    .bind(quality.low_confidence_ocr)
+    .bind(quality.ocr_confidence)
+    .bind(quality.quality_score)
+    .bind(&quality.quality_state)
+    .bind(&quality.review_state)
+    .bind(&quality.failure_codes)
+    .bind(quality.failure_reason.as_deref())
+    .bind(&quality.checked_by_email)
+    .bind(quality.checked_at)
+    .bind(quality.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn route_document_quality_failure_to_review(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update documents
+        set status = 'needs_review',
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+          and status not in ('archived', 'deleted', 'purged', 'legal_hold')
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
 fn document_expiration_status(
     expiration_date: Option<NaiveDate>,
     alert_days_before: i32,
@@ -9671,6 +10426,14 @@ async fn linked_record_exists(
 ) -> Result<bool, sqlx::Error> {
     let query = match linked_record_type {
         "load" => "select exists(select 1 from loads where company_name = $1 and id = $2)",
+        "load_stop" => {
+            "select exists(
+                select 1
+                from load_appointments
+                where company_name = $1
+                  and id = $2
+            )"
+        }
         "carrier" => "select exists(select 1 from carriers where company_name = $1 and id = $2)",
         "customer" => "select exists(select 1 from customers where company_name = $1 and id = $2)",
         "task" => "select exists(select 1 from tasks where company_name = $1 and id = $2)",
@@ -9702,6 +10465,15 @@ async fn linked_record_exists(
         .bind(linked_record_id)
         .fetch_one(db)
         .await
+}
+
+async fn photo_evidence_linked_record_exists(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    linked_record_type: &str,
+    linked_record_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    linked_record_exists(db, company_name, linked_record_type, linked_record_id).await
 }
 
 async fn verified_document_email_match(
@@ -11363,6 +12135,236 @@ mod tests {
         assert_eq!(audit.filters["exif_policy"], "strip");
         assert_eq!(audit.filters["exif_preserved"], false);
         assert_eq!(audit.filters["source"], "driver_mobile");
+    }
+
+    #[test]
+    fn document_photo_evidence_requires_type_link_and_audits_review() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(17),
+            email: "evidence@saber.example".to_string(),
+            display_name: "Photo Evidence".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let photo = DocumentRecord {
+            id: Uuid::from_u128(82),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "osd-photo.jpg".to_string(),
+            document_type: "photo".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+
+        for (evidence_type, linked_record_type) in [
+            ("load_stop", "load_stop"),
+            ("tracking_event", "tracking_event"),
+            ("osd", "claim"),
+            ("claim", "claim"),
+            ("detention", "task"),
+            ("accessorial_proof", "invoice"),
+        ] {
+            let evidence =
+                validate_document_photo_evidence_request(&DocumentPhotoEvidenceRequest {
+                    evidence_type: evidence_type.to_string(),
+                    linked_record_type: linked_record_type.to_string(),
+                    linked_record_id: Some(Uuid::from_u128(900)),
+                    review_state: Some("reviewed".to_string()),
+                    note: Some("Photo supports workflow evidence".to_string()),
+                })
+                .expect("valid evidence");
+            assert_eq!(evidence.evidence_type, evidence_type);
+            assert_eq!(evidence.linked_record_type, linked_record_type);
+            assert_eq!(evidence.review_state, "reviewed");
+        }
+
+        assert_eq!(
+            validate_document_photo_evidence_request(&DocumentPhotoEvidenceRequest {
+                evidence_type: "claim".to_string(),
+                linked_record_type: "claim".to_string(),
+                linked_record_id: None,
+                review_state: None,
+                note: None,
+            })
+            .unwrap_err(),
+            "document_photo_evidence_record_required"
+        );
+        assert_eq!(
+            validate_document_photo_evidence_request(&DocumentPhotoEvidenceRequest {
+                evidence_type: "accessorial_proof".to_string(),
+                linked_record_type: "customer".to_string(),
+                linked_record_id: Some(Uuid::from_u128(901)),
+                review_state: None,
+                note: None,
+            })
+            .unwrap_err(),
+            "invalid_document_photo_evidence_link_type"
+        );
+
+        let evidence = validate_document_photo_evidence_request(&DocumentPhotoEvidenceRequest {
+            evidence_type: "osd".to_string(),
+            linked_record_type: "claim".to_string(),
+            linked_record_id: Some(Uuid::from_u128(902)),
+            review_state: Some("approved".to_string()),
+            note: Some("OS&D claim photo".to_string()),
+        })
+        .expect("osd evidence");
+        let response = document_photo_evidence_response(
+            &photo,
+            &evidence,
+            Utc.with_ymd_and_hms(2026, 5, 31, 16, 0, 0).unwrap(),
+        )
+        .expect("evidence response");
+        assert_eq!(response.evidence.document_id, photo.id);
+        assert_eq!(response.evidence.evidence_type, "osd");
+        assert_eq!(response.evidence.linked_record_type, "claim");
+        assert_eq!(response.evidence.review_state, "approved");
+
+        let non_photo = DocumentRecord {
+            document_type: "invoice".to_string(),
+            file_name: "invoice.pdf".to_string(),
+            ..photo.clone()
+        };
+        assert_eq!(
+            document_photo_evidence_response(
+                &non_photo,
+                &evidence,
+                Utc.with_ymd_and_hms(2026, 5, 31, 16, 0, 0).unwrap(),
+            )
+            .unwrap_err(),
+            "document_photo_evidence_photo_required"
+        );
+
+        let audit = document_photo_evidence_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.evidence,
+            Some("corr-evidence"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/photo-evidence");
+        assert_eq!(audit.operation, "document_photo_evidence_reviewed");
+        assert_eq!(audit.filters["evidence_type"], "osd");
+        assert_eq!(audit.filters["linked_record_type"], "claim");
+        assert_eq!(audit.filters["review_state"], "approved");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-evidence"));
+    }
+
+    #[test]
+    fn document_quality_checks_flag_failures_and_audit_review_routing() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(18),
+            email: "quality@saber.example".to_string(),
+            display_name: "Quality Reviewer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: Uuid::from_u128(83),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "pod-scan.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 31, 9, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 31, 9, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 31, 9, 0, 0).unwrap(),
+        };
+
+        let quality = validate_document_quality_request(&DocumentQualityCheckRequest {
+            unreadable_scan: Some(true),
+            missing_pages: Some(true),
+            wrong_document_type: Some(false),
+            blank_file: Some(false),
+            low_confidence_ocr: Some(true),
+            ocr_confidence: Some(0.42),
+            quality_score: None,
+            failure_reason: Some("Unreadable POD scan; page 2 missing".to_string()),
+        })
+        .expect("quality failure");
+        assert_eq!(quality.quality_state, "failed");
+        assert_eq!(quality.review_state, "needs_review");
+        assert_eq!(
+            quality.failure_codes,
+            vec!["unreadable_scan", "missing_pages", "low_confidence_ocr"]
+        );
+        assert!(quality.quality_score < 70);
+
+        assert_eq!(
+            validate_document_quality_request(&DocumentQualityCheckRequest {
+                unreadable_scan: Some(false),
+                missing_pages: Some(true),
+                wrong_document_type: Some(false),
+                blank_file: Some(false),
+                low_confidence_ocr: Some(false),
+                ocr_confidence: Some(0.91),
+                quality_score: None,
+                failure_reason: Some(" ".to_string()),
+            })
+            .unwrap_err(),
+            "document_quality_failure_reason_required"
+        );
+        assert_eq!(
+            validate_document_quality_request(&DocumentQualityCheckRequest {
+                unreadable_scan: None,
+                missing_pages: None,
+                wrong_document_type: None,
+                blank_file: None,
+                low_confidence_ocr: None,
+                ocr_confidence: Some(1.25),
+                quality_score: None,
+                failure_reason: None,
+            })
+            .unwrap_err(),
+            "invalid_document_quality_ocr_confidence"
+        );
+
+        let response = document_quality_response(
+            &document,
+            &quality,
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 17, 0, 0).unwrap(),
+        );
+        assert_eq!(response.quality.document_id, document.id);
+        assert_eq!(response.quality.quality_state, "failed");
+        assert_eq!(response.quality.review_state, "needs_review");
+        assert!(response.route_to_review);
+
+        let passing = validate_document_quality_request(&DocumentQualityCheckRequest {
+            unreadable_scan: Some(false),
+            missing_pages: Some(false),
+            wrong_document_type: Some(false),
+            blank_file: Some(false),
+            low_confidence_ocr: Some(false),
+            ocr_confidence: Some(0.98),
+            quality_score: Some(99),
+            failure_reason: None,
+        })
+        .expect("passing quality");
+        assert_eq!(passing.quality_state, "passed");
+        assert_eq!(passing.review_state, "ready");
+        assert_eq!(passing.quality_score, 99);
+
+        let audit = document_quality_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.quality,
+            response.route_to_review,
+            Some("corr-quality"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/quality");
+        assert_eq!(audit.operation, "document_quality_checked");
+        assert_eq!(audit.filters["quality_state"], "failed");
+        assert_eq!(audit.filters["route_to_review"], true);
+        assert_eq!(audit.filters["failure_codes"][0], "unreadable_scan");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-quality"));
     }
 
     #[test]

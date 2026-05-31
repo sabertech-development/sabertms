@@ -397,6 +397,8 @@ Acceptance criteria:
 
 SOP readiness requires written, role-specific procedures.
 
+The production SOP artifact is `docs/tracking-operator-sops.md`.
+
 Required SOPs:
 
 - start-of-shift queue review

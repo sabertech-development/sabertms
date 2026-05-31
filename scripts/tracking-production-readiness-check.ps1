@@ -12,6 +12,7 @@ $requiredFiles = @(
     "docs/tracking-migration-rollback-plan.md",
     "docs/tracking-observability.md",
     "docs/tracking-runbook.md",
+    "docs/tracking-operator-sops.md",
     "apiroutes.md"
 )
 

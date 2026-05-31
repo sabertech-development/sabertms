@@ -2,6 +2,8 @@
 
 STLoads remains the loadboard of record. Saber TMS owns operator workflow, tracking evidence, customer updates, and company-scoped audit trails.
 
+Operator SOPs for stale tracking, no GPS, late delivery risk, missed appointments, detention risk, customer escalation, route deviation, and notification failure are maintained in `docs/tracking-operator-sops.md`. SOP review signoff is required before Tracking production readiness signoff.
+
 ## Route Coverage
 
 - `GET /api/loadboard/loads/tracking`

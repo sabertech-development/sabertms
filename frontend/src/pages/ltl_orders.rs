@@ -15,6 +15,7 @@ const LTL_ORDER_ROUTING_GUIDE_ROUTE_SUFFIX: &str = "routing-guide";
 const LTL_ORDER_ETA_ROUTE_SUFFIX: &str = "eta";
 const LTL_ORDER_TRACKING_EVENTS_ROUTE_SUFFIX: &str = "tracking-events";
 const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
+const LTL_ORDER_SERVICE_CALENDAR_ROUTE_SUFFIX: &str = "service-calendar";
 const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
 const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
 const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
@@ -45,6 +46,7 @@ const LTL_ORDER_THIRD_PARTY_BILLING_ROUTE_SUFFIX: &str = "third-party-billing";
 const LTL_ORDER_CARRIER_INVOICE_AUDIT_ROUTE_SUFFIX: &str = "carrier-invoice-audit";
 const LTL_ORDER_OVERCHARGE_DISPUTES_ROUTE_SUFFIX: &str = "overcharge-disputes";
 const LTL_ORDER_CUSTOMER_REBILLS_ROUTE_SUFFIX: &str = "customer-rebills";
+const LTL_ORDER_INSURANCE_LIABILITY_ROUTE_SUFFIX: &str = "insurance-liability";
 const LTL_ORDER_DELIVERY_RECEIPTS_ROUTE_SUFFIX: &str = "delivery-receipts";
 const LTL_ORDER_OSD_DETAILS_ROUTE_SUFFIX: &str = "osd-details";
 const LTL_BILLING_TERMS: &[&str] = &["prepaid", "collect", "third_party"];
@@ -755,6 +757,43 @@ struct LtlCommodityRestrictionResult {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInsuranceLiabilityInput {
+    order_id: String,
+    declared_value_cents: i64,
+    carrier_liability_cents: i64,
+    excess_insurance_cents: i64,
+    high_value_threshold_cents: i64,
+    approval_state: String,
+    approved_by: String,
+    decision_note: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInsuranceLiabilityDecision {
+    decision: String,
+    actor: String,
+    note: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInsuranceLiabilityReview {
+    review_id: String,
+    order_id: String,
+    declared_value_cents: i64,
+    carrier_liability_cents: i64,
+    excess_insurance_cents: i64,
+    claim_exposure_cents: i64,
+    high_value: bool,
+    underinsured: bool,
+    approval_required: bool,
+    approval_state: String,
+    approved_by: Option<String>,
+    release_state: String,
+    decision_history: Vec<LtlInsuranceLiabilityDecision>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlTenderDraft {
     tender_id: Option<String>,
     carrier: String,
@@ -1342,6 +1381,31 @@ struct LtlEtaResult {
     timezone: String,
     skipped_dates: Vec<String>,
     carrier: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlServiceCalendarInput {
+    order_id: String,
+    carrier: String,
+    timezone: String,
+    carrier_holidays: Vec<String>,
+    blackout_dates: Vec<String>,
+    terminal_service_weekdays: Vec<u32>,
+    pickup_cutoff_time: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlServiceCalendar {
+    calendar_id: String,
+    order_id: String,
+    carrier: String,
+    timezone: String,
+    carrier_holidays: Vec<String>,
+    blackout_dates: Vec<String>,
+    terminal_service_weekdays: Vec<u32>,
+    pickup_cutoff_time: String,
+    actor: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -2375,6 +2439,18 @@ fn ltl_order_customer_rebill_approval_route(order_id: &str, rebill_id: &str) -> 
     )
 }
 
+fn ltl_order_insurance_liability_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_INSURANCE_LIABILITY_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_insurance_liability_approval_route(order_id: &str) -> String {
+    format!("{}/approval", ltl_order_insurance_liability_route(order_id))
+}
+
 fn ltl_order_delivery_receipts_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2603,6 +2679,18 @@ fn ltl_order_eta_route(order_id: &str) -> String {
     )
 }
 
+fn ltl_order_service_calendar_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_SERVICE_CALENDAR_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_service_calendar_validation_route(order_id: &str) -> String {
+    format!("{}/validate", ltl_order_service_calendar_route(order_id))
+}
+
 fn ltl_order_tracking_events_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2740,6 +2828,7 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "nmfc",
         "accessorials",
         "pickup_scheduling",
+        "service_calendar",
         "tracking",
         "terminal_hold",
         "blind_shipment",
@@ -2747,6 +2836,7 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "carrier_invoice_audit",
         "overcharge_dispute",
         "customer_rebill",
+        "insurance_liability",
         "delivery_receipt",
         "osd_detail",
         "reweigh",
@@ -3018,6 +3108,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             audit_required: true,
         },
         LtlRouteContract {
+            domain: "service_calendar",
+            route: "/api/ltl/orders/:order_id/service-calendar",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.rate",
+            request_fields: "order_id,carrier,timezone,carrier_holidays,blackout_dates,terminal_service_weekdays,pickup_cutoff_time,actor",
+            response_fields: "service_calendar,calendar_id,carrier_holidays,blackout_dates,terminal_service_weekdays,pickup_cutoff_time,timezone",
+            stable_errors: "ltl_service_calendar_order_required,ltl_service_calendar_carrier_required,ltl_service_calendar_timezone_required,ltl_service_calendar_date_invalid,ltl_service_calendar_weekday_invalid,ltl_service_calendar_cutoff_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "service_calendar",
+            route: "/api/ltl/orders/:order_id/service-calendar/validate",
+            methods: &["POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.rate",
+            request_fields: "order_id,pickup_date,pickup_window,rating_context,eta_context,service_calendar",
+            response_fields: "service_calendar_validation,rating_state,pickup_state,eta_date,skipped_dates",
+            stable_errors: "ltl_service_calendar_closed,ltl_service_calendar_pickup_cutoff_missed,ltl_pickup_window_invalid,ltl_eta_invalid_pickup_date",
+            audit_required: true,
+        },
+        LtlRouteContract {
             domain: "tracking",
             route: "/api/ltl/orders/:order_id/tracking-events",
             methods: &["GET", "POST"],
@@ -3135,6 +3245,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,rebill_id,approval_state,approved_by,approval_note",
             response_fields: "customer_rebill,rebill_id,approval_state,approved_by,release_state",
             stable_errors: "ltl_customer_rebill_approval_state_invalid,ltl_customer_rebill_approver_required,ltl_customer_rebill_approval_note_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "insurance_liability",
+            route: "/api/ltl/orders/:order_id/insurance-liability",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,declared_value_cents,carrier_liability_cents,excess_insurance_cents,high_value_threshold_cents,approval_state,approved_by,decision_note,actor",
+            response_fields: "insurance_liability,review_id,declared_value_cents,carrier_liability_cents,excess_insurance_cents,claim_exposure_cents,high_value,underinsured,approval_required,release_state,decision_history",
+            stable_errors: "ltl_insurance_liability_order_required,ltl_insurance_liability_amount_invalid,ltl_insurance_liability_approval_state_invalid,ltl_insurance_liability_decision_note_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "insurance_liability",
+            route: "/api/ltl/orders/:order_id/insurance-liability/approval",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,approval_state,approved_by,decision_note",
+            response_fields: "insurance_liability,review_id,approval_state,approved_by,release_state,decision_history",
+            stable_errors: "ltl_insurance_liability_approval_state_invalid,ltl_insurance_liability_approver_required,ltl_insurance_liability_decision_note_required",
             audit_required: true,
         },
         LtlRouteContract {
@@ -3999,6 +4129,136 @@ fn ltl_apply_commodity_restrictions_to_rate(
         restricted.selection_state = "restricted".to_string();
     }
     Ok(restricted)
+}
+
+fn ltl_valid_insurance_liability_approval_state(state: &str) -> bool {
+    matches!(state.trim(), "pending" | "approved" | "rejected")
+}
+
+fn ltl_insurance_liability_release_state(approval_required: bool, approval_state: &str) -> String {
+    if approval_required && approval_state != "approved" {
+        "approval_required".to_string()
+    } else {
+        "insurance_clear".to_string()
+    }
+}
+
+fn ltl_create_insurance_liability_review(
+    input: &LtlInsuranceLiabilityInput,
+) -> Result<LtlInsuranceLiabilityReview, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_insurance_liability_order_required");
+    }
+    if input.declared_value_cents < 0
+        || input.carrier_liability_cents < 0
+        || input.excess_insurance_cents < 0
+        || input.high_value_threshold_cents < 0
+    {
+        return Err("ltl_insurance_liability_amount_invalid");
+    }
+
+    let approval_state = input.approval_state.trim();
+    if !ltl_valid_insurance_liability_approval_state(approval_state) {
+        return Err("ltl_insurance_liability_approval_state_invalid");
+    }
+
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_insurance_liability_actor_required");
+    }
+
+    let decision_note = input.decision_note.trim();
+    if decision_note.is_empty() {
+        return Err("ltl_insurance_liability_decision_note_required");
+    }
+
+    let approved_by = input
+        .approved_by
+        .trim()
+        .is_empty()
+        .then(|| None)
+        .unwrap_or_else(|| Some(input.approved_by.trim().to_string()));
+    if approval_state == "approved" && approved_by.is_none() {
+        return Err("ltl_insurance_liability_approver_required");
+    }
+
+    let covered_cents = input.carrier_liability_cents + input.excess_insurance_cents;
+    let claim_exposure_cents = (input.declared_value_cents - covered_cents).max(0);
+    let high_value = input.high_value_threshold_cents > 0
+        && input.declared_value_cents >= input.high_value_threshold_cents;
+    let underinsured = claim_exposure_cents > 0;
+    let approval_required = high_value || underinsured;
+    let release_state = ltl_insurance_liability_release_state(approval_required, approval_state);
+
+    Ok(LtlInsuranceLiabilityReview {
+        review_id: format!("{order_id}-insurance-liability"),
+        order_id: order_id.to_string(),
+        declared_value_cents: input.declared_value_cents,
+        carrier_liability_cents: input.carrier_liability_cents,
+        excess_insurance_cents: input.excess_insurance_cents,
+        claim_exposure_cents,
+        high_value,
+        underinsured,
+        approval_required,
+        approval_state: approval_state.to_string(),
+        approved_by,
+        release_state,
+        decision_history: vec![LtlInsuranceLiabilityDecision {
+            decision: approval_state.to_string(),
+            actor: actor.to_string(),
+            note: decision_note.to_string(),
+        }],
+    })
+}
+
+fn ltl_record_insurance_liability_decision(
+    review: &LtlInsuranceLiabilityReview,
+    approval_state: &str,
+    approved_by: &str,
+    decision_note: &str,
+) -> Result<LtlInsuranceLiabilityReview, &'static str> {
+    let approval_state = approval_state.trim();
+    if !ltl_valid_insurance_liability_approval_state(approval_state) {
+        return Err("ltl_insurance_liability_approval_state_invalid");
+    }
+    let approved_by = approved_by.trim();
+    if approved_by.is_empty() {
+        return Err("ltl_insurance_liability_approver_required");
+    }
+    let decision_note = decision_note.trim();
+    if decision_note.is_empty() {
+        return Err("ltl_insurance_liability_decision_note_required");
+    }
+
+    let mut next = review.clone();
+    next.approval_state = approval_state.to_string();
+    next.approved_by = Some(approved_by.to_string());
+    next.release_state =
+        ltl_insurance_liability_release_state(next.approval_required, approval_state);
+    next.decision_history.push(LtlInsuranceLiabilityDecision {
+        decision: approval_state.to_string(),
+        actor: approved_by.to_string(),
+        note: decision_note.to_string(),
+    });
+    Ok(next)
+}
+
+fn ltl_insurance_liability_audit_event(
+    review: &LtlInsuranceLiabilityReview,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_insurance_liability_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        review.review_id,
+        review.order_id,
+        review.declared_value_cents,
+        review.claim_exposure_cents,
+        review.approval_state,
+        actor.trim()
+    )
 }
 
 fn ltl_select_carrier_from_rate(
@@ -5908,6 +6168,21 @@ fn ltl_pickup_schedule_audit_event(schedule: &LtlPickupScheduleDraft) -> String 
     )
 }
 
+fn ltl_trimmed_valid_dates(dates: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut valid_dates = Vec::new();
+    for date in dates {
+        let date = date.trim();
+        if date.is_empty() {
+            continue;
+        }
+        if ltl_parse_date_parts(date).is_none() {
+            return Err("ltl_service_calendar_date_invalid");
+        }
+        valid_dates.push(date.to_string());
+    }
+    Ok(valid_dates)
+}
+
 fn ltl_appointment_history_entry(
     operation: &str,
     appointment: &LtlDeliveryAppointment,
@@ -6339,6 +6614,164 @@ fn ltl_calculate_eta(input: &LtlEtaInput) -> Result<LtlEtaResult, &'static str> 
         skipped_dates,
         carrier: input.carrier.trim().to_string(),
     })
+}
+
+fn ltl_create_service_calendar(
+    input: &LtlServiceCalendarInput,
+) -> Result<LtlServiceCalendar, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_service_calendar_order_required");
+    }
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_service_calendar_carrier_required");
+    }
+    let timezone = input.timezone.trim();
+    if timezone.is_empty() {
+        return Err("ltl_service_calendar_timezone_required");
+    }
+    if !ltl_valid_clock_time(&input.pickup_cutoff_time) {
+        return Err("ltl_service_calendar_cutoff_invalid");
+    }
+    if input
+        .terminal_service_weekdays
+        .iter()
+        .any(|weekday| !(1..=7).contains(weekday))
+    {
+        return Err("ltl_service_calendar_weekday_invalid");
+    }
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_service_calendar_actor_required");
+    }
+
+    Ok(LtlServiceCalendar {
+        calendar_id: format!("{order_id}-service-calendar"),
+        order_id: order_id.to_string(),
+        carrier: carrier.to_string(),
+        timezone: timezone.to_string(),
+        carrier_holidays: ltl_trimmed_valid_dates(&input.carrier_holidays)?,
+        blackout_dates: ltl_trimmed_valid_dates(&input.blackout_dates)?,
+        terminal_service_weekdays: input.terminal_service_weekdays.clone(),
+        pickup_cutoff_time: input.pickup_cutoff_time.trim().to_string(),
+        actor: actor.to_string(),
+    })
+}
+
+fn ltl_valid_clock_time(value: &str) -> bool {
+    let Some((hour, minute)) = value.trim().split_once(':') else {
+        return false;
+    };
+    let Ok(hour) = hour.parse::<u32>() else {
+        return false;
+    };
+    let Ok(minute) = minute.parse::<u32>() else {
+        return false;
+    };
+    hour < 24 && minute < 60
+}
+
+fn ltl_service_calendar_closed_date(calendar: &LtlServiceCalendar, date: &str) -> bool {
+    calendar
+        .carrier_holidays
+        .iter()
+        .any(|holiday| holiday == date)
+        || calendar
+            .blackout_dates
+            .iter()
+            .any(|blackout| blackout == date)
+        || ltl_weekday_iso(date)
+            .map(|weekday| !calendar.terminal_service_weekdays.contains(&weekday))
+            .unwrap_or(true)
+}
+
+fn ltl_calculate_eta_with_service_calendar(
+    input: &LtlEtaInput,
+    calendar: &LtlServiceCalendar,
+) -> Result<LtlEtaResult, &'static str> {
+    if ltl_parse_date_parts(&input.pickup_date).is_none() {
+        return Err("ltl_eta_invalid_pickup_date");
+    }
+    if input.service_days == 0 {
+        return Err("ltl_eta_service_days_required");
+    }
+
+    let mut current = input.pickup_date.clone();
+    let mut skipped_dates = Vec::new();
+    let mut counted_days = 0_u32;
+
+    while counted_days < input.service_days {
+        current = ltl_add_days(&current, 1).ok_or("ltl_eta_invalid_pickup_date")?;
+        if input.holidays.iter().any(|holiday| holiday == &current)
+            || ltl_service_calendar_closed_date(calendar, &current)
+        {
+            skipped_dates.push(current.clone());
+        } else {
+            counted_days += 1;
+        }
+    }
+
+    Ok(LtlEtaResult {
+        eta_date: current,
+        source: input.source.trim().to_string(),
+        confidence: "medium".to_string(),
+        timezone: calendar.timezone.clone(),
+        skipped_dates,
+        carrier: calendar.carrier.clone(),
+    })
+}
+
+fn ltl_service_calendar_rating_state(calendar: &LtlServiceCalendar, date: &str) -> &'static str {
+    if ltl_service_calendar_closed_date(calendar, date) {
+        "calendar_blocked"
+    } else {
+        "rate_available"
+    }
+}
+
+fn ltl_validate_pickup_against_service_calendar(
+    calendar: &LtlServiceCalendar,
+    pickup_date: &str,
+    pickup_window: &str,
+) -> Result<(), &'static str> {
+    if ltl_service_calendar_closed_date(calendar, pickup_date) {
+        return Err("ltl_service_calendar_closed");
+    }
+    let Some((window_start, _window_end)) = pickup_window.split_once('-') else {
+        return Err("ltl_pickup_window_invalid");
+    };
+    if !ltl_valid_clock_time(window_start) {
+        return Err("ltl_pickup_window_invalid");
+    }
+    if ltl_clock_minutes(window_start) > ltl_clock_minutes(&calendar.pickup_cutoff_time) {
+        return Err("ltl_service_calendar_pickup_cutoff_missed");
+    }
+    Ok(())
+}
+
+fn ltl_clock_minutes(value: &str) -> u32 {
+    let (hour, minute) = value.trim().split_once(':').unwrap_or(("0", "0"));
+    hour.parse::<u32>().unwrap_or(0) * 60 + minute.parse::<u32>().unwrap_or(0)
+}
+
+fn ltl_service_calendar_audit_event(
+    calendar: &LtlServiceCalendar,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_service_calendar_{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        calendar.calendar_id,
+        calendar.order_id,
+        calendar.carrier,
+        calendar.timezone,
+        calendar.carrier_holidays.len(),
+        calendar.blackout_dates.len(),
+        calendar.terminal_service_weekdays.len(),
+        actor.trim()
+    )
 }
 
 fn ltl_eta_audit_event(eta: &LtlEtaResult, actor: &str) -> String {
@@ -10293,6 +10726,112 @@ mod tests {
     }
 
     #[test]
+    fn ltl_insurance_liability_limits_track_exposure_approval_and_decision_history() {
+        assert_eq!(
+            ltl_order_insurance_liability_route(":order_id"),
+            "/api/ltl/orders/:order_id/insurance-liability"
+        );
+        assert_eq!(
+            ltl_order_insurance_liability_approval_route(":order_id"),
+            "/api/ltl/orders/:order_id/insurance-liability/approval"
+        );
+
+        let request = LtlInsuranceLiabilityInput {
+            order_id: "ltl-101".to_string(),
+            declared_value_cents: 1_500_000,
+            carrier_liability_cents: 500_000,
+            excess_insurance_cents: 250_000,
+            high_value_threshold_cents: 1_000_000,
+            approval_state: "pending".to_string(),
+            approved_by: "".to_string(),
+            decision_note: "Customer requested limited excess coverage".to_string(),
+            actor: "risk@saber.example".to_string(),
+        };
+        let review = ltl_create_insurance_liability_review(&request)
+            .expect("insurance liability review validates");
+        assert_eq!(review.review_id, "ltl-101-insurance-liability");
+        assert_eq!(review.declared_value_cents, 1_500_000);
+        assert_eq!(review.carrier_liability_cents, 500_000);
+        assert_eq!(review.excess_insurance_cents, 250_000);
+        assert_eq!(review.claim_exposure_cents, 750_000);
+        assert!(review.high_value);
+        assert!(review.underinsured);
+        assert!(review.approval_required);
+        assert_eq!(review.release_state, "approval_required");
+        assert_eq!(review.decision_history.len(), 1);
+        assert_eq!(review.decision_history[0].decision, "pending");
+
+        let approved = ltl_record_insurance_liability_decision(
+            &review,
+            "approved",
+            "risk-manager@saber.example",
+            "Approved limited exposure with customer consent",
+        )
+        .expect("insurance approval validates");
+        assert_eq!(approved.approval_state, "approved");
+        assert_eq!(
+            approved.approved_by.as_deref(),
+            Some("risk-manager@saber.example")
+        );
+        assert_eq!(approved.release_state, "insurance_clear");
+        assert_eq!(approved.decision_history.len(), 2);
+        assert_eq!(
+            ltl_insurance_liability_audit_event(&approved, "approval", "risk-manager@saber.example"),
+            "ltl_insurance_liability_approval:ltl-101-insurance-liability:ltl-101:1500000:750000:approved:risk-manager@saber.example"
+        );
+
+        let fully_covered = LtlInsuranceLiabilityInput {
+            declared_value_cents: 400_000,
+            carrier_liability_cents: 500_000,
+            excess_insurance_cents: 0,
+            high_value_threshold_cents: 1_000_000,
+            approval_state: "approved".to_string(),
+            approved_by: "risk@saber.example".to_string(),
+            decision_note: "Carrier liability covers declared value".to_string(),
+            ..request.clone()
+        };
+        let clear = ltl_create_insurance_liability_review(&fully_covered)
+            .expect("covered shipment validates");
+        assert_eq!(clear.claim_exposure_cents, 0);
+        assert!(!clear.high_value);
+        assert!(!clear.underinsured);
+        assert!(!clear.approval_required);
+        assert_eq!(clear.release_state, "insurance_clear");
+
+        let missing_note = LtlInsuranceLiabilityInput {
+            decision_note: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_insurance_liability_review(&missing_note),
+            Err("ltl_insurance_liability_decision_note_required")
+        );
+
+        let invalid_amount = LtlInsuranceLiabilityInput {
+            declared_value_cents: -1,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_create_insurance_liability_review(&invalid_amount),
+            Err("ltl_insurance_liability_amount_invalid")
+        );
+
+        assert_eq!(
+            ltl_record_insurance_liability_decision(&review, "approved", " ", "Approved"),
+            Err("ltl_insurance_liability_approver_required")
+        );
+        assert_eq!(
+            ltl_record_insurance_liability_decision(
+                &review,
+                "deferred",
+                "risk@saber.example",
+                "Review"
+            ),
+            Err("ltl_insurance_liability_approval_state_invalid")
+        );
+    }
+
+    #[test]
     fn ltl_tender_workflow_records_status_confirmation_actor_response_and_retry_rules() {
         assert_eq!(
             ltl_order_tender_route(":order_id"),
@@ -10576,6 +11115,92 @@ mod tests {
         assert_eq!(schedule.instructions, "Dock 7");
         assert_eq!(schedule.history.len(), 2);
         assert_eq!(schedule.history[1].operation, "rescheduled");
+    }
+
+    #[test]
+    fn ltl_service_calendar_blocks_holidays_blackouts_nonservice_days_and_pickup_cutoffs() {
+        assert_eq!(
+            ltl_order_service_calendar_route(":order_id"),
+            "/api/ltl/orders/:order_id/service-calendar"
+        );
+        assert_eq!(
+            ltl_order_service_calendar_validation_route(":order_id"),
+            "/api/ltl/orders/:order_id/service-calendar/validate"
+        );
+
+        let input = LtlServiceCalendarInput {
+            order_id: "ltl-100".to_string(),
+            carrier: "Carrier A".to_string(),
+            timezone: "America/Chicago".to_string(),
+            carrier_holidays: vec!["2026-07-03".to_string()],
+            blackout_dates: vec!["2026-07-06".to_string()],
+            terminal_service_weekdays: vec![1, 2, 3, 4, 5],
+            pickup_cutoff_time: "15:00".to_string(),
+            actor: "ops@saber.example".to_string(),
+        };
+        let calendar = ltl_create_service_calendar(&input).expect("service calendar validates");
+        assert_eq!(calendar.calendar_id, "ltl-100-service-calendar");
+        assert!(ltl_service_calendar_closed_date(&calendar, "2026-07-03"));
+        assert!(ltl_service_calendar_closed_date(&calendar, "2026-07-04"));
+        assert!(ltl_service_calendar_closed_date(&calendar, "2026-07-06"));
+        assert!(!ltl_service_calendar_closed_date(&calendar, "2026-07-07"));
+
+        let eta_input = LtlEtaInput {
+            pickup_date: "2026-07-02".to_string(),
+            service_days: 2,
+            holidays: vec![],
+            terminal_closed_weekdays: vec![],
+            carrier: "Carrier A".to_string(),
+            carrier_eta_date: None,
+            timezone: "America/Chicago".to_string(),
+            source: "service_calendar".to_string(),
+        };
+        let eta = ltl_calculate_eta_with_service_calendar(&eta_input, &calendar)
+            .expect("service calendar eta calculates");
+        assert_eq!(eta.eta_date, "2026-07-08");
+        assert_eq!(
+            eta.skipped_dates,
+            vec!["2026-07-03", "2026-07-04", "2026-07-05", "2026-07-06"]
+        );
+        assert_eq!(eta.confidence, "medium");
+
+        assert_eq!(
+            ltl_service_calendar_rating_state(&calendar, "2026-07-06"),
+            "calendar_blocked"
+        );
+        assert_eq!(
+            ltl_service_calendar_rating_state(&calendar, "2026-07-07"),
+            "rate_available"
+        );
+        assert_eq!(
+            ltl_validate_pickup_against_service_calendar(&calendar, "2026-07-07", "16:00-17:00"),
+            Err("ltl_service_calendar_pickup_cutoff_missed")
+        );
+        assert_eq!(
+            ltl_validate_pickup_against_service_calendar(&calendar, "2026-07-07", "13:00-15:00"),
+            Ok(())
+        );
+        assert_eq!(
+            ltl_service_calendar_audit_event(&calendar, "create", "ops@saber.example"),
+            "ltl_service_calendar_create:ltl-100-service-calendar:ltl-100:Carrier A:America/Chicago:1:1:5:ops@saber.example"
+        );
+
+        let invalid_cutoff = LtlServiceCalendarInput {
+            pickup_cutoff_time: "25:00".to_string(),
+            ..input.clone()
+        };
+        assert_eq!(
+            ltl_create_service_calendar(&invalid_cutoff),
+            Err("ltl_service_calendar_cutoff_invalid")
+        );
+        let invalid_weekday = LtlServiceCalendarInput {
+            terminal_service_weekdays: vec![0, 8],
+            ..input
+        };
+        assert_eq!(
+            ltl_create_service_calendar(&invalid_weekday),
+            Err("ltl_service_calendar_weekday_invalid")
+        );
     }
 
     #[test]
@@ -12775,6 +13400,7 @@ mod tests {
                 "nmfc",
                 "accessorials",
                 "pickup_scheduling",
+                "service_calendar",
                 "tracking",
                 "terminal_hold",
                 "blind_shipment",
@@ -12782,6 +13408,7 @@ mod tests {
                 "carrier_invoice_audit",
                 "overcharge_dispute",
                 "customer_rebill",
+                "insurance_liability",
                 "delivery_receipt",
                 "osd_detail",
                 "reweigh",
@@ -12814,6 +13441,8 @@ mod tests {
             "/api/ltl/orders/:order_id/tenders",
             "/api/ltl/orders/:order_id/documents/generate",
             "/api/ltl/orders/:order_id/pickup-schedule",
+            "/api/ltl/orders/:order_id/service-calendar",
+            "/api/ltl/orders/:order_id/service-calendar/validate",
             "/api/ltl/orders/:order_id/tracking-events",
             "/api/ltl/orders/:order_id/terminal-holds",
             "/api/ltl/orders/:order_id/terminal-holds/:hold_id/release",
@@ -12826,6 +13455,8 @@ mod tests {
             "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id",
             "/api/ltl/orders/:order_id/customer-rebills",
             "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval",
+            "/api/ltl/orders/:order_id/insurance-liability",
+            "/api/ltl/orders/:order_id/insurance-liability/approval",
             "/api/ltl/orders/:order_id/delivery-receipts",
             "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
             "/api/ltl/orders/:order_id/osd-details",
