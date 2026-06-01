@@ -10492,7 +10492,7 @@ fn tracking_shift_handoff_board_view(board: TrackingShiftHandoffBoard) -> impl I
                     <p class="eyebrow">"Shift Handoff"</p>
                     <h3>"Next Shift Work"</h3>
                 </div>
-                <a class="secondary-action" href=board.route>"Open view"</a>
+                <a class="tracking-board-action" href=board.route>"Open view"</a>
             </div>
             <div class="tracking-inspector-list">
                 {if board.rows.is_empty() {
@@ -22139,6 +22139,9 @@ mod tests {
         let routes = include_str!("../../../apiroutes.md");
         assert!(routes.contains("Tracking shift handoff board"));
         assert!(routes.contains("POST /api/loadboard/loads/:id/tracking/handoffs"));
+        let styles = include_str!("../../styles.css");
+        assert!(styles.contains(".tracking-board-action"));
+        assert!(styles.contains("text-decoration: none;"));
     }
 
     #[test]

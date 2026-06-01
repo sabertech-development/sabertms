@@ -933,6 +933,31 @@
   text-decoration: underline;
 }
 
+.tracking-board-action {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #2f4758;
+  border-radius: 4px;
+  background: #101922;
+  color: #dce8f0;
+  padding: 0 11px;
+  font-size: 0.76rem;
+  font-weight: 850;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tracking-board-action:hover,
+.tracking-board-action:focus-visible {
+  border-color: #4b7d95;
+  background: #142332;
+  color: #ffffff;
+  text-decoration: none;
+}
+
 .tracking-inspector-actions {
   display: flex;
   flex-wrap: wrap;
