@@ -106,7 +106,7 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [(&str, &str, &str); 30] = [
     ("Company", "company.mc_number", "Company MC Number"),
     ("Company", "company.remittance_email", "Remittance Email"),
 ];
-const DOCUMENT_TEMPLATE_PERMISSIONS: [(&str, &str); 7] = [
+const DOCUMENT_TEMPLATE_PERMISSIONS: [(&str, &str); 8] = [
     ("view", "document_templates.view"),
     ("create", "document_templates.create"),
     ("edit", "document_templates.edit"),
@@ -114,6 +114,7 @@ const DOCUMENT_TEMPLATE_PERMISSIONS: [(&str, &str); 7] = [
     ("publish", "document_templates.publish"),
     ("archive", "document_templates.archive"),
     ("generate", "document_templates.generate"),
+    ("admin", "document_templates.admin"),
 ];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -526,10 +527,14 @@ struct DocumentTemplateGeneratedDocumentMetadata {
     status: String,
     storage_policy: Option<DocumentTemplateOutputStoragePolicy>,
     immutable_snapshot: Option<DocumentTemplateImmutableGeneratedSnapshot>,
+    regeneration_policy: Option<DocumentTemplateRegenerationPolicy>,
+    external_send_policy: Option<DocumentTemplateExternalSendPolicy>,
+    email_body_policy: Option<DocumentTemplateEmailBodyPolicy>,
     #[allow(dead_code)]
     watermarks: Vec<DocumentTemplateAppliedWatermark>,
     #[allow(dead_code)]
     quality_check: Option<DocumentTemplateQualityCheckResult>,
+    performance_limits: Option<DocumentTemplatePerformanceAssessment>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -539,8 +544,42 @@ struct DocumentTemplateDocxExportResponse {
     disposition: String,
     storage_policy: Option<DocumentTemplateOutputStoragePolicy>,
     immutable_snapshot: Option<DocumentTemplateImmutableGeneratedSnapshot>,
+    regeneration_policy: Option<DocumentTemplateRegenerationPolicy>,
+    external_send_policy: Option<DocumentTemplateExternalSendPolicy>,
+    email_body_policy: Option<DocumentTemplateEmailBodyPolicy>,
     #[allow(dead_code)]
     watermarks: Vec<DocumentTemplateAppliedWatermark>,
+    performance_limits: Option<DocumentTemplatePerformanceAssessment>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateRenderFailureFallback {
+    output_format: String,
+    operator_state: String,
+    operator_message: String,
+    failure_reason: String,
+    correlation_id: Option<String>,
+    retry_available: bool,
+    retry_count: u32,
+    metadata_recorded: bool,
+    generated_document_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplatePerformanceLimitIssue {
+    code: String,
+    message: String,
+    blocks_generation: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplatePerformanceAssessment {
+    complexity_score: usize,
+    repeat_depth: usize,
+    estimated_output_file_size_bytes: usize,
+    estimated_generation_time_ms: usize,
+    generation_blocked: bool,
+    issues: Vec<DocumentTemplatePerformanceLimitIssue>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -573,6 +612,85 @@ struct DocumentTemplateImmutableGeneratedSnapshot {
     edit_policy: String,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateRegenerationPolicy {
+    allowed_actions: Vec<String>,
+    reason_required_actions: Vec<String>,
+    audit_required: bool,
+    preserve_original_document: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateExternalSendPolicy {
+    allowed_recipients: Vec<String>,
+    delivery_states: Vec<String>,
+    message_id_required: bool,
+    audit_required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateExternalSendRecord {
+    generated_document_id: String,
+    recipient_type: String,
+    recipient: String,
+    delivery_state: String,
+    sent_at: String,
+    actor: String,
+    message_id: String,
+    audit_required: bool,
+    audit_operation: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateEmailBodyPolicy {
+    separate_template_required: bool,
+    approval_required: bool,
+    document_body_reuse_blocked: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateEmailBodyTemplateSelection {
+    template_id: String,
+    recipient_type: String,
+    document_type: String,
+    subject: String,
+    approved: bool,
+    approval_status: String,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    document_body_reuse_blocked: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DocumentTemplateSecurityReview {
+    reviewer: String,
+    reviewed_at: String,
+    findings: Vec<String>,
+    approval_state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateSecurityReviewRequirement {
+    required: bool,
+    categories: Vec<String>,
+    reviewer: Option<String>,
+    reviewed_at: Option<String>,
+    findings: Vec<String>,
+    approval_state: Option<String>,
+    blocks_publish: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct DocumentTemplateAdminSettings {
+    page_size: String,
+    orientation: String,
+    allowed_file_types: Vec<String>,
+    retention_policy: String,
+    watermark_defaults: Vec<String>,
+    approval_required_template_types: Vec<String>,
+    max_generation_time_ms: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct DocumentTemplateVersionCompareRequest {
     from_version: String,
@@ -590,6 +708,8 @@ struct DocumentTemplateStateChangeRequest {
     review_cycle_days: Option<u16>,
     branding: Option<DocumentTemplateBrandingRecord>,
     recipient_controls: Option<DocumentTemplateRecipientControls>,
+    draft: Option<DocumentTemplateEditorDraft>,
+    security_review: Option<DocumentTemplateSecurityReview>,
     required_document_mappings: Option<Vec<DocumentTemplateRequiredDocumentMapping>>,
     reason: Option<String>,
     replacement_template_id: Option<String>,
@@ -893,6 +1013,10 @@ fn document_template_validation_dashboard_route() -> &'static str {
     "/api/document-templates/validation-dashboard"
 }
 
+fn document_template_admin_settings_route() -> &'static str {
+    "/api/document-templates/settings"
+}
+
 fn document_template_assignment_specificity_fields() -> Vec<&'static str> {
     vec![
         "customer_id",
@@ -923,6 +1047,13 @@ fn document_template_action_enabled(user_permissions: &[String], action: &str) -
     let Some(required) = document_template_permission_for_action(action) else {
         return false;
     };
+    if action.trim() == "admin" {
+        return user_permissions.iter().any(|permission| {
+            let permission = permission.trim();
+            permission.eq_ignore_ascii_case(required)
+                || permission.eq_ignore_ascii_case("search.admin")
+        });
+    }
     user_permissions
         .iter()
         .any(|permission| permission.trim().eq_ignore_ascii_case(required))
@@ -1383,6 +1514,255 @@ fn short_document_template_hash(value: &str) -> String {
     value.trim().chars().take(12).collect()
 }
 
+fn document_template_regeneration_policy_summary(
+    policy: Option<&DocumentTemplateRegenerationPolicy>,
+) -> String {
+    let Some(policy) = policy else {
+        return "Regeneration policy unavailable".to_string();
+    };
+    let action_label = match policy.allowed_actions.len() {
+        1 => "1 action".to_string(),
+        count => format!("{count} actions"),
+    };
+    let reason_label = if policy.reason_required_actions.is_empty() {
+        "Reasons: optional".to_string()
+    } else {
+        format!("Reasons: {}", policy.reason_required_actions.join(", "))
+    };
+    let audit_label = if policy.audit_required {
+        "Audit required"
+    } else {
+        "Audit optional"
+    };
+    let preservation_label = if policy.preserve_original_document {
+        "Original preserved"
+    } else {
+        "Original mutable"
+    };
+
+    format!("{action_label} | {reason_label} | {audit_label} | {preservation_label}")
+}
+
+fn document_template_external_send_policy_summary(
+    policy: Option<&DocumentTemplateExternalSendPolicy>,
+) -> String {
+    let Some(policy) = policy else {
+        return "External send policy unavailable".to_string();
+    };
+    let recipients = if policy.allowed_recipients.is_empty() {
+        "No recipients".to_string()
+    } else {
+        policy.allowed_recipients.join(", ")
+    };
+    let message_label = if policy.message_id_required {
+        "Message id required"
+    } else {
+        "Message id optional"
+    };
+    let audit_label = if policy.audit_required {
+        "Audit required"
+    } else {
+        "Audit optional"
+    };
+
+    format!("Send to {recipients} | {message_label} | {audit_label}")
+}
+
+fn document_template_external_send_summary(
+    record: Option<&DocumentTemplateExternalSendRecord>,
+) -> String {
+    let Some(record) = record else {
+        return "No external send recorded".to_string();
+    };
+    let audit_label = if record.audit_required {
+        "Audit required"
+    } else {
+        "Audit optional"
+    };
+    format!(
+        "{} to {} {} | {} | {} at {} | {}",
+        capitalize_document_template_token(&record.delivery_state),
+        record.recipient_type.trim(),
+        record.recipient.trim(),
+        record.message_id.trim(),
+        record.actor.trim(),
+        record.sent_at.trim(),
+        audit_label
+    )
+}
+
+fn capitalize_document_template_token(value: &str) -> String {
+    let value = value.trim();
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn document_template_email_body_policy_summary(
+    policy: Option<&DocumentTemplateEmailBodyPolicy>,
+) -> String {
+    let Some(policy) = policy else {
+        return "Email body policy unavailable".to_string();
+    };
+    let separation = if policy.separate_template_required {
+        "Separate email template required"
+    } else {
+        "Document template body allowed"
+    };
+    let approval = if policy.approval_required {
+        "Approval required"
+    } else {
+        "Approval optional"
+    };
+    let reuse = if policy.document_body_reuse_blocked {
+        "Document body reuse blocked"
+    } else {
+        "Document body reuse allowed"
+    };
+
+    format!("{separation} | {approval} | {reuse}")
+}
+
+fn document_template_email_body_template_summary(
+    selection: Option<&DocumentTemplateEmailBodyTemplateSelection>,
+) -> String {
+    let Some(selection) = selection else {
+        return "Email body template unavailable".to_string();
+    };
+    let approval = if selection.approved {
+        format!(
+            "Approved by {}",
+            selection.approved_by.as_deref().unwrap_or("unknown")
+        )
+    } else {
+        format!("Approval {}", selection.approval_status)
+    };
+    let reuse = if selection.document_body_reuse_blocked {
+        "Document body reuse blocked"
+    } else {
+        "Document body reuse allowed"
+    };
+    format!(
+        "Email body {} | {} {} | {} | {}",
+        selection.template_id.trim(),
+        selection.recipient_type.trim(),
+        selection.document_type.trim(),
+        approval,
+        reuse
+    )
+}
+
+fn document_template_security_review_summary(
+    review: Option<&DocumentTemplateSecurityReviewRequirement>,
+) -> String {
+    let Some(review) = review else {
+        return "Security review not required".to_string();
+    };
+    let categories = if review.categories.is_empty() {
+        "none".to_string()
+    } else {
+        review.categories.join(", ")
+    };
+    if review.blocks_publish {
+        return format!("Security review required | {categories} | Publish blocked");
+    }
+    let reviewer = review.reviewer.as_deref().unwrap_or("unassigned");
+    let finding_label = match review.findings.len() {
+        1 => "1 finding".to_string(),
+        count => format!("{count} findings"),
+    };
+    format!("Security reviewed | {categories} | {reviewer} | {finding_label}")
+}
+
+fn document_template_render_failure_summary(
+    fallback: Option<&DocumentTemplateRenderFailureFallback>,
+) -> String {
+    let Some(fallback) = fallback else {
+        return "No render failure".to_string();
+    };
+    let format_label = fallback.output_format.trim().to_ascii_uppercase();
+    let retry_label = if fallback.retry_available {
+        "Retry available"
+    } else {
+        "Retry unavailable"
+    };
+    let correlation = fallback
+        .correlation_id
+        .as_deref()
+        .unwrap_or("no correlation id");
+    format!(
+        "{} render failed | {} | {} | {}",
+        format_label,
+        retry_label,
+        correlation,
+        fallback.failure_reason.trim()
+    )
+}
+
+fn document_template_performance_limits_summary(
+    assessment: Option<&DocumentTemplatePerformanceAssessment>,
+) -> String {
+    let Some(assessment) = assessment else {
+        return "Performance limits unavailable".to_string();
+    };
+    let state = if assessment.generation_blocked {
+        "Generation blocked"
+    } else {
+        "Generation allowed"
+    };
+    let warnings = assessment
+        .issues
+        .iter()
+        .filter(|issue| !issue.blocks_generation)
+        .count();
+    let blockers = assessment
+        .issues
+        .iter()
+        .filter(|issue| issue.blocks_generation)
+        .count();
+    format!(
+        "{} | Complexity {} | Repeat depth {} | Output {} bytes | Estimate {} ms | {} | {}",
+        state,
+        assessment.complexity_score,
+        assessment.repeat_depth,
+        assessment.estimated_output_file_size_bytes,
+        assessment.estimated_generation_time_ms,
+        document_template_count_label(warnings, "warning"),
+        document_template_count_label(blockers, "blocker")
+    )
+}
+
+fn document_template_admin_settings_summary(
+    settings: Option<&DocumentTemplateAdminSettings>,
+) -> String {
+    let Some(settings) = settings else {
+        return "Admin settings unavailable".to_string();
+    };
+    format!(
+        "{} {} | {} | Retention {} | {} | {} | Generation {} ms",
+        settings.page_size.trim().to_ascii_uppercase(),
+        settings.orientation.trim(),
+        document_template_count_label(settings.allowed_file_types.len(), "file type"),
+        settings.retention_policy.trim(),
+        document_template_count_label(settings.watermark_defaults.len(), "watermark"),
+        document_template_count_label(
+            settings.approval_required_template_types.len(),
+            "approval type"
+        ),
+        settings.max_generation_time_ms
+    )
+}
+
+fn document_template_count_label(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
 fn document_template_quality_summary(result: &DocumentTemplateQualityCheckResult) -> String {
     if result.passed {
         return "Passed QA".to_string();
@@ -1508,6 +1888,8 @@ fn document_template_retirement_state_request(
         review_cycle_days: None,
         branding: None,
         recipient_controls: None,
+        draft: None,
+        security_review: None,
         required_document_mappings: None,
         reason: reason
             .trim()
@@ -3018,7 +3400,7 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                             Ok(response) if response.ok() => {
                                                 match response.json::<DocumentTemplatePdfGenerationResponse>().await {
                                                     Ok(body) => generated_pdf.set(Some(format!(
-                                                        "{} · {} · {} · {} · {}",
+                                                        "{} · {} · {} · {} · {} · {} · {} · {}",
                                                         body.document.file_name,
                                                         body.document.content_type,
                                                         body.document.status,
@@ -3027,6 +3409,15 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                                         ),
                                                         document_template_generated_document_immutability_summary(
                                                             body.document.immutable_snapshot.as_ref()
+                                                        ),
+                                                        document_template_regeneration_policy_summary(
+                                                            body.document.regeneration_policy.as_ref()
+                                                        ),
+                                                        document_template_external_send_policy_summary(
+                                                            body.document.external_send_policy.as_ref()
+                                                        ),
+                                                        document_template_email_body_policy_summary(
+                                                            body.document.email_body_policy.as_ref()
                                                         )
                                                     ))),
                                                     Err(_) => pdf_error.set(Some("PDF generation unavailable".to_string())),
@@ -3070,7 +3461,7 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                             Ok(response) if response.ok() => {
                                                 match response.json::<DocumentTemplateDocxExportResponse>().await {
                                                     Ok(body) => exported_docx.set(Some(format!(
-                                                        "{} · {} · {} · {} · {}",
+                                                        "{} · {} · {} · {} · {} · {} · {} · {}",
                                                         body.file_name,
                                                         body.content_type,
                                                         body.disposition,
@@ -3079,6 +3470,15 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                                         ),
                                                         document_template_generated_document_immutability_summary(
                                                             body.immutable_snapshot.as_ref()
+                                                        ),
+                                                        document_template_regeneration_policy_summary(
+                                                            body.regeneration_policy.as_ref()
+                                                        ),
+                                                        document_template_external_send_policy_summary(
+                                                            body.external_send_policy.as_ref()
+                                                        ),
+                                                        document_template_email_body_policy_summary(
+                                                            body.email_body_policy.as_ref()
                                                         )
                                                     ))),
                                                     Err(_) => docx_error.set(Some("DOCX export unavailable".to_string())),
@@ -4187,6 +4587,238 @@ mod tests {
     }
 
     #[test]
+    fn document_template_regeneration_policy_summary_surfaces_reason_and_audit_rules() {
+        let policy = DocumentTemplateRegenerationPolicy {
+            allowed_actions: vec![
+                "regenerate".to_string(),
+                "revise".to_string(),
+                "void".to_string(),
+                "supersede".to_string(),
+                "duplicate".to_string(),
+            ],
+            reason_required_actions: vec![
+                "revise".to_string(),
+                "void".to_string(),
+                "supersede".to_string(),
+            ],
+            audit_required: true,
+            preserve_original_document: true,
+        };
+
+        assert_eq!(
+            document_template_regeneration_policy_summary(Some(&policy)),
+            "5 actions | Reasons: revise, void, supersede | Audit required | Original preserved"
+        );
+        assert_eq!(
+            document_template_regeneration_policy_summary(None),
+            "Regeneration policy unavailable"
+        );
+    }
+
+    #[test]
+    fn document_template_external_send_summary_surfaces_delivery_audit_evidence() {
+        let record = DocumentTemplateExternalSendRecord {
+            generated_document_id: "doc-1".to_string(),
+            recipient_type: "customer".to_string(),
+            recipient: "billing@acme.test".to_string(),
+            delivery_state: "sent".to_string(),
+            sent_at: "2026-05-31T12:00:00Z".to_string(),
+            actor: "ops@saber.test".to_string(),
+            message_id: "msg-123".to_string(),
+            audit_required: true,
+            audit_operation: "document_template_external_sent".to_string(),
+        };
+
+        assert_eq!(
+            document_template_external_send_summary(Some(&record)),
+            "Sent to customer billing@acme.test | msg-123 | ops@saber.test at 2026-05-31T12:00:00Z | Audit required"
+        );
+        assert_eq!(
+            document_template_external_send_summary(None),
+            "No external send recorded"
+        );
+    }
+
+    #[test]
+    fn document_template_email_body_template_summary_surfaces_approval_and_separation() {
+        let selection = DocumentTemplateEmailBodyTemplateSelection {
+            template_id: "email-customer-invoice".to_string(),
+            recipient_type: "customer".to_string(),
+            document_type: "invoice".to_string(),
+            subject: "Invoice is ready".to_string(),
+            approved: true,
+            approval_status: "approved".to_string(),
+            approved_by: Some("manager@saber.test".to_string()),
+            approved_at: Some("2026-05-31T12:00:00Z".to_string()),
+            document_body_reuse_blocked: true,
+        };
+
+        assert_eq!(
+            document_template_email_body_template_summary(Some(&selection)),
+            "Email body email-customer-invoice | customer invoice | Approved by manager@saber.test | Document body reuse blocked"
+        );
+        assert_eq!(
+            document_template_email_body_template_summary(None),
+            "Email body template unavailable"
+        );
+    }
+
+    #[test]
+    fn document_template_security_review_summary_surfaces_findings_and_publish_block() {
+        let review = DocumentTemplateSecurityReviewRequirement {
+            required: true,
+            categories: vec![
+                "financial".to_string(),
+                "legal".to_string(),
+                "restricted".to_string(),
+            ],
+            reviewer: Some("security@saber.test".to_string()),
+            reviewed_at: Some("2026-05-31T12:00:00Z".to_string()),
+            findings: vec!["Credentials field requires redaction".to_string()],
+            approval_state: Some("approved".to_string()),
+            blocks_publish: false,
+        };
+
+        assert_eq!(
+            document_template_security_review_summary(Some(&review)),
+            "Security reviewed | financial, legal, restricted | security@saber.test | 1 finding"
+        );
+
+        let blocked = DocumentTemplateSecurityReviewRequirement {
+            reviewer: None,
+            reviewed_at: None,
+            findings: Vec::new(),
+            approval_state: None,
+            blocks_publish: true,
+            ..review
+        };
+        assert_eq!(
+            document_template_security_review_summary(Some(&blocked)),
+            "Security review required | financial, legal, restricted | Publish blocked"
+        );
+        assert_eq!(
+            document_template_security_review_summary(None),
+            "Security review not required"
+        );
+    }
+
+    #[test]
+    fn document_template_render_failure_summary_surfaces_retry_and_correlation() {
+        let fallback = DocumentTemplateRenderFailureFallback {
+            output_format: "pdf".to_string(),
+            operator_state: "render_failed".to_string(),
+            operator_message: "PDF render failed. Try again later.".to_string(),
+            failure_reason: "Chromium renderer timed out".to_string(),
+            correlation_id: Some("corr-render-77".to_string()),
+            retry_available: true,
+            retry_count: 1,
+            metadata_recorded: false,
+            generated_document_id: None,
+        };
+
+        assert_eq!(
+            document_template_render_failure_summary(Some(&fallback)),
+            "PDF render failed | Retry available | corr-render-77 | Chromium renderer timed out"
+        );
+
+        let blocked = DocumentTemplateRenderFailureFallback {
+            retry_available: false,
+            retry_count: 3,
+            correlation_id: None,
+            ..fallback
+        };
+        assert_eq!(
+            document_template_render_failure_summary(Some(&blocked)),
+            "PDF render failed | Retry unavailable | no correlation id | Chromium renderer timed out"
+        );
+        assert_eq!(
+            document_template_render_failure_summary(None),
+            "No render failure"
+        );
+    }
+
+    #[test]
+    fn document_template_performance_limits_summary_surfaces_warnings_and_blocks() {
+        let assessment = DocumentTemplatePerformanceAssessment {
+            complexity_score: 765,
+            repeat_depth: 2,
+            estimated_output_file_size_bytes: 1_028,
+            estimated_generation_time_ms: 1_658,
+            generation_blocked: true,
+            issues: vec![
+                DocumentTemplatePerformanceLimitIssue {
+                    code: "document_template_complexity_limit_warning".to_string(),
+                    message: "Template complexity score 765 is near limit 900.".to_string(),
+                    blocks_generation: false,
+                },
+                DocumentTemplatePerformanceLimitIssue {
+                    code: "document_template_repeating_depth_limit_exceeded".to_string(),
+                    message: "Nested repeating section depth 2 is above limit 1.".to_string(),
+                    blocks_generation: true,
+                },
+            ],
+        };
+
+        assert_eq!(
+            document_template_performance_limits_summary(Some(&assessment)),
+            "Generation blocked | Complexity 765 | Repeat depth 2 | Output 1028 bytes | Estimate 1658 ms | 1 warning | 1 blocker"
+        );
+        assert_eq!(
+            document_template_performance_limits_summary(None),
+            "Performance limits unavailable"
+        );
+    }
+
+    #[test]
+    fn document_template_admin_settings_summary_surfaces_defaults_and_admin_gate() {
+        let settings = DocumentTemplateAdminSettings {
+            page_size: "a4".to_string(),
+            orientation: "landscape".to_string(),
+            allowed_file_types: vec![
+                "application/pdf".to_string(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    .to_string(),
+            ],
+            retention_policy: "standard_document_retention".to_string(),
+            watermark_defaults: vec!["draft".to_string(), "internal_only".to_string()],
+            approval_required_template_types: vec![
+                "invoice".to_string(),
+                "carrier_packet".to_string(),
+            ],
+            max_generation_time_ms: 8_000,
+        };
+
+        assert_eq!(
+            document_template_admin_settings_route(),
+            "/api/document-templates/settings"
+        );
+        assert_eq!(
+            document_template_admin_settings_summary(Some(&settings)),
+            "A4 landscape | 2 file types | Retention standard_document_retention | 2 watermarks | 2 approval types | Generation 8000 ms"
+        );
+        assert_eq!(
+            document_template_admin_settings_summary(None),
+            "Admin settings unavailable"
+        );
+        assert!(document_template_action_enabled(
+            &["document_templates.admin".to_string()],
+            "admin"
+        ));
+        assert!(document_template_action_enabled(
+            &["search.admin".to_string()],
+            "admin"
+        ));
+        assert!(!document_template_action_enabled(
+            &["document_templates.edit".to_string()],
+            "admin"
+        ));
+        assert!(!document_template_action_enabled(
+            &["search.documents".to_string()],
+            "admin"
+        ));
+    }
+
+    #[test]
     fn document_template_attachment_bundle_request_and_summary_preserve_order() {
         let (route, request) = document_template_attachment_bundle_request(
             " load-7788 ",
@@ -4639,7 +5271,7 @@ mod tests {
         );
         assert_eq!(
             document_template_permission_actions(),
-            vec!["view", "create", "edit", "approve", "publish", "archive", "generate"]
+            vec!["view", "create", "edit", "approve", "publish", "archive", "generate", "admin"]
         );
         assert!(document_template_action_enabled(
             &["document_templates.generate".to_string()],
