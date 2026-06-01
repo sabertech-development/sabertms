@@ -7,6 +7,7 @@ const LTL_ORDER_INTAKE_CREATE_ROUTE: &str = "/api/ltl/orders";
 const LTL_ORDER_RATING_ROUTE: &str = "/api/ltl/orders/rates";
 const LTL_ORDER_CARRIER_SELECTION_ROUTE_SUFFIX: &str = "carrier-selection";
 const LTL_ORDER_TENDER_ROUTE_SUFFIX: &str = "tenders";
+const LTL_ORDER_ACCESSORIAL_EVIDENCE_ROUTE_SUFFIX: &str = "accessorial-evidence";
 const LTL_ORDER_DOCUMENT_GENERATE_ROUTE_SUFFIX: &str = "documents/generate";
 const LTL_ORDER_PICKUP_SCHEDULE_ROUTE_SUFFIX: &str = "pickup-schedule";
 const LTL_ORDER_CONSOLIDATION_CANDIDATES_ROUTE_SUFFIX: &str = "consolidation-candidates";
@@ -18,6 +19,9 @@ const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
 const LTL_ORDER_SERVICE_CALENDAR_ROUTE_SUFFIX: &str = "service-calendar";
 const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
 const LTL_ORDER_LABELS_ROUTE_SUFFIX: &str = "labels";
+const LTL_ORDER_PROVIDER_EDI_ROUTE_SUFFIX: &str = "providers/edi";
+const LTL_ORDER_PROVIDER_API_ROUTE_SUFFIX: &str = "providers/api";
+const LTL_ORDER_CUSTOMER_QUOTE_EXPIRATION_ROUTE_SUFFIX: &str = "customer-quote-expiration";
 const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
 const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
 const LTL_ORDER_BILLING_READINESS_ROUTE_SUFFIX: &str = "billing-readiness";
@@ -28,6 +32,7 @@ const LTL_ORDER_MARGIN_CONTROLS_ROUTE_SUFFIX: &str = "margin-controls";
 const LTL_ORDER_EXPORT_ROUTE_SUFFIX: &str = "export";
 const LTL_ORDER_CANCEL_ROUTE_SUFFIX: &str = "cancel";
 const LTL_ORDER_DELETE_ROUTE_SUFFIX: &str = "delete";
+const LTL_ORDER_LIFECYCLE_TRANSITIONS_ROUTE_SUFFIX: &str = "lifecycle-transitions";
 const LTL_ORDER_AUDIT_ROUTE_SUFFIX: &str = "audit";
 const LTL_ORDER_SAVED_VIEWS_ROUTE_SUFFIX: &str = "saved-views";
 const LTL_ORDER_BULK_ROUTE_SUFFIX: &str = "bulk";
@@ -287,6 +292,7 @@ const LTL_ORDER_STATUSES: &[&str] = &[
     "picked_up",
     "in_transit",
     "delivered",
+    "billed",
     "billing_hold",
     "closed",
     "canceled",
@@ -308,20 +314,6 @@ const LTL_BULK_ACTIONS: &[&str] = &[
 ];
 
 const TABS: &[&str] = &["Orders", "Quotes", "Pickup", "In Transit", "Exceptions"];
-const INSPECTOR: &[&str] = &[
-    "Order",
-    "Status",
-    "Customer",
-    "Shipper",
-    "Consignee",
-    "Pickup",
-    "Delivery",
-    "Carrier",
-    "PRO",
-    "Margin",
-    "Exception",
-    "Terminal history",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LtlOrderColumn {
@@ -349,6 +341,14 @@ struct LtlRouteContract {
     response_fields: &'static str,
     stable_errors: &'static str,
     audit_required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LtlReleaseAcceptanceChecklistItem {
+    key: &'static str,
+    route_scope: &'static str,
+    required_evidence: &'static str,
+    release_blocker: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -401,6 +401,154 @@ struct LtlBulkActionResult {
     succeeded: Vec<String>,
     failed: Vec<LtlBulkActionFailure>,
     state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLifecycleTransitionRequest {
+    order_id: String,
+    current_status: String,
+    next_status: String,
+    actor: String,
+    reason: Option<String>,
+    occurred_at: String,
+    correlation_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLifecycleTransition {
+    order_id: String,
+    previous_status: String,
+    status: String,
+    actor: String,
+    reason: Option<String>,
+    occurred_at: String,
+    correlation_id: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+enum LtlCancellationStage {
+    BeforeTender,
+    AfterTender,
+    AfterPickupRequest,
+    AfterPickup,
+}
+
+impl LtlCancellationStage {
+    fn as_str(self) -> &'static str {
+        match self {
+            LtlCancellationStage::BeforeTender => "before_tender",
+            LtlCancellationStage::AfterTender => "after_tender",
+            LtlCancellationStage::AfterPickupRequest => "after_pickup_request",
+            LtlCancellationStage::AfterPickup => "after_pickup",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCancellationRequest {
+    order_id: String,
+    current_status: String,
+    reason_code: String,
+    reason_note: String,
+    actor: String,
+    occurred_at: String,
+    correlation_id: String,
+    carrier: Option<String>,
+    tender_id: Option<String>,
+    pickup_confirmation: Option<String>,
+    return_required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCancellationResult {
+    order_id: String,
+    previous_status: String,
+    status: String,
+    stage: LtlCancellationStage,
+    reason_code: String,
+    reason_note: String,
+    actor: String,
+    occurred_at: String,
+    correlation_id: String,
+    carrier: Option<String>,
+    tender_id: Option<String>,
+    pickup_confirmation: Option<String>,
+    carrier_notification_state: String,
+    return_required: bool,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlAccessorialEvidenceRequest {
+    order_id: String,
+    accessorial_code: String,
+    document_ids: Vec<String>,
+    photo_ids: Vec<String>,
+    actor: String,
+    occurred_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlAccessorialEvidence {
+    order_id: String,
+    accessorial_code: String,
+    document_ids: Vec<String>,
+    photo_ids: Vec<String>,
+    document_count: usize,
+    photo_count: usize,
+    review_state: String,
+    actor: String,
+    occurred_at: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlAccessorialEvidenceGate {
+    order_id: String,
+    required_codes: Vec<String>,
+    missing_evidence_codes: Vec<String>,
+    blockers: Vec<String>,
+    can_approve_billing: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerQuoteExpirationInput {
+    order_id: String,
+    quote_id: String,
+    quote_valid_until: String,
+    current_time: String,
+    freight_changed: bool,
+    pickup_date_changed: bool,
+    accessorials_changed: bool,
+    carrier_changed: bool,
+    customer_approval_required: bool,
+    customer_approved: bool,
+    override_expired_quote: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerQuoteExpirationState {
+    order_id: String,
+    quote_id: String,
+    quote_valid_until: String,
+    expiration_state: String,
+    rerate_required: bool,
+    customer_approval_state: String,
+    can_tender: bool,
+    can_approve_billing: bool,
+    blockers: Vec<String>,
+    approved_by: Option<String>,
+    approval_method: Option<String>,
+    approval_note: Option<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -952,6 +1100,19 @@ struct LtlGeneratedLabel {
     generated_at: String,
     generation_count: u32,
     regenerated_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlProviderIntegrationContract {
+    contract_id: String,
+    order_id: String,
+    contract_family: String,
+    operation: String,
+    provider: String,
+    flow: String,
+    route: String,
+    requested_at: String,
+    audit_state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -1789,6 +1950,12 @@ const LTL_ACCESSORIAL_OPTIONS: &[LtlAccessorialOption] = &[
         applies_to_rating: true,
         applies_to_billing: true,
     },
+    LtlAccessorialOption {
+        code: "storage",
+        label: "Storage",
+        applies_to_rating: true,
+        applies_to_billing: true,
+    },
 ];
 
 const LTL_RATING_SOURCE_OPTIONS: &[LtlRatingSourceOption] = &[
@@ -2517,6 +2684,60 @@ fn ltl_order_label_regeneration_route(order_id: &str, label_id: &str) -> String 
     )
 }
 
+fn ltl_order_provider_edi_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_EDI_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_edi_transaction_route(order_id: &str, transaction: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_provider_edi_route(order_id),
+        transaction.trim_matches('/')
+    )
+}
+
+fn ltl_order_provider_api_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_API_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_api_flow_route(order_id: &str, flow: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_provider_api_route(order_id),
+        flow.trim_matches('/')
+    )
+}
+
+fn ltl_order_customer_quote_expiration_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CUSTOMER_QUOTE_EXPIRATION_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_customer_quote_refresh_route(order_id: &str) -> String {
+    format!(
+        "{}/refresh",
+        ltl_order_customer_quote_expiration_route(order_id)
+    )
+}
+
+fn ltl_order_customer_quote_approval_route(order_id: &str) -> String {
+    format!(
+        "{}/approval",
+        ltl_order_customer_quote_expiration_route(order_id)
+    )
+}
+
 fn ltl_order_customer_notifications_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2728,6 +2949,22 @@ fn ltl_order_delete_route(order_id: &str) -> String {
         "/api/ltl/orders/{}/{}",
         order_id.trim_matches('/'),
         LTL_ORDER_DELETE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_lifecycle_transition_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_LIFECYCLE_TRANSITIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_accessorial_evidence_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ACCESSORIAL_EVIDENCE_ROUTE_SUFFIX
     )
 }
 
@@ -2986,13 +3223,425 @@ fn ltl_visible_actions(permissions: &[&str]) -> Vec<&'static str> {
         .collect()
 }
 
+fn ltl_lifecycle_statuses() -> Vec<&'static str> {
+    vec![
+        "draft",
+        "rated",
+        "tendered",
+        "pickup_scheduled",
+        "picked_up",
+        "in_transit",
+        "delivered",
+        "billed",
+        "closed",
+        "canceled",
+    ]
+}
+
+fn ltl_lifecycle_next_statuses(status: &str) -> Vec<&'static str> {
+    match status.trim() {
+        "draft" => vec!["rated", "canceled"],
+        "rated" => vec!["tendered", "canceled"],
+        "tendered" => vec!["pickup_scheduled", "canceled"],
+        "pickup_scheduled" => vec!["picked_up", "canceled"],
+        "picked_up" => vec!["in_transit", "canceled"],
+        "in_transit" => vec!["delivered", "canceled"],
+        "delivered" => vec!["billed", "canceled"],
+        "billed" => vec!["closed"],
+        "closed" | "canceled" => Vec::new(),
+        _ => Vec::new(),
+    }
+}
+
+fn ltl_lifecycle_transition_allowed(current_status: &str, next_status: &str) -> bool {
+    let next_status = next_status.trim();
+    ltl_lifecycle_next_statuses(current_status)
+        .iter()
+        .any(|status| *status == next_status)
+}
+
+fn ltl_apply_lifecycle_transition(
+    request: &LtlLifecycleTransitionRequest,
+) -> Result<LtlLifecycleTransition, &'static str> {
+    let order_id = request.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_lifecycle_order_required");
+    }
+    let current_status = request.current_status.trim();
+    let next_status = request.next_status.trim();
+    if !ltl_lifecycle_statuses().contains(&current_status) {
+        return Err("ltl_lifecycle_status_invalid");
+    }
+    if !ltl_lifecycle_statuses().contains(&next_status) {
+        return Err("ltl_lifecycle_status_invalid");
+    }
+    if !ltl_lifecycle_transition_allowed(current_status, next_status) {
+        return Err("ltl_lifecycle_transition_invalid");
+    }
+    let actor = request.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_lifecycle_actor_required");
+    }
+    let occurred_at = request.occurred_at.trim();
+    if occurred_at.is_empty() {
+        return Err("ltl_lifecycle_occurred_at_required");
+    }
+    let correlation_id = request.correlation_id.trim();
+    if correlation_id.is_empty() {
+        return Err("ltl_lifecycle_correlation_required");
+    }
+
+    Ok(LtlLifecycleTransition {
+        order_id: order_id.to_string(),
+        previous_status: current_status.to_string(),
+        status: next_status.to_string(),
+        actor: actor.to_string(),
+        reason: request
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_string),
+        occurred_at: occurred_at.to_string(),
+        correlation_id: correlation_id.to_string(),
+        route: ltl_order_lifecycle_transition_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_lifecycle_transition_audit_event(transition: &LtlLifecycleTransition) -> String {
+    format!(
+        "ltl_lifecycle_transition:{}:{}->{}:{}:{}",
+        transition.order_id,
+        transition.previous_status,
+        transition.status,
+        transition.actor,
+        transition.correlation_id
+    )
+}
+
+fn ltl_cancellation_stage(status: &str) -> Option<LtlCancellationStage> {
+    match status.trim() {
+        "draft" | "rated" => Some(LtlCancellationStage::BeforeTender),
+        "tendered" => Some(LtlCancellationStage::AfterTender),
+        "pickup_scheduled" => Some(LtlCancellationStage::AfterPickupRequest),
+        "picked_up" | "in_transit" | "delivered" => Some(LtlCancellationStage::AfterPickup),
+        _ => None,
+    }
+}
+
+fn ltl_cancellation_requires_carrier(stage: LtlCancellationStage) -> bool {
+    matches!(
+        stage,
+        LtlCancellationStage::AfterTender
+            | LtlCancellationStage::AfterPickupRequest
+            | LtlCancellationStage::AfterPickup
+    )
+}
+
+fn ltl_cancellation_notification_state(stage: LtlCancellationStage) -> &'static str {
+    match stage {
+        LtlCancellationStage::BeforeTender => "not_required",
+        LtlCancellationStage::AfterTender => "required",
+        LtlCancellationStage::AfterPickupRequest => "pickup_cancellation_required",
+        LtlCancellationStage::AfterPickup => "return_or_terminal_disposition_required",
+    }
+}
+
+fn ltl_cancel_order(
+    request: &LtlCancellationRequest,
+) -> Result<LtlCancellationResult, &'static str> {
+    let order_id = request.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_cancellation_order_required");
+    }
+    let stage =
+        ltl_cancellation_stage(&request.current_status).ok_or("ltl_cancellation_status_invalid")?;
+    let reason_code = request.reason_code.trim();
+    if reason_code.is_empty() {
+        return Err("ltl_cancellation_reason_required");
+    }
+    let reason_note = request.reason_note.trim();
+    if reason_note.is_empty() {
+        return Err("ltl_cancellation_reason_required");
+    }
+    let actor = request.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_cancellation_actor_required");
+    }
+    let occurred_at = request.occurred_at.trim();
+    if occurred_at.is_empty() {
+        return Err("ltl_cancellation_occurred_at_required");
+    }
+    let correlation_id = request.correlation_id.trim();
+    if correlation_id.is_empty() {
+        return Err("ltl_cancellation_correlation_required");
+    }
+    let carrier = request
+        .carrier
+        .as_deref()
+        .map(str::trim)
+        .filter(|carrier| !carrier.is_empty());
+    if ltl_cancellation_requires_carrier(stage) && carrier.is_none() {
+        return Err("ltl_cancellation_carrier_required");
+    }
+    let tender_id = request
+        .tender_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|tender_id| !tender_id.is_empty());
+    if matches!(
+        stage,
+        LtlCancellationStage::AfterTender
+            | LtlCancellationStage::AfterPickupRequest
+            | LtlCancellationStage::AfterPickup
+    ) && tender_id.is_none()
+    {
+        return Err("ltl_cancellation_tender_required");
+    }
+    let pickup_confirmation = request
+        .pickup_confirmation
+        .as_deref()
+        .map(str::trim)
+        .filter(|pickup_confirmation| !pickup_confirmation.is_empty());
+    if matches!(
+        stage,
+        LtlCancellationStage::AfterPickupRequest | LtlCancellationStage::AfterPickup
+    ) && pickup_confirmation.is_none()
+    {
+        return Err("ltl_cancellation_pickup_confirmation_required");
+    }
+    if matches!(stage, LtlCancellationStage::AfterPickup) && !request.return_required {
+        return Err("ltl_cancellation_return_required");
+    }
+
+    Ok(LtlCancellationResult {
+        order_id: order_id.to_string(),
+        previous_status: request.current_status.trim().to_string(),
+        status: "canceled".to_string(),
+        stage,
+        reason_code: reason_code.to_string(),
+        reason_note: reason_note.to_string(),
+        actor: actor.to_string(),
+        occurred_at: occurred_at.to_string(),
+        correlation_id: correlation_id.to_string(),
+        carrier: carrier.map(str::to_string),
+        tender_id: tender_id.map(str::to_string),
+        pickup_confirmation: pickup_confirmation.map(str::to_string),
+        carrier_notification_state: ltl_cancellation_notification_state(stage).to_string(),
+        return_required: request.return_required,
+        route: ltl_order_cancel_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_cancellation_audit_event(result: &LtlCancellationResult) -> String {
+    format!(
+        "ltl_cancellation:{}:{}:{}:{}:{}:{}",
+        result.order_id,
+        result.stage.as_str(),
+        result.reason_code,
+        result.carrier_notification_state,
+        result.actor,
+        result.correlation_id
+    )
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInspectorPanelOrder {
+    order_id: String,
+    order_number: String,
+    status: String,
+    customer: String,
+    carrier: String,
+    service_level: String,
+    pro_number: String,
+    pieces: i32,
+    weight_lbs: i32,
+    freight_class: String,
+    rate_id: String,
+    rate_total_cents: i64,
+    tracking_event_count: usize,
+    last_tracking_event: String,
+    document_count: usize,
+    missing_documents: Vec<String>,
+    billing_state: String,
+    exception_count: usize,
+    claim_count: usize,
+    audit_route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInspectorPanelSection {
+    section_key: String,
+    label: String,
+    rows: Vec<String>,
+    actions: Vec<LtlInspectorPanelAction>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlInspectorPanelAction {
+    action: String,
+    route: String,
+    allowed: bool,
+}
+
+fn ltl_inspector_panel_actions(permissions: &[&str]) -> Vec<LtlInspectorPanelAction> {
+    [
+        "view",
+        "generate_documents",
+        "approve_billing",
+        "manage_claims",
+        "export",
+    ]
+    .iter()
+    .filter_map(|action| {
+        ltl_permission_gate(action).map(|gate| LtlInspectorPanelAction {
+            action: gate.action.to_string(),
+            route: gate.route.to_string(),
+            allowed: ltl_action_allowed(gate.action, permissions),
+        })
+    })
+    .collect()
+}
+
+fn ltl_inspector_panel_section(
+    section_key: &str,
+    label: &str,
+    rows: Vec<String>,
+    actions: Vec<LtlInspectorPanelAction>,
+) -> LtlInspectorPanelSection {
+    LtlInspectorPanelSection {
+        section_key: section_key.to_string(),
+        label: label.to_string(),
+        rows,
+        actions,
+    }
+}
+
+fn ltl_inspector_panel_sections(
+    order: Option<&LtlInspectorPanelOrder>,
+    permissions: &[&str],
+) -> Vec<LtlInspectorPanelSection> {
+    let Some(order) = order else {
+        return Vec::new();
+    };
+    let actions = ltl_inspector_panel_actions(permissions);
+    let action_for = |name: &str| {
+        actions
+            .iter()
+            .filter(|action| action.action == name)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    vec![
+        ltl_inspector_panel_section(
+            "summary",
+            "Summary",
+            vec![
+                order.order_number.clone(),
+                order.status.clone(),
+                order.customer.clone(),
+                order.carrier.clone(),
+                order.service_level.clone(),
+                order.pro_number.clone(),
+            ],
+            action_for("view"),
+        ),
+        ltl_inspector_panel_section(
+            "freight",
+            "Freight",
+            vec![
+                format!("{} pieces", order.pieces),
+                format!("{} lb", order.weight_lbs),
+                format!("Class {}", order.freight_class),
+            ],
+            Vec::new(),
+        ),
+        ltl_inspector_panel_section(
+            "rates",
+            "Rates",
+            vec![
+                order.rate_id.clone(),
+                format!("${:.2}", order.rate_total_cents as f64 / 100.0),
+            ],
+            Vec::new(),
+        ),
+        ltl_inspector_panel_section(
+            "tracking",
+            "Tracking",
+            vec![
+                format!("{} events", order.tracking_event_count),
+                order.last_tracking_event.clone(),
+            ],
+            Vec::new(),
+        ),
+        ltl_inspector_panel_section(
+            "documents",
+            "Documents",
+            vec![
+                format!("{} documents", order.document_count),
+                ltl_inspector_missing_documents_label(&order.missing_documents),
+            ],
+            action_for("generate_documents"),
+        ),
+        ltl_inspector_panel_section(
+            "billing",
+            "Billing",
+            vec![order.billing_state.clone()],
+            action_for("approve_billing"),
+        ),
+        ltl_inspector_panel_section(
+            "exceptions",
+            "Exceptions",
+            vec![format!("{} exceptions", order.exception_count)],
+            Vec::new(),
+        ),
+        ltl_inspector_panel_section(
+            "claims",
+            "Claims",
+            vec![format!("{} claims", order.claim_count)],
+            action_for("manage_claims"),
+        ),
+        ltl_inspector_panel_section(
+            "audit",
+            "Audit",
+            vec![order.audit_route.clone()],
+            action_for("export"),
+        ),
+    ]
+}
+
+fn ltl_inspector_missing_documents_label(missing_documents: &[String]) -> String {
+    if missing_documents.is_empty() {
+        "Missing: none".to_string()
+    } else {
+        format!("Missing: {}", missing_documents.join(", "))
+    }
+}
+
+fn ltl_inspector_panel_contains_placeholder(sections: &[LtlInspectorPanelSection]) -> bool {
+    sections.iter().any(|section| {
+        section.rows.iter().any(|row| {
+            let token = row.to_ascii_lowercase();
+            token.contains("placeholder")
+                || token.contains("demo")
+                || token.contains("no selection")
+        })
+    })
+}
+
 fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
     vec![
         "frontend",
+        "inspector_panel",
         "backend",
         "middleware",
         "permission",
         "validation",
+        "lifecycle",
+        "cancellation",
         "route_contract",
         "rating",
         "dimensional_rating",
@@ -3003,6 +3652,8 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "customer_routing_constraints",
         "carrier_credentials",
         "label_format",
+        "provider_integrations",
+        "customer_quote_expiration",
         "appointment_management",
         "tendering",
         "exception",
@@ -3039,6 +3690,16 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "q,order,load,customer,shipper,consignee,carrier,pro,bol,po,date,status,exception,billing_state,sort",
             response_fields: "order_columns,sort_headers,filter_state,saved_views,bulk_actions,inspector_state",
             stable_errors: "ltl_filter_date_invalid,ltl_filter_status_invalid,ltl_filter_exception_invalid,ltl_filter_billing_state_invalid,ltl_filter_sort_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "inspector_panel",
+            route: "/ltl-orders",
+            methods: &["BROWSER"],
+            permission: "ltl.orders.view,ltl.orders.documents,ltl.orders.billing,ltl.orders.claims,ltl.orders.export",
+            request_fields: "selected_order_id,permissions,order_row,freight,rates,tracking,documents,billing,exceptions,claims,audit",
+            response_fields: "inspector_sections,summary,freight,rates,tracking,documents,billing,exceptions,claims,audit,actions,allowed_routes",
+            stable_errors: "ltl_inspector_selection_cleared,ltl_permission_documents_required,ltl_permission_billing_required,ltl_permission_claims_required,ltl_permission_export_required",
             audit_required: true,
         },
         LtlRouteContract {
@@ -3079,6 +3740,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,carrier,reason,quote_id,rate_id,service_level,override_reason,commodity,hazmat,food_grade,temperature_controlled,oversized,high_value,declared_value_cents",
             response_fields: "selection,override_state,restriction_codes,plain_restriction_reason,audit_state",
             stable_errors: "ltl_carrier_selection_rate_required,ltl_carrier_selection_rate_expired,ltl_carrier_selection_override_reason_required,ltl_carrier_selection_commodity_restricted",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "lifecycle",
+            route: "/api/ltl/orders/:order_id/lifecycle-transitions",
+            methods: &["POST"],
+            permission: "ltl.orders.edit,ltl.orders.cancel,ltl.orders.billing",
+            request_fields: "order_id,current_status,next_status,actor,reason,occurred_at,correlation_id,idempotency_key,csrf_token",
+            response_fields: "order_id,previous_status,status,route,audit_state,occurred_at,correlation_id",
+            stable_errors: "ltl_lifecycle_order_required,ltl_lifecycle_status_invalid,ltl_lifecycle_transition_invalid,ltl_lifecycle_actor_required,ltl_lifecycle_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "cancellation",
+            route: "/api/ltl/orders/:order_id/cancel",
+            methods: &["POST"],
+            permission: "ltl.orders.cancel",
+            request_fields: "order_id,current_status,reason_code,reason_note,actor,occurred_at,correlation_id,carrier,tender_id,pickup_confirmation,return_required,idempotency_key,csrf_token",
+            response_fields: "order_id,previous_status,status,stage,carrier_notification_state,return_required,route,audit_state,correlation_id",
+            stable_errors: "ltl_cancellation_order_required,ltl_cancellation_reason_required,ltl_cancellation_status_invalid,ltl_cancellation_carrier_required,ltl_cancellation_tender_required,ltl_cancellation_pickup_confirmation_required,ltl_cancellation_return_required,ltl_cancellation_audit_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -3329,6 +4010,16 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "accessorials,accessorial_notes",
             response_fields: "order,selected_accessorials,audit_deltas",
             stable_errors: "ltl_invalid_accessorial,ltl_accessorial_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "accessorials",
+            route: "/api/ltl/orders/:order_id/accessorial-evidence",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.billing,ltl.orders.documents",
+            request_fields: "order_id,accessorial_code,document_ids,photo_ids,actor,occurred_at",
+            response_fields: "accessorial_evidence,required_codes,missing_evidence_codes,blockers,can_approve_billing,audit_state",
+            stable_errors: "ltl_accessorial_evidence_order_required,ltl_accessorial_evidence_code_invalid,ltl_accessorial_evidence_required,ltl_accessorial_evidence_actor_required,ltl_accessorial_evidence_audit_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -3601,7 +4292,165 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             stable_errors: "ltl_label_order_required,ltl_label_id_required,ltl_label_format_invalid,ltl_label_regeneration_failed",
             audit_required: true,
         },
+        LtlRouteContract {
+            domain: "provider_integrations",
+            route: "/api/ltl/orders/:order_id/providers/edi",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.integrations,ltl.orders.tender",
+            request_fields: "order_id,provider,transactions,actor,idempotency_key,csrf_token",
+            response_fields: "provider_contracts,edi_transactions,contract_id,route,audit_state",
+            stable_errors: "ltl_provider_order_required,ltl_provider_required,ltl_provider_edi_transaction_invalid,ltl_provider_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "provider_integrations",
+            route: "/api/ltl/orders/:order_id/providers/edi/:transaction",
+            methods: &["POST"],
+            permission: "ltl.orders.integrations,ltl.orders.tender",
+            request_fields: "order_id,transaction,provider,payload_reference,actor,idempotency_key,csrf_token",
+            response_fields: "provider_contract,transaction,provider_acknowledgement,audit_state",
+            stable_errors: "ltl_provider_order_required,ltl_provider_required,ltl_provider_edi_transaction_invalid,ltl_provider_dispatch_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "provider_integrations",
+            route: "/api/ltl/orders/:order_id/providers/api/:flow",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.integrations,ltl.orders.rate,ltl.orders.pickup_schedule,ltl.orders.tracking,ltl.orders.documents,ltl.orders.billing",
+            request_fields: "order_id,flow,provider,payload_reference,actor,idempotency_key,csrf_token",
+            response_fields: "provider_contract,api_flow,provider_response_reference,audit_state",
+            stable_errors: "ltl_provider_order_required,ltl_provider_required,ltl_provider_api_flow_invalid,ltl_provider_dispatch_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_quote_expiration",
+            route: "/api/ltl/orders/:order_id/customer-quote-expiration",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.rate,ltl.orders.tender,ltl.orders.billing",
+            request_fields: "order_id,quote_id,quote_valid_until,current_time,freight_changed,pickup_date_changed,accessorials_changed,carrier_changed,customer_approval_required,customer_approved,override_expired_quote,actor",
+            response_fields: "customer_quote,expiration_state,rerate_required,customer_approval_state,can_tender,can_approve_billing,blockers,audit_state",
+            stable_errors: "ltl_customer_quote_order_required,ltl_customer_quote_id_required,ltl_customer_quote_expiration_required,ltl_customer_quote_current_time_required,ltl_customer_quote_actor_required,ltl_customer_quote_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_quote_expiration",
+            route: "/api/ltl/orders/:order_id/customer-quote-expiration/refresh",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,quote_id,quote_valid_until,actor,idempotency_key,csrf_token",
+            response_fields: "customer_quote,quote_id,quote_valid_until,expiration_state,rerate_required,blockers,audit_state",
+            stable_errors: "ltl_customer_quote_id_required,ltl_customer_quote_expiration_required,ltl_customer_quote_actor_required,ltl_customer_quote_refresh_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_quote_expiration",
+            route: "/api/ltl/orders/:order_id/customer-quote-expiration/approval",
+            methods: &["POST"],
+            permission: "ltl.orders.tender,ltl.orders.billing",
+            request_fields: "order_id,quote_id,approval_state,approved_by,approval_method,approval_note,idempotency_key,csrf_token",
+            response_fields: "customer_quote,customer_approval_state,approved_by,approval_method,can_tender,can_approve_billing,audit_state",
+            stable_errors: "ltl_customer_quote_approval_state_invalid,ltl_customer_quote_approver_required,ltl_customer_quote_approval_method_required,ltl_customer_quote_approval_note_required,ltl_customer_quote_approval_failed",
+            audit_required: true,
+        },
     ]
+}
+
+fn ltl_release_acceptance_checklist_doc_route() -> &'static str {
+    "docs/ltl-release-acceptance-checklist.md"
+}
+
+fn ltl_release_acceptance_checklist() -> Vec<LtlReleaseAcceptanceChecklistItem> {
+    vec![
+        LtlReleaseAcceptanceChecklistItem {
+            key: "route_docs",
+            route_scope: "ltl_orders",
+            required_evidence: "apiroutes.md includes every LTL browser and API route, method, permission, request field, response field, stable error, and audit requirement.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "tests",
+            route_scope: "ltl_orders",
+            required_evidence: "cargo test focused LTL route, workflow, frontend, and contract suites pass with no ignored release-blocking tests.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "permissions",
+            route_scope: "ltl_orders",
+            required_evidence: "Permission checks cover view, create, edit, rate, tender, pickup, tracking, documents, billing, claims, export, integrations, and admin bypass.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "migrations",
+            route_scope: "ltl_orders",
+            required_evidence: "Database migrations, rollback notes, tenant indexes, and backup or restore evidence are verified before production release.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "rating",
+            route_scope: "ltl_orders",
+            required_evidence: "Rating evidence covers tariff, dimensional, linear-feet, volume, guaranteed service, lane reliability, provider, and customer quote expiration workflows.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "tendering",
+            route_scope: "ltl_orders",
+            required_evidence: "Tendering evidence covers carrier selection, customer approval, quote validity, EDI/API dispatch, retry, cancellation, and lifecycle transition guards.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "documents",
+            route_scope: "ltl_orders",
+            required_evidence: "Document evidence covers BOL, labels, managed documents, regeneration, uploads, links, scans, accessorial proof, and safe redaction.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "tracking",
+            route_scope: "ltl_orders",
+            required_evidence: "Tracking evidence covers tracking events, ETA, terminal history, terminal holds, blind shipment controls, provider updates, and customer-safe visibility.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "billing",
+            route_scope: "ltl_orders",
+            required_evidence: "Billing evidence covers readiness, billing handoff, third-party billing, carrier invoice audit, overcharge disputes, customer rebills, insurance, and delivery receipts.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "claims",
+            route_scope: "ltl_orders",
+            required_evidence: "Claims evidence covers OS&D records, delivery receipt review, reweigh and reclass decisions, claim documents, claim updates, and claim audit events.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "audit",
+            route_scope: "ltl_orders",
+            required_evidence: "Audit evidence covers actor, company, route, operation, correlation id, idempotency key, changed fields, redaction, and export metadata.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "smoke_checks",
+            route_scope: "ltl_orders",
+            required_evidence: "Smoke checks cover authenticated page load, auth rejection, company scope, read routes, mutation denial, document generation, tender, billing, claims, and audit export.",
+            release_blocker: true,
+        },
+        LtlReleaseAcceptanceChecklistItem {
+            key: "production_signoff",
+            route_scope: "ltl_orders",
+            required_evidence: "Release owner, operations, QA, security, billing, and business signoff confirm every checklist item has current evidence.",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn ltl_release_acceptance_missing_blockers(
+    checklist: &[LtlReleaseAcceptanceChecklistItem],
+    verified_keys: &[&str],
+) -> Vec<&'static str> {
+    checklist
+        .iter()
+        .filter(|item| item.release_blocker && !verified_keys.contains(&item.key))
+        .map(|item| item.key)
+        .collect()
 }
 
 fn ltl_required_audit_operations() -> Vec<&'static str> {
@@ -3783,6 +4632,302 @@ fn ltl_accessorial_audit_changes(before: &[String], after: &[String]) -> Vec<Str
     }
 
     changes
+}
+
+fn ltl_accessorial_evidence_required_codes() -> Vec<&'static str> {
+    vec![
+        "detention",
+        "liftgate",
+        "residential",
+        "inside_delivery",
+        "appointment",
+        "storage",
+        "sort_and_segregation",
+    ]
+}
+
+fn ltl_accessorial_requires_evidence(code: &str) -> bool {
+    ltl_accessorial_evidence_required_codes()
+        .iter()
+        .any(|required| *required == code.trim())
+}
+
+fn ltl_record_accessorial_evidence(
+    request: &LtlAccessorialEvidenceRequest,
+) -> Result<LtlAccessorialEvidence, &'static str> {
+    let order_id = request.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_accessorial_evidence_order_required");
+    }
+    let accessorial_code = request.accessorial_code.trim();
+    if !ltl_valid_accessorial_code(accessorial_code) {
+        return Err("ltl_accessorial_evidence_code_invalid");
+    }
+    let document_ids = ltl_trimmed_nonempty_documents(&request.document_ids);
+    let photo_ids = ltl_trimmed_nonempty_documents(&request.photo_ids);
+    if ltl_accessorial_requires_evidence(accessorial_code)
+        && document_ids.is_empty()
+        && photo_ids.is_empty()
+    {
+        return Err("ltl_accessorial_evidence_required");
+    }
+    let actor = request.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_accessorial_evidence_actor_required");
+    }
+    let occurred_at = request.occurred_at.trim();
+    if occurred_at.is_empty() {
+        return Err("ltl_accessorial_evidence_time_required");
+    }
+
+    Ok(LtlAccessorialEvidence {
+        order_id: order_id.to_string(),
+        accessorial_code: accessorial_code.to_string(),
+        document_count: document_ids.len(),
+        photo_count: photo_ids.len(),
+        document_ids,
+        photo_ids,
+        review_state: "evidence_linked".to_string(),
+        actor: actor.to_string(),
+        occurred_at: occurred_at.to_string(),
+        route: ltl_order_accessorial_evidence_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_evaluate_accessorial_evidence_gate(
+    order_id: &str,
+    selected_accessorials: &[String],
+    evidence: &[LtlAccessorialEvidence],
+    actor: &str,
+) -> Result<LtlAccessorialEvidenceGate, &'static str> {
+    let order_id = order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_accessorial_evidence_order_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_accessorial_evidence_actor_required");
+    }
+    let required_codes = selected_accessorials
+        .iter()
+        .map(|code| code.trim())
+        .filter(|code| ltl_accessorial_requires_evidence(code))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let missing_evidence_codes = required_codes
+        .iter()
+        .filter(|code| {
+            !evidence.iter().any(|item| {
+                item.order_id == order_id
+                    && item.accessorial_code == **code
+                    && (item.document_count > 0 || item.photo_count > 0)
+            })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let blockers = missing_evidence_codes
+        .iter()
+        .map(|code| format!("accessorial_evidence_missing:{code}"))
+        .collect::<Vec<_>>();
+
+    Ok(LtlAccessorialEvidenceGate {
+        order_id: order_id.to_string(),
+        required_codes,
+        can_approve_billing: blockers.is_empty(),
+        missing_evidence_codes,
+        blockers,
+        actor: actor.to_string(),
+    })
+}
+
+fn ltl_accessorial_evidence_audit_event(evidence: &LtlAccessorialEvidence) -> String {
+    format!(
+        "ltl_accessorial_evidence:{}:{}:{}:{}",
+        evidence.order_id,
+        evidence.accessorial_code,
+        evidence.document_count + evidence.photo_count,
+        evidence.actor
+    )
+}
+
+fn ltl_customer_quote_changed(input: &LtlCustomerQuoteExpirationInput) -> bool {
+    input.freight_changed
+        || input.pickup_date_changed
+        || input.accessorials_changed
+        || input.carrier_changed
+}
+
+fn ltl_evaluate_customer_quote_expiration(
+    input: &LtlCustomerQuoteExpirationInput,
+) -> Result<LtlCustomerQuoteExpirationState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_customer_quote_order_required");
+    }
+    let quote_id = input.quote_id.trim();
+    if quote_id.is_empty() {
+        return Err("ltl_customer_quote_id_required");
+    }
+    let quote_valid_until = input.quote_valid_until.trim();
+    if quote_valid_until.is_empty() {
+        return Err("ltl_customer_quote_expiration_required");
+    }
+    let current_time = input.current_time.trim();
+    if current_time.is_empty() {
+        return Err("ltl_customer_quote_current_time_required");
+    }
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_customer_quote_actor_required");
+    }
+
+    let changed = ltl_customer_quote_changed(input);
+    let expired = quote_valid_until <= current_time;
+    let rerate_required = changed || expired;
+    let expiration_state = if expired && input.override_expired_quote {
+        "expired_override"
+    } else if expired {
+        "expired"
+    } else if changed {
+        "stale"
+    } else {
+        "active"
+    };
+    let customer_approval_state = if input.customer_approved {
+        "approved"
+    } else if input.customer_approval_required {
+        "approval_required"
+    } else {
+        "not_required"
+    };
+
+    let mut blockers = Vec::new();
+    if expired && !input.override_expired_quote {
+        blockers.push("customer_quote_expired".to_string());
+    } else if changed {
+        blockers.push("customer_quote_rerate_required".to_string());
+    }
+    if input.customer_approval_required && !input.customer_approved {
+        blockers.push("customer_approval_required".to_string());
+    }
+
+    Ok(LtlCustomerQuoteExpirationState {
+        order_id: order_id.to_string(),
+        quote_id: quote_id.to_string(),
+        quote_valid_until: quote_valid_until.to_string(),
+        expiration_state: expiration_state.to_string(),
+        rerate_required,
+        customer_approval_state: customer_approval_state.to_string(),
+        can_tender: !blockers.iter().any(|blocker| {
+            blocker == "customer_quote_expired" || blocker == "customer_quote_rerate_required"
+        }),
+        can_approve_billing: blockers.is_empty(),
+        blockers,
+        approved_by: None,
+        approval_method: None,
+        approval_note: None,
+        actor: actor.to_string(),
+        route: ltl_order_customer_quote_expiration_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_refresh_customer_quote(
+    state: &LtlCustomerQuoteExpirationState,
+    quote_id: &str,
+    quote_valid_until: &str,
+    actor: &str,
+) -> Result<LtlCustomerQuoteExpirationState, &'static str> {
+    let quote_id = quote_id.trim();
+    if quote_id.is_empty() {
+        return Err("ltl_customer_quote_id_required");
+    }
+    let quote_valid_until = quote_valid_until.trim();
+    if quote_valid_until.is_empty() {
+        return Err("ltl_customer_quote_expiration_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_customer_quote_actor_required");
+    }
+
+    Ok(LtlCustomerQuoteExpirationState {
+        order_id: state.order_id.clone(),
+        quote_id: quote_id.to_string(),
+        quote_valid_until: quote_valid_until.to_string(),
+        expiration_state: "active".to_string(),
+        rerate_required: false,
+        customer_approval_state: if state.customer_approval_state == "not_required" {
+            "not_required".to_string()
+        } else {
+            "approval_required".to_string()
+        },
+        can_tender: true,
+        can_approve_billing: state.customer_approval_state == "not_required",
+        blockers: if state.customer_approval_state == "not_required" {
+            Vec::new()
+        } else {
+            vec!["customer_approval_required".to_string()]
+        },
+        approved_by: None,
+        approval_method: None,
+        approval_note: None,
+        actor: actor.to_string(),
+        route: ltl_order_customer_quote_refresh_route(&state.order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_record_customer_quote_approval(
+    state: &LtlCustomerQuoteExpirationState,
+    approval_state: &str,
+    approved_by: &str,
+    approval_method: &str,
+    approval_note: &str,
+) -> Result<LtlCustomerQuoteExpirationState, &'static str> {
+    let approval_state = approval_state.trim();
+    if approval_state != "approved" {
+        return Err("ltl_customer_quote_approval_state_invalid");
+    }
+    let approved_by = approved_by.trim();
+    if approved_by.is_empty() {
+        return Err("ltl_customer_quote_approver_required");
+    }
+    let approval_method = approval_method.trim();
+    if approval_method.is_empty() {
+        return Err("ltl_customer_quote_approval_method_required");
+    }
+    let approval_note = approval_note.trim();
+    if approval_note.is_empty() {
+        return Err("ltl_customer_quote_approval_note_required");
+    }
+
+    let mut next = state.clone();
+    next.customer_approval_state = approval_state.to_string();
+    next.can_tender = !matches!(next.expiration_state.as_str(), "expired" | "stale");
+    next.can_approve_billing = next.can_tender;
+    next.blockers.clear();
+    next.approved_by = Some(approved_by.to_string());
+    next.approval_method = Some(approval_method.to_string());
+    next.approval_note = Some(approval_note.to_string());
+    next.actor = approved_by.to_string();
+    next.route = ltl_order_customer_quote_approval_route(&state.order_id);
+    Ok(next)
+}
+
+fn ltl_customer_quote_expiration_audit_event(
+    state: &LtlCustomerQuoteExpirationState,
+    operation: &str,
+) -> String {
+    format!(
+        "ltl_customer_quote_{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.quote_id,
+        state.expiration_state,
+        state.actor
+    )
 }
 
 fn ltl_order_intake_prepare_rating_request(draft: &LtlOrderIntakeDraft) -> LtlRatingRequestDraft {
@@ -5184,6 +6329,78 @@ fn ltl_label_format_audit_event(label: &LtlGeneratedLabel, operation: &str, acto
         label.label_id,
         label.format,
         label.label_scope,
+        actor.trim()
+    )
+}
+
+fn ltl_supported_edi_transactions() -> Vec<&'static str> {
+    vec!["204", "990", "214", "210"]
+}
+
+fn ltl_supported_provider_api_flows() -> Vec<&'static str> {
+    vec!["rating", "pickup", "tracking", "documents", "invoicing"]
+}
+
+fn ltl_provider_integration_contract(
+    order_id: &str,
+    contract_family: &str,
+    operation: &str,
+    provider: &str,
+    flow: &str,
+    requested_at: &str,
+) -> Result<LtlProviderIntegrationContract, &'static str> {
+    let order_id = order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_provider_order_required");
+    }
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Err("ltl_provider_required");
+    }
+    let contract_family = contract_family.trim();
+    let operation = operation.trim();
+    let route = match contract_family {
+        "edi" => {
+            if !ltl_supported_edi_transactions().contains(&operation) {
+                return Err("ltl_provider_edi_transaction_invalid");
+            }
+            ltl_order_provider_edi_transaction_route(order_id, operation)
+        }
+        "api" => {
+            if !ltl_supported_provider_api_flows().contains(&operation) {
+                return Err("ltl_provider_api_flow_invalid");
+            }
+            ltl_order_provider_api_flow_route(order_id, operation)
+        }
+        _ => return Err("ltl_provider_family_invalid"),
+    };
+
+    Ok(LtlProviderIntegrationContract {
+        contract_id: format!("{order_id}-{contract_family}-{operation}"),
+        order_id: order_id.to_string(),
+        contract_family: contract_family.to_string(),
+        operation: operation.to_string(),
+        provider: provider.to_string(),
+        flow: flow.trim().to_string(),
+        route,
+        requested_at: requested_at.trim().to_string(),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_provider_integration_audit_event(
+    contract: &LtlProviderIntegrationContract,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_provider_integration_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        contract.contract_id,
+        contract.contract_family,
+        contract.operation,
+        contract.provider,
+        contract.audit_state,
         actor.trim()
     )
 }
@@ -9296,22 +10513,7 @@ pub fn LtlOrdersPage() -> impl IntoView {
                     </div>
                 </section>
 
-                <aside class="inspector ltl-orders-inspector" aria-label="LTL order inspector">
-                    <div class="inspector-header">
-                        <div>
-                            <p class="eyebrow">"Inspector"</p>
-                            <h2>"No selection"</h2>
-                        </div>
-                    </div>
-                    <dl class="inspector-list">
-                        {INSPECTOR.iter().map(|field| view! {
-                            <div>
-                                <dt>{*field}</dt>
-                                <dd>"-"</dd>
-                            </div>
-                        }).collect_view()}
-                    </dl>
-                </aside>
+                <aside class="inspector ltl-orders-inspector" aria-label="LTL order inspector"></aside>
             </section>
         </section>
     }
@@ -10853,6 +12055,7 @@ mod tests {
                 ("sort_and_segregation", "Sort and Segregation"),
                 ("freeze_protection", "Freeze Protection"),
                 ("detention", "Detention"),
+                ("storage", "Storage"),
             ]
         );
 
@@ -10893,6 +12096,94 @@ mod tests {
                 "accessorial_added:detention".to_string(),
                 "accessorial_removed:liftgate".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn ltl_accessorial_evidence_workflow_requires_proof_links_documents_and_blocks_billing() {
+        assert_eq!(
+            ltl_order_accessorial_evidence_route(":order_id"),
+            "/api/ltl/orders/:order_id/accessorial-evidence"
+        );
+        assert_eq!(
+            ltl_accessorial_evidence_required_codes(),
+            vec![
+                "detention",
+                "liftgate",
+                "residential",
+                "inside_delivery",
+                "appointment",
+                "storage",
+                "sort_and_segregation"
+            ]
+        );
+
+        let request = LtlAccessorialEvidenceRequest {
+            order_id: "ltl-101".to_string(),
+            accessorial_code: "detention".to_string(),
+            document_ids: vec!["doc-detention-log".to_string()],
+            photo_ids: vec!["photo-clock".to_string()],
+            actor: "billing@saber.example".to_string(),
+            occurred_at: "2026-06-01T12:00:00Z".to_string(),
+        };
+        let evidence =
+            ltl_record_accessorial_evidence(&request).expect("detention evidence validates");
+        assert_eq!(evidence.accessorial_code, "detention");
+        assert_eq!(evidence.document_count, 1);
+        assert_eq!(evidence.photo_count, 1);
+        assert_eq!(evidence.review_state, "evidence_linked");
+        assert_eq!(
+            ltl_accessorial_evidence_audit_event(&evidence),
+            "ltl_accessorial_evidence:ltl-101:detention:2:billing@saber.example"
+        );
+
+        let selected = vec![
+            "detention".to_string(),
+            "liftgate".to_string(),
+            "hazardous".to_string(),
+        ];
+        let blocked = ltl_evaluate_accessorial_evidence_gate(
+            "ltl-101",
+            &selected,
+            &[evidence.clone()],
+            "billing@saber.example",
+        )
+        .expect("evidence gate validates");
+        assert!(!blocked.can_approve_billing);
+        assert_eq!(blocked.missing_evidence_codes, vec!["liftgate"]);
+        assert_eq!(
+            blocked.blockers,
+            vec!["accessorial_evidence_missing:liftgate"]
+        );
+
+        let liftgate = ltl_record_accessorial_evidence(&LtlAccessorialEvidenceRequest {
+            accessorial_code: "liftgate".to_string(),
+            document_ids: vec!["doc-liftgate-receipt".to_string()],
+            photo_ids: vec![],
+            ..request
+        })
+        .expect("liftgate document evidence validates");
+        let ready = ltl_evaluate_accessorial_evidence_gate(
+            "ltl-101",
+            &selected,
+            &[evidence, liftgate],
+            "billing@saber.example",
+        )
+        .expect("completed evidence gate validates");
+        assert!(ready.can_approve_billing);
+        assert!(ready.missing_evidence_codes.is_empty());
+
+        let missing_evidence = LtlAccessorialEvidenceRequest {
+            accessorial_code: "storage".to_string(),
+            document_ids: vec![],
+            photo_ids: vec![],
+            actor: "billing@saber.example".to_string(),
+            occurred_at: "2026-06-01T12:00:00Z".to_string(),
+            order_id: "ltl-101".to_string(),
+        };
+        assert_eq!(
+            ltl_record_accessorial_evidence(&missing_evidence),
+            Err("ltl_accessorial_evidence_required")
         );
     }
 
@@ -10970,6 +12261,113 @@ mod tests {
         assert_eq!(
             ltl_order_rating_response_state(&rating_request, "tariffs"),
             Some("failed")
+        );
+    }
+
+    #[test]
+    fn ltl_customer_quote_expiration_blocks_tender_billing_requires_approval_and_audits_refresh() {
+        assert_eq!(
+            ltl_order_customer_quote_expiration_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-quote-expiration"
+        );
+        assert_eq!(
+            ltl_order_customer_quote_refresh_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-quote-expiration/refresh"
+        );
+        assert_eq!(
+            ltl_order_customer_quote_approval_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-quote-expiration/approval"
+        );
+
+        let active = LtlCustomerQuoteExpirationInput {
+            order_id: "ltl-101".to_string(),
+            quote_id: "customer-quote-77".to_string(),
+            quote_valid_until: "2026-06-10T12:00:00Z".to_string(),
+            current_time: "2026-06-01T12:00:00Z".to_string(),
+            freight_changed: false,
+            pickup_date_changed: false,
+            accessorials_changed: false,
+            carrier_changed: false,
+            customer_approval_required: true,
+            customer_approved: false,
+            override_expired_quote: false,
+            actor: "pricing@saber.example".to_string(),
+        };
+        let pending =
+            ltl_evaluate_customer_quote_expiration(&active).expect("active quote validates");
+        assert_eq!(pending.expiration_state, "active");
+        assert_eq!(pending.customer_approval_state, "approval_required");
+        assert!(pending.can_tender);
+        assert!(!pending.can_approve_billing);
+        assert_eq!(pending.blockers, vec!["customer_approval_required"]);
+
+        let expired = LtlCustomerQuoteExpirationInput {
+            current_time: "2026-06-11T12:00:00Z".to_string(),
+            ..active.clone()
+        };
+        let expired_state =
+            ltl_evaluate_customer_quote_expiration(&expired).expect("expired quote validates");
+        assert_eq!(expired_state.expiration_state, "expired");
+        assert!(expired_state.rerate_required);
+        assert!(!expired_state.can_tender);
+        assert!(!expired_state.can_approve_billing);
+        assert_eq!(
+            expired_state.blockers,
+            vec!["customer_quote_expired", "customer_approval_required"]
+        );
+
+        let changed = LtlCustomerQuoteExpirationInput {
+            freight_changed: true,
+            customer_approved: true,
+            ..active.clone()
+        };
+        let stale =
+            ltl_evaluate_customer_quote_expiration(&changed).expect("changed quote validates");
+        assert_eq!(stale.expiration_state, "stale");
+        assert!(stale.rerate_required);
+        assert_eq!(stale.blockers, vec!["customer_quote_rerate_required"]);
+
+        let override_allowed = LtlCustomerQuoteExpirationInput {
+            current_time: "2026-06-11T12:00:00Z".to_string(),
+            customer_approved: true,
+            override_expired_quote: true,
+            ..active
+        };
+        let overridden = ltl_evaluate_customer_quote_expiration(&override_allowed)
+            .expect("override quote validates");
+        assert_eq!(overridden.expiration_state, "expired_override");
+        assert!(overridden.can_tender);
+        assert!(overridden.can_approve_billing);
+        assert!(overridden.blockers.is_empty());
+
+        let refreshed = ltl_refresh_customer_quote(
+            &expired_state,
+            "customer-quote-88",
+            "2026-06-20T12:00:00Z",
+            "pricing@saber.example",
+        )
+        .expect("quote refresh validates");
+        assert_eq!(refreshed.quote_id, "customer-quote-88");
+        assert_eq!(refreshed.expiration_state, "active");
+        assert_eq!(
+            ltl_customer_quote_expiration_audit_event(&refreshed, "refresh"),
+            "ltl_customer_quote_refresh:ltl-101:customer-quote-88:active:pricing@saber.example"
+        );
+
+        let approved = ltl_record_customer_quote_approval(
+            &refreshed,
+            "approved",
+            "customer@saber.example",
+            "email",
+            "Approved refreshed quote",
+        )
+        .expect("customer approval validates");
+        assert_eq!(approved.customer_approval_state, "approved");
+        assert!(approved.can_tender);
+        assert!(approved.can_approve_billing);
+        assert_eq!(
+            ltl_customer_quote_expiration_audit_event(&approved, "approval"),
+            "ltl_customer_quote_approval:ltl-101:customer-quote-88:active:customer@saber.example"
         );
     }
 
@@ -12031,6 +13429,93 @@ mod tests {
         assert_eq!(
             ltl_generate_label_with_format(&missing_template),
             Err("ltl_label_carrier_template_required")
+        );
+    }
+
+    #[test]
+    fn ltl_edi_api_provider_integration_contracts_cover_transactions_and_api_flows() {
+        assert_eq!(
+            ltl_order_provider_edi_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/edi"
+        );
+        assert_eq!(
+            ltl_order_provider_edi_transaction_route(":order_id", "204"),
+            "/api/ltl/orders/:order_id/providers/edi/204"
+        );
+        assert_eq!(
+            ltl_order_provider_api_flow_route(":order_id", "rating"),
+            "/api/ltl/orders/:order_id/providers/api/rating"
+        );
+
+        assert_eq!(
+            ltl_supported_edi_transactions(),
+            vec!["204", "990", "214", "210"]
+        );
+        assert_eq!(
+            ltl_supported_provider_api_flows(),
+            vec!["rating", "pickup", "tracking", "documents", "invoicing"]
+        );
+
+        let edi_contract = ltl_provider_integration_contract(
+            "ltl-101",
+            "edi",
+            "214",
+            "Carrier EDI",
+            "shipment_status",
+            "2026-06-01T12:00:00Z",
+        )
+        .expect("edi contract validates");
+        assert_eq!(edi_contract.contract_id, "ltl-101-edi-214");
+        assert_eq!(
+            edi_contract.route,
+            "/api/ltl/orders/ltl-101/providers/edi/214"
+        );
+        assert_eq!(edi_contract.contract_family, "edi");
+        assert_eq!(edi_contract.operation, "214");
+        assert_eq!(edi_contract.flow, "shipment_status");
+        assert_eq!(edi_contract.audit_state, "audit_required");
+
+        let api_contract = ltl_provider_integration_contract(
+            "ltl-101",
+            "api",
+            "rating",
+            "Carrier API",
+            "rate_quote",
+            "2026-06-01T12:05:00Z",
+        )
+        .expect("api contract validates");
+        assert_eq!(api_contract.contract_id, "ltl-101-api-rating");
+        assert_eq!(
+            api_contract.route,
+            "/api/ltl/orders/ltl-101/providers/api/rating"
+        );
+        assert_eq!(api_contract.provider, "Carrier API");
+        assert_eq!(
+            ltl_provider_integration_audit_event(&api_contract, "dispatch", "integrations@saber.example"),
+            "ltl_provider_integration_dispatch:ltl-101-api-rating:api:rating:Carrier API:audit_required:integrations@saber.example"
+        );
+
+        assert_eq!(
+            ltl_provider_integration_contract(
+                "ltl-101",
+                "edi",
+                "997",
+                "Carrier EDI",
+                "ack",
+                "2026-06-01T12:00:00Z",
+            ),
+            Err("ltl_provider_edi_transaction_invalid")
+        );
+        assert_eq!(
+            ltl_provider_integration_contract(
+                "ltl-101",
+                "api",
+                "capacity",
+                "Carrier API",
+                "capacity_check",
+                "2026-06-01T12:00:00Z",
+            ),
+            Err("ltl_provider_api_flow_invalid")
         );
     }
 
@@ -14333,6 +15818,197 @@ mod tests {
     }
 
     #[test]
+    fn ltl_order_lifecycle_state_machine_allows_expected_transitions_blocks_invalid_and_audits() {
+        assert_eq!(
+            ltl_order_lifecycle_transition_route(":order_id"),
+            "/api/ltl/orders/:order_id/lifecycle-transitions"
+        );
+        assert_eq!(
+            ltl_lifecycle_statuses(),
+            vec![
+                "draft",
+                "rated",
+                "tendered",
+                "pickup_scheduled",
+                "picked_up",
+                "in_transit",
+                "delivered",
+                "billed",
+                "closed",
+                "canceled"
+            ]
+        );
+        assert_eq!(
+            ltl_lifecycle_next_statuses("draft"),
+            vec!["rated", "canceled"]
+        );
+        assert_eq!(
+            ltl_lifecycle_next_statuses("delivered"),
+            vec!["billed", "canceled"]
+        );
+        assert_eq!(ltl_lifecycle_next_statuses("closed"), Vec::<&str>::new());
+
+        let request = LtlLifecycleTransitionRequest {
+            order_id: "ltl-101".to_string(),
+            current_status: "draft".to_string(),
+            next_status: "rated".to_string(),
+            actor: "ops@saber.example".to_string(),
+            reason: Some("rated from tariff quote".to_string()),
+            occurred_at: "2026-06-01T12:00:00Z".to_string(),
+            correlation_id: "corr-101".to_string(),
+        };
+        let transition =
+            ltl_apply_lifecycle_transition(&request).expect("draft to rated validates");
+        assert_eq!(transition.order_id, "ltl-101");
+        assert_eq!(transition.previous_status, "draft");
+        assert_eq!(transition.status, "rated");
+        assert_eq!(
+            transition.route,
+            "/api/ltl/orders/ltl-101/lifecycle-transitions"
+        );
+        assert_eq!(transition.audit_state, "audit_required");
+        assert_eq!(
+            ltl_lifecycle_transition_audit_event(&transition),
+            "ltl_lifecycle_transition:ltl-101:draft->rated:ops@saber.example:corr-101"
+        );
+
+        let invalid = LtlLifecycleTransitionRequest {
+            current_status: "draft".to_string(),
+            next_status: "in_transit".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_apply_lifecycle_transition(&invalid),
+            Err("ltl_lifecycle_transition_invalid")
+        );
+        let missing_actor = LtlLifecycleTransitionRequest {
+            actor: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_apply_lifecycle_transition(&missing_actor),
+            Err("ltl_lifecycle_actor_required")
+        );
+        let closed = LtlLifecycleTransitionRequest {
+            current_status: "closed".to_string(),
+            next_status: "canceled".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_apply_lifecycle_transition(&closed),
+            Err("ltl_lifecycle_transition_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_cancellation_workflow_applies_stage_rules_requires_reason_and_audits_notifications() {
+        assert_eq!(
+            ltl_order_cancel_route(":order_id"),
+            "/api/ltl/orders/:order_id/cancel"
+        );
+        assert_eq!(
+            ltl_cancellation_stage("draft"),
+            Some(LtlCancellationStage::BeforeTender)
+        );
+        assert_eq!(
+            ltl_cancellation_stage("tendered"),
+            Some(LtlCancellationStage::AfterTender)
+        );
+        assert_eq!(
+            ltl_cancellation_stage("pickup_scheduled"),
+            Some(LtlCancellationStage::AfterPickupRequest)
+        );
+        assert_eq!(
+            ltl_cancellation_stage("picked_up"),
+            Some(LtlCancellationStage::AfterPickup)
+        );
+
+        let draft_cancel = LtlCancellationRequest {
+            order_id: "ltl-101".to_string(),
+            current_status: "draft".to_string(),
+            reason_code: "customer_request".to_string(),
+            reason_note: "Customer asked to stop before tender".to_string(),
+            actor: "ops@saber.example".to_string(),
+            occurred_at: "2026-06-01T12:00:00Z".to_string(),
+            correlation_id: "cancel-101".to_string(),
+            carrier: None,
+            tender_id: None,
+            pickup_confirmation: None,
+            return_required: false,
+        };
+        let canceled = ltl_cancel_order(&draft_cancel).expect("pre-tender cancellation validates");
+        assert_eq!(canceled.status, "canceled");
+        assert_eq!(canceled.stage, LtlCancellationStage::BeforeTender);
+        assert_eq!(canceled.carrier_notification_state, "not_required");
+        assert!(!canceled.return_required);
+        assert_eq!(
+            ltl_cancellation_audit_event(&canceled),
+            "ltl_cancellation:ltl-101:before_tender:customer_request:not_required:ops@saber.example:cancel-101"
+        );
+
+        let tender_cancel = LtlCancellationRequest {
+            current_status: "tendered".to_string(),
+            carrier: Some("Carrier A".to_string()),
+            tender_id: Some("tender-44".to_string()),
+            ..draft_cancel.clone()
+        };
+        let tender_canceled =
+            ltl_cancel_order(&tender_cancel).expect("after tender cancellation validates");
+        assert_eq!(tender_canceled.stage, LtlCancellationStage::AfterTender);
+        assert_eq!(tender_canceled.carrier_notification_state, "required");
+        assert!(!tender_canceled.return_required);
+
+        let pickup_request_cancel = LtlCancellationRequest {
+            current_status: "pickup_scheduled".to_string(),
+            pickup_confirmation: Some("PU-7788".to_string()),
+            ..tender_cancel.clone()
+        };
+        let pickup_request_canceled = ltl_cancel_order(&pickup_request_cancel)
+            .expect("after pickup request cancellation validates");
+        assert_eq!(
+            pickup_request_canceled.stage,
+            LtlCancellationStage::AfterPickupRequest
+        );
+        assert_eq!(
+            pickup_request_canceled.carrier_notification_state,
+            "pickup_cancellation_required"
+        );
+
+        let after_pickup_cancel = LtlCancellationRequest {
+            current_status: "picked_up".to_string(),
+            return_required: true,
+            ..pickup_request_cancel.clone()
+        };
+        let after_pickup =
+            ltl_cancel_order(&after_pickup_cancel).expect("after pickup cancellation validates");
+        assert_eq!(after_pickup.stage, LtlCancellationStage::AfterPickup);
+        assert!(after_pickup.return_required);
+        assert_eq!(
+            after_pickup.carrier_notification_state,
+            "return_or_terminal_disposition_required"
+        );
+
+        let missing_reason = LtlCancellationRequest {
+            reason_code: " ".to_string(),
+            ..draft_cancel.clone()
+        };
+        assert_eq!(
+            ltl_cancel_order(&missing_reason),
+            Err("ltl_cancellation_reason_required")
+        );
+        let missing_carrier = LtlCancellationRequest {
+            current_status: "tendered".to_string(),
+            carrier: None,
+            tender_id: Some("tender-44".to_string()),
+            ..draft_cancel
+        };
+        assert_eq!(
+            ltl_cancel_order(&missing_carrier),
+            Err("ltl_cancellation_carrier_required")
+        );
+    }
+
+    #[test]
     fn ltl_permissions_gate_routes_actions_legacy_aliases_and_admin() {
         assert_eq!(ltl_order_list_route(), "/api/ltl/orders");
         assert_eq!(
@@ -14400,6 +16076,97 @@ mod tests {
     }
 
     #[test]
+    fn ltl_inspector_panel_summarizes_selected_order_sections_and_gates_actions_without_placeholder(
+    ) {
+        let order = LtlInspectorPanelOrder {
+            order_id: "ltl-101".to_string(),
+            order_number: "LTL-101".to_string(),
+            status: "in_transit".to_string(),
+            customer: "Acme Foods".to_string(),
+            carrier: "Carrier A".to_string(),
+            service_level: "standard".to_string(),
+            pro_number: "PRO-7788".to_string(),
+            pieces: 12,
+            weight_lbs: 6400,
+            freight_class: "70".to_string(),
+            rate_id: "rate-44".to_string(),
+            rate_total_cents: 129_500,
+            tracking_event_count: 5,
+            last_tracking_event: "Departed origin terminal".to_string(),
+            document_count: 4,
+            missing_documents: vec!["POD".to_string()],
+            billing_state: "billing_hold".to_string(),
+            exception_count: 1,
+            claim_count: 1,
+            audit_route: "/api/ltl/orders/ltl-101/audit".to_string(),
+        };
+        let operator = [
+            "ltl.orders.view",
+            "ltl.orders.documents",
+            "ltl.orders.billing",
+            "ltl.orders.claims",
+            "ltl.orders.export",
+        ];
+
+        let sections = ltl_inspector_panel_sections(Some(&order), &operator);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| section.section_key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "summary",
+                "freight",
+                "rates",
+                "tracking",
+                "documents",
+                "billing",
+                "exceptions",
+                "claims",
+                "audit"
+            ]
+        );
+        assert!(sections
+            .iter()
+            .any(|section| section.rows.contains(&"LTL-101".to_string())));
+        assert!(sections
+            .iter()
+            .any(|section| section.rows.contains(&"6400 lb".to_string())));
+        assert!(sections
+            .iter()
+            .any(|section| section.rows.contains(&"$1295.00".to_string())));
+        assert!(sections.iter().any(|section| {
+            section
+                .rows
+                .contains(&"Departed origin terminal".to_string())
+        }));
+        assert!(sections
+            .iter()
+            .any(|section| section.rows.contains(&"Missing: POD".to_string())));
+        assert!(sections.iter().any(|section| {
+            section
+                .rows
+                .contains(&"/api/ltl/orders/ltl-101/audit".to_string())
+        }));
+
+        let actions = ltl_inspector_panel_actions(&operator);
+        assert!(actions
+            .iter()
+            .filter(|action| action.action != "view")
+            .all(|action| action.allowed));
+        let readonly_actions = ltl_inspector_panel_actions(&["ltl.orders.view"]);
+        assert!(readonly_actions
+            .iter()
+            .filter(|action| action.action != "view")
+            .all(|action| !action.allowed));
+
+        let empty_sections = ltl_inspector_panel_sections(None, &operator);
+        assert!(empty_sections.is_empty());
+        assert!(!ltl_inspector_panel_contains_placeholder(&empty_sections));
+        assert!(!ltl_inspector_panel_contains_placeholder(&sections));
+    }
+
+    #[test]
     fn ltl_test_contract_inventory_covers_required_domains_without_placeholder_data() {
         let contracts = ltl_order_test_route_contracts();
         let domains = ltl_order_test_coverage_domains();
@@ -14407,10 +16174,13 @@ mod tests {
             domains,
             vec![
                 "frontend",
+                "inspector_panel",
                 "backend",
                 "middleware",
                 "permission",
                 "validation",
+                "lifecycle",
+                "cancellation",
                 "route_contract",
                 "rating",
                 "dimensional_rating",
@@ -14421,6 +16191,8 @@ mod tests {
                 "customer_routing_constraints",
                 "carrier_credentials",
                 "label_format",
+                "provider_integrations",
+                "customer_quote_expiration",
                 "appointment_management",
                 "tendering",
                 "exception",
@@ -14455,6 +16227,7 @@ mod tests {
             .map(|contract| contract.route)
             .collect::<Vec<_>>();
         for route in [
+            "/ltl-orders",
             "/api/ltl/orders",
             "/api/ltl/orders/rates",
             "/api/ltl/orders/:order_id/dimensional-rating",
@@ -14471,6 +16244,14 @@ mod tests {
             "/api/ltl/orders/:order_id/carrier-credentials/validate",
             "/api/ltl/orders/:order_id/labels",
             "/api/ltl/orders/:order_id/labels/:label_id/regenerate",
+            "/api/ltl/orders/:order_id/providers/edi",
+            "/api/ltl/orders/:order_id/providers/edi/:transaction",
+            "/api/ltl/orders/:order_id/providers/api/:flow",
+            "/api/ltl/orders/:order_id/customer-quote-expiration",
+            "/api/ltl/orders/:order_id/customer-quote-expiration/refresh",
+            "/api/ltl/orders/:order_id/customer-quote-expiration/approval",
+            "/api/ltl/orders/:order_id/lifecycle-transitions",
+            "/api/ltl/orders/:order_id/cancel",
             "/api/ltl/orders/:order_id/appointments",
             "/api/ltl/orders/:order_id/appointments/:appointment_id",
             "/api/ltl/orders/:order_id/appointments/:appointment_id/confirm",
@@ -14498,6 +16279,7 @@ mod tests {
             "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
             "/api/ltl/orders/:order_id/osd-details",
             "/api/ltl/orders/:order_id/osd-details/:osd_id/claim-link",
+            "/api/ltl/orders/:order_id/accessorial-evidence",
             "/api/ltl/orders/:order_id/exceptions",
             "/api/ltl/orders/:order_id/billing-readiness",
             "/api/ltl/orders/:order_id/claims",
@@ -14556,6 +16338,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ltl_release_acceptance_checklist_blocks_release_until_required_evidence_is_verified() {
+        assert_eq!(
+            ltl_release_acceptance_checklist_doc_route(),
+            "docs/ltl-release-acceptance-checklist.md"
+        );
+
+        let checklist = ltl_release_acceptance_checklist();
+        let keys = checklist.iter().map(|item| item.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "route_docs",
+                "tests",
+                "permissions",
+                "migrations",
+                "rating",
+                "tendering",
+                "documents",
+                "tracking",
+                "billing",
+                "claims",
+                "audit",
+                "smoke_checks",
+                "production_signoff"
+            ]
+        );
+        assert!(checklist.iter().all(|item| item.release_blocker));
+        assert!(checklist
+            .iter()
+            .all(|item| item.route_scope == "ltl_orders"));
+        assert!(checklist.iter().all(|item| !item
+            .required_evidence
+            .to_ascii_lowercase()
+            .contains("placeholder")));
+        assert!(checklist
+            .iter()
+            .any(|item| item.required_evidence.contains("apiroutes.md")));
+        assert!(checklist
+            .iter()
+            .any(|item| item.required_evidence.contains("cargo test")));
+
+        let verified = vec![
+            "route_docs",
+            "tests",
+            "permissions",
+            "migrations",
+            "rating",
+            "tendering",
+            "documents",
+            "tracking",
+            "billing",
+            "claims",
+            "audit",
+            "smoke_checks",
+        ];
+        assert_eq!(
+            ltl_release_acceptance_missing_blockers(&checklist, &verified),
+            vec!["production_signoff"]
+        );
+        assert!(ltl_release_acceptance_missing_blockers(
+            &checklist,
+            &keys.iter().copied().collect::<Vec<_>>()
+        )
+        .is_empty());
     }
 
     #[test]

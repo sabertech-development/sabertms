@@ -207,7 +207,10 @@ struct TrackingLateDeliveryRiskInput {
     route_progress_state: Option<String>,
     route_progress_percent: Option<i32>,
     weather_risk_state: Option<String>,
+    traffic_risk_state: Option<String>,
+    road_closure_state: Option<String>,
     provider_signal_state: Option<String>,
+    external_context: Vec<TrackingExternalContextSignal>,
     carrier_response_state: Option<String>,
     create_or_update_task: bool,
 }
@@ -268,6 +271,43 @@ struct TrackingDuplicateActiveStatePlan {
     duplicate_count: usize,
     active_state_event_count: usize,
     audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingOutOfSequenceEventRow {
+    key: &'static str,
+    label: &'static str,
+    detail: String,
+    correction_route: String,
+    active_state_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingOutOfSequenceActiveStatePlan {
+    total_event_count: usize,
+    invalid_event_count: usize,
+    active_state_event_count: usize,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingExternalContextRow {
+    label: String,
+    detail: String,
+    severity: &'static str,
+    relevant_to_eta: bool,
+    active_state_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingExternalContextImpact {
+    reason: String,
+    eta_context_count: usize,
+    degraded_provider_count: usize,
+    row_severity: &'static str,
+    saved_view_id: Option<&'static str>,
+    task_condition: Option<String>,
+    active_state_effect: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -723,6 +763,29 @@ struct TrackingLoadRecord {
     tracking_reason_codes: Vec<TrackingReasonCode>,
     #[serde(default)]
     facility_appointment_rules: Vec<TrackingFacilityAppointmentRule>,
+    #[serde(default)]
+    tracking_context: Vec<TrackingExternalContextSignal>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+struct TrackingExternalContextSignal {
+    context_type: String,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    observed_at: Option<String>,
+    #[serde(default)]
+    route_segment: Option<String>,
+    #[serde(default)]
+    eta_delay_minutes: Option<i64>,
+    #[serde(default)]
+    provider_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
@@ -1538,6 +1601,31 @@ struct TrackingHandoffSubmissionPlan {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingBillingHandoffEvidencePackage {
+    route: &'static str,
+    load_id: String,
+    load_number: String,
+    accessorial_kinds: Vec<&'static str>,
+    document_ids: Vec<String>,
+    required_document_types: Vec<&'static str>,
+    timeline_event_count: usize,
+    audit_event_count: usize,
+    reason_codes: Vec<String>,
+    reason: String,
+    audit_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingBillingHandoffSubmissionPlan {
+    route: &'static str,
+    csrf_header: (&'static str, &'static str),
+    idempotency_header: (String, String),
+    body: String,
+    audit_effect: &'static str,
+    accounting_effect: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct TrackingShiftHandoffBoard {
     route: &'static str,
     rows: Vec<TrackingShiftHandoffBoardRow>,
@@ -1731,6 +1819,43 @@ struct TrackingDataQualityReport {
     queue: String,
     issue_count: usize,
     blocker_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct TrackingHistoricalAnalyticsFilters {
+    customer: Option<String>,
+    carrier: Option<String>,
+    lane: Option<String>,
+    facility: Option<String>,
+    provider: Option<String>,
+    team: Option<String>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingHistoricalAnalyticsMetric {
+    label: &'static str,
+    value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingHistoricalAnalyticsReport {
+    route: &'static str,
+    export_route: &'static str,
+    tenant_scope: String,
+    filtered_load_count: usize,
+    late_reason_count: usize,
+    stale_update_count: usize,
+    customer_escalation_count: usize,
+    detention_frequency: usize,
+    provider_uptime_label: String,
+    carrier_responsiveness_label: String,
+    facility_dwell_label: String,
+    metrics: Vec<TrackingHistoricalAnalyticsMetric>,
+    redacted_fields: Vec<&'static str>,
+    serialized_summary: String,
+    audit_effect: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2162,6 +2287,7 @@ struct TrackingCommandPermissions {
     can_view_claims: bool,
     can_view_carrier_score: bool,
     can_view_sensitive_audit: bool,
+    can_create_billing_handoff: bool,
     can_update_tracking: bool,
     can_update_eta: bool,
     can_update_location: bool,
@@ -3320,6 +3446,7 @@ fn tracking_inspector(
     let related_task_create_route = tracking_related_task_create_route(&load, permissions);
     let audit_rows = tracking_audit_rows(&load, permissions);
     let handoff_rows = tracking_handoff_rows(&load, permissions);
+    let billing_handoff_rows = tracking_billing_handoff_rows(&load, permissions);
     let closeout_rows = tracking_closeout_rows(&load);
     let data_quality_rows = tracking_data_quality_rows(&load, &load.updated_at);
     let gps_ping_rows = tracking_gps_ping_rows(&load, permissions);
@@ -3328,6 +3455,8 @@ fn tracking_inspector(
     let customer_requirement_rows = tracking_customer_requirement_rows(&load);
     let carrier_requirement_rows = tracking_carrier_requirement_rows(&load);
     let duplicate_rows = tracking_duplicate_detection_rows(&load);
+    let sequence_rows = tracking_out_of_sequence_event_rows(&load);
+    let external_context_rows = tracking_external_context_rows(&load);
     let note_rows = tracking_note_rows(&load, permissions);
     let sla_timer_rows = tracking_sla_timer_rows(&load).unwrap_or_default();
     let sla_alert_summary = tracking_sla_alert_summary(&load);
@@ -3476,6 +3605,22 @@ fn tracking_inspector(
         </section>
 
         <section class="tracking-inspector-section">
+            <h3>"External Context"</h3>
+            <div class="tracking-inspector-list">
+                {if external_context_rows.is_empty() {
+                    view! { <p class="tracking-inspector-empty">"No weather, traffic, or road closure context returned."</p> }.into_view()
+                } else {
+                    external_context_rows.into_iter().map(|row| view! {
+                        <div class="tracking-inspector-list-row" class:tracking-inspector-list-row-alert=row.severity == "alert">
+                            <span>{row.label}</span>
+                            <strong>{row.detail}</strong>
+                        </div>
+                    }).collect_view().into_view()
+                }}
+            </div>
+        </section>
+
+        <section class="tracking-inspector-section">
             <h3>"SLA Timers"</h3>
             {sla_alert_summary.map(|summary| view! {
                 <p class="tracking-inspector-empty tracking-inspector-alert">{summary}</p>
@@ -3536,6 +3681,25 @@ fn tracking_inspector(
                         <div class="tracking-inspector-list-row tracking-inspector-list-row-alert">
                             <span>{row.label}</span>
                             <strong>{format!("Suppressed | {}", row.detail)}</strong>
+                        </div>
+                    }).collect_view().into_view()
+                }}
+            </div>
+        </section>
+
+        <section class="tracking-inspector-section">
+            <h3>"Sequence Issues"</h3>
+            <div class="tracking-inspector-list">
+                {if sequence_rows.is_empty() {
+                    view! { <p class="tracking-inspector-empty">"No out-of-sequence tracking events detected."</p> }.into_view()
+                } else {
+                    sequence_rows.into_iter().map(|row| view! {
+                        <div class="tracking-inspector-list-row tracking-inspector-list-row-alert">
+                            <span>{row.label}</span>
+                            <strong>
+                                {format!("Preserved | {}", row.detail)}
+                                <a class="tracking-inline-link" href=row.correction_route>" Review"</a>
+                            </strong>
                         </div>
                     }).collect_view().into_view()
                 }}
@@ -3661,6 +3825,16 @@ fn tracking_inspector(
                     }).collect_view().into_view()
                 }}
             </div>
+        </section>
+
+        <section class="tracking-inspector-section">
+            <h3>"Billing Handoff"</h3>
+            <dl class="tracking-inspector-details">
+                {billing_handoff_rows.into_iter().map(|row| view! {
+                    <dt>{row.0}</dt>
+                    <dd>{row.1}</dd>
+                }).collect_view()}
+            </dl>
         </section>
 
         <section class="tracking-inspector-section">
@@ -4969,6 +5143,13 @@ fn tracking_command_permissions(permissions: &[String]) -> TrackingCommandPermis
             || has_tracking_permission(permissions, "loads.tracking.audit")
             || has_tracking_permission(permissions, "search.admin")
             || can_admin_tracking,
+        can_create_billing_handoff: has_tracking_permission(permissions, "search.accounting")
+            || has_tracking_permission(permissions, "loads.accounting")
+            || has_tracking_permission(permissions, "loads.tracking.billing")
+            || has_tracking_permission(permissions, "documents.export")
+            || has_tracking_permission(permissions, "loads.admin")
+            || has_tracking_permission(permissions, "search.admin")
+            || can_admin_tracking,
         can_update_tracking,
         can_update_eta: can_update_tracking
             || has_tracking_permission(permissions, "loads.tracking.eta"),
@@ -5686,6 +5867,10 @@ fn tracking_map_panel_model(
 
     if let Some(next_stop) = tracking_map_next_stop_context(load) {
         context_rows.push(("Next Stop".to_string(), next_stop));
+    }
+    let external_context = tracking_external_context_summary(load);
+    if external_context != "None returned" {
+        context_rows.push(("External Context".to_string(), external_context));
     }
 
     let current_point = tracking_map_current_point(load, permissions);
@@ -9856,6 +10041,285 @@ fn tracking_handoff_submission_plan(
     })
 }
 
+fn tracking_billing_handoff_rows(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Vec<(String, String)> {
+    match tracking_billing_handoff_evidence_package(load, permissions) {
+        Ok(package) => vec![
+            (
+                "Billing Handoff".to_string(),
+                format!(
+                    "{} accessorial signals | {}",
+                    package.accessorial_kinds.len(),
+                    if permissions.can_create_billing_handoff {
+                        "Ready"
+                    } else {
+                        "Restricted"
+                    }
+                ),
+            ),
+            (
+                "Evidence Package".to_string(),
+                format!(
+                    "{} documents | {} tracking events | {} audit events",
+                    package.document_ids.len(),
+                    package.timeline_event_count,
+                    package.audit_event_count
+                ),
+            ),
+            ("Route".to_string(), package.route.to_string()),
+            ("Reason".to_string(), package.reason),
+        ],
+        Err(error) => vec![
+            ("Billing Handoff".to_string(), "Not ready".to_string()),
+            ("Reason".to_string(), tracking_operator_label(&error)),
+        ],
+    }
+}
+
+fn tracking_billing_handoff_submission_plan(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+    idempotency_key: &str,
+) -> Result<TrackingBillingHandoffSubmissionPlan, String> {
+    if !permissions.can_create_billing_handoff {
+        return Err("tracking_billing_handoff_not_permitted".to_string());
+    }
+    let idempotency_key =
+        tracking_required_draft_value(idempotency_key, "tracking_idempotency_key")?;
+    let package = tracking_billing_handoff_evidence_package(load, permissions)?;
+    let document_ids = tracking_json_array(&package.document_ids);
+    let required_document_types = tracking_json_array(&package.required_document_types);
+    let accessorial_evidence = tracking_json_array(&package.accessorial_kinds);
+    let reason_codes = tracking_json_array(&package.reason_codes);
+
+    Ok(TrackingBillingHandoffSubmissionPlan {
+        route: package.route,
+        csrf_header: TRACKING_CSRF_HEADER,
+        idempotency_header: (TRACKING_IDEMPOTENCY_HEADER.to_string(), idempotency_key),
+        body: format!(
+            "{{\"load_id\":\"{}\",\"document_ids\":{},\"required_document_types\":{},\"reason\":\"{}\",\"accessorial_evidence\":{},\"timeline_event_count\":{},\"audit_event_count\":{},\"reason_codes\":{}}}",
+            tracking_json_string(&package.load_id),
+            document_ids,
+            required_document_types,
+            tracking_json_string(&package.reason),
+            accessorial_evidence,
+            package.timeline_event_count,
+            package.audit_event_count,
+            reason_codes
+        ),
+        audit_effect: package.audit_effect,
+        accounting_effect:
+            "accounting receives approved tracking evidence without direct tracking-state mutation",
+    })
+}
+
+fn tracking_billing_handoff_evidence_package(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Result<TrackingBillingHandoffEvidencePackage, String> {
+    let accessorial_kinds = tracking_billing_accessorial_kinds(load);
+    if accessorial_kinds.is_empty() {
+        return Err("tracking_billing_handoff_no_accessorial_evidence".to_string());
+    }
+
+    let document_ids = tracking_billing_handoff_document_ids(load, permissions);
+    if document_ids.is_empty() {
+        return Err("tracking_billing_handoff_document_required".to_string());
+    }
+
+    let timeline_event_count = load.route_timeline.len();
+    let audit_event_count = load
+        .tracking_audit_events
+        .iter()
+        .filter(|event| {
+            [
+                event.operation.as_deref(),
+                event.reason.as_deref(),
+                event.summary.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|value| tracking_billing_event_accessorial_kind(value).is_some())
+        })
+        .count();
+    let reason_codes = load
+        .tracking_reason_codes
+        .iter()
+        .filter(|code| {
+            tracking_token_matches(code.category.as_deref(), &["accessorial", "billing"])
+                || code
+                    .required_actions
+                    .iter()
+                    .any(|action| tracking_token_matches(Some(action), &["billing_handoff"]))
+        })
+        .map(|code| code.code.clone())
+        .collect::<Vec<_>>();
+    let reason = tracking_billing_handoff_reason(load, &accessorial_kinds, &reason_codes);
+
+    Ok(TrackingBillingHandoffEvidencePackage {
+        route: "POST /api/documents/billing/handoff",
+        load_id: load.id.clone(),
+        load_number: load.load_number.clone(),
+        accessorial_kinds,
+        document_ids,
+        required_document_types: vec!["pod", "rate_confirmation"],
+        timeline_event_count,
+        audit_event_count,
+        reason_codes,
+        reason,
+        audit_effect: "tracking billing handoff writes route-owned accessorial evidence package before accounting receives it",
+    })
+}
+
+fn tracking_billing_accessorial_kinds(load: &TrackingLoadRecord) -> Vec<&'static str> {
+    let mut kinds = Vec::new();
+    let mut push_kind = |kind: &'static str| {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    };
+
+    for value in [
+        load.tracking.as_deref(),
+        load.exception_state.as_deref(),
+        load.missed_appointment_reason.as_deref(),
+        load.appointment_risk.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(kind) = tracking_billing_event_accessorial_kind(value) {
+            push_kind(kind);
+        }
+    }
+
+    for code in &load.tracking_reason_codes {
+        for value in [
+            Some(code.code.as_str()),
+            Some(code.label.as_str()),
+            code.category.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(kind) = tracking_billing_event_accessorial_kind(value) {
+                push_kind(kind);
+            }
+        }
+    }
+
+    for event in &load.route_timeline {
+        if let Some(kind) = tracking_billing_event_accessorial_kind(&event.label) {
+            push_kind(kind);
+        }
+    }
+
+    for document in &load.related_documents {
+        if let Some(kind) = tracking_billing_event_accessorial_kind(&document.document_type) {
+            push_kind(kind);
+        }
+    }
+
+    kinds
+}
+
+fn tracking_billing_handoff_document_ids(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Vec<String> {
+    if !permissions.can_view_documents {
+        return Vec::new();
+    }
+    load.related_documents
+        .iter()
+        .filter(|document| !document.sensitive || permissions.can_view_sensitive_audit)
+        .filter(|document| {
+            tracking_token_matches(
+                document.status.as_deref(),
+                &["approved", "ready", "clean", "received"],
+            )
+        })
+        .filter(|document| tracking_billing_document_type_allowed(&document.document_type))
+        .filter_map(|document| document.document_id.clone())
+        .collect()
+}
+
+fn tracking_billing_document_type_allowed(document_type: &str) -> bool {
+    tracking_token_matches(
+        Some(document_type),
+        &[
+            "pod",
+            "rate_confirmation",
+            "invoice",
+            "accessorial_proof",
+            "lumper_receipt",
+            "scale_ticket",
+            "detention",
+            "layover",
+            "tonu",
+            "truck_ordered_not_used",
+            "custom",
+        ],
+    )
+}
+
+fn tracking_billing_event_accessorial_kind(value: &str) -> Option<&'static str> {
+    let token = tracking_policy_token(value);
+    if token.contains("detention") {
+        Some("detention")
+    } else if token.contains("layover") {
+        Some("layover")
+    } else if token.contains("tonu") || token.contains("truck_ordered_not_used") {
+        Some("tonu")
+    } else if token.contains("missed_appointment") {
+        Some("missed_appointment")
+    } else if token.contains("lumper") {
+        Some("lumper_delay")
+    } else if token.contains("facility_delay") || token.contains("facility") {
+        Some("facility_delay")
+    } else {
+        None
+    }
+}
+
+fn tracking_billing_handoff_reason(
+    load: &TrackingLoadRecord,
+    accessorial_kinds: &[&'static str],
+    reason_codes: &[String],
+) -> String {
+    let mut parts = accessorial_kinds
+        .iter()
+        .map(|kind| tracking_operator_label(kind))
+        .collect::<Vec<_>>();
+    if let Some(reason) = normalized_timeline_detail(load.missed_appointment_reason.as_deref()) {
+        parts.push(reason);
+    }
+    for code in reason_codes {
+        let label = tracking_operator_label(code);
+        if !parts.contains(&label) {
+            parts.push(label);
+        }
+    }
+    if parts.is_empty() {
+        "Tracking accessorial evidence".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn tracking_json_array<T: AsRef<str>>(values: &[T]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|value| format!("\"{}\"", tracking_json_string(value.as_ref())))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
 fn tracking_handoff_note_required(load: &TrackingLoadRecord) -> bool {
     tracking_stop_risk_state(load.exception_state.as_deref()) == "risk"
         || load
@@ -10775,6 +11239,17 @@ fn tracking_data_quality_issues(
         ));
     }
 
+    if !tracking_out_of_sequence_event_rows(load).is_empty() {
+        issues.push(tracking_data_quality_issue(
+            load,
+            "out_of_sequence_tracking_events",
+            "blocker",
+            "events",
+            "route_timeline",
+            "Tracking sequence issues require review",
+        ));
+    }
+
     if tracking_missing_carrier_contact(load) {
         issues.push(tracking_data_quality_issue(
             load,
@@ -10880,6 +11355,487 @@ fn tracking_data_quality_scheduled_check_plan() -> TrackingDataQualityScheduledC
         ],
         audit_effect: "scheduled quality checks write audit evidence",
     }
+}
+
+fn tracking_historical_analytics_report(
+    loads: &[TrackingLoadRecord],
+    filters: &TrackingHistoricalAnalyticsFilters,
+    permissions: TrackingCommandPermissions,
+    tenant_scope: &str,
+) -> Result<TrackingHistoricalAnalyticsReport, String> {
+    if !(permissions.can_view_tracking || permissions.can_export || permissions.can_admin_tracking)
+    {
+        return Err("tracking_analytics_not_permitted".to_string());
+    }
+    if tenant_scope.trim().is_empty() {
+        return Err("company_scope_required".to_string());
+    }
+
+    let filtered = loads
+        .iter()
+        .filter(|load| tracking_historical_analytics_matches(load, filters))
+        .collect::<Vec<_>>();
+    let filtered_load_count = filtered.len();
+
+    let mut late_reasons = BTreeMap::<String, usize>::new();
+    let mut stale_update_count = 0;
+    let mut detention_frequency = 0;
+    let mut customer_escalation_count = 0;
+    let mut reached_count = 0;
+    let mut degraded_provider_signals = 0;
+    let mut provider_signal_count = 0;
+    let mut dwell_risk_by_facility = BTreeMap::<String, usize>::new();
+    let mut closeout_complete_count = 0;
+
+    for load in filtered.iter().copied() {
+        if tracking_historical_is_stale(load) {
+            stale_update_count += 1;
+        }
+        if tracking_historical_has_detention(load) {
+            detention_frequency += 1;
+        }
+        customer_escalation_count += load
+            .customer_escalations
+            .iter()
+            .filter(|escalation| !tracking_terminal_status(&escalation.state))
+            .count();
+        if tracking_historical_carrier_reached(load) {
+            reached_count += 1;
+        }
+        if tracking_historical_closeout_complete(load) {
+            closeout_complete_count += 1;
+        }
+        for reason in tracking_historical_late_reasons(load) {
+            *late_reasons.entry(reason).or_insert(0) += 1;
+        }
+        for signal in &load.tracking_context {
+            if tracking_historical_context_is_provider_signal(signal) {
+                provider_signal_count += 1;
+                if tracking_historical_provider_degraded(signal) {
+                    degraded_provider_signals += 1;
+                }
+            }
+        }
+        for facility in tracking_historical_dwell_facilities(load) {
+            *dwell_risk_by_facility.entry(facility).or_insert(0) += 1;
+        }
+    }
+
+    let late_reason_count = late_reasons.values().sum();
+    let late_reason_label = if late_reasons.is_empty() {
+        "None".to_string()
+    } else {
+        late_reasons
+            .iter()
+            .map(|(reason, count)| format!("{reason}: {count}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let provider_uptime_label = if degraded_provider_signals == 0 {
+        format!("{provider_signal_count} provider signals healthy")
+    } else {
+        format!(
+            "{} degraded provider signal{}",
+            degraded_provider_signals,
+            if degraded_provider_signals == 1 {
+                ""
+            } else {
+                "s"
+            }
+        )
+    };
+    let carrier_responsiveness_label = format!("{reached_count} of {filtered_load_count} reached");
+    let facility_dwell_label = dwell_risk_by_facility
+        .iter()
+        .next()
+        .map(|(facility, count)| {
+            format!(
+                "{} dwell risk{} at {}",
+                count,
+                if *count == 1 { "" } else { "s" },
+                facility
+            )
+        })
+        .unwrap_or_else(|| "No dwell risk".to_string());
+    let metrics = vec![
+        TrackingHistoricalAnalyticsMetric {
+            label: "Late Reasons",
+            value: late_reason_label,
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Stale Update Frequency",
+            value: format!("{stale_update_count} stale"),
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Carrier Responsiveness",
+            value: carrier_responsiveness_label.clone(),
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Customer Escalations",
+            value: format!("{customer_escalation_count} open"),
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Provider Uptime",
+            value: provider_uptime_label.clone(),
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Facility Dwell",
+            value: facility_dwell_label.clone(),
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Detention Frequency",
+            value: detention_frequency.to_string(),
+        },
+        TrackingHistoricalAnalyticsMetric {
+            label: "Closeout Quality",
+            value: format!("{closeout_complete_count} of {filtered_load_count} complete"),
+        },
+    ];
+    let serialized_summary = tracking_historical_analytics_summary(
+        filtered_load_count,
+        stale_update_count,
+        customer_escalation_count,
+        detention_frequency,
+        &metrics,
+    );
+
+    Ok(TrackingHistoricalAnalyticsReport {
+        route: "GET /api/loadboard/loads/tracking/dashboard",
+        export_route: "GET /api/loadboard/loads/tracking/export",
+        tenant_scope: tenant_scope.trim().to_string(),
+        filtered_load_count,
+        late_reason_count,
+        stale_update_count,
+        customer_escalation_count,
+        detention_frequency,
+        provider_uptime_label,
+        carrier_responsiveness_label,
+        facility_dwell_label,
+        metrics,
+        redacted_fields: vec![
+            "driver_contact",
+            "precise_coordinates",
+            "contact_details",
+            "cost_data",
+            "audit_sensitive_values",
+            "internal_notes",
+        ],
+        serialized_summary,
+        audit_effect: "tracking historical analytics emits tenant-scoped redacted aggregates only",
+    })
+}
+
+fn tracking_historical_analytics_matches(
+    load: &TrackingLoadRecord,
+    filters: &TrackingHistoricalAnalyticsFilters,
+) -> bool {
+    tracking_optional_filter_matches(load.customer.as_deref(), filters.customer.as_deref())
+        && tracking_optional_filter_matches(load.carrier.as_deref(), filters.carrier.as_deref())
+        && tracking_optional_filter_matches(
+            Some(&tracking_historical_lane(load)),
+            filters.lane.as_deref(),
+        )
+        && tracking_historical_facility_matches(load, filters.facility.as_deref())
+        && tracking_historical_provider_matches(load, filters.provider.as_deref())
+        && tracking_optional_filter_matches(load.owner.as_deref(), filters.team.as_deref())
+        && tracking_historical_date_matches(
+            load,
+            filters.date_from.as_deref(),
+            filters.date_to.as_deref(),
+        )
+}
+
+fn tracking_optional_filter_matches(value: Option<&str>, filter: Option<&str>) -> bool {
+    let Some(filter) = filter
+        .map(tracking_policy_token)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    value
+        .map(tracking_policy_token)
+        .map(|value| value == filter)
+        .unwrap_or(false)
+}
+
+fn tracking_historical_lane(load: &TrackingLoadRecord) -> String {
+    format!(
+        "{} -> {}",
+        operator_text(load.origin.as_deref()),
+        operator_text(load.destination.as_deref())
+    )
+}
+
+fn tracking_historical_facility_matches(load: &TrackingLoadRecord, filter: Option<&str>) -> bool {
+    let Some(filter) = filter
+        .map(tracking_policy_token)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    load.tracking_stops.iter().any(|stop| {
+        stop.location
+            .as_deref()
+            .map(tracking_policy_token)
+            .map(|value| value == filter)
+            .unwrap_or(false)
+    }) || load.facility_appointment_rules.iter().any(|rule| {
+        rule.facility_name
+            .as_deref()
+            .map(tracking_policy_token)
+            .map(|value| value == filter)
+            .unwrap_or(false)
+    })
+}
+
+fn tracking_historical_provider_matches(load: &TrackingLoadRecord, filter: Option<&str>) -> bool {
+    let Some(filter) = filter
+        .map(tracking_policy_token)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    load.tracking_context.iter().any(|signal| {
+        signal
+            .provider
+            .as_deref()
+            .map(tracking_policy_token)
+            .map(|value| value == filter)
+            .unwrap_or(false)
+    }) || load
+        .tracking_source_health
+        .iter()
+        .any(|source| tracking_policy_token(&source.source) == filter)
+        || load.gps_pings.iter().any(|ping| {
+            ping.source
+                .as_deref()
+                .map(tracking_policy_token)
+                .map(|value| value == filter)
+                .unwrap_or(false)
+        })
+}
+
+fn tracking_historical_date_matches(
+    load: &TrackingLoadRecord,
+    date_from: Option<&str>,
+    date_to: Option<&str>,
+) -> bool {
+    let Some(date) = tracking_historical_load_date(load) else {
+        return date_from.is_none() && date_to.is_none();
+    };
+    if let Some(from) = tracking_normalize_filter_date(date_from) {
+        if date < from {
+            return false;
+        }
+    }
+    if let Some(to) = tracking_normalize_filter_date(date_to) {
+        if date > to {
+            return false;
+        }
+    }
+    true
+}
+
+fn tracking_historical_load_date(load: &TrackingLoadRecord) -> Option<String> {
+    [
+        load.updated_at.as_str(),
+        load.delivery_at.as_deref().unwrap_or_default(),
+        load.pickup_at.as_deref().unwrap_or_default(),
+    ]
+    .iter()
+    .filter_map(|value| tracking_normalize_filter_date(Some(value)))
+    .next()
+}
+
+fn tracking_normalize_filter_date(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.len() < 10 {
+        return None;
+    }
+    let date = &value[..10];
+    if date.chars().enumerate().all(|(index, ch)| {
+        matches!(index, 4 | 7) && ch == '-' || !matches!(index, 4 | 7) && ch.is_ascii_digit()
+    }) {
+        Some(date.to_string())
+    } else {
+        None
+    }
+}
+
+fn tracking_historical_is_stale(load: &TrackingLoadRecord) -> bool {
+    [
+        load.tracking.as_deref(),
+        load.current_location_freshness.as_deref(),
+        load.gps_status.as_deref(),
+    ]
+    .iter()
+    .flatten()
+    .any(|value| {
+        let token = tracking_policy_token(value);
+        token.contains("stale") || token.contains("missing") || token.contains("gap")
+    })
+}
+
+fn tracking_historical_has_detention(load: &TrackingLoadRecord) -> bool {
+    [
+        load.tracking.as_deref(),
+        load.exception_state.as_deref(),
+        load.missed_appointment_reason.as_deref(),
+    ]
+    .iter()
+    .flatten()
+    .any(|value| tracking_policy_token(value).contains("detention"))
+        || load.tracking_stops.iter().any(|stop| {
+            tracking_policy_token(stop.exception_state.as_deref().unwrap_or_default())
+                .contains("detention")
+        })
+        || load
+            .tracking_reason_codes
+            .iter()
+            .any(|reason| tracking_policy_token(&reason.code).contains("detention"))
+}
+
+fn tracking_historical_carrier_reached(load: &TrackingLoadRecord) -> bool {
+    load.check_calls.iter().any(|call| {
+        call.contact_result
+            .as_deref()
+            .map(tracking_policy_token)
+            .map(|value| matches!(value.as_str(), "reached" | "answered" | "confirmed"))
+            .unwrap_or(false)
+    }) || load
+        .carrier_response_state
+        .as_deref()
+        .map(tracking_policy_token)
+        .map(|value| matches!(value.as_str(), "reached" | "responsive" | "confirmed"))
+        .unwrap_or(false)
+}
+
+fn tracking_historical_closeout_complete(load: &TrackingLoadRecord) -> bool {
+    load.closeout_state
+        .as_deref()
+        .map(tracking_policy_token)
+        .map(|value| {
+            matches!(
+                value.as_str(),
+                "ready" | "complete" | "completed" | "closed"
+            )
+        })
+        .unwrap_or(false)
+        || (tracking_terminal_status(&load.status)
+            && load.related_documents.iter().any(|document| {
+                tracking_policy_token(&document.document_type) == "pod"
+                    && matches!(
+                        tracking_policy_token(document.status.as_deref().unwrap_or_default())
+                            .as_str(),
+                        "approved" | "ready" | "received"
+                    )
+            }))
+}
+
+fn tracking_historical_late_reasons(load: &TrackingLoadRecord) -> Vec<String> {
+    let mut reasons = BTreeSet::new();
+    for reason in &load.tracking_reason_codes {
+        let category = tracking_policy_token(reason.category.as_deref().unwrap_or_default());
+        let code = tracking_policy_token(&reason.code);
+        let has_analytics_action = reason
+            .required_actions
+            .iter()
+            .any(|action| tracking_policy_token(action) == "analytics");
+        if category.contains("late")
+            || category.contains("facility")
+            || code.contains("late")
+            || code.contains("delay")
+            || has_analytics_action
+        {
+            reasons.insert(operator_text(Some(&reason.label)));
+        }
+    }
+    if let Some(reason) = normalized_timeline_detail(load.missed_appointment_reason.as_deref()) {
+        reasons.insert(reason);
+    }
+    if reasons.is_empty()
+        && [
+            load.tracking.as_deref(),
+            load.exception_state.as_deref(),
+            load.appointment_risk.as_deref(),
+        ]
+        .iter()
+        .flatten()
+        .any(|value| {
+            let token = tracking_policy_token(value);
+            token.contains("late") || token.contains("delay")
+        })
+    {
+        reasons.insert("Late tracking".to_string());
+    }
+    reasons.into_iter().collect()
+}
+
+fn tracking_historical_context_is_provider_signal(signal: &TrackingExternalContextSignal) -> bool {
+    normalized_timeline_detail(signal.provider.as_deref()).is_some()
+        || normalized_timeline_detail(Some(&signal.context_type)).is_some()
+}
+
+fn tracking_historical_provider_degraded(signal: &TrackingExternalContextSignal) -> bool {
+    [
+        Some(signal.state.as_str()),
+        signal.provider_state.as_deref(),
+        signal.severity.as_deref(),
+    ]
+    .iter()
+    .flatten()
+    .any(|value| {
+        matches!(
+            tracking_policy_token(value).as_str(),
+            "degraded" | "unavailable" | "offline" | "timeout" | "warning" | "critical" | "outage"
+        )
+    })
+}
+
+fn tracking_historical_dwell_facilities(load: &TrackingLoadRecord) -> Vec<String> {
+    let mut facilities = BTreeSet::new();
+    let has_dwell = tracking_historical_has_detention(load)
+        || [
+            load.tracking.as_deref(),
+            load.exception_state.as_deref(),
+            load.appointment_risk.as_deref(),
+        ]
+        .iter()
+        .flatten()
+        .any(|value| {
+            let token = tracking_policy_token(value);
+            token.contains("dwell") || token.contains("facility") || token.contains("waiting")
+        });
+    if has_dwell {
+        for stop in &load.tracking_stops {
+            if let Some(location) = normalized_timeline_detail(stop.location.as_deref()) {
+                facilities.insert(location);
+            }
+        }
+        for rule in &load.facility_appointment_rules {
+            if let Some(facility) = normalized_timeline_detail(rule.facility_name.as_deref()) {
+                facilities.insert(facility);
+            }
+        }
+    }
+    facilities.into_iter().collect()
+}
+
+fn tracking_historical_analytics_summary(
+    filtered_load_count: usize,
+    stale_update_count: usize,
+    customer_escalation_count: usize,
+    detention_frequency: usize,
+    metrics: &[TrackingHistoricalAnalyticsMetric],
+) -> String {
+    let metric_summary = metrics
+        .iter()
+        .map(|metric| format!("{}={}", metric.label, metric.value))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "tracking historical analytics loads={filtered_load_count}; stale={stale_update_count}; escalations={customer_escalation_count}; detention={detention_frequency}; {metric_summary}"
+    )
 }
 
 fn tracking_data_quality_issue(
@@ -12932,6 +13888,8 @@ fn tracking_inspector_summary_rows(
     let carrier_requirement_rows = tracking_carrier_requirement_rows(load);
     let carrier_requirement_alert = carrier_requirement_rows.iter().any(|row| row.alert);
     let duplicate_summary = tracking_duplicate_conflict_summary(load);
+    let sequence_summary = tracking_out_of_sequence_summary(load);
+    let external_context_summary = tracking_external_context_summary(load);
     vec![
         (
             "Load".to_string(),
@@ -12987,6 +13945,8 @@ fn tracking_inspector_summary_rows(
             },
         ),
         ("Duplicate Tracking".to_string(), duplicate_summary),
+        ("Sequence Issues".to_string(), sequence_summary),
+        ("External Context".to_string(), external_context_summary),
         (
             "Origin".to_string(),
             tracking_required_text(load.origin.as_deref()),
@@ -13838,13 +14798,13 @@ fn tracking_late_delivery_risk_detection(
         ));
     }
 
-    if tracking_weather_or_provider_risk(input) {
+    if let Some(context) = tracking_external_context_impact_from_input(input) {
         return Ok(tracking_late_delivery_result(
             "watch",
-            "Weather or provider signal may delay delivery",
-            "late-risk",
-            Some("late_delivery"),
-            Some("late_risk"),
+            context.reason,
+            context.row_severity,
+            context.saved_view_id,
+            context.task_condition.as_deref(),
             input.create_or_update_task,
         ));
     }
@@ -13897,6 +14857,40 @@ fn tracking_late_delivery_risk_detection(
         None,
         false,
     ))
+}
+
+fn tracking_late_delivery_input_for_load(
+    load: &TrackingLoadRecord,
+    create_or_update_task: bool,
+) -> TrackingLateDeliveryRiskInput {
+    let weather_risk_state = tracking_context_state_for(&load.tracking_context, "weather");
+    let traffic_risk_state = tracking_context_state_for(&load.tracking_context, "traffic");
+    let road_closure_state = tracking_context_state_for(&load.tracking_context, "road_closure");
+    let provider_signal_state = tracking_provider_context_state(&load.tracking_context)
+        .or_else(|| load.location_service_state.clone());
+
+    TrackingLateDeliveryRiskInput {
+        now: load.updated_at.clone(),
+        status: load.status.clone(),
+        delivery_at: load
+            .delivery_window_end
+            .clone()
+            .or_else(|| load.delivery_at.clone()),
+        delivery_arrival_status: load.delivery_arrival_status.clone(),
+        eta: load.eta.clone(),
+        current_location_at: load.current_location_at.clone(),
+        current_location_freshness: load.current_location_freshness.clone(),
+        last_check_call_at: tracking_latest_check_call_timestamp(load),
+        route_progress_state: load.route_progress_state.clone(),
+        route_progress_percent: load.route_progress_percent,
+        weather_risk_state,
+        traffic_risk_state,
+        road_closure_state,
+        provider_signal_state,
+        external_context: load.tracking_context.clone(),
+        carrier_response_state: load.carrier_response_state.clone(),
+        create_or_update_task,
+    }
 }
 
 fn tracking_late_delivery_result(
@@ -14407,6 +15401,524 @@ fn tracking_duplicate_active_state_plan(
         duplicate_count,
         active_state_event_count: total_event_count.saturating_sub(duplicate_count),
         audit_effect: "tracking_duplicate_event_suppressed audit evidence preserves the repeated event without applying active state twice",
+    }
+}
+
+fn tracking_external_context_rows(load: &TrackingLoadRecord) -> Vec<TrackingExternalContextRow> {
+    load.tracking_context
+        .iter()
+        .filter_map(tracking_external_context_row)
+        .collect()
+}
+
+fn tracking_external_context_row(
+    signal: &TrackingExternalContextSignal,
+) -> Option<TrackingExternalContextRow> {
+    let context_token = tracking_policy_token(&signal.context_type);
+    let state_token = tracking_policy_token(&signal.state);
+    let provider_state = signal
+        .provider_state
+        .as_deref()
+        .map(tracking_policy_token)
+        .unwrap_or_default();
+    let degraded_provider = tracking_external_context_provider_degraded(Some(&provider_state))
+        || tracking_external_context_provider_degraded(Some(&state_token));
+    let eta_relevant = tracking_external_context_eta_relevant(&context_token, &state_token, signal);
+
+    if !eta_relevant && !degraded_provider {
+        return None;
+    }
+
+    let label = if degraded_provider && !eta_relevant {
+        format!(
+            "{} unavailable",
+            tracking_external_context_label(&context_token)
+        )
+    } else {
+        tracking_external_context_label(&context_token)
+    };
+    let mut parts = Vec::new();
+
+    if !state_token.is_empty() {
+        parts.push(tracking_operator_label(&state_token));
+    }
+    if let Some(summary) = normalized_timeline_detail(signal.summary.as_deref()) {
+        parts.push(summary);
+    }
+    if let Some(provider) = normalized_timeline_detail(signal.provider.as_deref()) {
+        let provider_status = if degraded_provider {
+            signal
+                .provider_state
+                .as_deref()
+                .map(tracking_operator_label)
+                .unwrap_or_else(|| "Unavailable".to_string())
+        } else {
+            "Available".to_string()
+        };
+        parts.push(format!("{provider} {provider_status}"));
+    }
+    if let Some(segment) = normalized_timeline_detail(signal.route_segment.as_deref()) {
+        parts.push(segment);
+    }
+    if let Some(delay) = signal.eta_delay_minutes.filter(|delay| *delay > 0) {
+        parts.push(format!("{delay} min delay"));
+    }
+    if let Some(observed_at) = normalized_timeline_detail(signal.observed_at.as_deref()) {
+        parts.push(format!(
+            "Observed {}",
+            format_optional_timestamp(Some(&observed_at))
+        ));
+    }
+
+    Some(TrackingExternalContextRow {
+        label,
+        detail: if parts.is_empty() {
+            "Context returned without details".to_string()
+        } else {
+            parts.join(" | ")
+        },
+        severity: if eta_relevant || degraded_provider {
+            "alert"
+        } else {
+            ""
+        },
+        relevant_to_eta: eta_relevant,
+        active_state_effect: "context_only",
+    })
+}
+
+fn tracking_external_context_summary(load: &TrackingLoadRecord) -> String {
+    let rows = tracking_external_context_rows(load);
+    if rows.is_empty() {
+        return "None returned".to_string();
+    }
+
+    let eta_count = rows.iter().filter(|row| row.relevant_to_eta).count();
+    let degraded_count = load
+        .tracking_context
+        .iter()
+        .filter(|signal| {
+            tracking_external_context_provider_degraded(signal.provider_state.as_deref())
+                || tracking_external_context_provider_degraded(Some(&signal.state))
+        })
+        .count();
+
+    match (eta_count, degraded_count) {
+        (0, 0) => format!("{} context signals", rows.len()),
+        (_, 0) => format!("{eta_count} ETA context signals"),
+        (0, _) => format!("{degraded_count} providers degraded"),
+        _ => format!("{eta_count} ETA context signals | {degraded_count} providers degraded"),
+    }
+}
+
+fn tracking_external_context_impact_from_input(
+    input: &TrackingLateDeliveryRiskInput,
+) -> Option<TrackingExternalContextImpact> {
+    let mut rows = input
+        .external_context
+        .iter()
+        .filter_map(tracking_external_context_row)
+        .collect::<Vec<_>>();
+
+    for (context_type, state) in [
+        ("weather", input.weather_risk_state.as_deref()),
+        ("traffic", input.traffic_risk_state.as_deref()),
+        ("road_closure", input.road_closure_state.as_deref()),
+        ("provider", input.provider_signal_state.as_deref()),
+    ] {
+        if let Some(state) = state {
+            let signal = TrackingExternalContextSignal {
+                context_type: context_type.to_string(),
+                state: state.to_string(),
+                ..TrackingExternalContextSignal::default()
+            };
+            if let Some(row) = tracking_external_context_row(&signal) {
+                rows.push(row);
+            }
+        }
+    }
+
+    let eta_context_count = rows.iter().filter(|row| row.relevant_to_eta).count();
+    if eta_context_count == 0 {
+        return None;
+    }
+
+    let has_closure = rows.iter().any(|row| row.label == "Road closure");
+    let has_weather = rows.iter().any(|row| row.label == "Weather");
+    let has_traffic = rows.iter().any(|row| row.label == "Traffic");
+    let reason = match (has_closure, has_weather, has_traffic) {
+        (true, true, true) => "Road closure, weather, or traffic may delay delivery",
+        (true, false, true) => "Road closure or traffic may delay delivery",
+        (true, true, false) => "Road closure or weather may delay delivery",
+        (false, true, true) => "Weather or traffic may delay delivery",
+        (true, false, false) => "Road closure may delay delivery",
+        (false, true, false) => "Weather may delay delivery",
+        (false, false, true) => "Traffic may delay delivery",
+        _ => "External route context may delay delivery",
+    };
+
+    Some(TrackingExternalContextImpact {
+        reason: reason.to_string(),
+        eta_context_count,
+        degraded_provider_count: rows
+            .iter()
+            .filter(|row| row.label.to_ascii_lowercase().contains("unavailable"))
+            .count(),
+        row_severity: "late-risk",
+        saved_view_id: Some("late_delivery"),
+        task_condition: Some("late_risk".to_string()),
+        active_state_effect: "context_only",
+    })
+}
+
+fn tracking_external_context_eta_relevant(
+    context_token: &str,
+    state_token: &str,
+    signal: &TrackingExternalContextSignal,
+) -> bool {
+    matches!(
+        context_token,
+        "weather" | "traffic" | "road_closure" | "road_closures"
+    ) && (tracking_token_matches(
+        Some(state_token),
+        &[
+            "risk",
+            "warning",
+            "severe",
+            "delay",
+            "delayed",
+            "closed",
+            "closure",
+            "blocked",
+            "detour",
+            "incident",
+            "congestion",
+        ],
+    ) || signal.eta_delay_minutes.unwrap_or_default() > 0)
+}
+
+fn tracking_external_context_provider_degraded(value: Option<&str>) -> bool {
+    tracking_token_matches(
+        value,
+        &[
+            "degraded",
+            "unavailable",
+            "offline",
+            "timeout",
+            "provider_down",
+            "provider_unavailable",
+            "outage",
+        ],
+    )
+}
+
+fn tracking_external_context_label(context_token: &str) -> String {
+    match context_token {
+        "weather" => "Weather".to_string(),
+        "traffic" => "Traffic".to_string(),
+        "road_closure" | "road_closures" => "Road closure".to_string(),
+        "provider" => "Provider".to_string(),
+        other => tracking_operator_label(other),
+    }
+}
+
+fn tracking_context_state_for(
+    signals: &[TrackingExternalContextSignal],
+    context_type: &str,
+) -> Option<String> {
+    signals
+        .iter()
+        .find(|signal| {
+            let token = tracking_policy_token(&signal.context_type);
+            token == context_type
+                && tracking_external_context_eta_relevant(
+                    &token,
+                    &tracking_policy_token(&signal.state),
+                    signal,
+                )
+        })
+        .map(|signal| signal.state.clone())
+}
+
+fn tracking_provider_context_state(signals: &[TrackingExternalContextSignal]) -> Option<String> {
+    signals
+        .iter()
+        .filter_map(|signal| signal.provider_state.clone())
+        .find(|state| tracking_external_context_provider_degraded(Some(state)))
+}
+
+fn tracking_out_of_sequence_event_rows(
+    load: &TrackingLoadRecord,
+) -> Vec<TrackingOutOfSequenceEventRow> {
+    let mut rows = Vec::new();
+    let correction_route = format!(
+        "/loads/{}?section=events&correction=tracking_sequence",
+        urlencoding::encode(&load.id)
+    );
+
+    let timeline = load
+        .route_timeline
+        .iter()
+        .filter_map(|event| tracking_sequence_timeline_point(event).ok())
+        .collect::<Vec<_>>();
+
+    let pickup_departure_at = timeline
+        .iter()
+        .filter(|point| point.kind == "pickup_departure")
+        .map(|point| point.timestamp)
+        .min();
+    let delivery_arrival_at = timeline
+        .iter()
+        .filter(|point| point.kind == "delivery_arrival")
+        .map(|point| point.timestamp)
+        .min();
+    let delivery_departure_at = timeline
+        .iter()
+        .filter(|point| point.kind == "delivery_departure")
+        .map(|point| point.timestamp)
+        .min();
+
+    if let Some(delivery_at) = delivery_arrival_at.or(delivery_departure_at) {
+        if pickup_departure_at
+            .map(|pickup_at| delivery_at < pickup_at)
+            .unwrap_or(true)
+        {
+            tracking_push_sequence_issue(
+                &mut rows,
+                "delivery_before_pickup_departure",
+                "Delivery before pickup",
+                "Delivery was recorded before pickup departure was valid",
+                &correction_route,
+            );
+        }
+    }
+    let valid_delivery_at = delivery_departure_at
+        .or(delivery_arrival_at)
+        .filter(|delivery_at| {
+            pickup_departure_at
+                .map(|pickup_at| *delivery_at >= pickup_at)
+                .unwrap_or(false)
+        });
+
+    let mut departure_by_stop = BTreeMap::<u32, chrono::DateTime<chrono::FixedOffset>>::new();
+    for point in &timeline {
+        if matches!(point.kind, "pickup_departure" | "delivery_departure") {
+            if let Some(sequence) = point.stop_sequence {
+                departure_by_stop
+                    .entry(sequence)
+                    .and_modify(|existing| {
+                        if point.timestamp < *existing {
+                            *existing = point.timestamp;
+                        }
+                    })
+                    .or_insert(point.timestamp);
+            }
+        }
+    }
+    for point in &timeline {
+        if matches!(point.kind, "pickup_arrival" | "delivery_arrival") {
+            if let Some(sequence) = point.stop_sequence {
+                if departure_by_stop
+                    .get(&sequence)
+                    .map(|departed_at| point.timestamp > *departed_at)
+                    .unwrap_or(false)
+                {
+                    tracking_push_sequence_issue(
+                        &mut rows,
+                        "arrival_after_departure",
+                        "Arrival after departure",
+                        "Arrival was recorded after departure for the same stop",
+                        &correction_route,
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
+    if load.related_documents.iter().any(|document| {
+        tracking_policy_token(&document.document_type).contains("pod")
+            && document
+                .updated_at
+                .as_deref()
+                .and_then(|value| tracking_parse_policy_timestamp(value, "invalid_pod_at").ok())
+                .map(|pod_at| {
+                    valid_delivery_at
+                        .map(|delivery_at| pod_at < delivery_at)
+                        .unwrap_or(true)
+                })
+                .unwrap_or(false)
+    }) {
+        tracking_push_sequence_issue(
+            &mut rows,
+            "pod_before_delivery",
+            "POD before delivery",
+            "Proof of delivery was received before delivery was valid",
+            &correction_route,
+        );
+    }
+
+    let mut previous_gps_at: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+    for ping in &load.gps_pings {
+        let Ok(timestamp) = tracking_parse_policy_timestamp(&ping.timestamp, "invalid_gps_at")
+        else {
+            continue;
+        };
+        if previous_gps_at
+            .map(|previous| timestamp < previous)
+            .unwrap_or(false)
+        {
+            tracking_push_sequence_issue(
+                &mut rows,
+                "gps_timestamp_went_backward",
+                "GPS time went backward",
+                "GPS provider sent an older position after a newer one",
+                &correction_route,
+            );
+        }
+        previous_gps_at = Some(timestamp);
+    }
+
+    if load
+        .gps_pings
+        .iter()
+        .any(tracking_gps_ping_position_impossible)
+    {
+        tracking_push_sequence_issue(
+            &mut rows,
+            "impossible_gps_position",
+            "Impossible GPS position",
+            "GPS coordinates are outside valid latitude or longitude bounds",
+            &correction_route,
+        );
+    }
+
+    let mut prior_stop: Option<u32> = None;
+    for point in timeline
+        .iter()
+        .filter(|point| point.stop_sequence.is_some())
+    {
+        let stop_sequence = point.stop_sequence.unwrap_or_default();
+        if prior_stop
+            .map(|prior| stop_sequence < prior)
+            .unwrap_or(false)
+        {
+            tracking_push_sequence_issue(
+                &mut rows,
+                "stop_sequence_mismatch",
+                "Stop sequence mismatch",
+                "A later stop was recorded before an earlier stop was complete",
+                &correction_route,
+            );
+            break;
+        }
+        prior_stop = Some(stop_sequence);
+    }
+
+    rows
+}
+
+fn tracking_push_sequence_issue(
+    rows: &mut Vec<TrackingOutOfSequenceEventRow>,
+    key: &'static str,
+    label: &'static str,
+    detail: &str,
+    correction_route: &str,
+) {
+    if rows.iter().any(|row| row.key == key) {
+        return;
+    }
+    rows.push(TrackingOutOfSequenceEventRow {
+        key,
+        label,
+        detail: detail.to_string(),
+        correction_route: correction_route.to_string(),
+        active_state_effect: "preserve_history_only",
+    });
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TrackingSequenceTimelinePoint {
+    kind: &'static str,
+    timestamp: chrono::DateTime<chrono::FixedOffset>,
+    stop_sequence: Option<u32>,
+}
+
+fn tracking_sequence_timeline_point(
+    event: &TrackingTimelineEvent,
+) -> Result<TrackingSequenceTimelinePoint, String> {
+    Ok(TrackingSequenceTimelinePoint {
+        kind: tracking_sequence_event_kind(&event.label)?,
+        timestamp: tracking_parse_policy_timestamp(
+            &event.timestamp,
+            "invalid_route_milestone_timestamp",
+        )?,
+        stop_sequence: event.stop_sequence,
+    })
+}
+
+fn tracking_sequence_event_kind(value: &str) -> Result<&'static str, String> {
+    if let Ok(kind) = tracking_route_milestone_key(value) {
+        return Ok(kind);
+    }
+    let token = tracking_policy_token(value);
+    if token.contains("pickup") && token.contains("arrival") {
+        Ok("pickup_arrival")
+    } else if token.contains("pickup") && token.contains("departure") {
+        Ok("pickup_departure")
+    } else if token.contains("delivery") && token.contains("arrival") {
+        Ok("delivery_arrival")
+    } else if token.contains("delivery") && token.contains("departure") {
+        Ok("delivery_departure")
+    } else if token.contains("arrived") || token.contains("arrival") {
+        Ok("pickup_arrival")
+    } else if token.contains("departed") || token.contains("departure") {
+        Ok("pickup_departure")
+    } else {
+        Err("invalid_route_milestone".to_string())
+    }
+}
+
+fn tracking_gps_ping_position_impossible(ping: &TrackingGpsPing) -> bool {
+    let Some(latitude) = ping
+        .latitude
+        .as_deref()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+    else {
+        return false;
+    };
+    let Some(longitude) = ping
+        .longitude
+        .as_deref()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+    else {
+        return false;
+    };
+    !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude)
+}
+
+fn tracking_out_of_sequence_summary(load: &TrackingLoadRecord) -> String {
+    let count = tracking_out_of_sequence_event_rows(load).len();
+    if count == 0 {
+        "No sequence issues detected".to_string()
+    } else if count == 1 {
+        "1 sequence issue preserved".to_string()
+    } else {
+        format!("{count} sequence issues preserved")
+    }
+}
+
+fn tracking_out_of_sequence_active_state_plan(
+    load: &TrackingLoadRecord,
+) -> TrackingOutOfSequenceActiveStatePlan {
+    let total_event_count =
+        load.route_timeline.len() + load.gps_pings.len() + load.related_documents.len();
+    let invalid_event_count = tracking_out_of_sequence_event_rows(load).len();
+    TrackingOutOfSequenceActiveStatePlan {
+        total_event_count,
+        invalid_event_count,
+        active_state_event_count: total_event_count.saturating_sub(invalid_event_count),
+        audit_effect: "tracking_out_of_sequence_event_preserved audit evidence keeps invalid or conflicting events in history without applying active state",
     }
 }
 
@@ -14927,16 +16439,6 @@ fn tracking_route_progress_behind(input: &TrackingLateDeliveryRiskInput) -> bool
         .route_progress_percent
         .map(|percent| percent < 50)
         .unwrap_or(false)
-}
-
-fn tracking_weather_or_provider_risk(input: &TrackingLateDeliveryRiskInput) -> bool {
-    tracking_token_matches(
-        input.weather_risk_state.as_deref(),
-        &["risk", "warning", "severe", "delay", "delayed"],
-    ) || tracking_token_matches(
-        input.provider_signal_state.as_deref(),
-        &["risk", "warning", "degraded", "delayed", "provider_delay"],
-    )
 }
 
 fn tracking_detention_risk_detection(
@@ -16399,7 +17901,10 @@ mod tests {
             route_progress_state: Some("on_track".to_string()),
             route_progress_percent: Some(82),
             weather_risk_state: Some("clear".to_string()),
+            traffic_risk_state: Some("clear".to_string()),
+            road_closure_state: Some("clear".to_string()),
             provider_signal_state: Some("healthy".to_string()),
+            external_context: Vec::new(),
             carrier_response_state: Some("responsive".to_string()),
             create_or_update_task: true,
         };
@@ -16441,10 +17946,7 @@ mod tests {
         let weather_result =
             tracking_late_delivery_risk_detection(&weather).expect("weather delivery risk");
         assert_eq!(weather_result.state, "watch");
-        assert_eq!(
-            weather_result.reason,
-            "Weather or provider signal may delay delivery"
-        );
+        assert_eq!(weather_result.reason, "Weather may delay delivery");
         assert_eq!(weather_result.saved_view_id, Some("late_delivery"));
 
         let mut location = base.clone();
@@ -16489,6 +17991,135 @@ mod tests {
             tracking_late_delivery_risk_detection(&invalid).unwrap_err(),
             "invalid_delivery_at"
         );
+    }
+
+    #[test]
+    fn tracking_external_context_keeps_weather_traffic_and_closures_separate_from_events() {
+        let mut load = tracking_test_load_with_id("context-load");
+        load.status = "in_transit".to_string();
+        load.delivery_at = Some("2026-05-28T02:00:00Z".to_string());
+        load.eta = Some("2026-05-28T01:30:00Z".to_string());
+        load.current_location_freshness = Some("current".to_string());
+        load.current_location_at = Some("2026-05-27T19:15:00Z".to_string());
+        load.tracking_context = vec![
+            TrackingExternalContextSignal {
+                context_type: "weather".to_string(),
+                provider: Some("NOAA".to_string()),
+                state: "severe".to_string(),
+                severity: Some("warning".to_string()),
+                summary: Some("Severe storms near delivery market".to_string()),
+                observed_at: Some("2026-05-27T19:30:00Z".to_string()),
+                route_segment: Some("Memphis approach".to_string()),
+                eta_delay_minutes: Some(45),
+                provider_state: Some("available".to_string()),
+            },
+            TrackingExternalContextSignal {
+                context_type: "traffic".to_string(),
+                provider: Some("Map provider".to_string()),
+                state: "delay".to_string(),
+                severity: Some("moderate".to_string()),
+                summary: Some("Congestion on I-40".to_string()),
+                observed_at: Some("2026-05-27T19:35:00Z".to_string()),
+                route_segment: Some("I-40 eastbound".to_string()),
+                eta_delay_minutes: Some(25),
+                provider_state: Some("degraded".to_string()),
+            },
+            TrackingExternalContextSignal {
+                context_type: "road_closure".to_string(),
+                provider: Some("DOT".to_string()),
+                state: "closed".to_string(),
+                severity: Some("critical".to_string()),
+                summary: Some("Bridge closed, detour required".to_string()),
+                observed_at: Some("2026-05-27T19:40:00Z".to_string()),
+                route_segment: Some("Exit 12".to_string()),
+                eta_delay_minutes: Some(90),
+                provider_state: Some("available".to_string()),
+            },
+            TrackingExternalContextSignal {
+                context_type: "weather".to_string(),
+                provider: Some("Backup weather".to_string()),
+                state: "clear".to_string(),
+                severity: Some("info".to_string()),
+                summary: Some("Clear near origin".to_string()),
+                observed_at: Some("2026-05-27T19:00:00Z".to_string()),
+                route_segment: Some("Origin".to_string()),
+                eta_delay_minutes: Some(0),
+                provider_state: Some("available".to_string()),
+            },
+            TrackingExternalContextSignal {
+                context_type: "traffic".to_string(),
+                provider: Some("Secondary traffic".to_string()),
+                state: "unavailable".to_string(),
+                severity: Some("warning".to_string()),
+                summary: Some("Provider timeout".to_string()),
+                observed_at: None,
+                route_segment: None,
+                eta_delay_minutes: None,
+                provider_state: Some("unavailable".to_string()),
+            },
+        ];
+
+        let rows = tracking_external_context_rows(&load);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().any(|row| {
+            row.label == "Road closure"
+                && row.detail.contains("Bridge closed")
+                && row.relevant_to_eta
+        }));
+        assert!(rows.iter().any(|row| {
+            row.label == "Traffic"
+                && row.detail.contains("Degraded")
+                && row.detail.contains("25 min delay")
+        }));
+        assert!(rows
+            .iter()
+            .any(|row| { row.label == "Traffic unavailable" && !row.relevant_to_eta }));
+        assert!(rows
+            .iter()
+            .all(|row| row.active_state_effect == "context_only"));
+
+        let summary = tracking_external_context_summary(&load);
+        assert_eq!(summary, "3 ETA context signals | 2 providers degraded");
+        let summary_rows =
+            tracking_inspector_summary_rows(&load, TrackingCommandPermissions::default());
+        assert!(summary_rows
+            .iter()
+            .any(|row| row.0 == "External Context" && row.1 == summary));
+
+        let risk_input = tracking_late_delivery_input_for_load(&load, true);
+        let risk =
+            tracking_late_delivery_risk_detection(&risk_input).expect("external context risk");
+        assert_eq!(risk.state, "watch");
+        assert_eq!(
+            risk.reason,
+            "Road closure, weather, or traffic may delay delivery"
+        );
+        assert_eq!(risk.saved_view_id, Some("late_delivery"));
+        assert_eq!(risk.task_action, "create_or_update");
+
+        let map_model = tracking_map_panel_model(
+            Some(&load),
+            TrackingCommandPermissions {
+                can_view_precise_location: true,
+                ..TrackingCommandPermissions::default()
+            },
+            false,
+        )
+        .expect("map model");
+        assert!(map_model
+            .context_rows
+            .iter()
+            .any(|row| row.0 == "External Context" && row.1.contains("3 ETA context signals")));
+
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Weather, traffic, and road-closure context:",
+            "tracking_external_context_rows",
+            "context_only",
+            "GET /api/loadboard/loads/tracking",
+        ] {
+            assert!(routes.contains(expected), "missing route docs {expected}");
+        }
     }
 
     #[test]
@@ -16847,6 +18478,171 @@ mod tests {
             assert!(
                 routes.contains(expected),
                 "missing duplicate tracking documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_out_of_sequence_events_are_preserved_without_corrupting_active_state() {
+        let mut load = tracking_test_load_with_id("sequence-load");
+        load.status = "in_transit".to_string();
+        load.current_location = Some("Memphis, TN".to_string());
+        load.current_location_at = Some("2026-05-27T12:00:00Z".to_string());
+        load.pickup_arrival_status = Some("arrived".to_string());
+        load.pickup_departure_status = Some("departed".to_string());
+        load.delivery_arrival_status = None;
+        load.delivery_departure_status = None;
+        load.tracking_stops = vec![
+            TrackingStop {
+                stop_sequence: 1,
+                stop_type: Some("pickup".to_string()),
+                location: Some("Dallas, TX".to_string()),
+                appointment_start: Some("2026-05-27T08:00:00Z".to_string()),
+                appointment_end: Some("2026-05-27T09:00:00Z".to_string()),
+                eta: None,
+                arrival_status: Some("arrived".to_string()),
+                departure_status: Some("departed".to_string()),
+                current_location: None,
+                exception_state: None,
+            },
+            TrackingStop {
+                stop_sequence: 2,
+                stop_type: Some("delivery".to_string()),
+                location: Some("Memphis, TN".to_string()),
+                appointment_start: Some("2026-05-27T18:00:00Z".to_string()),
+                appointment_end: Some("2026-05-27T19:00:00Z".to_string()),
+                eta: None,
+                arrival_status: None,
+                departure_status: None,
+                current_location: None,
+                exception_state: None,
+            },
+        ];
+        load.route_timeline = vec![
+            TrackingTimelineEvent {
+                label: "Delivery departed".to_string(),
+                timestamp: "2026-05-27T10:00:00Z".to_string(),
+                actor: Some("provider".to_string()),
+                source: Some("webhook".to_string()),
+                stop_sequence: Some(2),
+                location: Some("Memphis, TN".to_string()),
+            },
+            TrackingTimelineEvent {
+                label: "Pickup departed".to_string(),
+                timestamp: "2026-05-27T11:00:00Z".to_string(),
+                actor: Some("driver".to_string()),
+                source: Some("manual".to_string()),
+                stop_sequence: Some(1),
+                location: Some("Dallas, TX".to_string()),
+            },
+            TrackingTimelineEvent {
+                label: "POD uploaded".to_string(),
+                timestamp: "2026-05-27T11:30:00Z".to_string(),
+                actor: Some("carrier".to_string()),
+                source: Some("document".to_string()),
+                stop_sequence: Some(2),
+                location: None,
+            },
+            TrackingTimelineEvent {
+                label: "Arrived after departure".to_string(),
+                timestamp: "2026-05-27T12:30:00Z".to_string(),
+                actor: Some("provider".to_string()),
+                source: Some("api".to_string()),
+                stop_sequence: Some(1),
+                location: Some("Dallas, TX".to_string()),
+            },
+        ];
+        load.gps_pings = vec![
+            TrackingGpsPing {
+                timestamp: "2026-05-27T12:05:00Z".to_string(),
+                source: Some("gps".to_string()),
+                latitude: Some("35.1495".to_string()),
+                longitude: Some("-90.0490".to_string()),
+                freshness: Some("fresh".to_string()),
+                status: Some("accepted".to_string()),
+                movement_state: Some("moving".to_string()),
+                audit_id: Some("gps-newer".to_string()),
+            },
+            TrackingGpsPing {
+                timestamp: "2026-05-27T12:01:00Z".to_string(),
+                source: Some("gps".to_string()),
+                latitude: Some("35.1495".to_string()),
+                longitude: Some("-90.0490".to_string()),
+                freshness: Some("fresh".to_string()),
+                status: Some("accepted".to_string()),
+                movement_state: Some("moving".to_string()),
+                audit_id: Some("gps-older".to_string()),
+            },
+            TrackingGpsPing {
+                timestamp: "2026-05-27T12:10:00Z".to_string(),
+                source: Some("gps".to_string()),
+                latitude: Some("95.0000".to_string()),
+                longitude: Some("-190.0000".to_string()),
+                freshness: Some("fresh".to_string()),
+                status: Some("accepted".to_string()),
+                movement_state: Some("moving".to_string()),
+                audit_id: Some("gps-impossible".to_string()),
+            },
+        ];
+        load.related_documents = vec![TrackingRelatedDocument {
+            document_id: Some("pod-1".to_string()),
+            document_type: "POD".to_string(),
+            file_name: Some("pod.pdf".to_string()),
+            status: Some("received".to_string()),
+            updated_at: Some("2026-05-27T11:30:00Z".to_string()),
+            tracking_event_id: Some("pod-event".to_string()),
+            sensitive: false,
+        }];
+
+        let rows = tracking_out_of_sequence_event_rows(&load);
+        let keys = rows.iter().map(|row| row.key).collect::<Vec<_>>();
+        for expected in [
+            "delivery_before_pickup_departure",
+            "arrival_after_departure",
+            "pod_before_delivery",
+            "gps_timestamp_went_backward",
+            "impossible_gps_position",
+            "stop_sequence_mismatch",
+        ] {
+            assert!(
+                keys.contains(&expected),
+                "missing sequence issue {expected}"
+            );
+        }
+        assert!(rows
+            .iter()
+            .all(|row| row.active_state_effect == "preserve_history_only"));
+
+        let plan = tracking_out_of_sequence_active_state_plan(&load);
+        assert_eq!(plan.invalid_event_count, 6);
+        assert!(plan.active_state_event_count < plan.total_event_count);
+        assert!(plan
+            .audit_effect
+            .contains("tracking_out_of_sequence_event_preserved"));
+
+        let summary = tracking_out_of_sequence_summary(&load);
+        assert_eq!(summary, "6 sequence issues preserved");
+        let inspector_summary =
+            tracking_inspector_summary_rows(&load, TrackingCommandPermissions::default());
+        assert!(inspector_summary
+            .iter()
+            .any(|row| row.0 == "Sequence Issues" && row.1 == summary));
+
+        let data_quality = tracking_data_quality_issues(&load, "2026-05-27T12:00:00Z");
+        assert!(data_quality
+            .iter()
+            .any(|issue| issue.key == "out_of_sequence_tracking_events"));
+
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Out-of-sequence tracking events:",
+            "tracking_out_of_sequence_event_rows",
+            "tracking_out_of_sequence_event_preserved",
+            "preserve invalid or conflicting events in history without applying active state",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing out-of-sequence route docs {expected}"
             );
         }
     }
@@ -19930,6 +21726,349 @@ mod tests {
             tracking_handoff_submission_plan(&load, &draft, TrackingCommandPermissions::default())
                 .unwrap_err();
         assert_eq!(denied, "tracking_update_not_permitted");
+    }
+
+    #[test]
+    fn tracking_billing_handoff_packages_accessorial_evidence_and_gates_accounting() {
+        let mut load = tracking_test_load_with_id("billing-load");
+        load.load_number = "SAB-BILL".to_string();
+        load.status = "in_transit".to_string();
+        load.customer = Some("Acme Foods".to_string());
+        load.carrier = Some("Blue Line".to_string());
+        load.tracking = Some("detention_risk".to_string());
+        load.exception_state = Some("missed_appointment".to_string());
+        load.missed_appointment_reason = Some("Facility delay".to_string());
+        load.tracking_reason_codes = vec![TrackingReasonCode {
+            code: "facility_delay".to_string(),
+            label: "Facility delay".to_string(),
+            category: Some("accessorial".to_string()),
+            required_actions: vec!["billing_handoff".to_string()],
+            company_specific: false,
+            active: Some(true),
+        }];
+        load.route_timeline = vec![
+            TrackingTimelineEvent {
+                label: "Arrived at receiver".to_string(),
+                timestamp: "2026-05-27T14:00:00Z".to_string(),
+                actor: Some("driver".to_string()),
+                source: Some("mobile".to_string()),
+                stop_sequence: Some(2),
+                location: Some("Memphis, TN".to_string()),
+            },
+            TrackingTimelineEvent {
+                label: "Detention started".to_string(),
+                timestamp: "2026-05-27T17:00:00Z".to_string(),
+                actor: Some("system".to_string()),
+                source: Some("tracking".to_string()),
+                stop_sequence: Some(2),
+                location: Some("Memphis, TN".to_string()),
+            },
+            TrackingTimelineEvent {
+                label: "Lumper delay reported".to_string(),
+                timestamp: "2026-05-27T17:45:00Z".to_string(),
+                actor: Some("carrier".to_string()),
+                source: Some("check_call".to_string()),
+                stop_sequence: Some(2),
+                location: Some("Memphis, TN".to_string()),
+            },
+        ];
+        load.related_documents = vec![
+            TrackingRelatedDocument {
+                document_id: Some("doc-pod".to_string()),
+                document_type: "pod".to_string(),
+                file_name: Some("pod.pdf".to_string()),
+                status: Some("approved".to_string()),
+                updated_at: Some("2026-05-27T18:00:00Z".to_string()),
+                tracking_event_id: Some("evt-pod".to_string()),
+                sensitive: false,
+            },
+            TrackingRelatedDocument {
+                document_id: Some("doc-lumper".to_string()),
+                document_type: "lumper_receipt".to_string(),
+                file_name: Some("lumper.pdf".to_string()),
+                status: Some("ready".to_string()),
+                updated_at: Some("2026-05-27T18:10:00Z".to_string()),
+                tracking_event_id: Some("evt-lumper".to_string()),
+                sensitive: false,
+            },
+            TrackingRelatedDocument {
+                document_id: Some("doc-rate".to_string()),
+                document_type: "rate_confirmation".to_string(),
+                file_name: Some("rate.pdf".to_string()),
+                status: Some("approved".to_string()),
+                updated_at: Some("2026-05-27T12:00:00Z".to_string()),
+                tracking_event_id: None,
+                sensitive: false,
+            },
+        ];
+        load.tracking_audit_events = vec![TrackingAuditEvent {
+            timestamp: "2026-05-27T18:15:00Z".to_string(),
+            operation: Some("tracking_detention_evidence_reviewed".to_string()),
+            route: Some("/api/loadboard/loads/billing-load/tracking/events".to_string()),
+            actor: Some("ops@saber.test".to_string()),
+            source: Some("tracking".to_string()),
+            correlation_id: Some("corr-billing".to_string()),
+            summary: Some("Detention and lumper evidence verified".to_string()),
+            sensitive_value: None,
+            field_name: None,
+            reason: Some("facility_delay".to_string()),
+            original_value: None,
+            corrected_value: None,
+            corrected_event_id: None,
+            correction_event_id: None,
+        }];
+
+        let permissions = tracking_command_permissions(&[
+            "loads.tracking.read".to_string(),
+            "search.documents".to_string(),
+            "search.accounting".to_string(),
+        ]);
+        let package =
+            tracking_billing_handoff_evidence_package(&load, permissions).expect("package");
+        assert_eq!(package.route, "POST /api/documents/billing/handoff");
+        assert_eq!(
+            package.accessorial_kinds,
+            vec![
+                "detention",
+                "missed_appointment",
+                "facility_delay",
+                "lumper_delay"
+            ]
+        );
+        assert_eq!(
+            package.document_ids,
+            vec!["doc-pod", "doc-lumper", "doc-rate"]
+        );
+        assert_eq!(package.timeline_event_count, 3);
+        assert_eq!(package.audit_event_count, 1);
+        assert!(package.reason.contains("Facility delay"));
+        assert_eq!(package.audit_effect, "tracking billing handoff writes route-owned accessorial evidence package before accounting receives it");
+
+        let rows = tracking_billing_handoff_rows(&load, permissions);
+        assert!(rows
+            .iter()
+            .any(|row| row.0 == "Billing Handoff" && row.1.contains("4 accessorial signals")));
+        assert!(rows
+            .iter()
+            .any(|row| row.0 == "Evidence Package" && row.1.contains("3 documents")));
+
+        let plan =
+            tracking_billing_handoff_submission_plan(&load, permissions, "billing-handoff-key-1")
+                .expect("handoff plan");
+        assert_eq!(plan.route, "POST /api/documents/billing/handoff");
+        assert_eq!(plan.csrf_header, TRACKING_CSRF_HEADER);
+        assert_eq!(
+            plan.idempotency_header,
+            (
+                TRACKING_IDEMPOTENCY_HEADER.to_string(),
+                "billing-handoff-key-1".to_string()
+            )
+        );
+        assert!(plan.body.contains("\"load_id\":\"billing-load\""));
+        assert!(plan
+            .body
+            .contains("\"document_ids\":[\"doc-pod\",\"doc-lumper\",\"doc-rate\"]"));
+        assert!(plan.body.contains("\"accessorial_evidence\":[\"detention\",\"missed_appointment\",\"facility_delay\",\"lumper_delay\"]"));
+        assert!(plan.body.contains("\"timeline_event_count\":3"));
+        assert!(plan.body.contains("\"audit_event_count\":1"));
+
+        assert_eq!(
+            tracking_billing_handoff_submission_plan(
+                &load,
+                TrackingCommandPermissions::default(),
+                "billing-handoff-key-1",
+            )
+            .unwrap_err(),
+            "tracking_billing_handoff_not_permitted"
+        );
+
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Tracking billing handoff:",
+            "tracking_billing_handoff_evidence_package",
+            "POST /api/documents/billing/handoff",
+            "detention, layover, TONU, missed appointment, lumper, and facility delay evidence",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing billing handoff route docs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_historical_analytics_aggregates_redacted_metrics_and_filters_by_scope() {
+        let mut late = tracking_test_load_with_id("analytics-late");
+        late.customer = Some("Acme Foods".to_string());
+        late.carrier = Some("Blue Line".to_string());
+        late.owner = Some("night-team".to_string());
+        late.origin = Some("Dallas, TX".to_string());
+        late.destination = Some("Memphis, TN".to_string());
+        late.status = "in_transit".to_string();
+        late.tracking = Some("late_delivery".to_string());
+        late.exception_state = Some("detention_risk".to_string());
+        late.updated_at = "2026-05-27T20:00:00Z".to_string();
+        late.pickup_at = Some("2026-05-27T10:00:00Z".to_string());
+        late.delivery_at = Some("2026-05-27T18:00:00Z".to_string());
+        late.current_location_latitude = Some("35.1495".to_string());
+        late.current_location_longitude = Some("-90.0490".to_string());
+        late.missed_appointment_reason = Some("Facility delay".to_string());
+        late.tracking_reason_codes = vec![TrackingReasonCode {
+            code: "facility_delay".to_string(),
+            label: "Facility delay".to_string(),
+            category: Some("late_reason".to_string()),
+            required_actions: vec!["analytics".to_string()],
+            company_specific: true,
+            active: Some(true),
+        }];
+        late.tracking_stops = vec![TrackingStop {
+            stop_sequence: 1,
+            stop_type: Some("delivery".to_string()),
+            location: Some("Memphis DC".to_string()),
+            appointment_start: Some("2026-05-27T17:00:00Z".to_string()),
+            appointment_end: Some("2026-05-27T18:00:00Z".to_string()),
+            eta: Some("2026-05-27T20:00:00Z".to_string()),
+            arrival_status: Some("arrived".to_string()),
+            departure_status: Some("waiting".to_string()),
+            current_location: Some("Memphis DC".to_string()),
+            exception_state: Some("detention".to_string()),
+        }];
+        late.tracking_context = vec![TrackingExternalContextSignal {
+            context_type: "traffic".to_string(),
+            provider: Some("RoadWatch".to_string()),
+            state: "degraded".to_string(),
+            severity: Some("warning".to_string()),
+            summary: Some("Crash on I-40".to_string()),
+            observed_at: Some("2026-05-27T19:30:00Z".to_string()),
+            route_segment: Some("Memphis".to_string()),
+            eta_delay_minutes: Some(45),
+            provider_state: Some("degraded".to_string()),
+        }];
+        late.customer_escalations = vec![TrackingCustomerEscalation {
+            escalation_id: "esc-1".to_string(),
+            severity: "high".to_string(),
+            owner: "night-team".to_string(),
+            state: "open".to_string(),
+            reason: "late delivery".to_string(),
+            next_action: "send update".to_string(),
+            created_at: "2026-05-27T19:00:00Z".to_string(),
+            updated_at: Some("2026-05-27T20:00:00Z".to_string()),
+            resolved_at: None,
+            route_target: Some("/tracking?selected_id=analytics-late".to_string()),
+            audit_route: Some("/loads/analytics-late?section=events&category=audit".to_string()),
+        }];
+
+        let mut responsive = tracking_test_load_with_id("analytics-current");
+        responsive.customer = Some("Acme Foods".to_string());
+        responsive.carrier = Some("Blue Line".to_string());
+        responsive.owner = Some("day-team".to_string());
+        responsive.origin = Some("Dallas, TX".to_string());
+        responsive.destination = Some("Memphis, TN".to_string());
+        responsive.status = "delivered".to_string();
+        responsive.tracking = Some("current".to_string());
+        responsive.updated_at = "2026-05-26T20:00:00Z".to_string();
+        responsive.check_calls = vec![TrackingCheckCall {
+            timestamp: "2026-05-26T18:00:00Z".to_string(),
+            source: Some("carrier".to_string()),
+            caller: Some("dispatch".to_string()),
+            contact_method: Some("phone".to_string()),
+            contact_result: Some("reached".to_string()),
+            location: None,
+            eta: None,
+            notes: Some("On time".to_string()),
+            audit_id: Some("audit-call".to_string()),
+        }];
+        responsive.route_timeline = vec![TrackingTimelineEvent {
+            label: "POD uploaded".to_string(),
+            timestamp: "2026-05-26T22:00:00Z".to_string(),
+            actor: Some("carrier".to_string()),
+            source: Some("document".to_string()),
+            stop_sequence: Some(2),
+            location: Some("Memphis, TN".to_string()),
+        }];
+
+        let mut other_lane = tracking_test_load_with_id("analytics-other");
+        other_lane.customer = Some("Other Customer".to_string());
+        other_lane.carrier = Some("Other Carrier".to_string());
+        other_lane.owner = Some("night-team".to_string());
+        other_lane.origin = Some("Atlanta, GA".to_string());
+        other_lane.destination = Some("Chicago, IL".to_string());
+        other_lane.status = "in_transit".to_string();
+        other_lane.tracking = Some("stale".to_string());
+        other_lane.updated_at = "2026-05-20T20:00:00Z".to_string();
+
+        let filters = TrackingHistoricalAnalyticsFilters {
+            customer: Some("Acme Foods".to_string()),
+            carrier: Some("Blue Line".to_string()),
+            lane: Some("Dallas, TX -> Memphis, TN".to_string()),
+            facility: Some("Memphis DC".to_string()),
+            provider: Some("RoadWatch".to_string()),
+            team: Some("night-team".to_string()),
+            date_from: Some("2026-05-27".to_string()),
+            date_to: Some("2026-05-28".to_string()),
+        };
+        let permissions = TrackingCommandPermissions {
+            can_view_tracking: true,
+            can_export: true,
+            ..TrackingCommandPermissions::default()
+        };
+        let report = tracking_historical_analytics_report(
+            &[late, responsive, other_lane],
+            &filters,
+            permissions,
+            "Company scope",
+        )
+        .expect("historical analytics report");
+
+        assert_eq!(report.route, "GET /api/loadboard/loads/tracking/dashboard");
+        assert_eq!(
+            report.export_route,
+            "GET /api/loadboard/loads/tracking/export"
+        );
+        assert_eq!(report.filtered_load_count, 1);
+        assert_eq!(report.late_reason_count, 1);
+        assert_eq!(report.stale_update_count, 0);
+        assert_eq!(report.customer_escalation_count, 1);
+        assert_eq!(report.detention_frequency, 1);
+        assert_eq!(report.provider_uptime_label, "1 degraded provider signal");
+        assert_eq!(report.carrier_responsiveness_label, "0 of 1 reached");
+        assert_eq!(report.facility_dwell_label, "1 dwell risk at Memphis DC");
+        assert!(report.metrics.iter().any(|metric| {
+            metric.label == "Late Reasons" && metric.value == "Facility delay: 1"
+        }));
+        assert!(report.metrics.iter().any(|metric| {
+            metric.label == "Closeout Quality" && metric.value == "0 of 1 complete"
+        }));
+        assert!(report.redacted_fields.contains(&"driver_contact"));
+        assert!(report.redacted_fields.contains(&"precise_coordinates"));
+        assert!(!report.serialized_summary.contains("35.1495"));
+        assert!(!report.serialized_summary.contains("dispatch"));
+        assert_eq!(report.tenant_scope, "Company scope");
+
+        assert_eq!(
+            tracking_historical_analytics_report(
+                &[],
+                &TrackingHistoricalAnalyticsFilters::default(),
+                TrackingCommandPermissions::default(),
+                "Company scope",
+            )
+            .unwrap_err(),
+            "tracking_analytics_not_permitted"
+        );
+
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Tracking historical analytics:",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "late reasons, stale update frequency, carrier responsiveness",
+            "customer, carrier, lane, facility, provider, team, and date range",
+            "driver contact, precise coordinates, cost data, audit sensitive values",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing historical analytics route docs {expected}"
+            );
+        }
     }
 
     #[test]
@@ -23460,6 +25599,7 @@ mod tests {
                 missed_appointment_reason: None,
                 tracking_reason_codes: Vec::new(),
                 facility_appointment_rules: Vec::new(),
+                tracking_context: Vec::new(),
             }],
             next_cursor: Some(50),
         };
@@ -23977,6 +26117,7 @@ mod tests {
                     can_view_claims: false,
                     can_view_carrier_score: false,
                     can_view_sensitive_audit: false,
+                    can_create_billing_handoff: false,
                     can_update_tracking: false,
                     can_update_eta: true,
                     can_update_location: true,
@@ -24016,6 +26157,7 @@ mod tests {
                     can_view_claims: false,
                     can_view_carrier_score: false,
                     can_view_sensitive_audit: false,
+                    can_create_billing_handoff: false,
                     can_update_tracking: false,
                     can_update_eta: true,
                     can_update_location: true,
@@ -24043,6 +26185,7 @@ mod tests {
                     can_view_claims: true,
                     can_view_carrier_score: true,
                     can_view_sensitive_audit: true,
+                    can_create_billing_handoff: true,
                     can_update_tracking: true,
                     can_update_eta: true,
                     can_update_location: true,
@@ -24070,6 +26213,7 @@ mod tests {
                     can_view_claims: false,
                     can_view_carrier_score: false,
                     can_view_sensitive_audit: false,
+                    can_create_billing_handoff: false,
                     can_update_tracking: false,
                     can_update_eta: false,
                     can_update_location: false,
@@ -24399,6 +26543,7 @@ mod tests {
             missed_appointment_reason: None,
             tracking_reason_codes: Vec::new(),
             facility_appointment_rules: Vec::new(),
+            tracking_context: Vec::new(),
         }
     }
 }

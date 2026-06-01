@@ -2804,6 +2804,15 @@ pub struct LoadRecord {
     pub status: String,
     pub customer_id: Option<Uuid>,
     pub customer: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub customer_status: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub customer_status_reason: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub customer_credit_status: Option<String>,
     pub origin_location_id: Option<Uuid>,
     pub origin: Option<String>,
     pub destination_location_id: Option<Uuid>,
@@ -8326,6 +8335,9 @@ async fn list_loads(
             loads.status,
             loads.customer_id,
             customers.name as customer,
+            customers.status as customer_status,
+            customers.status_reason as customer_status_reason,
+            customers.credit_status as customer_credit_status,
             loads.origin_location_id,
             coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
             loads.destination_location_id,
@@ -12459,6 +12471,9 @@ async fn load_export_with_controls(
             loads.status,
             loads.customer_id,
             customers.name as customer,
+            customers.status as customer_status,
+            customers.status_reason as customer_status_reason,
+            customers.credit_status as customer_credit_status,
             loads.origin_location_id,
             coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
             loads.destination_location_id,
@@ -15553,6 +15568,9 @@ async fn list_stloads_handoffs(
             loads.status,
             loads.customer_id,
             customers.name as customer,
+            customers.status as customer_status,
+            customers.status_reason as customer_status_reason,
+            customers.credit_status as customer_credit_status,
             loads.origin_location_id,
             coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
             loads.destination_location_id,
@@ -21163,6 +21181,9 @@ async fn get_load(
     match sqlx::query_as::<_, LoadRecord>(
         r#"
         select id, load_number, status, customer_id, null::text as customer,
+               null::text as customer_status,
+               null::text as customer_status_reason,
+               null::text as customer_credit_status,
                origin_location_id, null::text as origin,
                destination_location_id, null::text as destination,
                null::timestamptz as pickup_at, null::timestamptz as delivery_at,
@@ -21894,6 +21915,9 @@ async fn create_load(
         )
         values ($1, $2, $3, $4, $5, $6, $7)
         returning id, load_number, status, customer_id, null::text as customer,
+                  null::text as customer_status,
+                  null::text as customer_status_reason,
+                  null::text as customer_credit_status,
                   origin_location_id, null::text as origin,
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
@@ -23134,9 +23158,18 @@ async fn validate_create_load_references_for_company(
     request: &CreateLoadRequest,
 ) -> Result<(), Response> {
     if let Some(customer_id) = request.customer_id {
-        match customer_exists_for_company(db, customer_id, company_name).await {
-            Ok(true) => {}
-            Ok(false) => return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found")),
+        match customer_reference_state_for_company(db, customer_id, company_name).await {
+            Ok(CustomerReferenceState::Available) => {}
+            Ok(CustomerReferenceState::CreditHold) => {}
+            Ok(CustomerReferenceState::Blocked) => {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "customer_load_creation_blocked",
+                ));
+            }
+            Ok(CustomerReferenceState::Missing) => {
+                return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found"))
+            }
             Err(_) => {
                 return Err(api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -23275,18 +23308,39 @@ fn load_reference_matches_type(reference: &str, reference_type: &str) -> bool {
     }
 }
 
-async fn customer_exists_for_company(
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CustomerReferenceState {
+    Available,
+    CreditHold,
+    Blocked,
+    Missing,
+}
+
+async fn customer_reference_state_for_company(
     db: &sqlx::PgPool,
     customer_id: Uuid,
     company_name: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar::<_, bool>(
-        "select exists(select 1 from customers where id = $1 and company_name = $2)",
+) -> Result<CustomerReferenceState, sqlx::Error> {
+    let row = sqlx::query_as::<_, (String, bool)>(
+        r#"
+        select coalesce(status, 'active'), load_creation_blocked
+        from customers
+        where id = $1 and company_name = $2
+        "#,
     )
     .bind(customer_id)
     .bind(company_name)
-    .fetch_one(db)
-    .await
+    .fetch_optional(db)
+    .await?;
+
+    Ok(match row {
+        None => CustomerReferenceState::Missing,
+        Some((_, true)) => CustomerReferenceState::Blocked,
+        Some((status, false)) if status.trim().eq_ignore_ascii_case("credit_hold") => {
+            CustomerReferenceState::CreditHold
+        }
+        Some(_) => CustomerReferenceState::Available,
+    })
 }
 
 #[allow(dead_code)]
@@ -24248,6 +24302,9 @@ async fn update_load_status(
         set status = $2, updated_at = now()
         where id = $1 and company_name = $3
         returning id, load_number, status, customer_id, null::text as customer,
+                  null::text as customer_status,
+                  null::text as customer_status_reason,
+                  null::text as customer_credit_status,
                   origin_location_id, null::text as origin,
                   destination_location_id, null::text as destination,
                   null::timestamptz as pickup_at, null::timestamptz as delivery_at,
@@ -34478,6 +34535,9 @@ async fn stloads_handoff_load_for_company(
             loads.status,
             loads.customer_id,
             customers.name as customer,
+            customers.status as customer_status,
+            customers.status_reason as customer_status_reason,
+            customers.credit_status as customer_credit_status,
             loads.origin_location_id,
             coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
             loads.destination_location_id,
@@ -38167,7 +38227,8 @@ mod tests {
             "company_scope_override_forbidden",
             "create_load_payload_has_company_override(&payload)",
             "validate_create_load_references_for_company(db, company_name, &request).await",
-            "from customers where id = $1 and company_name = $2",
+            "from customers",
+            "where id = $1 and company_name = $2",
             "from locations where id = $1 and company_name = $2",
             "customer_tender_for_company_with_partner_guard(db, tender_id, company_name)",
             "load_template_for_company(db, template_id, company_name)",
@@ -38207,6 +38268,27 @@ mod tests {
             assert!(
                 source.contains(required),
                 "missing blocked location reference guard {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_load_customer_status_controls_block_blocked_customers_and_surface_credit_hold() {
+        let source = include_str!("loadboard.rs");
+
+        for required in [
+            "customer_reference_state_for_company",
+            "CustomerReferenceState::Blocked",
+            "CustomerReferenceState::CreditHold",
+            "customer_load_creation_blocked",
+            "load_creation_blocked",
+            "customers.status as customer_status",
+            "customers.status_reason as customer_status_reason",
+            "customers.credit_status as customer_credit_status",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer status New Load/Loads contract {required}"
             );
         }
     }
@@ -38741,6 +38823,9 @@ mod tests {
             status: "covered".to_string(),
             customer_id: None,
             customer: None,
+            customer_status: None,
+            customer_status_reason: None,
+            customer_credit_status: None,
             origin_location_id: None,
             origin: None,
             destination_location_id: None,
@@ -39230,6 +39315,9 @@ mod tests {
                 status: "covered".to_string(),
                 customer_id: None,
                 customer: None,
+                customer_status: None,
+                customer_status_reason: None,
+                customer_credit_status: None,
                 origin_location_id: None,
                 origin: None,
                 destination_location_id: None,
@@ -39282,6 +39370,9 @@ mod tests {
                 status: "booked".to_string(),
                 customer_id: None,
                 customer: None,
+                customer_status: None,
+                customer_status_reason: None,
+                customer_credit_status: None,
                 origin_location_id: None,
                 origin: None,
                 destination_location_id: None,
@@ -58756,6 +58847,9 @@ mod tests {
             status: "covered".to_string(),
             customer_id: None,
             customer: None,
+            customer_status: None,
+            customer_status_reason: None,
+            customer_credit_status: None,
             origin_location_id: None,
             origin: None,
             destination_location_id: None,
@@ -58821,6 +58915,9 @@ mod tests {
             status: "covered".to_string(),
             customer_id: None,
             customer: None,
+            customer_status: None,
+            customer_status_reason: None,
+            customer_credit_status: None,
             origin_location_id: None,
             origin: None,
             destination_location_id: None,
@@ -58896,6 +58993,9 @@ mod tests {
             status: "covered".to_string(),
             customer_id: None,
             customer: None,
+            customer_status: None,
+            customer_status_reason: None,
+            customer_credit_status: None,
             origin_location_id: None,
             origin: None,
             destination_location_id: None,

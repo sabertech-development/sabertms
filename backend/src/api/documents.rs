@@ -29,6 +29,7 @@ pub fn document_routes() -> Router<AppState> {
             "/compliance/handoff",
             post(create_document_compliance_handoff),
         )
+        .route("/export", post(export_documents))
         .route("/bulk", post(bulk_document_action))
         .route("/duplicates/validate", post(validate_document_duplicate))
         .route("/packages", post(create_document_package))
@@ -70,6 +71,22 @@ pub fn document_routes() -> Router<AppState> {
             get(get_document_quality).put(update_document_quality),
         )
         .route(
+            "/:id/matching-confidence",
+            get(get_document_matching_confidence).put(update_document_matching_confidence),
+        )
+        .route(
+            "/:id/matching-conflicts",
+            get(get_document_matching_conflict_resolution),
+        )
+        .route(
+            "/:id/matching-conflicts/resolve",
+            post(resolve_document_matching_conflict),
+        )
+        .route(
+            "/:id/corrections",
+            get(get_document_correction).post(record_document_correction),
+        )
+        .route(
             "/:id/review-assignment",
             get(get_document_review_assignment).put(update_document_review_assignment),
         )
@@ -81,6 +98,7 @@ pub fn document_routes() -> Router<AppState> {
         .route("/:id/archive", post(archive_document))
         .route("/:id/delete", post(delete_document))
         .route("/:id/restore", post(restore_document))
+        .route("/:id/purge", post(purge_document))
         .route("/:id/download", post(download_document))
         .route("/:id/split", post(split_document))
         .route("/:id/share", post(share_document))
@@ -287,6 +305,29 @@ pub struct DocumentRequestReminderRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentMatchingConfidenceRequest {
+    pub threshold: Option<f64>,
+    pub candidates: Vec<DocumentMatchingCandidateRequest>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocumentMatchingCandidateRequest {
+    pub linked_record_type: String,
+    pub linked_record_id: Option<Uuid>,
+    pub confidence: f64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentMatchingConflictResolutionRequest {
+    pub selected_record_type: String,
+    pub selected_record_id: Option<Uuid>,
+    pub reason: String,
+    pub candidates: Vec<DocumentMatchingCandidateRequest>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentPackageRequest {
     pub package_name: String,
     pub package_type: String,
@@ -351,6 +392,14 @@ pub struct DocumentVersionRequest {
     pub file_size_bytes: Option<i64>,
     pub reason: String,
     pub source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentCorrectionRequest {
+    pub corrected_version_id: Option<Uuid>,
+    pub correction_request_id: Option<Uuid>,
+    pub reason: String,
+    pub supplied_by: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -446,8 +495,22 @@ pub struct DocumentBulkActionRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentExportRequest {
+    pub document_ids: Vec<Uuid>,
+    pub format: Option<String>,
+    pub recipient_type: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentLifecycleRequest {
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPurgeRequest {
+    pub reason: String,
+    pub confirm: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -603,6 +666,34 @@ struct NormalizedDocumentRequestReminder {
     rate_limited_until: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct NormalizedDocumentMatchingCandidate {
+    linked_record_type: String,
+    linked_record_id: Uuid,
+    confidence: f64,
+    reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentMatchingConfidence {
+    threshold: f64,
+    candidates: Vec<NormalizedDocumentMatchingCandidate>,
+    selected_match: Option<NormalizedDocumentMatchingCandidate>,
+    top_confidence: Option<f64>,
+    match_state: String,
+    review_state: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentMatchingConflictResolution {
+    selected_record_type: String,
+    selected_record_id: Uuid,
+    reason: String,
+    candidates: Vec<NormalizedDocumentMatchingCandidate>,
+    conflict_state: String,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentPackage {
     package_name: String,
@@ -661,6 +752,15 @@ struct NormalizedDocumentVersion {
     file_size_bytes: i64,
     reason: String,
     source: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentCorrection {
+    corrected_version_id: Uuid,
+    correction_request_id: Option<Uuid>,
+    reason: String,
+    supplied_by: String,
+    original_status: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -723,6 +823,11 @@ struct NormalizedDocumentRetention {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentPurge {
+    reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentExpiration {
     expiration_date: Option<NaiveDate>,
     expiration_status: String,
@@ -774,6 +879,14 @@ struct NormalizedDocumentBulkAction {
     document_ids: Vec<Uuid>,
     reason: Option<String>,
     owner_user_id: Option<Uuid>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentExport {
+    document_ids: Vec<Uuid>,
+    format: String,
+    recipient_type: String,
+    reason: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -992,6 +1105,45 @@ pub struct DocumentRequestReminderResponse {
     pub reminder: DocumentRequestReminderRecord,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
+pub struct DocumentMatchingConfidenceRecord {
+    pub document_id: Uuid,
+    pub threshold: f64,
+    pub match_state: String,
+    pub review_state: String,
+    pub top_confidence: Option<f64>,
+    pub matched_record_type: Option<String>,
+    pub matched_record_id: Option<Uuid>,
+    pub match_reason: Option<String>,
+    pub candidates: serde_json::Value,
+    pub review_required: bool,
+    pub note: Option<String>,
+    pub updated_by_email: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentMatchingConfidenceResponse {
+    pub matching: DocumentMatchingConfidenceRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
+pub struct DocumentMatchingConflictResolutionRecord {
+    pub document_id: Uuid,
+    pub selected_record_type: String,
+    pub selected_record_id: Uuid,
+    pub reason: String,
+    pub candidates: serde_json::Value,
+    pub conflict_state: String,
+    pub resolved_by_email: String,
+    pub resolved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentMatchingConflictResolutionResponse {
+    pub resolution: DocumentMatchingConflictResolutionRecord,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentPackageResponse {
     pub package_id: Uuid,
@@ -1161,6 +1313,25 @@ pub struct DocumentVersionResponse {
     pub action: &'static str,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentCorrectionRecord {
+    pub original_document_id: Uuid,
+    pub original_status: String,
+    pub corrected_version_id: Uuid,
+    pub correction_request_id: Option<Uuid>,
+    pub reason: String,
+    pub supplied_by: String,
+    pub original_preserved: bool,
+    pub correction_state: String,
+    pub recorded_by_email: String,
+    pub recorded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentCorrectionResponse {
+    pub correction: DocumentCorrectionRecord,
+}
+
 #[derive(Debug, Serialize, FromRow)]
 pub struct DocumentDuplicateCandidate {
     pub id: Uuid,
@@ -1318,7 +1489,7 @@ pub struct DocumentExpirationResponse {
     pub task_created: bool,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct DocumentRetentionRecord {
     pub document_id: Uuid,
     pub retention_class: String,
@@ -1350,6 +1521,24 @@ pub struct DocumentLegalHoldRecord {
 #[derive(Debug, Serialize)]
 pub struct DocumentLegalHoldResponse {
     pub legal_hold: DocumentLegalHoldRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentPurgeRecord {
+    pub document_id: Uuid,
+    pub purge_state: String,
+    pub block_reason: Option<String>,
+    pub retention_class: String,
+    pub retention_until: NaiveDate,
+    pub legal_hold: bool,
+    pub reason: String,
+    pub purged_by_email: String,
+    pub purged_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPurgeResponse {
+    pub purge: DocumentPurgeRecord,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -1385,6 +1574,34 @@ pub struct DocumentBulkActionResponse {
     pub success_count: usize,
     pub failure_count: usize,
     pub results: Vec<DocumentBulkActionResult>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentExportItem {
+    pub document_id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub status: String,
+    pub entity_type: String,
+    pub entity_id: Option<Uuid>,
+    pub source: String,
+    pub received_at: DateTime<Utc>,
+    pub visibility: DocumentVisibilitySummary,
+    pub redaction: DocumentRedactionSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentExportResponse {
+    pub export_id: Uuid,
+    pub export_state: &'static str,
+    pub format: String,
+    pub recipient_type: String,
+    pub document_count: usize,
+    pub metadata_included: bool,
+    pub created_at: DateTime<Utc>,
+    pub created_by: String,
+    pub reason: String,
+    pub documents: Vec<DocumentExportItem>,
 }
 
 #[derive(Debug, Serialize)]
@@ -4039,6 +4256,117 @@ async fn bulk_document_action(
     .into_response()
 }
 
+async fn export_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentExportRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let export = match validate_document_export_request(&request) {
+        Ok(export) => export,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let mut items = Vec::with_capacity(export.document_ids.len());
+    for document_id in &export.document_ids {
+        let document = match fetch_document_record(db, company_name, *document_id).await {
+            Ok(Some(document)) => document,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_export_query_failed",
+                )
+            }
+        };
+        let visibility = match fetch_document_visibility(db, company_name, document.id).await {
+            Ok(visibility) => {
+                visibility.unwrap_or_else(|| document_default_visibility_record(document.id))
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_export_query_failed",
+                )
+            }
+        };
+        let retention = match fetch_document_retention(db, company_name, document.id).await {
+            Ok(retention) => retention,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_export_query_failed",
+                )
+            }
+        };
+        let legal_hold = match fetch_document_legal_hold(db, company_name, document.id).await {
+            Ok(legal_hold) => legal_hold,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_export_query_failed",
+                )
+            }
+        };
+        if let Some(error) = document_export_block_reason(
+            &document,
+            &visibility,
+            retention.as_ref(),
+            legal_hold.as_ref(),
+            &export,
+        ) {
+            let audit = document_export_audit_event(
+                &user,
+                company_name,
+                &export,
+                &items,
+                Some(error),
+                correlation_id.as_deref(),
+            );
+            if write_search_audit(db, audit).await.is_err() {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_export_audit_failed",
+                );
+            }
+            return api_error(StatusCode::BAD_REQUEST, error);
+        }
+        items.push(document_export_item(&document, &visibility));
+    }
+
+    let response = document_export_response(&export, items, &user, Uuid::new_v4(), Utc::now());
+    let audit = document_export_audit_event(
+        &user,
+        company_name,
+        &export,
+        &response.documents,
+        None,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_export_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
 async fn create_document_package(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4532,6 +4860,239 @@ async fn update_document_quality(
     Json(response).into_response()
 }
 
+async fn get_document_matching_confidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_matching_confidence(db, company_name, id).await {
+        Ok(Some(matching)) => Json(DocumentMatchingConfidenceResponse { matching }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_confidence_query_failed",
+        ),
+    }
+}
+
+async fn update_document_matching_confidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentMatchingConfidenceRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let matching = match validate_document_matching_confidence_request(&request) {
+        Ok(matching) => matching,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_matching_confidence_query_failed",
+            )
+        }
+    };
+    if let Some(selected_match) = matching.selected_match.as_ref() {
+        match linked_record_exists(
+            db,
+            company_name,
+            &selected_match.linked_record_type,
+            selected_match.linked_record_id,
+        )
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(
+                    StatusCode::NOT_FOUND,
+                    "document_matching_confidence_record_not_found",
+                )
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_matching_confidence_record_lookup_failed",
+                )
+            }
+        }
+    }
+    let response = document_matching_confidence_response(document.id, &matching, &user, Utc::now());
+    if upsert_document_matching_confidence(db, company_name, &response.matching)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_confidence_update_failed",
+        );
+    }
+    if route_document_matching_confidence_state(db, company_name, id, &response.matching)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_confidence_route_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_matching_confidence_audit_event(
+        &user,
+        company_name,
+        &response.matching,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_confidence_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn get_document_matching_conflict_resolution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_matching_conflict_resolution(db, company_name, id).await {
+        Ok(Some(resolution)) => {
+            Json(DocumentMatchingConflictResolutionResponse { resolution }).into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_conflict_query_failed",
+        ),
+    }
+}
+
+async fn resolve_document_matching_conflict(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentMatchingConflictResolutionRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let resolution = match validate_document_matching_conflict_resolution_request(&request) {
+        Ok(resolution) => resolution,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_matching_conflict_query_failed",
+            )
+        }
+    };
+    match linked_record_exists(
+        db,
+        company_name,
+        &resolution.selected_record_type,
+        resolution.selected_record_id,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "document_matching_conflict_record_not_found",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_matching_conflict_record_lookup_failed",
+            )
+        }
+    }
+    let response =
+        document_matching_conflict_resolution_response(document.id, &resolution, &user, Utc::now());
+    if upsert_document_matching_conflict_resolution(db, company_name, &response.resolution)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_conflict_update_failed",
+        );
+    }
+    if route_document_matching_conflict_resolution(db, company_name, id, &response.resolution)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_conflict_route_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_matching_conflict_resolution_audit_event(
+        &user,
+        company_name,
+        &response.resolution,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_matching_conflict_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
 async fn get_document_review_assignment(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4768,6 +5329,148 @@ async fn restore_document(
     Json(request): Json<DocumentLifecycleRequest>,
 ) -> Response {
     document_lifecycle_action(state, headers, id, request, "restore").await
+}
+
+async fn purge_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentPurgeRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Purge).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let purge = match validate_document_purge_request(&request) {
+        Ok(purge) => purge,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_purge_query_failed",
+            )
+        }
+    };
+
+    let retention = match fetch_document_retention(db, company_name, id).await {
+        Ok(Some(retention)) => retention,
+        Ok(None) => return api_error(StatusCode::BAD_REQUEST, "document_retention_not_tracked"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_purge_query_failed",
+            )
+        }
+    };
+
+    let legal_hold = match fetch_document_legal_hold(db, company_name, id).await {
+        Ok(legal_hold) => legal_hold,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_purge_query_failed",
+            )
+        }
+    };
+
+    if let Some(block_reason) =
+        document_purge_block_reason(&document, Some(&retention), legal_hold.as_ref())
+    {
+        return api_error(StatusCode::BAD_REQUEST, block_reason);
+    }
+
+    let response = document_purge_response(&document, &retention, &purge, &user, Utc::now());
+    let previous_status = document.status.clone();
+
+    let document = match sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        update documents
+        set status = 'purged',
+            updated_at = now()
+        where id = $1
+          and company_name = $2
+        returning id, entity_type, entity_id, file_name, document_type, status,
+                  coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
+                  coalesce(nullif(source, ''), 'upload') as source,
+                  external_source_id,
+                  coalesce(received_at, created_at) as received_at,
+                  created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(document) => document,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_purge_update_failed",
+            )
+        }
+    };
+
+    if upsert_document_purge_record(db, company_name, &response.purge)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_purge_record_failed",
+        );
+    }
+
+    if insert_document_lifecycle_action(
+        db,
+        company_name,
+        id,
+        "purge",
+        &previous_status,
+        &document.status,
+        &response.purge.reason,
+        &user,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_purge_lifecycle_failed",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_purge_audit_event(
+        &user,
+        company_name,
+        &document,
+        &response.purge,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_purge_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
 }
 
 async fn document_lifecycle_action(
@@ -5926,6 +6629,121 @@ async fn create_document_version(
         .into_response()
 }
 
+async fn get_document_correction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_correction(db, company_name, id).await {
+        Ok(Some(correction)) => Json(DocumentCorrectionResponse { correction }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_correction_query_failed",
+        ),
+    }
+}
+
+async fn record_document_correction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentCorrectionRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_correction_query_failed",
+            )
+        }
+    };
+    let correction = match validate_document_correction_request(&request, &document) {
+        Ok(correction) => correction,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    match document_version_exists(db, company_name, id, correction.corrected_version_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "document_correction_version_not_found",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_correction_version_lookup_failed",
+            )
+        }
+    }
+    if let Some(correction_request_id) = correction.correction_request_id {
+        match document_correction_request_exists(db, company_name, correction_request_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(
+                    StatusCode::NOT_FOUND,
+                    "document_correction_request_not_found",
+                )
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_correction_request_lookup_failed",
+                )
+            }
+        }
+    }
+    let response = document_correction_response(id, &correction, &user, Utc::now());
+    if upsert_document_correction(db, company_name, &response.correction)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_correction_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_correction_audit_event(
+        &user,
+        company_name,
+        &response.correction,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_correction_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
 async fn review_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -7056,6 +7874,145 @@ fn validate_document_bulk_request(
     })
 }
 
+fn validate_document_export_request(
+    request: &DocumentExportRequest,
+) -> Result<NormalizedDocumentExport, &'static str> {
+    if request.document_ids.is_empty() {
+        return Err("document_export_document_required");
+    }
+    if request.document_ids.len() > 100 {
+        return Err("document_export_document_limit_exceeded");
+    }
+    let mut seen = HashSet::with_capacity(request.document_ids.len());
+    for document_id in &request.document_ids {
+        if !seen.insert(*document_id) {
+            return Err("document_export_duplicate_document");
+        }
+    }
+    let format = match request
+        .format
+        .as_deref()
+        .map(normalize_document_token)
+        .as_deref()
+    {
+        None | Some("") | Some("csv") => "csv".to_string(),
+        Some("json") => "json".to_string(),
+        _ => return Err("invalid_document_export_format"),
+    };
+    let recipient_type = match request
+        .recipient_type
+        .as_deref()
+        .map(normalize_document_token)
+        .as_deref()
+    {
+        None | Some("") | Some("internal") => "internal".to_string(),
+        Some("customer") | Some("carrier") | Some("driver") | Some("accounting")
+        | Some("compliance") | Some("claims") => {
+            normalize_document_token(request.recipient_type.as_deref().unwrap_or_default())
+        }
+        _ => return Err("invalid_document_export_recipient"),
+    };
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>())
+        .ok_or("document_export_reason_required")?;
+
+    Ok(NormalizedDocumentExport {
+        document_ids: request.document_ids.clone(),
+        format,
+        recipient_type,
+        reason,
+    })
+}
+
+fn document_export_block_reason(
+    document: &DocumentRecord,
+    visibility: &DocumentVisibilityRecord,
+    retention: Option<&DocumentRetentionRecord>,
+    legal_hold: Option<&DocumentLegalHoldRecord>,
+    export: &NormalizedDocumentExport,
+) -> Option<&'static str> {
+    if let Some(legal_hold) = legal_hold {
+        if legal_hold.legal_hold {
+            return Some("document_export_legal_hold");
+        }
+    }
+    if matches!(
+        normalize_document_token(&document.status).as_str(),
+        "legal_hold" | "legalhold" | "hold"
+    ) {
+        return Some("document_export_legal_hold");
+    }
+    if matches!(
+        normalize_document_token(&document.status).as_str(),
+        "retention_expired" | "retention_blocked" | "expired" | "purged" | "deleted"
+    ) {
+        return Some("document_export_retention_blocked");
+    }
+    if !document_scan_allows_external_action(&document.virus_scan_status) {
+        return Some("document_export_scan_not_clean");
+    }
+    if let Some(retention) = retention {
+        if retention.legal_hold {
+            return Some("document_export_legal_hold");
+        }
+        if !retention.purge_allowed && retention.retention_until <= Utc::now().date_naive() {
+            return Some("document_export_retention_blocked");
+        }
+    }
+    if export.recipient_type != "internal"
+        && !document_visibility_allows_recipient(
+            &document_visibility_summary(&visibility.visibility),
+            &export.recipient_type,
+        )
+    {
+        return Some("document_export_visibility_blocked");
+    }
+    None
+}
+
+fn document_export_item(
+    document: &DocumentRecord,
+    visibility: &DocumentVisibilityRecord,
+) -> DocumentExportItem {
+    DocumentExportItem {
+        document_id: document.id,
+        file_name: document_redacted_display_file_name(document),
+        document_type: document.document_type.clone(),
+        status: document.status.clone(),
+        entity_type: document.entity_type.clone(),
+        entity_id: document.entity_id,
+        source: document.source.clone(),
+        received_at: document.received_at,
+        visibility: document_visibility_summary(&visibility.visibility),
+        redaction: document_redaction_summary(document, DocumentRedactionSurface::Download),
+    }
+}
+
+fn document_export_response(
+    export: &NormalizedDocumentExport,
+    documents: Vec<DocumentExportItem>,
+    user: &AuthUser,
+    export_id: Uuid,
+    created_at: DateTime<Utc>,
+) -> DocumentExportResponse {
+    DocumentExportResponse {
+        export_id,
+        export_state: "ready",
+        format: export.format.clone(),
+        recipient_type: export.recipient_type.clone(),
+        document_count: documents.len(),
+        metadata_included: true,
+        created_at,
+        created_by: user.email.clone(),
+        reason: export.reason.clone(),
+        documents,
+    }
+}
+
 fn document_bulk_review_decision(
     bulk: &NormalizedDocumentBulkAction,
 ) -> NormalizedDocumentReviewDecision {
@@ -7944,6 +8901,77 @@ fn document_request_reminder_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_matching_confidence_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    matching: &DocumentMatchingConfidenceRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_matching_confidence"),
+        "documents",
+        json!({
+            "action": "document_matching_confidence_updated",
+            "document_id": matching.document_id,
+            "threshold": matching.threshold,
+            "match_state": matching.match_state,
+            "review_state": matching.review_state,
+            "top_confidence": matching.top_confidence,
+            "matched_record_type": matching.matched_record_type,
+            "matched_record_id": matching.matched_record_id,
+            "match_reason": matching.match_reason.as_deref().map(redact_document_sensitive_text),
+            "review_required": matching.review_required,
+            "candidate_count": matching.candidates.as_array().map(|values| values.len()).unwrap_or(0),
+            "note": matching.note.as_deref().map(redact_document_sensitive_text),
+            "updated_by": matching.updated_by_email,
+            "updated_at": matching.updated_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "matching_confidence", "documents", matching.match_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/matching-confidence")
+    .with_operation("document_matching_confidence_updated")
+    .with_record(Some("document"), Some(&matching.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_matching_conflict_resolution_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    resolution: &DocumentMatchingConflictResolutionRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_matching_conflict"),
+        "documents",
+        json!({
+            "action": "document_matching_conflict_resolved",
+            "document_id": resolution.document_id,
+            "selected_record_type": resolution.selected_record_type,
+            "selected_record_id": resolution.selected_record_id,
+            "reason": redact_document_sensitive_text(&resolution.reason),
+            "candidate_count": resolution.candidates.as_array().map(|values| values.len()).unwrap_or(0),
+            "conflict_state": resolution.conflict_state,
+            "resolved_by": resolution.resolved_by_email,
+            "resolved_at": resolution.resolved_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "matching_conflict_resolution", "documents", resolution.selected_record_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/matching-conflicts/resolve")
+    .with_operation("document_matching_conflict_resolved")
+    .with_record(Some("document"), Some(&resolution.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn document_link_audit_event(
     user: &AuthUser,
@@ -8021,6 +9049,44 @@ fn document_version_audit_event(
     .with_route("/api/documents/:id/versions")
     .with_operation("document_version_created")
     .with_record(Some("document"), Some(&document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_correction_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    correction: &DocumentCorrectionRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_correction"),
+        "documents",
+        json!({
+            "action": "document_correction_recorded",
+            "original_document_id": correction.original_document_id,
+            "original_status": correction.original_status,
+            "corrected_version_id": correction.corrected_version_id,
+            "correction_request_id": correction.correction_request_id,
+            "reason": redact_document_sensitive_text(&correction.reason),
+            "supplied_by": redact_document_sensitive_text(&correction.supplied_by),
+            "original_preserved": correction.original_preserved,
+            "correction_state": correction.correction_state,
+            "recorded_by": correction.recorded_by_email,
+            "recorded_at": correction.recorded_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "document_correction", "documents", correction.correction_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/corrections")
+    .with_operation("document_correction_recorded")
+    .with_record(
+        Some("document"),
+        Some(&correction.original_document_id.to_string()),
+    )
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -8351,6 +9417,42 @@ fn document_legal_hold_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_purge_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document: &DocumentRecord,
+    purge: &DocumentPurgeRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_purged"),
+        "documents",
+        json!({
+            "action": "document_purged",
+            "document_type": document.document_type.as_str(),
+            "file_name": redact_document_sensitive_text(&document.file_name),
+            "purge_state": purge.purge_state.as_str(),
+            "block_reason": purge.block_reason.as_deref(),
+            "retention_class": purge.retention_class.as_str(),
+            "retention_until": purge.retention_until.to_string(),
+            "legal_hold": purge.legal_hold,
+            "reason": redact_document_sensitive_text(&purge.reason),
+            "purged_by": purge.purged_by_email.as_str(),
+            "purged_at": purge.purged_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "document_purged", "documents", "purge"),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/purge")
+    .with_operation("document_purged")
+    .with_record(Some("document"), Some(&document.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn document_note_audit_event(
     user: &AuthUser,
@@ -8437,6 +9539,52 @@ fn document_bulk_audit_event(
     .with_route("/api/documents/bulk")
     .with_operation("document_bulk_action")
     .with_record(Some("document_bulk_action"), Some(bulk.action_token))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_export_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    export: &NormalizedDocumentExport,
+    documents: &[DocumentExportItem],
+    failure_reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let document_ids = documents
+        .iter()
+        .map(|document| document.document_id)
+        .collect::<Vec<_>>();
+    let operation = if failure_reason.is_some() {
+        "document_export_denied"
+    } else {
+        "document_exported"
+    };
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_export"),
+        "documents",
+        json!({
+            "action": "document_export",
+            "format": export.format.as_str(),
+            "recipient_type": export.recipient_type.as_str(),
+            "requested_document_ids": &export.document_ids,
+            "document_ids": document_ids,
+            "document_count": documents.len(),
+            "metadata_included": true,
+            "failure_reason": failure_reason,
+            "reason": redact_document_sensitive_text(&export.reason),
+            "actor": user.email.as_str(),
+            "exported_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, operation, "documents", "export"),
+        }),
+        documents.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/export")
+    .with_operation(operation)
+    .with_record(Some("document_export"), Some(&export.format))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -8779,6 +9927,99 @@ fn document_request_reminder_response(
             note: reminder.note.clone(),
             sent_by_email: user.email.clone(),
             sent_at: now,
+        },
+    }
+}
+
+fn document_matching_confidence_response(
+    document_id: Uuid,
+    matching: &NormalizedDocumentMatchingConfidence,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentMatchingConfidenceResponse {
+    let selected_match = matching.selected_match.as_ref();
+    let candidates = matching
+        .candidates
+        .iter()
+        .map(|candidate| {
+            json!({
+                "linked_record_type": candidate.linked_record_type,
+                "linked_record_id": candidate.linked_record_id,
+                "confidence": candidate.confidence,
+                "reason": candidate.reason.as_deref().map(redact_document_sensitive_text),
+            })
+        })
+        .collect::<Vec<_>>();
+    DocumentMatchingConfidenceResponse {
+        matching: DocumentMatchingConfidenceRecord {
+            document_id,
+            threshold: matching.threshold,
+            match_state: matching.match_state.clone(),
+            review_state: matching.review_state.clone(),
+            top_confidence: matching.top_confidence,
+            matched_record_type: selected_match
+                .map(|candidate| candidate.linked_record_type.clone()),
+            matched_record_id: selected_match.map(|candidate| candidate.linked_record_id),
+            match_reason: selected_match.and_then(|candidate| candidate.reason.clone()),
+            candidates: json!(candidates),
+            review_required: matching.review_state == "needs_review",
+            note: matching.note.clone(),
+            updated_by_email: user.email.clone(),
+            updated_at: now,
+        },
+    }
+}
+
+fn document_matching_conflict_resolution_response(
+    document_id: Uuid,
+    resolution: &NormalizedDocumentMatchingConflictResolution,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentMatchingConflictResolutionResponse {
+    let candidates = resolution
+        .candidates
+        .iter()
+        .map(|candidate| {
+            json!({
+                "linked_record_type": candidate.linked_record_type,
+                "linked_record_id": candidate.linked_record_id,
+                "confidence": candidate.confidence,
+                "reason": candidate.reason.as_deref().map(redact_document_sensitive_text),
+            })
+        })
+        .collect::<Vec<_>>();
+    DocumentMatchingConflictResolutionResponse {
+        resolution: DocumentMatchingConflictResolutionRecord {
+            document_id,
+            selected_record_type: resolution.selected_record_type.clone(),
+            selected_record_id: resolution.selected_record_id,
+            reason: resolution.reason.clone(),
+            candidates: json!(candidates),
+            conflict_state: resolution.conflict_state.clone(),
+            resolved_by_email: user.email.clone(),
+            resolved_at: now,
+        },
+    }
+}
+
+fn document_correction_response(
+    original_document_id: Uuid,
+    correction: &NormalizedDocumentCorrection,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentCorrectionResponse {
+    DocumentCorrectionResponse {
+        correction: DocumentCorrectionRecord {
+            original_document_id,
+            original_status: correction.original_status.clone(),
+            corrected_version_id: correction.corrected_version_id,
+            correction_request_id: correction.correction_request_id,
+            reason: correction.reason.clone(),
+            supplied_by: correction.supplied_by.clone(),
+            original_preserved: true,
+            correction_state: "corrected".to_string(),
+            recorded_by_email: user.email.clone(),
+            recorded_at: now,
         },
     }
 }
@@ -9586,6 +10827,42 @@ fn validate_document_version_request(
     })
 }
 
+fn validate_document_correction_request(
+    request: &DocumentCorrectionRequest,
+    original: &DocumentRecord,
+) -> Result<NormalizedDocumentCorrection, &'static str> {
+    let original_status = normalize_document_token(&original.status);
+    if !matches!(
+        original_status.as_str(),
+        "rejected" | "correction_requested"
+    ) {
+        return Err("document_correction_original_not_rejected");
+    }
+    let corrected_version_id = request
+        .corrected_version_id
+        .ok_or("document_correction_version_required")?;
+    let reason = request.reason.trim();
+    if reason.is_empty() {
+        return Err("document_correction_reason_required");
+    }
+    let supplied_by = request.supplied_by.trim().to_ascii_lowercase();
+    if supplied_by.is_empty()
+        || supplied_by.len() > 320
+        || !supplied_by
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '@' | '.' | '-' | '_' | '+'))
+    {
+        return Err("invalid_document_correction_supplier");
+    }
+    Ok(NormalizedDocumentCorrection {
+        corrected_version_id,
+        correction_request_id: request.correction_request_id,
+        reason: reason.chars().take(500).collect(),
+        supplied_by,
+        original_status,
+    })
+}
+
 fn normalize_document_link_record_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
         "load" | "task" | "invoice" | "claim" | "tracking_event" => {
@@ -9795,6 +11072,74 @@ fn document_retention_purge_state(
         return (false, Some("retention_not_satisfied".to_string()));
     }
     (true, None)
+}
+
+fn validate_document_purge_request(
+    request: &DocumentPurgeRequest,
+) -> Result<NormalizedDocumentPurge, &'static str> {
+    let reason = request.reason.trim();
+    if reason.is_empty() {
+        return Err("document_purge_reason_required");
+    }
+    if request.confirm != Some(true) {
+        return Err("document_purge_confirmation_required");
+    }
+
+    Ok(NormalizedDocumentPurge {
+        reason: reason.chars().take(500).collect(),
+    })
+}
+
+fn document_purge_block_reason(
+    document: &DocumentRecord,
+    retention: Option<&DocumentRetentionRecord>,
+    legal_hold: Option<&DocumentLegalHoldRecord>,
+) -> Option<&'static str> {
+    let status = normalize_document_token(&document.status);
+    if status == "purged" {
+        return Some("document_purge_state_conflict");
+    }
+    if let Some(legal_hold) = legal_hold {
+        if legal_hold.legal_hold {
+            return Some("legal_hold");
+        }
+    }
+    let Some(retention) = retention else {
+        return Some("document_retention_not_tracked");
+    };
+    if retention.legal_hold {
+        return Some("legal_hold");
+    }
+    if !retention.purge_allowed {
+        return match retention.purge_block_reason.as_deref() {
+            Some("legal_hold") => Some("legal_hold"),
+            Some("retention_not_satisfied") => Some("retention_not_satisfied"),
+            _ => Some("document_retention_not_satisfied"),
+        };
+    }
+    None
+}
+
+fn document_purge_response(
+    document: &DocumentRecord,
+    retention: &DocumentRetentionRecord,
+    purge: &NormalizedDocumentPurge,
+    user: &AuthUser,
+    purged_at: DateTime<Utc>,
+) -> DocumentPurgeResponse {
+    DocumentPurgeResponse {
+        purge: DocumentPurgeRecord {
+            document_id: document.id,
+            purge_state: "purged".to_string(),
+            block_reason: None,
+            retention_class: retention.retention_class.clone(),
+            retention_until: retention.retention_until,
+            legal_hold: false,
+            reason: purge.reason.clone(),
+            purged_by_email: user.email.clone(),
+            purged_at,
+        },
+    }
 }
 
 fn normalize_document_retention_class(value: &str) -> Option<String> {
@@ -10434,6 +11779,134 @@ fn validate_document_request_reminder_request(
     })
 }
 
+fn validate_document_matching_confidence_request(
+    request: &DocumentMatchingConfidenceRequest,
+) -> Result<NormalizedDocumentMatchingConfidence, &'static str> {
+    let threshold = request.threshold.unwrap_or(0.85);
+    if !(0.0..=1.0).contains(&threshold) || !threshold.is_finite() {
+        return Err("invalid_document_matching_threshold");
+    }
+    if request.candidates.is_empty() {
+        return Err("document_matching_candidate_required");
+    }
+    if request.candidates.len() > 25 {
+        return Err("document_matching_candidate_limit_exceeded");
+    }
+    let mut candidates = request
+        .candidates
+        .iter()
+        .map(normalize_document_matching_candidate)
+        .collect::<Result<Vec<_>, _>>()?;
+    candidates.sort_by(|left, right| {
+        right
+            .confidence
+            .partial_cmp(&left.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    candidates.dedup_by(|left, right| {
+        left.linked_record_type == right.linked_record_type
+            && left.linked_record_id == right.linked_record_id
+    });
+    let top_confidence = candidates.first().map(|candidate| candidate.confidence);
+    let selected_match = candidates
+        .iter()
+        .find(|candidate| candidate.confidence >= threshold)
+        .cloned();
+    let (match_state, review_state) = if selected_match.is_some() {
+        ("auto_linked".to_string(), "auto_link_ready".to_string())
+    } else {
+        ("needs_review".to_string(), "needs_review".to_string())
+    };
+    let note = request
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    Ok(NormalizedDocumentMatchingConfidence {
+        threshold,
+        candidates,
+        selected_match,
+        top_confidence,
+        match_state,
+        review_state,
+        note,
+    })
+}
+
+fn normalize_document_matching_candidate(
+    candidate: &DocumentMatchingCandidateRequest,
+) -> Result<NormalizedDocumentMatchingCandidate, &'static str> {
+    let linked_record_type =
+        normalize_document_email_match_record_type(&candidate.linked_record_type)
+            .ok_or("invalid_document_matching_record_type")?;
+    let linked_record_id = candidate
+        .linked_record_id
+        .ok_or("document_matching_record_required")?;
+    if !(0.0..=1.0).contains(&candidate.confidence) || !candidate.confidence.is_finite() {
+        return Err("invalid_document_matching_confidence");
+    }
+    let reason = candidate
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(300).collect::<String>());
+    Ok(NormalizedDocumentMatchingCandidate {
+        linked_record_type,
+        linked_record_id,
+        confidence: candidate.confidence,
+        reason,
+    })
+}
+
+fn validate_document_matching_conflict_resolution_request(
+    request: &DocumentMatchingConflictResolutionRequest,
+) -> Result<NormalizedDocumentMatchingConflictResolution, &'static str> {
+    let selected_record_type =
+        normalize_document_email_match_record_type(&request.selected_record_type)
+            .ok_or("invalid_document_matching_conflict_record_type")?;
+    let selected_record_id = request
+        .selected_record_id
+        .ok_or("document_matching_conflict_record_required")?;
+    let reason = request.reason.trim();
+    if reason.is_empty() {
+        return Err("document_matching_conflict_reason_required");
+    }
+    if request.candidates.len() < 2 {
+        return Err("document_matching_conflict_candidate_required");
+    }
+    if request.candidates.len() > 25 {
+        return Err("document_matching_conflict_candidate_limit_exceeded");
+    }
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for candidate in &request.candidates {
+        let normalized = normalize_document_matching_candidate(candidate)
+            .map_err(|_| "invalid_document_matching_conflict_candidate")?;
+        let key = (
+            normalized.linked_record_type.clone(),
+            normalized.linked_record_id,
+        );
+        if seen.insert(key) {
+            candidates.push(normalized);
+        }
+    }
+    if !candidates.iter().any(|candidate| {
+        candidate.linked_record_type == selected_record_type
+            && candidate.linked_record_id == selected_record_id
+    }) {
+        return Err("document_matching_conflict_selection_not_candidate");
+    }
+    Ok(NormalizedDocumentMatchingConflictResolution {
+        selected_record_type,
+        selected_record_id,
+        reason: reason.chars().take(500).collect(),
+        candidates,
+        conflict_state: "resolved".to_string(),
+    })
+}
+
 fn document_request_reminder_type_is_supported(document_type: &str) -> bool {
     matches!(
         document_type,
@@ -10868,6 +12341,47 @@ async fn fetch_document_retention(
     .bind(company_name)
     .bind(document_id)
     .fetch_optional(db)
+    .await
+}
+
+async fn upsert_document_purge_record(
+    db: &PgPool,
+    company_name: &str,
+    purge: &DocumentPurgeRecord,
+) -> Result<DocumentPurgeRecord, sqlx::Error> {
+    sqlx::query_as::<_, DocumentPurgeRecord>(
+        r#"
+        insert into document_purge_actions (
+            company_name, document_id, purge_state, block_reason,
+            retention_class, retention_until, legal_hold, reason,
+            purged_by_email, purged_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        on conflict (company_name, document_id)
+        do update set
+            purge_state = excluded.purge_state,
+            block_reason = excluded.block_reason,
+            retention_class = excluded.retention_class,
+            retention_until = excluded.retention_until,
+            legal_hold = excluded.legal_hold,
+            reason = excluded.reason,
+            purged_by_email = excluded.purged_by_email,
+            purged_at = excluded.purged_at
+        returning document_id, purge_state, block_reason, retention_class,
+                  retention_until, legal_hold, reason, purged_by_email, purged_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(purge.document_id)
+    .bind(&purge.purge_state)
+    .bind(purge.block_reason.as_deref())
+    .bind(&purge.retention_class)
+    .bind(purge.retention_until)
+    .bind(purge.legal_hold)
+    .bind(&purge.reason)
+    .bind(&purge.purged_by_email)
+    .bind(purge.purged_at)
+    .fetch_one(db)
     .await
 }
 
@@ -11577,6 +13091,315 @@ async fn insert_document_request_reminder(
     .bind(reminder.note.as_deref())
     .bind(&reminder.sent_by_email)
     .bind(reminder.sent_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_matching_confidence(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentMatchingConfidenceRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentMatchingConfidenceRecord>(
+        r#"
+        select document_id, threshold, match_state, review_state, top_confidence,
+               matched_record_type, matched_record_id, match_reason, candidates,
+               review_required, note, updated_by_email, updated_at
+        from document_matching_confidence
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_document_matching_confidence(
+    db: &PgPool,
+    company_name: &str,
+    matching: &DocumentMatchingConfidenceRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_matching_confidence (
+            company_name, document_id, threshold, match_state, review_state,
+            top_confidence, matched_record_type, matched_record_id, match_reason,
+            candidates, review_required, note, updated_by_email, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        on conflict (company_name, document_id) do update set
+            threshold = excluded.threshold,
+            match_state = excluded.match_state,
+            review_state = excluded.review_state,
+            top_confidence = excluded.top_confidence,
+            matched_record_type = excluded.matched_record_type,
+            matched_record_id = excluded.matched_record_id,
+            match_reason = excluded.match_reason,
+            candidates = excluded.candidates,
+            review_required = excluded.review_required,
+            note = excluded.note,
+            updated_by_email = excluded.updated_by_email,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(matching.document_id)
+    .bind(matching.threshold)
+    .bind(&matching.match_state)
+    .bind(&matching.review_state)
+    .bind(matching.top_confidence)
+    .bind(matching.matched_record_type.as_deref())
+    .bind(matching.matched_record_id)
+    .bind(matching.match_reason.as_deref())
+    .bind(&matching.candidates)
+    .bind(matching.review_required)
+    .bind(matching.note.as_deref())
+    .bind(&matching.updated_by_email)
+    .bind(matching.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn route_document_matching_confidence_state(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    matching: &DocumentMatchingConfidenceRecord,
+) -> Result<(), sqlx::Error> {
+    if matching.match_state == "auto_linked" {
+        sqlx::query(
+            r#"
+            update documents
+            set entity_type = $3,
+                entity_id = $4,
+                status = case
+                    when status in ('archived', 'deleted', 'purged', 'legal_hold') then status
+                    else 'uploaded'
+                end,
+                updated_at = now()
+            where company_name = $1
+              and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(document_id)
+        .bind(matching.matched_record_type.as_deref())
+        .bind(matching.matched_record_id)
+        .execute(db)
+        .await
+        .map(|_| ())
+    } else {
+        sqlx::query(
+            r#"
+            update documents
+            set status = case
+                    when status in ('archived', 'deleted', 'purged', 'legal_hold') then status
+                    else 'needs_review'
+                end,
+                updated_at = now()
+            where company_name = $1
+              and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(document_id)
+        .execute(db)
+        .await
+        .map(|_| ())
+    }
+}
+
+async fn fetch_document_matching_conflict_resolution(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentMatchingConflictResolutionRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentMatchingConflictResolutionRecord>(
+        r#"
+        select document_id, selected_record_type, selected_record_id, reason, candidates,
+               conflict_state, resolved_by_email, resolved_at
+        from document_matching_conflict_resolutions
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_document_matching_conflict_resolution(
+    db: &PgPool,
+    company_name: &str,
+    resolution: &DocumentMatchingConflictResolutionRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_matching_conflict_resolutions (
+            company_name, document_id, selected_record_type, selected_record_id,
+            reason, candidates, conflict_state, resolved_by_email, resolved_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        on conflict (company_name, document_id) do update set
+            selected_record_type = excluded.selected_record_type,
+            selected_record_id = excluded.selected_record_id,
+            reason = excluded.reason,
+            candidates = excluded.candidates,
+            conflict_state = excluded.conflict_state,
+            resolved_by_email = excluded.resolved_by_email,
+            resolved_at = excluded.resolved_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(resolution.document_id)
+    .bind(&resolution.selected_record_type)
+    .bind(resolution.selected_record_id)
+    .bind(&resolution.reason)
+    .bind(&resolution.candidates)
+    .bind(&resolution.conflict_state)
+    .bind(&resolution.resolved_by_email)
+    .bind(resolution.resolved_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn route_document_matching_conflict_resolution(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    resolution: &DocumentMatchingConflictResolutionRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update documents
+        set entity_type = $3,
+            entity_id = $4,
+            status = case
+                when status in ('archived', 'deleted', 'purged', 'legal_hold') then status
+                else 'uploaded'
+            end,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .bind(&resolution.selected_record_type)
+    .bind(resolution.selected_record_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_correction(
+    db: &PgPool,
+    company_name: &str,
+    original_document_id: Uuid,
+) -> Result<Option<DocumentCorrectionRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentCorrectionRecord>(
+        r#"
+        select original_document_id, original_status, corrected_version_id,
+               correction_request_id, reason, supplied_by, original_preserved,
+               correction_state, recorded_by_email, recorded_at
+        from document_corrections
+        where company_name = $1
+          and original_document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(original_document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn document_version_exists(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    version_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from document_versions
+            where company_name = $1
+              and document_id = $2
+              and id = $3
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .bind(version_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn document_correction_request_exists(
+    db: &PgPool,
+    company_name: &str,
+    correction_request_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from document_requests
+            where company_name = $1
+              and id = $2
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(correction_request_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn upsert_document_correction(
+    db: &PgPool,
+    company_name: &str,
+    correction: &DocumentCorrectionRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_corrections (
+            company_name, original_document_id, original_status, corrected_version_id,
+            correction_request_id, reason, supplied_by, original_preserved,
+            correction_state, recorded_by_email, recorded_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        on conflict (company_name, original_document_id) do update set
+            original_status = excluded.original_status,
+            corrected_version_id = excluded.corrected_version_id,
+            correction_request_id = excluded.correction_request_id,
+            reason = excluded.reason,
+            supplied_by = excluded.supplied_by,
+            original_preserved = excluded.original_preserved,
+            correction_state = excluded.correction_state,
+            recorded_by_email = excluded.recorded_by_email,
+            recorded_at = excluded.recorded_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(correction.original_document_id)
+    .bind(&correction.original_status)
+    .bind(correction.corrected_version_id)
+    .bind(correction.correction_request_id)
+    .bind(&correction.reason)
+    .bind(&correction.supplied_by)
+    .bind(correction.original_preserved)
+    .bind(&correction.correction_state)
+    .bind(&correction.recorded_by_email)
+    .bind(correction.recorded_at)
     .execute(db)
     .await
     .map(|_| ())
@@ -13180,6 +15003,152 @@ mod tests {
     }
 
     #[test]
+    fn document_export_controls_validate_selection_visibility_retention_hold_and_audit() {
+        let first = Uuid::from_u128(650);
+        let second = Uuid::from_u128(651);
+        let actor = AuthUser {
+            id: Uuid::from_u128(27),
+            email: "exports@saber.example".to_string(),
+            display_name: "Document Exporter".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_EXPORT.to_string()],
+        };
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 15, 0, 0).unwrap();
+        let document = DocumentRecord {
+            id: first,
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(652)),
+            file_name: "customer-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now - Duration::hours(2),
+            created_at: now - Duration::hours(2),
+            updated_at: now - Duration::hours(1),
+        };
+        let customer_visibility = DocumentVisibilityRecord {
+            document_id: first,
+            visibility: "customer_visible".to_string(),
+            customer_visible: true,
+            carrier_visible: false,
+            driver_visible: false,
+            accounting_only: false,
+            compliance_only: false,
+            blocks_external_share: false,
+            reason: Some("Customer copy".to_string()),
+            updated_by_email: "visibility@saber.example".to_string(),
+            updated_at: now,
+        };
+        let internal_visibility = document_default_visibility_record(first);
+        let export = validate_document_export_request(&DocumentExportRequest {
+            document_ids: vec![first, second],
+            format: Some("csv".to_string()),
+            recipient_type: Some("customer".to_string()),
+            reason: Some(" Customer requested POD export ".to_string()),
+        })
+        .expect("valid export");
+        assert_eq!(export.document_ids, vec![first, second]);
+        assert_eq!(export.format, "csv");
+        assert_eq!(export.recipient_type, "customer");
+        assert_eq!(export.reason, "Customer requested POD export");
+
+        assert_eq!(
+            validate_document_export_request(&DocumentExportRequest {
+                document_ids: vec![],
+                format: Some("csv".to_string()),
+                recipient_type: Some("internal".to_string()),
+                reason: Some("Ops review".to_string()),
+            })
+            .unwrap_err(),
+            "document_export_document_required"
+        );
+        assert_eq!(
+            validate_document_export_request(&DocumentExportRequest {
+                document_ids: vec![first, first],
+                format: Some("csv".to_string()),
+                recipient_type: Some("internal".to_string()),
+                reason: Some("Ops review".to_string()),
+            })
+            .unwrap_err(),
+            "document_export_duplicate_document"
+        );
+        assert_eq!(
+            validate_document_export_request(&DocumentExportRequest {
+                document_ids: vec![first],
+                format: Some("xlsx".to_string()),
+                recipient_type: Some("internal".to_string()),
+                reason: Some("Ops review".to_string()),
+            })
+            .unwrap_err(),
+            "invalid_document_export_format"
+        );
+
+        assert_eq!(
+            document_export_block_reason(&document, &internal_visibility, None, None, &export),
+            Some("document_export_visibility_blocked")
+        );
+        assert_eq!(
+            document_export_block_reason(
+                &document,
+                &customer_visibility,
+                None,
+                Some(&DocumentLegalHoldRecord {
+                    document_id: first,
+                    legal_hold: true,
+                    reason: Some("Claim hold".to_string()),
+                    release_reason: None,
+                    hold_type: "claim".to_string(),
+                    updated_by_email: "legal@saber.example".to_string(),
+                    updated_at: now,
+                }),
+                &export,
+            ),
+            Some("document_export_legal_hold")
+        );
+        assert_eq!(
+            document_export_block_reason(
+                &DocumentRecord {
+                    status: "retention_blocked".to_string(),
+                    ..document.clone()
+                },
+                &customer_visibility,
+                None,
+                None,
+                &export,
+            ),
+            Some("document_export_retention_blocked")
+        );
+
+        let item = document_export_item(&document, &customer_visibility);
+        let response =
+            document_export_response(&export, vec![item], &actor, Uuid::from_u128(653), now);
+        assert_eq!(response.export_state, "ready");
+        assert_eq!(response.document_count, 1);
+        assert!(response.metadata_included);
+        assert_eq!(
+            response.documents[0].visibility.visibility,
+            "customer_visible"
+        );
+
+        let audit = document_export_audit_event(
+            &actor,
+            "Saber Logistics",
+            &export,
+            &response.documents,
+            None,
+            Some("corr-export"),
+        );
+        assert_eq!(audit.route, "/api/documents/export");
+        assert_eq!(audit.operation, "document_exported");
+        assert_eq!(audit.filters["format"], "csv");
+        assert_eq!(audit.filters["recipient_type"], "customer");
+        assert_eq!(audit.filters["metadata_included"], true);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-export"));
+    }
+
+    #[test]
     fn document_audit_records_redact_sensitive_filters_and_match_document_evidence() {
         let document_id = Uuid::from_u128(101);
         let audit_id = Uuid::from_u128(102);
@@ -13290,6 +15259,107 @@ mod tests {
         assert_eq!(audit.filters["source"], "email");
         assert_eq!(audit.filters["actor"], "versions@saber.example");
         assert_eq!(audit.correlation_id.as_deref(), Some("corr-version"));
+    }
+
+    #[test]
+    fn document_correction_workflow_links_rejected_original_to_corrected_version() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(25),
+            email: "corrections@saber.example".to_string(),
+            display_name: "Document Corrections".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document_id = Uuid::from_u128(640);
+        let corrected_version_id = Uuid::from_u128(641);
+        let correction_request_id = Uuid::from_u128(642);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
+        let rejected = DocumentRecord {
+            id: document_id,
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(643)),
+            file_name: "rejected-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "rejected".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now - Duration::hours(3),
+            created_at: now - Duration::hours(3),
+            updated_at: now - Duration::hours(2),
+        };
+
+        let correction = validate_document_correction_request(
+            &DocumentCorrectionRequest {
+                corrected_version_id: Some(corrected_version_id),
+                correction_request_id: Some(correction_request_id),
+                reason: "Corrected signed POD page supplied by carrier".to_string(),
+                supplied_by: "carrier@example.com".to_string(),
+            },
+            &rejected,
+        )
+        .expect("valid correction");
+        assert_eq!(correction.corrected_version_id, corrected_version_id);
+        assert_eq!(correction.original_status, "rejected");
+        assert_eq!(
+            correction.correction_request_id,
+            Some(correction_request_id)
+        );
+        assert_eq!(correction.supplied_by, "carrier@example.com");
+
+        assert_eq!(
+            validate_document_correction_request(
+                &DocumentCorrectionRequest {
+                    corrected_version_id: Some(corrected_version_id),
+                    correction_request_id: None,
+                    reason: "Fixed copy".to_string(),
+                    supplied_by: "carrier@example.com".to_string(),
+                },
+                &DocumentRecord {
+                    status: "uploaded".to_string(),
+                    ..rejected.clone()
+                },
+            )
+            .unwrap_err(),
+            "document_correction_original_not_rejected"
+        );
+        assert_eq!(
+            validate_document_correction_request(
+                &DocumentCorrectionRequest {
+                    corrected_version_id: Some(corrected_version_id),
+                    correction_request_id: None,
+                    reason: "  ".to_string(),
+                    supplied_by: "carrier@example.com".to_string(),
+                },
+                &rejected,
+            )
+            .unwrap_err(),
+            "document_correction_reason_required"
+        );
+
+        let response = document_correction_response(document_id, &correction, &actor, now);
+        assert_eq!(response.correction.original_document_id, document_id);
+        assert_eq!(
+            response.correction.corrected_version_id,
+            corrected_version_id
+        );
+        assert_eq!(response.correction.original_preserved, true);
+        assert_eq!(response.correction.correction_state, "corrected");
+
+        let audit = document_correction_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.correction,
+            Some("corr-correction"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/corrections");
+        assert_eq!(audit.operation, "document_correction_recorded");
+        assert_eq!(
+            audit.filters["corrected_version_id"],
+            corrected_version_id.to_string()
+        );
+        assert_eq!(audit.filters["original_preserved"], true);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-correction"));
     }
 
     #[test]
@@ -14995,6 +17065,111 @@ mod tests {
     }
 
     #[test]
+    fn document_purge_workflow_requires_retention_legal_hold_reason_and_audit() {
+        let document_id = Uuid::from_u128(646);
+        let actor = AuthUser {
+            id: Uuid::from_u128(26),
+            email: "purge@saber.example".to_string(),
+            display_name: "Purge Reviewer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_PURGE.to_string()],
+        };
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 14, 0, 0).unwrap();
+        let document = DocumentRecord {
+            id: document_id,
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(647)),
+            file_name: "expired-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "deleted".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now - Duration::days(3000),
+            created_at: now - Duration::days(3000),
+            updated_at: now - Duration::days(10),
+        };
+        let retention = DocumentRetentionRecord {
+            document_id,
+            retention_class: "compliance".to_string(),
+            retention_until: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            legal_hold: false,
+            purge_allowed: true,
+            purge_block_reason: None,
+            policy_reason: Some("Retention satisfied".to_string()),
+            updated_by_email: "retention@saber.example".to_string(),
+            updated_at: now - Duration::days(1),
+        };
+
+        assert_eq!(
+            validate_document_purge_request(&DocumentPurgeRequest {
+                reason: "  ".to_string(),
+                confirm: Some(true),
+            })
+            .unwrap_err(),
+            "document_purge_reason_required"
+        );
+        assert_eq!(
+            validate_document_purge_request(&DocumentPurgeRequest {
+                reason: "Retention period satisfied".to_string(),
+                confirm: Some(false),
+            })
+            .unwrap_err(),
+            "document_purge_confirmation_required"
+        );
+        assert_eq!(
+            document_purge_block_reason(
+                &document,
+                Some(&DocumentRetentionRecord {
+                    purge_allowed: false,
+                    purge_block_reason: Some("retention_not_satisfied".to_string()),
+                    ..retention.clone()
+                }),
+                None,
+            ),
+            Some("retention_not_satisfied")
+        );
+        assert_eq!(
+            document_purge_block_reason(
+                &document,
+                Some(&retention),
+                Some(&DocumentLegalHoldRecord {
+                    document_id,
+                    legal_hold: true,
+                    reason: Some("Claim review".to_string()),
+                    release_reason: None,
+                    hold_type: "claim".to_string(),
+                    updated_by_email: "legal@saber.example".to_string(),
+                    updated_at: now,
+                }),
+            ),
+            Some("legal_hold")
+        );
+
+        let purge = validate_document_purge_request(&DocumentPurgeRequest {
+            reason: " Retention period satisfied; purge approved. ".to_string(),
+            confirm: Some(true),
+        })
+        .expect("valid purge request");
+        let response = document_purge_response(&document, &retention, &purge, &actor, now);
+        assert_eq!(response.purge.document_id, document_id);
+        assert_eq!(response.purge.purge_state, "purged");
+        assert_eq!(
+            response.purge.reason,
+            "Retention period satisfied; purge approved."
+        );
+        assert_eq!(response.purge.purged_by_email, "purge@saber.example");
+
+        let audit =
+            document_purge_audit_event(&actor, "Saber Logistics", &document, &response.purge, None);
+        assert_eq!(audit.route, "/api/documents/:id/purge");
+        assert_eq!(audit.operation, "document_purged");
+        assert_eq!(audit.filters["purge_state"], "purged");
+        assert_eq!(audit.filters["retention_until"], "2026-05-01");
+        assert_eq!(audit.filters["legal_hold"], false);
+    }
+
+    #[test]
     fn document_legal_hold_requires_reasons_blocks_destructive_actions_and_audits() {
         let document_id = Uuid::from_u128(68);
         let actor_id = Uuid::from_u128(12);
@@ -15515,6 +17690,217 @@ mod tests {
             validate_document_email_ingestion_request(&invalid_sender).unwrap_err(),
             "invalid_document_email_sender"
         );
+    }
+
+    #[test]
+    fn document_matching_confidence_auto_links_above_threshold_and_routes_low_to_review() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(23),
+            email: "matching@saber.example".to_string(),
+            display_name: "Document Matching".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document_id = Uuid::from_u128(620);
+        let load_id = Uuid::from_u128(621);
+        let carrier_id = Uuid::from_u128(622);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
+
+        let normalized =
+            validate_document_matching_confidence_request(&DocumentMatchingConfidenceRequest {
+                threshold: Some(0.85),
+                candidates: vec![
+                    DocumentMatchingCandidateRequest {
+                        linked_record_type: "load".to_string(),
+                        linked_record_id: Some(load_id),
+                        confidence: 0.91,
+                        reason: Some("load number and customer reference matched".to_string()),
+                    },
+                    DocumentMatchingCandidateRequest {
+                        linked_record_type: "carrier".to_string(),
+                        linked_record_id: Some(carrier_id),
+                        confidence: 0.62,
+                        reason: Some("sender domain matched carrier".to_string()),
+                    },
+                ],
+                note: Some("Inbound POD matched to load".to_string()),
+            })
+            .expect("valid confidence request");
+        assert_eq!(normalized.match_state, "auto_linked");
+        assert_eq!(normalized.review_state, "auto_link_ready");
+        assert_eq!(normalized.threshold, 0.85);
+        assert_eq!(normalized.top_confidence, Some(0.91));
+        assert_eq!(
+            normalized
+                .selected_match
+                .as_ref()
+                .map(|candidate| candidate.linked_record_type.as_str()),
+            Some("load")
+        );
+
+        let response = document_matching_confidence_response(document_id, &normalized, &actor, now);
+        assert_eq!(response.matching.document_id, document_id);
+        assert_eq!(response.matching.match_state, "auto_linked");
+        assert_eq!(response.matching.review_required, false);
+        assert_eq!(response.matching.matched_record_id, Some(load_id));
+
+        let low_confidence =
+            validate_document_matching_confidence_request(&DocumentMatchingConfidenceRequest {
+                threshold: Some(0.85),
+                candidates: vec![DocumentMatchingCandidateRequest {
+                    linked_record_type: "carrier".to_string(),
+                    linked_record_id: Some(carrier_id),
+                    confidence: 0.61,
+                    reason: Some("sender domain only".to_string()),
+                }],
+                note: None,
+            })
+            .expect("valid low confidence request");
+        assert_eq!(low_confidence.match_state, "needs_review");
+        assert_eq!(low_confidence.review_state, "needs_review");
+        assert_eq!(low_confidence.selected_match, None);
+        assert_eq!(low_confidence.top_confidence, Some(0.61));
+
+        assert_eq!(
+            validate_document_matching_confidence_request(&DocumentMatchingConfidenceRequest {
+                threshold: Some(1.25),
+                candidates: vec![DocumentMatchingCandidateRequest {
+                    linked_record_type: "load".to_string(),
+                    linked_record_id: Some(load_id),
+                    confidence: 0.91,
+                    reason: None,
+                }],
+                note: None,
+            })
+            .unwrap_err(),
+            "invalid_document_matching_threshold"
+        );
+
+        let audit = document_matching_confidence_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.matching,
+            Some("corr-matching"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/matching-confidence");
+        assert_eq!(audit.operation, "document_matching_confidence_updated");
+        assert_eq!(audit.filters["match_state"], "auto_linked");
+        assert_eq!(audit.filters["review_required"], false);
+        assert_eq!(audit.filters["top_confidence"], 0.91);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-matching"));
+    }
+
+    #[test]
+    fn document_matching_conflict_resolution_records_selection_reason_and_audit() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(24),
+            email: "conflicts@saber.example".to_string(),
+            display_name: "Document Conflicts".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document_id = Uuid::from_u128(630);
+        let load_id = Uuid::from_u128(631);
+        let customer_id = Uuid::from_u128(632);
+        let carrier_id = Uuid::from_u128(633);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+
+        let resolution = validate_document_matching_conflict_resolution_request(
+            &DocumentMatchingConflictResolutionRequest {
+                selected_record_type: "load".to_string(),
+                selected_record_id: Some(load_id),
+                reason: "POD references the selected load number and delivery date".to_string(),
+                candidates: vec![
+                    DocumentMatchingCandidateRequest {
+                        linked_record_type: "customer".to_string(),
+                        linked_record_id: Some(customer_id),
+                        confidence: 0.78,
+                        reason: Some("customer name matched".to_string()),
+                    },
+                    DocumentMatchingCandidateRequest {
+                        linked_record_type: "load".to_string(),
+                        linked_record_id: Some(load_id),
+                        confidence: 0.74,
+                        reason: Some("load number matched".to_string()),
+                    },
+                    DocumentMatchingCandidateRequest {
+                        linked_record_type: "carrier".to_string(),
+                        linked_record_id: Some(carrier_id),
+                        confidence: 0.69,
+                        reason: Some("sender matched carrier".to_string()),
+                    },
+                ],
+            },
+        )
+        .expect("valid conflict resolution");
+        assert_eq!(resolution.selected_record_type, "load");
+        assert_eq!(resolution.selected_record_id, load_id);
+        assert_eq!(resolution.conflict_state, "resolved");
+        assert_eq!(resolution.candidates.len(), 3);
+        assert_eq!(resolution.candidates[0].linked_record_type, "customer");
+
+        assert_eq!(
+            validate_document_matching_conflict_resolution_request(
+                &DocumentMatchingConflictResolutionRequest {
+                    selected_record_type: "invoice".to_string(),
+                    selected_record_id: Some(Uuid::from_u128(634)),
+                    reason: "Invoice number looks close".to_string(),
+                    candidates: vec![
+                        DocumentMatchingCandidateRequest {
+                            linked_record_type: "load".to_string(),
+                            linked_record_id: Some(load_id),
+                            confidence: 0.74,
+                            reason: None,
+                        },
+                        DocumentMatchingCandidateRequest {
+                            linked_record_type: "customer".to_string(),
+                            linked_record_id: Some(customer_id),
+                            confidence: 0.62,
+                            reason: None,
+                        },
+                    ],
+                },
+            )
+            .unwrap_err(),
+            "document_matching_conflict_selection_not_candidate"
+        );
+
+        assert_eq!(
+            validate_document_matching_conflict_resolution_request(
+                &DocumentMatchingConflictResolutionRequest {
+                    selected_record_type: "load".to_string(),
+                    selected_record_id: Some(load_id),
+                    reason: "  ".to_string(),
+                    candidates: vec![DocumentMatchingCandidateRequest {
+                        linked_record_type: "load".to_string(),
+                        linked_record_id: Some(load_id),
+                        confidence: 0.74,
+                        reason: None,
+                    }],
+                },
+            )
+            .unwrap_err(),
+            "document_matching_conflict_reason_required"
+        );
+
+        let response =
+            document_matching_conflict_resolution_response(document_id, &resolution, &actor, now);
+        assert_eq!(response.resolution.document_id, document_id);
+        assert_eq!(response.resolution.selected_record_type, "load");
+        assert_eq!(response.resolution.selected_record_id, load_id);
+        assert_eq!(response.resolution.resolved_by_email, actor.email);
+
+        let audit = document_matching_conflict_resolution_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.resolution,
+            Some("corr-conflict"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/matching-conflicts/resolve");
+        assert_eq!(audit.operation, "document_matching_conflict_resolved");
+        assert_eq!(audit.filters["selected_record_type"], "load");
+        assert_eq!(audit.filters["candidate_count"], 3);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-conflict"));
     }
 
     #[test]

@@ -5,10 +5,13 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -424,6 +427,7 @@ pub struct DocumentTemplateMergeFieldCatalogMutationResponse {
 pub struct DocumentTemplateEditorDraft {
     pub template_type: Option<String>,
     pub template_body: String,
+    pub expires_at: Option<String>,
     pub header: String,
     pub footer: String,
     pub logo_url: Option<String>,
@@ -444,6 +448,7 @@ pub struct DocumentTemplateLegalSection {
     pub body: String,
     pub version: String,
     pub approval_status: Option<String>,
+    pub expires_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -570,6 +575,7 @@ pub struct DocumentTemplatePdfGenerationRequest {
     pub template_type: String,
     pub template_status: Option<String>,
     pub allow_inactive_generation: Option<bool>,
+    pub allow_expired_generation: Option<bool>,
     pub generation_context: Option<String>,
     pub internal_only: Option<bool>,
     pub sample_data: Option<bool>,
@@ -595,8 +601,40 @@ pub struct DocumentTemplateGeneratedDocumentMetadata {
     pub signature_blocks: Vec<DocumentTemplateGeneratedSignatureBlockMetadata>,
     pub legal_sections_preserved: bool,
     pub watermarks: Vec<DocumentTemplateAppliedWatermark>,
+    pub storage_policy: DocumentTemplateOutputStoragePolicy,
+    pub immutable_snapshot: DocumentTemplateImmutableGeneratedSnapshot,
     pub output_validation: DocumentTemplateOutputValidationResult,
     pub quality_check: DocumentTemplateQualityCheckResult,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DocumentTemplateOutputStorageLink {
+    pub record_type: String,
+    pub record_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DocumentTemplateOutputStoragePolicy {
+    pub storage_scope: &'static str,
+    pub storage_state: &'static str,
+    pub content_type: &'static str,
+    pub retention_policy: &'static str,
+    pub purge_policy: &'static str,
+    pub legal_hold_state: &'static str,
+    pub purge_blocked: bool,
+    pub linked_records: Vec<DocumentTemplateOutputStorageLink>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DocumentTemplateImmutableGeneratedSnapshot {
+    pub immutable: bool,
+    pub template_id: String,
+    pub template_version: String,
+    pub data_snapshot_hash: String,
+    pub generated_file_hash: String,
+    pub actor: String,
+    pub generated_at: String,
+    pub edit_policy: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -703,6 +741,7 @@ pub struct DocumentTemplateDocxExportRequest {
     pub template_type: String,
     pub template_status: Option<String>,
     pub allow_inactive_generation: Option<bool>,
+    pub allow_expired_generation: Option<bool>,
     pub generation_context: Option<String>,
     pub internal_only: Option<bool>,
     pub sample_data: Option<bool>,
@@ -741,6 +780,8 @@ pub struct DocumentTemplateDocxExportResponse {
     pub legal_sections_preserved: bool,
     pub signature_blocks_preserved: bool,
     pub watermarks: Vec<DocumentTemplateAppliedWatermark>,
+    pub storage_policy: DocumentTemplateOutputStoragePolicy,
+    pub immutable_snapshot: DocumentTemplateImmutableGeneratedSnapshot,
     pub output_validation: DocumentTemplateOutputValidationResult,
 }
 
@@ -869,6 +910,9 @@ pub struct DocumentTemplateStateChangeRequest {
     pub target_status: String,
     pub template_type: Option<String>,
     pub approval_status: Option<String>,
+    pub last_reviewed_at: Option<String>,
+    pub next_review_due_at: Option<String>,
+    pub review_cycle_days: Option<u16>,
     pub branding: Option<DocumentTemplateBrandingRecord>,
     pub recipient_controls: Option<DocumentTemplateRecipientControls>,
     pub required_document_mappings: Option<Vec<DocumentTemplateRequiredDocumentMapping>>,
@@ -895,9 +939,21 @@ pub struct DocumentTemplateStateChangeResponse {
     pub previous_status: String,
     pub status: String,
     pub generation_allowed: bool,
+    pub scheduled_review: Option<DocumentTemplateScheduledReviewState>,
     pub recipient_controls: Option<DocumentTemplateRecipientControlSummary>,
     pub deprecation: Option<DocumentTemplateDeprecationPlan>,
     pub audit_event: DocumentTemplateStateAuditEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateScheduledReviewState {
+    pub review_required: bool,
+    pub last_reviewed_at: Option<String>,
+    pub next_review_due_at: Option<String>,
+    pub review_cycle_days: Option<u16>,
+    pub overdue: bool,
+    pub blocks_publish: bool,
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -949,6 +1005,13 @@ pub struct DocumentTemplateValidationDashboardTemplateInput {
     pub status: String,
     pub template_type: String,
     pub approval_status: Option<String>,
+    pub approval_requested_at: Option<String>,
+    pub assigned_approver: Option<String>,
+    pub approval_task_owner: Option<String>,
+    pub approval_sla_minutes: Option<u64>,
+    pub approval_sla: Option<DocumentTemplateApprovalSlaState>,
+    pub scheduled_review: Option<DocumentTemplateScheduledReviewState>,
+    pub expired: bool,
     pub assignment_valid: bool,
     pub dependency_blocked: bool,
     pub output_validation: DocumentTemplateOutputValidationResult,
@@ -968,6 +1031,8 @@ pub struct DocumentTemplateValidationDashboardCard {
     pub template_id: String,
     pub template_name: String,
     pub status: String,
+    pub health_status: DocumentTemplateHealthStatus,
+    pub approval_sla: Option<DocumentTemplateApprovalSlaState>,
     pub publish_blocked: bool,
     pub generation_blocked: bool,
     pub issues: Vec<DocumentTemplateValidationDashboardIssue>,
@@ -987,6 +1052,34 @@ pub struct DocumentTemplateValidationDashboardResponse {
     pub templates: Vec<DocumentTemplateValidationDashboardCard>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DocumentTemplateHealthInput<'a> {
+    pub status: &'a str,
+    pub approval_required: bool,
+    pub approval_status: Option<&'a str>,
+    pub assignment_valid: bool,
+    pub dependency_blocked: bool,
+    pub output_valid: bool,
+    pub expired: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateHealthStatus {
+    pub code: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateApprovalSlaState {
+    pub approval_age_minutes: Option<u64>,
+    pub assigned_approver: Option<String>,
+    pub sla_minutes: Option<u64>,
+    pub sla_breached: bool,
+    pub alert_required: bool,
+    pub task_owner: Option<String>,
+    pub message: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DocumentTemplateDeprecationPlan {
     pub template_id: String,
@@ -1001,7 +1094,11 @@ pub struct DocumentTemplateDeprecationPlan {
 #[derive(Debug, Deserialize)]
 pub struct DocumentTemplateApprovalRequest {
     pub template_type: String,
+    pub action: Option<String>,
     pub note: Option<String>,
+    pub change_request_id: Option<String>,
+    pub author_response: Option<String>,
+    pub resolution_note: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1014,10 +1111,36 @@ pub struct DocumentTemplateApprovalRecord {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateApprovalDiscussionEntry {
+    pub entry_id: String,
+    pub action: &'static str,
+    pub actor_role: &'static str,
+    pub author: &'static str,
+    pub message: String,
+    pub resolution_state: &'static str,
+    pub created_at: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateApprovalChangeRequest {
+    pub request_id: String,
+    pub template_id: String,
+    pub template_type: String,
+    pub state: &'static str,
+    pub requested_by: &'static str,
+    pub requested_at: &'static str,
+    pub author_response: Option<String>,
+    pub resolved_by: Option<&'static str>,
+    pub resolved_at: Option<&'static str>,
+    pub discussion: Vec<DocumentTemplateApprovalDiscussionEntry>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentTemplateApprovalResponse {
     pub template_id: String,
     pub approval: DocumentTemplateApprovalRecord,
+    pub change_request: Option<DocumentTemplateApprovalChangeRequest>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -2415,6 +2538,27 @@ fn document_template_validation_dashboard(
     for template in templates {
         let template_id = template.template_id.trim();
         let mut issues = Vec::new();
+        let approval_sla = match template.approval_sla.clone() {
+            Some(sla) => Some(sla),
+            None => document_template_approval_sla_state(
+                template.approval_status.as_deref().unwrap_or("pending"),
+                template.approval_requested_at.as_deref(),
+                template.assigned_approver.as_deref(),
+                template.approval_task_owner.as_deref(),
+                template.approval_sla_minutes,
+                Utc::now(),
+            )
+            .ok(),
+        };
+        let health_status = document_template_health_status(DocumentTemplateHealthInput {
+            status: &template.status,
+            approval_required: document_template_approval_required(&template.template_type),
+            approval_status: template.approval_status.as_deref(),
+            assignment_valid: template.assignment_valid,
+            dependency_blocked: template.dependency_blocked,
+            output_valid: template.output_validation.passed,
+            expired: template.expired,
+        });
 
         if !template.status.trim().eq_ignore_ascii_case("active")
             && validate_document_template_publish_approval(
@@ -2427,6 +2571,38 @@ fn document_template_validation_dashboard(
                 "approval",
                 "Approval is required before publish.",
                 format!("/api/document-templates/{template_id}/approval"),
+                true,
+                false,
+            ));
+        }
+
+        if approval_sla.as_ref().is_some_and(|sla| sla.sla_breached) {
+            issues.push(document_template_validation_dashboard_issue(
+                "approval_sla",
+                approval_sla
+                    .as_ref()
+                    .and_then(|sla| sla.message.clone())
+                    .unwrap_or_else(|| "Approval SLA is breached.".to_string()),
+                format!("/api/document-templates/{template_id}/approval"),
+                true,
+                false,
+            ));
+        }
+
+        if let Err(error) = validate_document_template_publish_scheduled_review(
+            &template.template_type,
+            template.scheduled_review.as_ref(),
+        ) {
+            let message = match error {
+                "document_template_review_overdue" => {
+                    "Scheduled review is overdue before publish.".to_string()
+                }
+                _ => "Scheduled review is required before publish.".to_string(),
+            };
+            issues.push(document_template_validation_dashboard_issue(
+                "scheduled_review",
+                message,
+                document_template_field_issue_route(template_id, "scheduled_review"),
                 true,
                 false,
             ));
@@ -2485,6 +2661,8 @@ fn document_template_validation_dashboard(
             template_id: template_id.to_string(),
             template_name: template.template_name.trim().to_string(),
             status: template.status.trim().to_string(),
+            health_status,
+            approval_sla,
             publish_blocked,
             generation_blocked,
             issues,
@@ -2499,6 +2677,52 @@ fn document_template_validation_dashboard(
             generation_blocked: cards.iter().filter(|card| card.generation_blocked).count(),
         },
         templates: cards,
+    }
+}
+
+fn document_template_health_status(
+    input: DocumentTemplateHealthInput<'_>,
+) -> DocumentTemplateHealthStatus {
+    if input.expired {
+        return DocumentTemplateHealthStatus {
+            code: "expired",
+            label: "Expired",
+        };
+    }
+    if !input.assignment_valid {
+        return DocumentTemplateHealthStatus {
+            code: "broken_assignment",
+            label: "Broken Assignment",
+        };
+    }
+    if matches!(input.status.trim(), "archived" | "retired") {
+        return DocumentTemplateHealthStatus {
+            code: "deprecated",
+            label: "Deprecated",
+        };
+    }
+    if input.dependency_blocked || !input.output_valid {
+        return DocumentTemplateHealthStatus {
+            code: "blocked",
+            label: "Blocked",
+        };
+    }
+    if input.approval_required && !matches!(input.approval_status.map(str::trim), Some("approved"))
+    {
+        return DocumentTemplateHealthStatus {
+            code: "needs_approval",
+            label: "Needs Approval",
+        };
+    }
+    if input.status.trim() == "draft" {
+        return DocumentTemplateHealthStatus {
+            code: "draft",
+            label: "Draft",
+        };
+    }
+    DocumentTemplateHealthStatus {
+        code: "ready",
+        label: "Ready",
     }
 }
 
@@ -4302,6 +4526,7 @@ fn document_template_state_transition(
         previous_status: current_status.to_string(),
         status: target_status.to_string(),
         generation_allowed: target_status == "active",
+        scheduled_review: None,
         recipient_controls: None,
         deprecation,
         audit_event: DocumentTemplateStateAuditEvent {
@@ -4392,6 +4617,9 @@ fn document_template_publish_transition(
     target_status: &str,
     template_type: Option<&str>,
     approval_status: Option<&str>,
+    last_reviewed_at: Option<&str>,
+    next_review_due_at: Option<&str>,
+    review_cycle_days: Option<u16>,
     branding: Option<&DocumentTemplateBrandingRecord>,
     recipient_controls: Option<&DocumentTemplateRecipientControls>,
     required_document_mappings: Option<&[DocumentTemplateRequiredDocumentMapping]>,
@@ -4401,10 +4629,21 @@ fn document_template_publish_transition(
 ) -> Result<DocumentTemplateStateChangeResponse, &'static str> {
     let target = normalize_document_template_status(target_status)?;
     let mut deprecation = None;
+    let scheduled_review = document_template_scheduled_review_state(
+        template_type.unwrap_or("custom"),
+        last_reviewed_at,
+        next_review_due_at,
+        review_cycle_days,
+        Utc::now(),
+    )?;
     if target == "active" {
         validate_document_template_publish_approval(
             template_type.unwrap_or("custom"),
             approval_status,
+        )?;
+        validate_document_template_publish_scheduled_review(
+            template_type.unwrap_or("custom"),
+            Some(&scheduled_review),
         )?;
         validate_document_template_publish_branding(branding)?;
         validate_document_template_publish_recipient_controls(recipient_controls)?;
@@ -4434,6 +4673,11 @@ fn document_template_publish_transition(
     } else {
         None
     };
+    response.scheduled_review = if scheduled_review.review_required {
+        Some(scheduled_review)
+    } else {
+        None
+    };
     Ok(response)
 }
 
@@ -4451,6 +4695,89 @@ fn document_template_approval_required(template_type: &str) -> bool {
             | "detention_notice"
             | "claims_notice"
     )
+}
+
+fn document_template_scheduled_review_required(template_type: &str) -> bool {
+    document_template_approval_required(template_type)
+        || matches!(template_type.trim(), "legal" | "compliance" | "billing")
+}
+
+fn parse_document_template_review_date(value: &str) -> Result<NaiveDate, &'static str> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("invalid_document_template_review_date");
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Ok(date);
+    }
+    DateTime::parse_from_rfc3339(value)
+        .map(|date| date.date_naive())
+        .map_err(|_| "invalid_document_template_review_date")
+}
+
+fn document_template_scheduled_review_state(
+    template_type: &str,
+    last_reviewed_at: Option<&str>,
+    next_review_due_at: Option<&str>,
+    review_cycle_days: Option<u16>,
+    now: DateTime<Utc>,
+) -> Result<DocumentTemplateScheduledReviewState, &'static str> {
+    let review_required = document_template_scheduled_review_required(template_type);
+    let last_reviewed_date = last_reviewed_at
+        .map(parse_document_template_review_date)
+        .transpose()?;
+    let next_review_date = match next_review_due_at
+        .map(parse_document_template_review_date)
+        .transpose()?
+    {
+        Some(date) => Some(date),
+        None => match (last_reviewed_date, review_cycle_days) {
+            (Some(date), Some(days)) if days > 0 => Some(date + Duration::days(days as i64)),
+            _ => None,
+        },
+    };
+    let overdue = review_required
+        && next_review_date
+            .map(|date| date < now.date_naive())
+            .unwrap_or(true);
+    let next_review_due_at = next_review_date.map(|date| date.format("%Y-%m-%d").to_string());
+    let message = if !review_required {
+        None
+    } else if overdue {
+        Some(match next_review_due_at.as_deref() {
+            Some(date) => format!("Scheduled review overdue: {date}"),
+            None => "Scheduled review is required before publish.".to_string(),
+        })
+    } else {
+        next_review_due_at
+            .as_deref()
+            .map(|date| format!("Next scheduled review: {date}"))
+    };
+
+    Ok(DocumentTemplateScheduledReviewState {
+        review_required,
+        last_reviewed_at: last_reviewed_date.map(|date| date.format("%Y-%m-%d").to_string()),
+        next_review_due_at,
+        review_cycle_days,
+        overdue,
+        blocks_publish: overdue,
+        message,
+    })
+}
+
+fn validate_document_template_publish_scheduled_review(
+    template_type: &str,
+    scheduled_review: Option<&DocumentTemplateScheduledReviewState>,
+) -> Result<(), &'static str> {
+    if !document_template_scheduled_review_required(template_type) {
+        return Ok(());
+    }
+
+    match scheduled_review {
+        Some(review) if review.overdue => Err("document_template_review_overdue"),
+        Some(_) => Ok(()),
+        None => Err("document_template_review_required"),
+    }
 }
 
 fn document_template_approval_required_for_draft_change(
@@ -4575,6 +4902,82 @@ fn validate_document_template_publish_approval(
     }
 }
 
+fn parse_document_template_approval_requested_at(
+    value: &str,
+) -> Result<DateTime<Utc>, &'static str> {
+    DateTime::parse_from_rfc3339(value.trim())
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|_| "invalid_document_template_approval_requested_at")
+}
+
+fn document_template_approval_sla_state(
+    approval_status: &str,
+    approval_requested_at: Option<&str>,
+    assigned_approver: Option<&str>,
+    task_owner: Option<&str>,
+    sla_minutes: Option<u64>,
+    now: DateTime<Utc>,
+) -> Result<DocumentTemplateApprovalSlaState, &'static str> {
+    let assigned_approver = assigned_approver
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let task_owner = task_owner
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let is_waiting = matches!(
+        approval_status.trim(),
+        "" | "pending" | "requested" | "changes_requested" | "author_responded"
+    );
+    if !is_waiting {
+        return Ok(DocumentTemplateApprovalSlaState {
+            approval_age_minutes: None,
+            assigned_approver,
+            sla_minutes,
+            sla_breached: false,
+            alert_required: false,
+            task_owner,
+            message: None,
+        });
+    }
+
+    let approval_age_minutes = approval_requested_at
+        .map(parse_document_template_approval_requested_at)
+        .transpose()?
+        .map(|requested_at| now.signed_duration_since(requested_at).num_minutes().max(0) as u64);
+    let sla_breached = match (approval_age_minutes, sla_minutes) {
+        (Some(age), Some(limit)) if limit > 0 => age > limit,
+        _ => false,
+    };
+    let message = if sla_breached {
+        let age = approval_age_minutes.unwrap_or_default();
+        let approver = assigned_approver
+            .as_deref()
+            .unwrap_or("unassigned approver");
+        Some(format!(
+            "Approval SLA breached: waiting {age} minutes for {approver}."
+        ))
+    } else {
+        approval_age_minutes.map(|age| {
+            let approver = assigned_approver
+                .as_deref()
+                .unwrap_or("unassigned approver");
+            format!("Approval waiting {age} minutes for {approver}.")
+        })
+    };
+
+    Ok(DocumentTemplateApprovalSlaState {
+        approval_age_minutes,
+        assigned_approver,
+        sla_minutes,
+        sla_breached,
+        alert_required: sla_breached,
+        task_owner,
+        message,
+    })
+}
+
 fn document_template_approval_record(
     template_id: &str,
     template_type: &str,
@@ -4597,6 +5000,108 @@ fn document_template_approval_record(
             .then(|| None)
             .unwrap_or_else(|| Some(note.trim().to_string())),
     })
+}
+
+fn document_template_optional_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn document_template_required_change_request_note(note: &str) -> Result<String, &'static str> {
+    let note = note.trim();
+    if note.is_empty() {
+        return Err("document_template_change_request_note_required");
+    }
+    Ok(note.to_string())
+}
+
+fn document_template_approval_change_request_record(
+    template_id: &str,
+    template_type: &str,
+    note: &str,
+    author_response: Option<&str>,
+    resolution_note: Option<&str>,
+) -> Result<DocumentTemplateApprovalChangeRequest, &'static str> {
+    let template_type = validate_document_template_category(template_type)?;
+    if !document_template_approval_required(template_type) {
+        return Err("document_template_approval_not_required");
+    }
+
+    let note = document_template_required_change_request_note(note)?;
+    let author_response = document_template_optional_trimmed(author_response);
+    let resolution_note = document_template_optional_trimmed(resolution_note);
+    let state = if resolution_note.is_some() {
+        "resolved"
+    } else if author_response.is_some() {
+        "author_responded"
+    } else {
+        "changes_requested"
+    };
+    let request_id = format!("{}:change-request:1", template_id.trim());
+    let mut discussion = vec![DocumentTemplateApprovalDiscussionEntry {
+        entry_id: format!("{request_id}:request"),
+        action: "request_changes",
+        actor_role: "approver",
+        author: "current_user",
+        message: note.clone(),
+        resolution_state: "changes_requested",
+        created_at: "pending_persisted_timestamp",
+    }];
+
+    if let Some(response) = author_response.clone() {
+        discussion.push(DocumentTemplateApprovalDiscussionEntry {
+            entry_id: format!("{request_id}:author-response"),
+            action: "author_response",
+            actor_role: "author",
+            author: "template_author",
+            message: response,
+            resolution_state: "author_responded",
+            created_at: "pending_persisted_timestamp",
+        });
+    }
+
+    if let Some(resolution) = resolution_note {
+        discussion.push(DocumentTemplateApprovalDiscussionEntry {
+            entry_id: format!("{request_id}:resolution"),
+            action: "resolve_changes",
+            actor_role: "approver",
+            author: "current_user",
+            message: resolution,
+            resolution_state: "resolved",
+            created_at: "pending_persisted_timestamp",
+        });
+    }
+
+    Ok(DocumentTemplateApprovalChangeRequest {
+        request_id,
+        template_id: template_id.trim().to_string(),
+        template_type: template_type.to_string(),
+        state,
+        requested_by: "current_user",
+        requested_at: "pending_persisted_timestamp",
+        author_response,
+        resolved_by: (state == "resolved").then_some("current_user"),
+        resolved_at: (state == "resolved").then_some("pending_persisted_timestamp"),
+        discussion,
+    })
+}
+
+fn document_template_approval_record_for_change_request(
+    change_request: &DocumentTemplateApprovalChangeRequest,
+) -> DocumentTemplateApprovalRecord {
+    DocumentTemplateApprovalRecord {
+        template_id: change_request.template_id.clone(),
+        template_type: change_request.template_type.clone(),
+        status: change_request.state,
+        approver: change_request.requested_by,
+        approved_at: change_request.requested_at,
+        note: change_request
+            .discussion
+            .first()
+            .map(|entry| entry.message.clone()),
+    }
 }
 
 fn document_template_branding_required_fields() -> Vec<&'static str> {
@@ -5073,6 +5578,107 @@ fn validate_document_template_generation_status(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateExpirationState {
+    pub template_expires_at: Option<String>,
+    pub expired_clause_count: usize,
+    pub expiring_clause_count: usize,
+    pub expired: bool,
+    pub owner_notification_required: bool,
+    pub message: Option<String>,
+}
+
+fn parse_document_template_expiration_date(value: &str) -> Result<NaiveDate, &'static str> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("invalid_document_template_expiration_date");
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Ok(date);
+    }
+    DateTime::parse_from_rfc3339(value)
+        .map(|date| date.date_naive())
+        .map_err(|_| "invalid_document_template_expiration_date")
+}
+
+fn document_template_expiration_state(
+    draft: &DocumentTemplateEditorDraft,
+    now: DateTime<Utc>,
+) -> Result<DocumentTemplateExpirationState, &'static str> {
+    let today = now.date_naive();
+    let notification_cutoff = today + Duration::days(30);
+    let template_expires_at = draft
+        .expires_at
+        .as_deref()
+        .map(parse_document_template_expiration_date)
+        .transpose()?;
+    let template_expired = template_expires_at.is_some_and(|date| date < today);
+    let template_expiring =
+        template_expires_at.is_some_and(|date| date >= today && date <= notification_cutoff);
+    let mut expired_clause_count = 0;
+    let mut expiring_clause_count = 0;
+
+    for section in &draft.legal_sections {
+        let Some(expires_at) = section.expires_at.as_deref() else {
+            continue;
+        };
+        let expires_at = parse_document_template_expiration_date(expires_at)?;
+        if expires_at < today {
+            expired_clause_count += 1;
+        } else if expires_at <= notification_cutoff {
+            expiring_clause_count += 1;
+        }
+    }
+
+    let expired = template_expired || expired_clause_count > 0;
+    let owner_notification_required = expired || template_expiring || expiring_clause_count > 0;
+    let message = if template_expired {
+        template_expires_at.map(|date| format!("Template expired: {}", date.format("%Y-%m-%d")))
+    } else if expired_clause_count > 0 {
+        Some(format!(
+            "{expired_clause_count} legal clause expiration blocks generation."
+        ))
+    } else if template_expiring {
+        template_expires_at
+            .map(|date| format!("Template expires soon: {}", date.format("%Y-%m-%d")))
+    } else if expiring_clause_count > 0 {
+        Some(format!(
+            "{expiring_clause_count} legal clause expiration notice."
+        ))
+    } else {
+        None
+    };
+
+    Ok(DocumentTemplateExpirationState {
+        template_expires_at: template_expires_at.map(|date| date.format("%Y-%m-%d").to_string()),
+        expired_clause_count,
+        expiring_clause_count,
+        expired,
+        owner_notification_required,
+        message,
+    })
+}
+
+fn validate_document_template_generation_expiration(
+    draft: &DocumentTemplateEditorDraft,
+    allow_expired_generation: bool,
+    now: DateTime<Utc>,
+) -> Result<(), &'static str> {
+    if allow_expired_generation {
+        return Ok(());
+    }
+    let state = document_template_expiration_state(draft, now)?;
+    if state.template_expires_at.as_deref().is_some_and(|date| {
+        parse_document_template_expiration_date(date).is_ok_and(|date| date < now.date_naive())
+    }) {
+        return Err("document_template_expired");
+    }
+    if state.expired_clause_count > 0 {
+        return Err("document_template_clause_expired");
+    }
+    Ok(())
+}
+
 fn document_template_generation_watermarks(
     template_status: Option<&str>,
     generation_context: Option<&str>,
@@ -5412,6 +6018,9 @@ fn validate_document_template_editor_draft(
     if draft.template_body.trim().is_empty() {
         return Err("document_template_body_required");
     }
+    if let Some(expires_at) = draft.expires_at.as_deref() {
+        parse_document_template_expiration_date(expires_at)?;
+    }
     if !matches!(
         draft.page_settings.page_size.trim(),
         "letter" | "legal" | "a4"
@@ -5454,6 +6063,9 @@ fn validate_document_template_editor_draft(
             .is_some_and(|status| !matches!(status, "draft" | "pending" | "approved" | "rejected"))
         {
             return Err("invalid_document_template_legal_section_approval_status");
+        }
+        if let Some(expires_at) = section.expires_at.as_deref() {
+            parse_document_template_expiration_date(expires_at)?;
         }
     }
     if draft.signature_blocks.iter().any(|block| {
@@ -7605,18 +8217,21 @@ fn document_template_pdf_generation_contract_for_recipient(
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("pending-date");
 
+    let generated_document_id = Uuid::new_v4().to_string();
+    let file_name = document_template_output_file_name(
+        load_number,
+        template_type,
+        customer_name,
+        generated_date,
+        "pdf",
+        existing_file_names,
+    );
+
     Ok(DocumentTemplateGeneratedDocumentMetadata {
-        id: Uuid::new_v4().to_string(),
+        id: generated_document_id.clone(),
         template_id: template_id.to_string(),
         load_id: load_id.to_string(),
-        file_name: document_template_output_file_name(
-            load_number,
-            template_type,
-            customer_name,
-            generated_date,
-            "pdf",
-            existing_file_names,
-        ),
+        file_name,
         document_type: template_type.to_string(),
         content_type: "application/pdf",
         source: "generated_template",
@@ -7632,9 +8247,196 @@ fn document_template_pdf_generation_contract_for_recipient(
         signature_blocks: document_template_generated_signature_blocks(draft),
         legal_sections_preserved: document_template_has_controlled_terms(draft),
         watermarks,
+        storage_policy: document_template_output_storage_policy(
+            &generated_document_id,
+            &load_id.to_string(),
+            load_data,
+            "application/pdf",
+        ),
+        immutable_snapshot: document_template_generated_document_snapshot(
+            template_id,
+            "draft",
+            draft,
+            load_data,
+            &[
+                preview.rendered_header.as_str(),
+                preview.rendered_body.as_str(),
+                preview.rendered_footer.as_str(),
+                preview.rendered_terms.as_str(),
+            ],
+            "pdf",
+        ),
         output_validation,
         quality_check,
     })
+}
+
+fn document_template_output_storage_policy(
+    generated_document_id: &str,
+    load_id: &str,
+    load_data: &HashMap<String, String>,
+    content_type: &'static str,
+) -> DocumentTemplateOutputStoragePolicy {
+    let mut linked_records = vec![
+        DocumentTemplateOutputStorageLink {
+            record_type: "document".to_string(),
+            record_id: generated_document_id.to_string(),
+        },
+        DocumentTemplateOutputStorageLink {
+            record_type: "load".to_string(),
+            record_id: load_id.to_string(),
+        },
+    ];
+
+    for (record_type, data_key) in [
+        ("customer", "customer.id"),
+        ("customer", "customer.name"),
+        ("carrier", "carrier.id"),
+        ("carrier", "carrier.name"),
+        ("invoice", "invoice.id"),
+        ("task", "task.id"),
+    ] {
+        if linked_records
+            .iter()
+            .any(|link| link.record_type == record_type)
+        {
+            continue;
+        }
+        if let Some(record_id) = load_data
+            .get(data_key)
+            .map(String::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
+            linked_records.push(DocumentTemplateOutputStorageLink {
+                record_type: record_type.to_string(),
+                record_id: record_id.trim().to_string(),
+            });
+        }
+    }
+
+    DocumentTemplateOutputStoragePolicy {
+        storage_scope: "documents",
+        storage_state: "linked",
+        content_type,
+        retention_policy: "standard_document_retention",
+        purge_policy: "purge_after_retention_unless_legal_hold",
+        legal_hold_state: load_data
+            .get("document.legal_hold")
+            .map(String::as_str)
+            .filter(|value| matches!(value.trim(), "true" | "legal_hold" | "on_hold"))
+            .map(|_| "legal_hold")
+            .unwrap_or("not_on_hold"),
+        purge_blocked: true,
+        linked_records,
+    }
+}
+
+fn document_template_generated_document_snapshot(
+    template_id: &str,
+    template_version: &str,
+    draft: &DocumentTemplateEditorDraft,
+    load_data: &HashMap<String, String>,
+    rendered_parts: &[&str],
+    output_format: &str,
+) -> DocumentTemplateImmutableGeneratedSnapshot {
+    let actor = load_data
+        .get("document.generated_by")
+        .or_else(|| load_data.get("actor.email"))
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("system")
+        .trim()
+        .to_string();
+    let generated_at = load_data
+        .get("document.generated_at")
+        .or_else(|| load_data.get("load.date"))
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("pending-date")
+        .trim()
+        .to_string();
+
+    DocumentTemplateImmutableGeneratedSnapshot {
+        immutable: true,
+        template_id: template_id.to_string(),
+        template_version: template_version.to_string(),
+        data_snapshot_hash: document_template_data_snapshot_hash(load_data),
+        generated_file_hash: document_template_generated_file_hash(
+            template_id,
+            template_version,
+            draft,
+            rendered_parts,
+            output_format,
+        ),
+        actor,
+        generated_at,
+        edit_policy: "append_only_generated_document".to_string(),
+    }
+}
+
+fn document_template_data_snapshot_hash(load_data: &HashMap<String, String>) -> String {
+    let mut pairs = load_data.iter().collect::<Vec<_>>();
+    pairs.sort_by(|left, right| left.0.cmp(right.0));
+    let mut snapshot = String::new();
+    for (key, value) in pairs {
+        snapshot.push_str(key.trim());
+        snapshot.push('=');
+        snapshot.push_str(value.trim());
+        snapshot.push('\n');
+    }
+    document_template_hash_text("data", &snapshot)
+}
+
+fn document_template_generated_file_hash(
+    template_id: &str,
+    template_version: &str,
+    draft: &DocumentTemplateEditorDraft,
+    rendered_parts: &[&str],
+    output_format: &str,
+) -> String {
+    let mut snapshot = String::new();
+    snapshot.push_str(template_id.trim());
+    snapshot.push('\n');
+    snapshot.push_str(template_version.trim());
+    snapshot.push('\n');
+    snapshot.push_str(output_format.trim());
+    snapshot.push('\n');
+    snapshot.push_str(draft.template_type.as_deref().unwrap_or("custom").trim());
+    snapshot.push('\n');
+    for part in rendered_parts {
+        snapshot.push_str(part);
+        snapshot.push('\n');
+    }
+    document_template_hash_text("file", &snapshot)
+}
+
+fn document_template_hash_text(kind: &str, value: &str) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    kind.hash(&mut hasher);
+    value.hash(&mut hasher);
+    format!("dt-{kind}-{:016x}", hasher.finish())
+}
+
+fn validate_document_template_generated_document_immutable(
+    snapshot: &DocumentTemplateImmutableGeneratedSnapshot,
+    requested_template_id: &str,
+    requested_template_version: &str,
+    requested_data_snapshot_hash: &str,
+    requested_file_hash: &str,
+) -> Result<(), &'static str> {
+    if !snapshot.immutable {
+        return Err("document_template_generated_document_mutable");
+    }
+    if snapshot.template_id != requested_template_id
+        || snapshot.template_version != requested_template_version
+        || snapshot.data_snapshot_hash != requested_data_snapshot_hash
+    {
+        return Err("document_template_generated_document_snapshot_mismatch");
+    }
+    if snapshot.generated_file_hash != requested_file_hash {
+        return Err("document_template_generated_document_file_hash_mismatch");
+    }
+    Ok(())
 }
 
 fn document_template_accessibility_print_quality_check(
@@ -8074,6 +8876,8 @@ fn document_template_docx_export_contract_for_recipient(
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("pending-date");
 
+    let generated_document_id = Uuid::new_v4().to_string();
+
     Ok(DocumentTemplateDocxExportResponse {
         template_id: template_id.to_string(),
         load_id: load_id.to_string(),
@@ -8094,6 +8898,25 @@ fn document_template_docx_export_contract_for_recipient(
         legal_sections_preserved: document_template_has_controlled_terms(draft),
         signature_blocks_preserved: !draft.signature_blocks.is_empty(),
         watermarks,
+        storage_policy: document_template_output_storage_policy(
+            &generated_document_id,
+            &load_id.to_string(),
+            load_data,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        immutable_snapshot: document_template_generated_document_snapshot(
+            template_id,
+            "draft",
+            draft,
+            load_data,
+            &[
+                preview.rendered_header.as_str(),
+                preview.rendered_body.as_str(),
+                preview.rendered_footer.as_str(),
+                preview.rendered_terms.as_str(),
+            ],
+            "docx",
+        ),
         output_validation,
     })
 }
@@ -8987,6 +9810,13 @@ async fn generate_document_template_pdf(
     ) {
         return api_error(StatusCode::FORBIDDEN, error);
     }
+    if let Err(error) = validate_document_template_generation_expiration(
+        &draft,
+        request.allow_expired_generation.unwrap_or(false),
+        Utc::now(),
+    ) {
+        return api_error(StatusCode::FORBIDDEN, error);
+    }
     let watermarks = match document_template_generation_watermarks(
         request.template_status.as_deref(),
         request.generation_context.as_deref(),
@@ -9198,6 +10028,13 @@ async fn export_document_template_docx(
     if let Err(error) = validate_document_template_generation_status(
         request.template_status.as_deref().unwrap_or("active"),
         request.allow_inactive_generation.unwrap_or(false),
+    ) {
+        return api_error(StatusCode::FORBIDDEN, error);
+    }
+    if let Err(error) = validate_document_template_generation_expiration(
+        &draft,
+        request.allow_expired_generation.unwrap_or(false),
+        Utc::now(),
     ) {
         return api_error(StatusCode::FORBIDDEN, error);
     }
@@ -9554,6 +10391,9 @@ async fn update_document_template_state(
         &request.target_status,
         request.template_type.as_deref(),
         request.approval_status.as_deref(),
+        request.last_reviewed_at.as_deref(),
+        request.next_review_due_at.as_deref(),
+        request.review_cycle_days,
         request.branding.as_ref(),
         request.recipient_controls.as_ref(),
         request.required_document_mappings.as_deref(),
@@ -9608,12 +10448,38 @@ async fn approve_document_template(
         return response;
     }
 
-    match document_template_approval_record(
-        &template_id,
-        &request.template_type,
-        request.note.as_deref().unwrap_or_default(),
-    ) {
-        Ok(approval) => {
+    let action = request
+        .action
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("approve");
+    let approval_result = match action {
+        "approve" | "" => document_template_approval_record(
+            &template_id,
+            &request.template_type,
+            request.note.as_deref().unwrap_or_default(),
+        )
+        .map(|approval| (approval, None)),
+        "request_changes" | "author_response" | "resolve_changes" => {
+            document_template_approval_change_request_record(
+                &template_id,
+                &request.template_type,
+                request.note.as_deref().unwrap_or_default(),
+                request.author_response.as_deref(),
+                request.resolution_note.as_deref(),
+            )
+            .map(|change_request| {
+                (
+                    document_template_approval_record_for_change_request(&change_request),
+                    Some(change_request),
+                )
+            })
+        }
+        _ => Err("invalid_document_template_approval_action"),
+    };
+
+    match approval_result {
+        Ok((approval, change_request)) => {
             let correlation_id = correlation_id_from_headers(&headers);
             if let Err(error) = write_document_template_audit(
                 state.db.as_ref(),
@@ -9625,7 +10491,12 @@ async fn approve_document_template(
                 serde_json::json!({
                     "template_type": approval.template_type.as_str(),
                     "approval_status": approval.status,
+                    "approval_action": action,
                     "note": approval.note.as_deref(),
+                    "existing_change_request_id": request.change_request_id.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+                    "change_request_id": change_request.as_ref().map(|request| request.request_id.as_str()),
+                    "change_request_state": change_request.as_ref().map(|request| request.state),
+                    "discussion_entry_count": change_request.as_ref().map(|request| request.discussion.len()),
                 }),
             )
             .await
@@ -9635,6 +10506,7 @@ async fn approve_document_template(
             Json(DocumentTemplateApprovalResponse {
                 template_id,
                 approval,
+                change_request,
             })
             .into_response()
         }
@@ -10090,6 +10962,13 @@ mod tests {
                 status: "draft".to_string(),
                 template_type: "invoice".to_string(),
                 approval_status: Some("pending".to_string()),
+                approval_requested_at: None,
+                assigned_approver: None,
+                approval_task_owner: None,
+                approval_sla_minutes: None,
+                approval_sla: None,
+                scheduled_review: None,
+                expired: false,
                 assignment_valid: false,
                 dependency_blocked: true,
                 output_validation,
@@ -10100,6 +10979,21 @@ mod tests {
                 status: "active".to_string(),
                 template_type: "bol".to_string(),
                 approval_status: None,
+                approval_requested_at: None,
+                assigned_approver: None,
+                approval_task_owner: None,
+                approval_sla_minutes: None,
+                approval_sla: None,
+                scheduled_review: Some(DocumentTemplateScheduledReviewState {
+                    review_required: true,
+                    last_reviewed_at: Some("2026-05-01".to_string()),
+                    next_review_due_at: Some("2026-08-01".to_string()),
+                    review_cycle_days: Some(90),
+                    overdue: false,
+                    blocks_publish: false,
+                    message: Some("Next scheduled review: 2026-08-01".to_string()),
+                }),
+                expired: false,
                 assignment_valid: true,
                 dependency_blocked: false,
                 output_validation: DocumentTemplateOutputValidationResult {
@@ -10331,6 +11225,7 @@ mod tests {
         let draft = DocumentTemplateEditorDraft {
             template_type: Some("custom".to_string()),
             template_body: "Pay {carrier.name}".to_string(),
+            expires_at: None,
             header: "Saber Logistics".to_string(),
             footer: "Generated by Saber TMS".to_string(),
             logo_url: Some("/brand/logo.png".to_string()),
@@ -10378,6 +11273,7 @@ mod tests {
                     body: "Standard terms apply.".to_string(),
                     version: "v1".to_string(),
                     approval_status: Some("approved".to_string()),
+                    expires_at: None,
                 },
                 DocumentTemplateLegalSection {
                     section_type: "insurance_language".to_string(),
@@ -10385,6 +11281,7 @@ mod tests {
                     body: "Carrier must maintain required insurance.".to_string(),
                     version: "v3".to_string(),
                     approval_status: Some("approved".to_string()),
+                    expires_at: None,
                 },
                 DocumentTemplateLegalSection {
                     section_type: "payment_terms".to_string(),
@@ -10392,6 +11289,7 @@ mod tests {
                     body: "Payment due in 30 days.".to_string(),
                     version: "v2".to_string(),
                     approval_status: Some("approved".to_string()),
+                    expires_at: None,
                 },
                 DocumentTemplateLegalSection {
                     section_type: "claims_language".to_string(),
@@ -10399,6 +11297,7 @@ mod tests {
                     body: "Claims must be filed in writing.".to_string(),
                     version: "v1".to_string(),
                     approval_status: Some("approved".to_string()),
+                    expires_at: None,
                 },
             ],
             ..DocumentTemplateEditorDraft::default()
@@ -10413,6 +11312,7 @@ mod tests {
                 body: "Uncontrolled legal text.".to_string(),
                 version: "v1".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..draft.clone()
         };
@@ -10428,6 +11328,7 @@ mod tests {
                 body: " ".to_string(),
                 version: "v1".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..draft
         };
@@ -10448,6 +11349,7 @@ mod tests {
                 body: "Payment due in 30 days.".to_string(),
                 version: "v1".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..DocumentTemplateEditorDraft::default()
         };
@@ -10458,6 +11360,7 @@ mod tests {
                 body: "Payment due in 15 days.".to_string(),
                 version: "v2".to_string(),
                 approval_status: Some("pending".to_string()),
+                expires_at: None,
             }],
             ..original.clone()
         };
@@ -11393,6 +12296,165 @@ mod tests {
     }
 
     #[test]
+    fn document_template_output_storage_policy_links_generated_pdf_and_docx_retention() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body: "Invoice {{load.number}} for {{customer.name}} total $1,250.00"
+                .to_string(),
+            header: "Saber Logistics Invoice".to_string(),
+            footer: "Generated from template".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_id = Uuid::from_u128(88);
+        let load_data = HashMap::from([
+            ("load.number".to_string(), "SBR-555".to_string()),
+            ("customer.name".to_string(), "Acme Foods".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+        ]);
+
+        let pdf = document_template_pdf_generation_contract(
+            "tmpl-invoice",
+            load_id,
+            &draft,
+            &load_data,
+            &[],
+            Vec::new(),
+        )
+        .expect("pdf generation should attach output storage policy");
+        let docx = document_template_docx_export_contract(
+            "tmpl-invoice",
+            load_id,
+            &draft,
+            &load_data,
+            &[],
+            Vec::new(),
+        )
+        .expect("docx export should attach output storage policy");
+
+        assert_eq!(pdf.storage_policy.storage_scope, "documents");
+        assert_eq!(pdf.storage_policy.storage_state, "linked");
+        assert_eq!(
+            pdf.storage_policy.retention_policy,
+            "standard_document_retention"
+        );
+        assert_eq!(
+            pdf.storage_policy.purge_policy,
+            "purge_after_retention_unless_legal_hold"
+        );
+        assert_eq!(pdf.storage_policy.legal_hold_state, "not_on_hold");
+        assert!(pdf.storage_policy.purge_blocked);
+        assert_eq!(
+            pdf.storage_policy.linked_records,
+            vec![
+                DocumentTemplateOutputStorageLink {
+                    record_type: "document".to_string(),
+                    record_id: pdf.id.clone(),
+                },
+                DocumentTemplateOutputStorageLink {
+                    record_type: "load".to_string(),
+                    record_id: load_id.to_string(),
+                },
+                DocumentTemplateOutputStorageLink {
+                    record_type: "customer".to_string(),
+                    record_id: "Acme Foods".to_string(),
+                },
+            ]
+        );
+        assert_eq!(docx.storage_policy.content_type, docx.content_type);
+        assert!(docx
+            .storage_policy
+            .linked_records
+            .iter()
+            .any(|link| link.record_type == "load" && link.record_id == load_id.to_string()));
+    }
+
+    #[test]
+    fn document_template_generated_document_snapshot_preserves_immutable_generation_evidence() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body: "Invoice {{load.number}} for {{customer.name}} total $1,250.00"
+                .to_string(),
+            header: "Saber Logistics Invoice".to_string(),
+            footer: "Generated from template".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_id = Uuid::from_u128(89);
+        let load_data = HashMap::from([
+            ("load.number".to_string(), "SBR-889".to_string()),
+            ("customer.name".to_string(), "Acme Foods".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+            (
+                "document.generated_by".to_string(),
+                "ops@saber.test".to_string(),
+            ),
+        ]);
+
+        let generated = document_template_pdf_generation_contract(
+            "tmpl-invoice",
+            load_id,
+            &draft,
+            &load_data,
+            &[],
+            Vec::new(),
+        )
+        .expect("pdf generation should attach immutable snapshot");
+
+        assert!(generated.immutable_snapshot.immutable);
+        assert_eq!(generated.immutable_snapshot.template_id, "tmpl-invoice");
+        assert_eq!(generated.immutable_snapshot.template_version, "draft");
+        assert_eq!(generated.immutable_snapshot.actor, "ops@saber.test");
+        assert_eq!(
+            generated.immutable_snapshot.generated_at,
+            "2026-05-31T12:00:00Z"
+        );
+        assert!(!generated.immutable_snapshot.data_snapshot_hash.is_empty());
+        assert!(!generated.immutable_snapshot.generated_file_hash.is_empty());
+        assert_eq!(
+            validate_document_template_generated_document_immutable(
+                &generated.immutable_snapshot,
+                "tmpl-invoice",
+                "draft",
+                &generated.immutable_snapshot.data_snapshot_hash,
+                &generated.immutable_snapshot.generated_file_hash,
+            ),
+            Ok(())
+        );
+
+        let mut edited_draft = draft.clone();
+        edited_draft.template_body.push_str(" Late fee waived.");
+        let edited = document_template_pdf_generation_contract(
+            "tmpl-invoice",
+            load_id,
+            &edited_draft,
+            &load_data,
+            &[],
+            Vec::new(),
+        )
+        .expect("edited generation should produce a new immutable snapshot");
+
+        assert_ne!(
+            edited.immutable_snapshot.generated_file_hash,
+            generated.immutable_snapshot.generated_file_hash
+        );
+        assert_eq!(
+            validate_document_template_generated_document_immutable(
+                &generated.immutable_snapshot,
+                "tmpl-invoice",
+                "draft",
+                &generated.immutable_snapshot.data_snapshot_hash,
+                &edited.immutable_snapshot.generated_file_hash,
+            ),
+            Err("document_template_generated_document_file_hash_mismatch")
+        );
+    }
+
+    #[test]
     fn document_template_accessibility_and_print_quality_checks_cover_common_document_types() {
         let good = document_template_accessibility_print_quality_check(
             DocumentTemplateQualityCheckRequest {
@@ -12321,6 +13383,7 @@ mod tests {
                     body: "Payment due in 30 days.".to_string(),
                     version: "v1".to_string(),
                     approval_status: Some("approved".to_string()),
+                    expires_at: None,
                 }],
                 page_settings: DocumentTemplatePageSettings {
                     page_size: "letter".to_string(),
@@ -12349,6 +13412,7 @@ mod tests {
                     body: "Payment due in 15 days.".to_string(),
                     version: "v2".to_string(),
                     approval_status: Some("pending".to_string()),
+                    expires_at: None,
                 }],
                 page_settings: DocumentTemplatePageSettings {
                     page_size: "legal".to_string(),
@@ -12590,6 +13654,50 @@ mod tests {
     }
 
     #[test]
+    fn document_template_expiration_blocks_generation_and_notifies_owner() {
+        let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .expect("fixed test date")
+            .with_timezone(&Utc);
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body: "Invoice terms".to_string(),
+            expires_at: Some("2026-05-31".to_string()),
+            legal_sections: vec![DocumentTemplateLegalSection {
+                section_type: "payment_terms".to_string(),
+                label: "Payment terms".to_string(),
+                body: "Pay within 30 days.".to_string(),
+                version: "v1".to_string(),
+                approval_status: Some("approved".to_string()),
+                expires_at: Some("2026-06-10".to_string()),
+            }],
+            ..Default::default()
+        };
+
+        let state =
+            document_template_expiration_state(&draft, now).expect("expiration should evaluate");
+        assert!(state.expired);
+        assert_eq!(state.template_expires_at.as_deref(), Some("2026-05-31"));
+        assert_eq!(state.expiring_clause_count, 1);
+        assert!(state.owner_notification_required);
+        assert_eq!(
+            validate_document_template_generation_expiration(&draft, false, now),
+            Err("document_template_expired")
+        );
+        assert_eq!(
+            validate_document_template_generation_expiration(&draft, true, now),
+            Ok(())
+        );
+
+        let mut clause_expired = draft.clone();
+        clause_expired.expires_at = Some("2026-07-01".to_string());
+        clause_expired.legal_sections[0].expires_at = Some("2026-05-20".to_string());
+        assert_eq!(
+            validate_document_template_generation_expiration(&clause_expired, false, now),
+            Err("document_template_clause_expired")
+        );
+    }
+
+    #[test]
     fn document_template_deprecation_planning_warns_and_requires_replacement_or_exception() {
         let mappings = vec![DocumentTemplateRequiredDocumentMapping {
             mapping_id: "map-1".to_string(),
@@ -12612,6 +13720,9 @@ mod tests {
                 Some("approved"),
                 None,
                 None,
+                None,
+                None,
+                None,
                 Some(&mappings),
                 Some("Retiring outdated invoice wording"),
                 None,
@@ -12627,6 +13738,9 @@ mod tests {
             "retired",
             Some("invoice"),
             Some("approved"),
+            None,
+            None,
+            None,
             None,
             None,
             Some(&mappings),
@@ -12677,6 +13791,84 @@ mod tests {
     }
 
     #[test]
+    fn document_template_approval_change_requests_preserve_discussion_history() {
+        let change_request = document_template_approval_change_request_record(
+            "tmpl-1",
+            "invoice",
+            "Update the payment terms before approval.",
+            Some("Payment terms updated in section 4."),
+            Some("Requested changes verified."),
+        )
+        .expect("change request discussion should be accepted");
+
+        assert_eq!(change_request.template_id, "tmpl-1");
+        assert_eq!(change_request.template_type, "invoice");
+        assert_eq!(change_request.state, "resolved");
+        assert_eq!(
+            change_request.author_response.as_deref(),
+            Some("Payment terms updated in section 4.")
+        );
+        assert_eq!(change_request.discussion.len(), 3);
+        assert_eq!(change_request.discussion[0].action, "request_changes");
+        assert_eq!(change_request.discussion[0].actor_role, "approver");
+        assert_eq!(
+            change_request.discussion[0].message,
+            "Update the payment terms before approval."
+        );
+        assert_eq!(change_request.discussion[1].action, "author_response");
+        assert_eq!(change_request.discussion[1].actor_role, "author");
+        assert_eq!(change_request.discussion[2].action, "resolve_changes");
+        assert_eq!(change_request.discussion[2].resolution_state, "resolved");
+
+        assert_eq!(
+            document_template_approval_change_request_record("tmpl-1", "invoice", "", None, None),
+            Err("document_template_change_request_note_required")
+        );
+    }
+
+    #[test]
+    fn document_template_approval_sla_tracks_age_approver_and_breach_alerts() {
+        let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .expect("fixed test date")
+            .with_timezone(&Utc);
+        let breached = document_template_approval_sla_state(
+            "pending",
+            Some("2026-06-01T08:30:00Z"),
+            Some("approver@saber.test"),
+            Some("owner@saber.test"),
+            Some(120),
+            now,
+        )
+        .expect("sla should evaluate");
+
+        assert_eq!(breached.approval_age_minutes, Some(210));
+        assert_eq!(
+            breached.assigned_approver.as_deref(),
+            Some("approver@saber.test")
+        );
+        assert!(breached.sla_breached);
+        assert!(breached.alert_required);
+        assert_eq!(breached.task_owner.as_deref(), Some("owner@saber.test"));
+        assert_eq!(
+            breached.message.as_deref(),
+            Some("Approval SLA breached: waiting 210 minutes for approver@saber.test.")
+        );
+
+        let approved = document_template_approval_sla_state(
+            "approved",
+            Some("2026-06-01T08:30:00Z"),
+            Some("approver@saber.test"),
+            Some("owner@saber.test"),
+            Some(120),
+            now,
+        )
+        .expect("approved templates should not breach");
+        assert_eq!(approved.approval_age_minutes, None);
+        assert!(!approved.sla_breached);
+        assert!(!approved.alert_required);
+    }
+
+    #[test]
     fn document_template_publish_blocks_when_required_approval_is_missing() {
         assert_eq!(
             validate_document_template_publish_approval("invoice", None),
@@ -12694,6 +13886,96 @@ mod tests {
             validate_document_template_publish_approval("custom", None),
             Ok(())
         );
+    }
+
+    #[test]
+    fn document_template_scheduled_review_blocks_publish_when_overdue() {
+        let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .expect("fixed test date")
+            .with_timezone(&Utc);
+
+        let overdue = document_template_scheduled_review_state(
+            "invoice",
+            None,
+            Some("2026-05-31"),
+            Some(365),
+            now,
+        )
+        .expect("review state should evaluate");
+        assert!(overdue.review_required);
+        assert_eq!(overdue.next_review_due_at.as_deref(), Some("2026-05-31"));
+        assert!(overdue.overdue);
+        assert_eq!(
+            validate_document_template_publish_scheduled_review("invoice", Some(&overdue)),
+            Err("document_template_review_overdue")
+        );
+
+        let current = document_template_scheduled_review_state(
+            "invoice",
+            Some("2026-05-20"),
+            None,
+            Some(30),
+            now,
+        )
+        .expect("review state should derive next due date");
+        assert_eq!(current.next_review_due_at.as_deref(), Some("2026-06-19"));
+        assert!(!current.overdue);
+        assert_eq!(
+            validate_document_template_publish_scheduled_review("invoice", Some(&current)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_document_template_publish_scheduled_review("custom", None),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn document_template_health_status_classifies_ready_blocked_and_expired_states() {
+        let ready = document_template_health_status(DocumentTemplateHealthInput {
+            status: "active",
+            approval_required: true,
+            approval_status: Some("approved"),
+            assignment_valid: true,
+            dependency_blocked: false,
+            output_valid: true,
+            expired: false,
+        });
+        assert_eq!(ready.code, "ready");
+        assert_eq!(ready.label, "Ready");
+
+        let needs_approval = document_template_health_status(DocumentTemplateHealthInput {
+            status: "draft",
+            approval_required: true,
+            approval_status: Some("pending"),
+            assignment_valid: true,
+            dependency_blocked: false,
+            output_valid: true,
+            expired: false,
+        });
+        assert_eq!(needs_approval.code, "needs_approval");
+
+        let broken_assignment = document_template_health_status(DocumentTemplateHealthInput {
+            status: "active",
+            approval_required: false,
+            approval_status: None,
+            assignment_valid: false,
+            dependency_blocked: false,
+            output_valid: true,
+            expired: false,
+        });
+        assert_eq!(broken_assignment.code, "broken_assignment");
+
+        let expired = document_template_health_status(DocumentTemplateHealthInput {
+            status: "active",
+            approval_required: false,
+            approval_status: None,
+            assignment_valid: true,
+            dependency_blocked: false,
+            output_valid: true,
+            expired: true,
+        });
+        assert_eq!(expired.code, "expired");
     }
 
     #[test]
@@ -12808,6 +14090,9 @@ mod tests {
             "active",
             Some("customer_quote"),
             Some("approved"),
+            Some("2026-05-01"),
+            Some("2026-12-31"),
+            Some(365),
             Some(&branding),
             Some(&controls),
             None,
@@ -13185,6 +14470,7 @@ mod tests {
             template_body:
                 "Invoice {{load.number}} for {{customer.name}} total {{pricing.total_rate}}"
                     .to_string(),
+            expires_at: None,
             header: "Saber Logistics".to_string(),
             footer: "Thank you".to_string(),
             logo_url: Some("/assets/company-logo.png".to_string()),
@@ -13292,6 +14578,7 @@ mod tests {
                 body: "Payment due in 30 days.".to_string(),
                 version: "v2".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..DocumentTemplateEditorDraft::default()
         };
@@ -13362,6 +14649,7 @@ mod tests {
                 body: "Payment due in 30 days.".to_string(),
                 version: "v2".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..DocumentTemplateEditorDraft::default()
         };
@@ -13429,6 +14717,7 @@ mod tests {
                 body: "Payment due in 30 days.".to_string(),
                 version: "v3".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..DocumentTemplateEditorDraft::default()
         };
@@ -13690,6 +14979,7 @@ mod tests {
                 body: "Pay within 30 days.".to_string(),
                 version: "v3".to_string(),
                 approval_status: Some("approved".to_string()),
+                expires_at: None,
             }],
             ..DocumentTemplateEditorDraft::default()
         };
