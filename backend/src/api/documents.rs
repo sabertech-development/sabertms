@@ -6,8 +6,10 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::Sha256;
 use sqlx::{FromRow, PgPool};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -22,12 +24,50 @@ use crate::{
 pub fn document_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_documents).post(upload_document))
+        .route("/batch", post(upload_document_batch))
         .route("/email/ingest", post(ingest_email_documents))
         .route("/stloads/sync", post(sync_stloads_documents))
         .route("/billing/handoff", post(create_document_billing_handoff))
         .route(
+            "/billing/packet-readiness",
+            post(check_document_billing_packet_readiness),
+        )
+        .route(
+            "/claims/packet-readiness",
+            post(check_document_claims_packet_readiness),
+        )
+        .route(
             "/compliance/handoff",
             post(create_document_compliance_handoff),
+        )
+        .route(
+            "/observability/events",
+            post(record_document_observability_event),
+        )
+        .route(
+            "/subscription-events",
+            post(record_document_subscription_event),
+        )
+        .route(
+            "/webhooks/deliveries",
+            post(record_document_webhook_delivery),
+        )
+        .route(
+            "/webhooks/deliveries/:delivery_id",
+            get(get_document_webhook_delivery),
+        )
+        .route("/imports/legacy", post(import_legacy_documents))
+        .route("/imports/legacy/:batch_id", get(get_document_legacy_import))
+        .route("/intake", get(list_document_intake))
+        .route("/tags", get(list_document_tags))
+        .route(
+            "/classification-rules",
+            get(list_document_classification_rules).post(save_document_classification_rule),
+        )
+        .route(
+            "/compliance/validation-rules",
+            get(list_document_compliance_validation_rules)
+                .post(save_document_compliance_validation_rule),
         )
         .route("/export", post(export_documents))
         .route("/bulk", post(bulk_document_action))
@@ -38,6 +78,14 @@ pub fn document_routes() -> Router<AppState> {
             post(download_document_package),
         )
         .route("/requests", post(create_document_request))
+        .route(
+            "/request-templates",
+            get(list_document_request_templates).post(create_document_request_template),
+        )
+        .route(
+            "/request-templates/:template_id/send",
+            post(send_document_request_template),
+        )
         .route("/requests/:request_id", get(get_document_request))
         .route(
             "/requests/:request_id/reminders",
@@ -56,7 +104,22 @@ pub fn document_routes() -> Router<AppState> {
             "/:id/notes/:note_id",
             patch(update_document_note).delete(delete_document_note),
         )
+        .route(
+            "/:id/annotations",
+            get(list_document_annotations).post(create_document_annotation),
+        )
+        .route(
+            "/:id/annotations/:annotation_id",
+            patch(update_document_annotation).delete(delete_document_annotation),
+        )
+        .route(
+            "/:id/annotations/:annotation_id/resolve",
+            post(resolve_document_annotation),
+        )
+        .route("/:id/timeline", get(get_document_timeline))
         .route("/:id/audit", get(get_document_audit))
+        .route("/:id/graph", get(get_document_relationship_graph))
+        .route("/:id/compare", get(compare_document))
         .route("/:id", get(get_document))
         .route(
             "/:id/photo-metadata",
@@ -73,6 +136,14 @@ pub fn document_routes() -> Router<AppState> {
         .route(
             "/:id/matching-confidence",
             get(get_document_matching_confidence).put(update_document_matching_confidence),
+        )
+        .route(
+            "/:id/recognized-codes",
+            get(list_document_recognized_codes).post(record_document_recognized_codes),
+        )
+        .route(
+            "/:id/compliance/validate",
+            post(validate_document_compliance),
         )
         .route(
             "/:id/matching-conflicts",
@@ -94,6 +165,14 @@ pub fn document_routes() -> Router<AppState> {
             "/:id/visibility",
             get(get_document_visibility).put(update_document_visibility),
         )
+        .route(
+            "/:id/portal-publications",
+            get(list_document_portal_publications).post(publish_document_to_portal),
+        )
+        .route(
+            "/:id/portal-publications/:publication_id/unpublish",
+            post(unpublish_document_from_portal),
+        )
         .route("/:id/duplicates/mark", post(mark_document_duplicate))
         .route("/:id/archive", post(archive_document))
         .route("/:id/delete", post(delete_document))
@@ -101,7 +180,12 @@ pub fn document_routes() -> Router<AppState> {
         .route("/:id/purge", post(purge_document))
         .route("/:id/download", post(download_document))
         .route("/:id/split", post(split_document))
+        .route("/:id/page-operations", post(apply_document_page_operations))
         .route("/:id/share", post(share_document))
+        .route(
+            "/:id/tags",
+            get(get_document_tags).put(update_document_tags),
+        )
         .route("/:id/links", post(link_document))
         .route("/:id/links/:link_id", delete(unlink_document))
         .route("/:id/preview", get(preview_document))
@@ -115,11 +199,16 @@ pub fn document_routes() -> Router<AppState> {
             get(get_document_retention).post(update_document_retention),
         )
         .route(
+            "/:id/storage-lifecycle",
+            post(apply_document_storage_lifecycle),
+        )
+        .route(
             "/:id/legal-hold",
             get(get_document_legal_hold).put(update_document_legal_hold),
         )
         .route("/:id/text", get(get_document_text))
         .route("/:id/text/extract", post(extract_document_text))
+        .route("/:id/classify", post(classify_document))
         .route(
             "/:id/versions",
             get(list_document_versions).post(create_document_version),
@@ -130,6 +219,8 @@ pub fn document_routes() -> Router<AppState> {
 const DEFAULT_DOCUMENT_LIST_LIMIT: i64 = 50;
 const MAX_DOCUMENT_LIST_LIMIT: i64 = 100;
 const MAX_DOCUMENT_UPLOAD_BYTES: i64 = 50 * 1024 * 1024;
+const MAX_DOCUMENT_BATCH_UPLOAD_FILES: usize = 25;
+const MAX_DOCUMENT_TAGS_PER_DOCUMENT: usize = 6;
 
 const DOCUMENT_PERMISSION_VIEW: &str = "documents.view";
 const DOCUMENT_PERMISSION_UPLOAD: &str = "documents.upload";
@@ -181,6 +272,27 @@ struct DocumentListQuery {
     carrier: Option<String>,
     date: Option<String>,
     age: Option<String>,
+    tag: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DocumentIntakeQuery {
+    source: Option<String>,
+    state: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DocumentTimelineQuery {
+    event_type: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DocumentCompareQuery {
+    target_document_id: Option<Uuid>,
+    left_version_id: Option<Uuid>,
+    right_version_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -195,6 +307,16 @@ pub struct DocumentUploadRequest {
     pub source: Option<String>,
     pub external_source_id: Option<String>,
     pub received_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentBatchUploadRequest {
+    pub files: Vec<DocumentUploadRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentTagAssignmentRequest {
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -256,12 +378,51 @@ pub struct DocumentBillingHandoffRequest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct DocumentBillingPacketReadinessRequest {
+    pub load_id: Option<Uuid>,
+    pub invoice_id: Option<Uuid>,
+    pub document_ids: Vec<Uuid>,
+    pub required_document_types: Option<Vec<String>>,
+    pub accessorial_proof_required: Option<bool>,
+    pub accessorial_document_types: Option<Vec<String>>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocumentClaimsPacketReadinessRequest {
+    pub claim_id: Option<Uuid>,
+    pub document_ids: Vec<Uuid>,
+    pub required_document_types: Option<Vec<String>>,
+    pub deadline: Option<String>,
+    pub customer_visible_required: Option<bool>,
+    pub carrier_visible_required: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct DocumentComplianceHandoffRequest {
     pub entity_type: String,
     pub entity_id: Option<Uuid>,
     pub document_ids: Vec<Uuid>,
     pub required_document_types: Option<Vec<String>>,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentComplianceValidationRuleRequest {
+    pub rule_name: String,
+    pub document_type: String,
+    pub required_fields: Vec<String>,
+    pub expiration_required: Option<bool>,
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentComplianceValidationRequest {
+    pub document_type: Option<String>,
+    pub fields: serde_json::Value,
+    pub expiration_date: Option<String>,
+    pub validation_source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -288,6 +449,69 @@ pub struct DocumentRequestCreateRequest {
     pub linked_record_id: Option<Uuid>,
     pub requested_document_types: Vec<String>,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentRequestTemplateRequest {
+    pub template_code: String,
+    pub template_name: String,
+    pub recipient_types: Vec<String>,
+    pub requested_document_types: Vec<String>,
+    pub channel: Option<String>,
+    pub subject: Option<String>,
+    pub message: String,
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentRequestTemplateSendRequest {
+    pub recipient_type: String,
+    pub recipient: String,
+    pub linked_record_type: String,
+    pub linked_record_id: Option<Uuid>,
+    pub channel: Option<String>,
+    pub message_overrides: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentClassificationRuleRequest {
+    pub rule_name: String,
+    pub document_type: String,
+    pub confidence: f64,
+    pub sender_contains: Option<String>,
+    pub file_name_contains: Option<String>,
+    pub ocr_text_contains: Option<String>,
+    pub source: Option<String>,
+    pub load_number_contains: Option<String>,
+    pub carrier_contains: Option<String>,
+    pub customer_contains: Option<String>,
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentClassificationSignalsRequest {
+    pub sender: Option<String>,
+    pub ocr_text: Option<String>,
+    pub load_number: Option<String>,
+    pub carrier: Option<String>,
+    pub customer: Option<String>,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentRecognizedCodesRequest {
+    pub extraction_source: Option<String>,
+    pub codes: Vec<DocumentRecognizedCodeRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentRecognizedCodeRequest {
+    pub code_type: String,
+    pub value: String,
+    pub confidence: f64,
+    pub source: Option<String>,
+    pub page_number: Option<i32>,
+    pub symbology: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -355,6 +579,23 @@ pub struct DocumentMergeRequest {
     pub document_type: String,
     pub document_ids: Vec<Uuid>,
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPageOperationRequest {
+    pub output_file_name: String,
+    pub reason: String,
+    pub operations: Vec<DocumentPageOperationItemRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPageOperationItemRequest {
+    pub operation_type: String,
+    pub page_start: i32,
+    pub page_end: i32,
+    pub rotation_degrees: Option<i32>,
+    pub target_order: Option<i32>,
+    pub document_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -444,6 +685,18 @@ pub struct DocumentVisibilityRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentPortalPublicationRequest {
+    pub recipient_type: String,
+    pub portal_reference: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPortalUnpublishRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentExpirationRequest {
     pub expiration_date: Option<String>,
     pub alert_days_before: Option<i32>,
@@ -457,6 +710,13 @@ pub struct DocumentRetentionRequest {
     pub retention_until: Option<String>,
     pub legal_hold: Option<bool>,
     pub policy_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentStorageLifecycleRequest {
+    pub target_storage_class: String,
+    pub current_storage_class: Option<String>,
+    pub reason: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -487,6 +747,38 @@ pub struct DocumentNoteDeleteRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentAnnotationRequest {
+    pub annotation_type: String,
+    pub page_number: i32,
+    pub anchor_text: Option<String>,
+    pub note: String,
+    pub color: Option<String>,
+    pub visibility: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentAnnotationUpdateRequest {
+    pub annotation_type: Option<String>,
+    pub page_number: Option<i32>,
+    pub anchor_text: Option<String>,
+    pub note: Option<String>,
+    pub color: Option<String>,
+    pub visibility: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentAnnotationDeleteRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentAnnotationResolutionRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentBulkActionRequest {
     pub action: String,
     pub document_ids: Vec<Uuid>,
@@ -500,6 +792,64 @@ pub struct DocumentExportRequest {
     pub format: Option<String>,
     pub recipient_type: Option<String>,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentObservabilityEventRequest {
+    pub event_type: String,
+    pub operation: String,
+    pub route: Option<String>,
+    pub document_id: Option<Uuid>,
+    pub failure_code: String,
+    pub failure_reason: Option<String>,
+    pub occurrence_count: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentSubscriptionEventRequest {
+    pub document_id: Option<Uuid>,
+    pub event_type: String,
+    pub linked_record_type: Option<String>,
+    pub linked_record_id: Option<Uuid>,
+    pub actor_email: Option<String>,
+    pub occurred_at: Option<String>,
+    pub payload: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentWebhookDeliveryRequest {
+    pub subscription_event_id: Option<Uuid>,
+    pub endpoint_url: String,
+    pub signing_secret_ref: String,
+    pub signing_secret: String,
+    pub delivery_state: Option<String>,
+    pub attempt_count: Option<i32>,
+    pub response_status: Option<i32>,
+    pub failure_reason: Option<String>,
+    pub next_retry_at: Option<String>,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentLegacyImportRequest {
+    pub migration_batch_id: Option<String>,
+    pub source_system: String,
+    pub documents: Vec<DocumentLegacyImportItemRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentLegacyImportItemRequest {
+    pub source_document_ref: String,
+    pub source_object_ref: String,
+    pub linked_record_type: String,
+    pub linked_record_id: Option<Uuid>,
+    pub document_type: String,
+    pub file_name: String,
+    pub content_type: String,
+    pub file_size_bytes: Option<i64>,
+    pub file_hash: Option<String>,
+    pub received_at: Option<String>,
+    pub metadata: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -525,6 +875,29 @@ struct NormalizedDocumentUpload {
     source: String,
     external_source_id: Option<String>,
     received_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DocumentControlledTag {
+    pub folder_code: &'static str,
+    pub folder_label: &'static str,
+    pub tag_code: &'static str,
+    pub tag_label: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentTagAssignment {
+    tag_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DocumentGraphRelatedRecord {
+    record_type: String,
+    record_id: Uuid,
+    label: String,
+    relationship: &'static str,
+    via_record_type: Option<String>,
+    via_record_id: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -606,12 +979,57 @@ struct NormalizedDocumentBillingHandoff {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentBillingPacketReadiness {
+    load_id: Uuid,
+    invoice_id: Option<Uuid>,
+    document_ids: Vec<Uuid>,
+    required_document_types: Vec<String>,
+    accessorial_proof_required: bool,
+    accessorial_document_types: Vec<String>,
+    reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentClaimsPacketReadiness {
+    claim_id: Uuid,
+    document_ids: Vec<Uuid>,
+    required_document_types: Vec<String>,
+    deadline: NaiveDate,
+    customer_visible_required: bool,
+    carrier_visible_required: bool,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DocumentClaimsPacketVisibilityEvidence {
+    customer_visible: bool,
+    carrier_visible: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentComplianceHandoff {
     entity_type: String,
     entity_id: Uuid,
     document_ids: Vec<Uuid>,
     required_document_types: Vec<String>,
     reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentComplianceValidationRule {
+    rule_name: String,
+    document_type: String,
+    required_fields: Vec<String>,
+    expiration_required: bool,
+    active: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentComplianceValidation {
+    document_type: Option<String>,
+    fields: serde_json::Value,
+    expiration_date: Option<NaiveDate>,
+    validation_source: String,
 }
 
 #[derive(Debug, Clone)]
@@ -647,6 +1065,69 @@ struct NormalizedDocumentRequestCreate {
     requested_document_types: Vec<String>,
     message: Option<String>,
     response_state: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentRequestTemplate {
+    template_code: String,
+    template_name: String,
+    recipient_types: Vec<String>,
+    requested_document_types: Vec<String>,
+    channel: String,
+    subject: Option<String>,
+    message: String,
+    active: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentRequestTemplateSend {
+    recipient_type: String,
+    recipient: String,
+    channel: String,
+    linked_record_type: String,
+    linked_record_id: Uuid,
+    requested_document_types: Vec<String>,
+    message: String,
+}
+
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentClassificationRule {
+    rule_name: String,
+    document_type: String,
+    confidence: f64,
+    sender_contains: Option<String>,
+    file_name_contains: Option<String>,
+    ocr_text_contains: Option<String>,
+    source: Option<String>,
+    load_number_contains: Option<String>,
+    carrier_contains: Option<String>,
+    customer_contains: Option<String>,
+    active: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentClassificationSignals {
+    sender: Option<String>,
+    ocr_text: Option<String>,
+    load_number: Option<String>,
+    carrier: Option<String>,
+    customer: Option<String>,
+    source: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentRecognizedCodes {
+    codes: Vec<NormalizedDocumentRecognizedCode>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct NormalizedDocumentRecognizedCode {
+    code_type: String,
+    value: String,
+    confidence: f64,
+    source: String,
+    page_number: Option<i32>,
+    symbology: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -722,6 +1203,23 @@ struct NormalizedDocumentMerge {
     document_type: String,
     document_ids: Vec<Uuid>,
     reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentPageOperation {
+    output_file_name: String,
+    reason: String,
+    operations: Vec<NormalizedDocumentPageOperationItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedDocumentPageOperationItem {
+    operation_type: String,
+    page_start: i32,
+    page_end: i32,
+    rotation_degrees: Option<i32>,
+    target_order: Option<i32>,
+    document_type: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -813,6 +1311,18 @@ struct NormalizedDocumentVisibility {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentPortalPublication {
+    recipient_type: String,
+    portal_reference: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentPortalUnpublish {
+    reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentRetention {
     retention_class: String,
     retention_until: NaiveDate,
@@ -820,6 +1330,17 @@ struct NormalizedDocumentRetention {
     purge_allowed: bool,
     purge_block_reason: Option<String>,
     policy_reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentStorageLifecycle {
+    current_storage_class: String,
+    target_storage_class: String,
+    access_state: String,
+    transition_reason: String,
+    retention_class: Option<String>,
+    retention_until: NaiveDate,
+    legal_hold: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -862,6 +1383,37 @@ struct NormalizedDocumentNoteUpdate {
     reason: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentAnnotation {
+    annotation_type: String,
+    page_number: i32,
+    anchor_text: Option<String>,
+    note: String,
+    redacted_note: String,
+    color: Option<String>,
+    visibility: String,
+    published: bool,
+    reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentAnnotationUpdate {
+    annotation_type: Option<String>,
+    page_number: Option<i32>,
+    anchor_text: Option<String>,
+    note: Option<String>,
+    redacted_note: Option<String>,
+    color: Option<String>,
+    visibility: Option<String>,
+    published: Option<bool>,
+    reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentAnnotationResolution {
+    reason: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DocumentBulkAction {
     Approve,
@@ -887,6 +1439,68 @@ struct NormalizedDocumentExport {
     format: String,
     recipient_type: String,
     reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentObservabilityEvent {
+    event_type: String,
+    operation: String,
+    route: Option<String>,
+    document_id: Option<Uuid>,
+    failure_code: String,
+    failure_reason: Option<String>,
+    occurrence_count: i32,
+    alert_threshold: i32,
+    alert_state: String,
+    severity: String,
+    observed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentSubscriptionEvent {
+    document_id: Uuid,
+    event_type: String,
+    linked_record_type: Option<String>,
+    linked_record_id: Option<Uuid>,
+    actor_email: Option<String>,
+    occurred_at: DateTime<Utc>,
+    payload: serde_json::Value,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentWebhookDelivery {
+    subscription_event_id: Uuid,
+    endpoint_url: String,
+    signing_secret_ref: String,
+    signing_secret: String,
+    delivery_state: String,
+    attempt_count: i32,
+    response_status: Option<i32>,
+    failure_reason: Option<String>,
+    next_retry_at: Option<DateTime<Utc>>,
+    payload: serde_json::Value,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentLegacyImport {
+    migration_batch_id: String,
+    source_system: String,
+    documents: Vec<NormalizedDocumentLegacyImportItem>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentLegacyImportItem {
+    source_document_ref: String,
+    source_object_ref: String,
+    linked_record_type: String,
+    linked_record_id: Uuid,
+    document_type: String,
+    file_name: String,
+    content_type: String,
+    file_size_bytes: i64,
+    file_hash: Option<String>,
+    received_at: DateTime<Utc>,
+    metadata: serde_json::Value,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -933,12 +1547,112 @@ pub struct DocumentLibraryRecord {
     pub health_state: String,
 }
 
+#[derive(Debug, Serialize, FromRow)]
+pub struct DocumentIntakeRow {
+    pub id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub status: String,
+    pub virus_scan_status: String,
+    pub source: String,
+    pub external_source_id: Option<String>,
+    pub received_at: DateTime<Utc>,
+    pub sender: Option<String>,
+    pub import_status: Option<String>,
+    pub match_confidence: Option<f64>,
+    pub matched_record_type: Option<String>,
+    pub matched_record_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DocumentIntakeItem {
+    pub id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub status: String,
+    pub virus_scan_status: String,
+    pub source: String,
+    pub external_source_id: Option<String>,
+    pub received_at: DateTime<Utc>,
+    pub sender: Option<String>,
+    pub import_status: String,
+    pub inbox_state: String,
+    pub route_to_review: bool,
+    pub match_confidence: Option<f64>,
+    pub matched_record_type: Option<String>,
+    pub matched_record_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentIntakeResponse {
+    pub intake: Vec<DocumentIntakeItem>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentUploadResponse {
     pub document: DocumentRecord,
     pub upload_state: &'static str,
     pub progress_percent: u8,
     pub failure: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentBatchUploadResponse {
+    pub batch_id: Uuid,
+    pub requested_count: usize,
+    pub success_count: usize,
+    pub failure_count: usize,
+    pub progress_percent: u8,
+    pub files: Vec<DocumentBatchUploadItemResponse>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DocumentBatchUploadItemResponse {
+    pub index: usize,
+    pub file_name: String,
+    pub document_type: Option<String>,
+    pub linked_record_type: Option<String>,
+    pub linked_record_id: Option<Uuid>,
+    pub upload_state: &'static str,
+    pub progress_percent: u8,
+    pub scan_state: &'static str,
+    pub failure: Option<String>,
+    pub document: Option<DocumentRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTagsResponse {
+    pub tags: Vec<DocumentControlledTag>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentTagAssignmentResponse {
+    pub document_id: Uuid,
+    pub tags: Vec<DocumentControlledTag>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DocumentRelationshipGraphResponse {
+    pub document_id: Uuid,
+    pub nodes: Vec<DocumentRelationshipGraphNode>,
+    pub edges: Vec<DocumentRelationshipGraphEdge>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DocumentRelationshipGraphNode {
+    pub id: String,
+    pub node_type: String,
+    pub label: String,
+    pub record_id: Option<Uuid>,
+    pub route: Option<String>,
+    pub restricted: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DocumentRelationshipGraphEdge {
+    pub from: String,
+    pub to: String,
+    pub relationship: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -989,6 +1703,55 @@ pub struct DocumentBillingHandoffResponse {
     pub documents: Vec<DocumentRecord>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentBillingPacketReadinessRecord {
+    pub id: Uuid,
+    pub load_id: Uuid,
+    pub invoice_id: Option<Uuid>,
+    pub packet_state: String,
+    pub accounting_handoff_allowed: bool,
+    pub required_document_types: Vec<String>,
+    pub present_document_types: Vec<String>,
+    pub missing_document_types: Vec<String>,
+    pub blockers: Vec<String>,
+    pub document_count: i32,
+    pub reason: Option<String>,
+    pub checked_by_email: String,
+    pub checked_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentBillingPacketReadinessResponse {
+    pub packet: DocumentBillingPacketReadinessRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentClaimsPacketReadinessRecord {
+    pub id: Uuid,
+    pub claim_id: Uuid,
+    pub packet_state: String,
+    pub claim_submission_allowed: bool,
+    pub required_document_types: Vec<String>,
+    pub present_document_types: Vec<String>,
+    pub missing_document_types: Vec<String>,
+    pub blockers: Vec<String>,
+    pub deadline: NaiveDate,
+    pub deadline_state: String,
+    pub customer_visible_required: bool,
+    pub carrier_visible_required: bool,
+    pub document_count: i32,
+    pub reason: Option<String>,
+    pub checked_by_email: String,
+    pub checked_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentClaimsPacketReadinessResponse {
+    pub packet: DocumentClaimsPacketReadinessRecord,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentComplianceHandoffResponse {
     pub handoff_id: Uuid,
@@ -1006,6 +1769,54 @@ pub struct DocumentComplianceHandoffDocumentResponse {
     pub document: DocumentRecord,
     pub compliance_state: String,
     pub expiration_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentComplianceValidationRuleRecord {
+    pub id: Uuid,
+    pub rule_name: String,
+    pub document_type: String,
+    pub required_fields: Vec<String>,
+    pub expiration_required: bool,
+    pub active: bool,
+    pub created_by_email: String,
+    pub updated_by_email: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentComplianceValidationRulesResponse {
+    pub rules: Vec<DocumentComplianceValidationRuleRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentComplianceValidationRuleResponse {
+    pub rule: DocumentComplianceValidationRuleRecord,
+    pub action: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentComplianceValidationRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub document_type: String,
+    pub rule_id: Option<Uuid>,
+    pub validation_state: String,
+    pub missing_fields: Vec<String>,
+    pub invalid_fields: Vec<String>,
+    pub expiration_status: String,
+    pub expiration_date: Option<NaiveDate>,
+    pub validation_source: String,
+    pub validated_by_email: String,
+    pub validated_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentComplianceValidationResponse {
+    pub validation: DocumentComplianceValidationRecord,
+    pub block_compliance_ready: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1077,10 +1888,127 @@ pub struct DocumentRequestRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DocumentRequestResponse {
     pub request: DocumentRequestRecord,
     pub linked_document_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentRequestTemplateRecord {
+    pub id: Uuid,
+    pub template_code: String,
+    pub template_name: String,
+    pub recipient_types: Vec<String>,
+    pub requested_document_types: Vec<String>,
+    pub channel: String,
+    pub subject: Option<String>,
+    pub message: String,
+    pub active: bool,
+    pub created_by_email: String,
+    pub updated_by_email: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRequestTemplatesResponse {
+    pub templates: Vec<DocumentRequestTemplateRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRequestTemplateResponse {
+    pub template: DocumentRequestTemplateRecord,
+    pub action: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRequestTemplateSendResponse {
+    pub template: DocumentRequestTemplateRecord,
+    pub request: DocumentRequestResponse,
+    pub delivery_state: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
+pub struct DocumentClassificationRuleRecord {
+    pub id: Uuid,
+    pub rule_name: String,
+    pub document_type: String,
+    pub confidence: f64,
+    pub sender_contains: Option<String>,
+    pub file_name_contains: Option<String>,
+    pub ocr_text_contains: Option<String>,
+    pub source: Option<String>,
+    pub load_number_contains: Option<String>,
+    pub carrier_contains: Option<String>,
+    pub customer_contains: Option<String>,
+    pub active: bool,
+    pub created_by_email: String,
+    pub updated_by_email: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentClassificationRulesResponse {
+    pub rules: Vec<DocumentClassificationRuleRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentClassificationRuleResponse {
+    pub rule: DocumentClassificationRuleRecord,
+    pub action: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
+pub struct DocumentAutoClassificationRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub rule_id: Option<Uuid>,
+    pub document_type: String,
+    pub confidence: f64,
+    pub classification_state: String,
+    pub matched_signals: Vec<String>,
+    pub routed_to_review: bool,
+    pub classified_by_email: String,
+    pub classified_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentAutoClassificationResponse {
+    pub classification: DocumentAutoClassificationRecord,
+    pub route_to_review: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
+pub struct DocumentRecognizedCodeRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub code_type: String,
+    pub value: String,
+    pub confidence: f64,
+    pub source: String,
+    pub page_number: Option<i32>,
+    pub symbology: Option<String>,
+    pub high_confidence: bool,
+    pub created_by_email: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRecognizedCodesResponse {
+    pub document_id: Uuid,
+    pub codes: Vec<DocumentRecognizedCodeRecord>,
+    pub matching_signals: DocumentRecognizedCodeMatchingSignals,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentRecognizedCodeMatchingSignals {
+    pub bol_number: Option<String>,
+    pub pro_number: Option<String>,
+    pub load_number: Option<String>,
+    pub reference_codes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
@@ -1202,6 +2130,26 @@ pub struct DocumentMergeResponse {
     pub merged_document: DocumentRecord,
     pub source_document_ids: Vec<Uuid>,
     pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPageOperationResponse {
+    pub operation_id: Uuid,
+    pub source_document_id: Uuid,
+    pub action: &'static str,
+    pub reason: String,
+    pub derived_document: DocumentRecord,
+    pub operations: Vec<DocumentPageOperationItemResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentPageOperationItemResponse {
+    pub operation_type: String,
+    pub page_start: i32,
+    pub page_end: i32,
+    pub rotation_degrees: Option<i32>,
+    pub target_order: Option<i32>,
+    pub document_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, FromRow)]
@@ -1471,6 +2419,33 @@ pub struct DocumentVisibilityResponse {
 }
 
 #[derive(Debug, Serialize, FromRow)]
+pub struct DocumentPortalPublicationRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub recipient_type: String,
+    pub portal_reference: Option<String>,
+    pub visibility: String,
+    pub publication_state: String,
+    pub published_by_email: String,
+    pub published_at: DateTime<Utc>,
+    pub unpublished_by_email: Option<String>,
+    pub unpublished_reason: Option<String>,
+    pub unpublished_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPortalPublicationsResponse {
+    pub publications: Vec<DocumentPortalPublicationRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentPortalPublicationResponse {
+    pub publication: DocumentPortalPublicationRecord,
+    pub action: &'static str,
+}
+
+#[derive(Debug, Serialize, FromRow)]
 pub struct DocumentExpirationRecord {
     pub document_id: Uuid,
     pub expiration_date: Option<NaiveDate>,
@@ -1505,6 +2480,28 @@ pub struct DocumentRetentionRecord {
 #[derive(Debug, Serialize)]
 pub struct DocumentRetentionResponse {
     pub retention: DocumentRetentionRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentStorageLifecycleTransitionRecord {
+    pub id: Uuid,
+    pub company_name: String,
+    pub document_id: Uuid,
+    pub current_storage_class: String,
+    pub target_storage_class: String,
+    pub access_state: String,
+    pub lifecycle_state: String,
+    pub retention_class: String,
+    pub retention_until: NaiveDate,
+    pub legal_hold: bool,
+    pub transition_reason: String,
+    pub transitioned_by_email: String,
+    pub transitioned_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentStorageLifecycleResponse {
+    pub transition: DocumentStorageLifecycleTransitionRecord,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -1567,6 +2564,42 @@ pub struct DocumentNoteResponse {
     pub action: &'static str,
 }
 
+#[derive(Debug, Serialize, FromRow)]
+pub struct DocumentAnnotationRecord {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub annotation_type: String,
+    pub page_number: i32,
+    pub anchor_text: Option<String>,
+    pub note_text: String,
+    pub redacted_note_text: String,
+    pub color: Option<String>,
+    pub visibility: String,
+    pub published: bool,
+    pub annotation_state: String,
+    pub created_by_email: String,
+    pub updated_by_email: Option<String>,
+    pub resolved_by_email: Option<String>,
+    pub resolved_reason: Option<String>,
+    pub deleted_by_email: Option<String>,
+    pub delete_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentAnnotationsResponse {
+    pub annotations: Vec<DocumentAnnotationRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentAnnotationResponse {
+    pub annotation: DocumentAnnotationRecord,
+    pub action: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentBulkActionResponse {
     pub action: &'static str,
@@ -1604,6 +2637,117 @@ pub struct DocumentExportResponse {
     pub documents: Vec<DocumentExportItem>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentObservabilityEventRecord {
+    pub id: Uuid,
+    pub company_name: String,
+    pub document_id: Option<Uuid>,
+    pub event_type: String,
+    pub operation: String,
+    pub route: Option<String>,
+    pub failure_code: String,
+    pub failure_reason: Option<String>,
+    pub occurrence_count: i32,
+    pub alert_threshold: i32,
+    pub alert_state: String,
+    pub severity: String,
+    pub structured_log: serde_json::Value,
+    pub recorded_by_email: String,
+    pub observed_at: DateTime<Utc>,
+    pub recorded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentObservabilityEventResponse {
+    pub event: DocumentObservabilityEventRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentSubscriptionEventRecord {
+    pub id: Uuid,
+    pub company_name: String,
+    pub document_id: Uuid,
+    pub event_type: String,
+    pub linked_record_type: Option<String>,
+    pub linked_record_id: Option<Uuid>,
+    pub actor_email: String,
+    pub occurred_at: DateTime<Utc>,
+    pub payload: serde_json::Value,
+    pub delivery_state: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentSubscriptionEventResponse {
+    pub event: DocumentSubscriptionEventRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentWebhookDeliveryRecord {
+    pub id: Uuid,
+    pub company_name: String,
+    pub subscription_event_id: Uuid,
+    pub endpoint_url: String,
+    pub signing_secret_ref: String,
+    pub signature_algorithm: String,
+    pub signature: String,
+    pub payload: serde_json::Value,
+    pub delivery_state: String,
+    pub attempt_count: i32,
+    pub response_status: Option<i32>,
+    pub failure_reason: Option<String>,
+    pub next_retry_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub created_by_email: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentWebhookDeliveryResponse {
+    pub delivery: DocumentWebhookDeliveryRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentLegacyImportBatchRecord {
+    pub id: Uuid,
+    pub company_name: String,
+    pub migration_batch_id: String,
+    pub source_system: String,
+    pub import_state: String,
+    pub requested_count: i32,
+    pub imported_count: i32,
+    pub duplicate_count: i32,
+    pub failed_count: i32,
+    pub created_by_email: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentLegacyImportItemRecord {
+    pub id: Uuid,
+    pub company_name: String,
+    pub batch_id: Uuid,
+    pub source_system: String,
+    pub source_document_ref: String,
+    pub source_object_ref: String,
+    pub document_id: Option<Uuid>,
+    pub linked_record_type: String,
+    pub linked_record_id: Uuid,
+    pub document_type: String,
+    pub file_hash: Option<String>,
+    pub import_status: String,
+    pub failure_code: Option<String>,
+    pub metadata: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentLegacyImportResponse {
+    pub batch: DocumentLegacyImportBatchRecord,
+    pub items: Vec<DocumentLegacyImportItemRecord>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentBulkActionResult {
     pub document_id: Uuid,
@@ -1616,7 +2760,7 @@ pub struct DocumentBulkActionResult {
     pub owner_user_id: Option<Uuid>,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct DocumentAuditRecord {
     pub id: Uuid,
     pub document_id: Uuid,
@@ -1646,6 +2790,60 @@ pub struct DocumentCustodyRecord {
 pub struct DocumentAuditTrailResponse {
     pub document_id: Uuid,
     pub audit: Vec<DocumentAuditRecord>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DocumentTimelineResponse {
+    pub document_id: Uuid,
+    pub events: Vec<DocumentTimelineEvent>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DocumentTimelineEvent {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub event_type: String,
+    pub actor: Option<String>,
+    pub timestamp: DateTime<Utc>,
+    pub operation: String,
+    pub result: String,
+    pub route: String,
+    pub record_id: Option<String>,
+    pub correlation_id: Option<String>,
+    pub custody: Option<DocumentCustodyRecord>,
+    pub details: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocumentCompareSubject {
+    pub document_id: Uuid,
+    pub version_id: Option<Uuid>,
+    pub label: String,
+    pub file_name: String,
+    pub document_type: String,
+    pub status: String,
+    pub content_type: String,
+    pub file_size_bytes: i64,
+    pub file_hash: Option<String>,
+    pub page_count: Option<i32>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocumentCompareDifference {
+    pub field: &'static str,
+    pub left: Option<String>,
+    pub right: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DocumentCompareResponse {
+    pub left: DocumentCompareSubject,
+    pub right: DocumentCompareSubject,
+    pub compare_state: &'static str,
+    pub likely_duplicate: bool,
+    pub metadata_differences: Vec<DocumentCompareDifference>,
+    pub page_differences: Vec<DocumentCompareDifference>,
 }
 
 #[derive(Debug, FromRow)]
@@ -1764,6 +2962,10 @@ async fn list_documents(
             lower(coalesce(customers.name, '')) as customer_filter,
             lower(coalesce(carrier_events.carrier_name, '')) as carrier_filter,
             lower(coalesce(documents.status, '')) as status_filter,
+            coalesce(
+                array_agg(distinct document_tags.tag_code) filter (where document_tags.tag_code is not null),
+                array[]::text[]
+            ) as tag_codes,
             lower(concat_ws(' ',
                 documents.file_name,
                 documents.document_type,
@@ -1783,7 +2985,12 @@ async fn list_documents(
         left join users owner on owner.id = loads.assigned_user_id
         left join carrier_events on carrier_events.load_id = loads.id
         left join latest_text_extractions on latest_text_extractions.document_id = documents.id
+        left join document_tags on document_tags.document_id = documents.id
+            and document_tags.company_name = documents.company_name
         where documents.company_name = $1
+        group by documents.id, loads.id, loads.load_number, customers.name,
+                 carrier_events.carrier_name, owner.display_name,
+                 latest_text_extractions.redacted_text
         )
         select id, document_type, load_id, load_number, customer, carrier, status, owner,
                uploaded_by, upload_time, source, external_source_id, received_at,
@@ -1801,6 +3008,7 @@ async fn list_documents(
           and ($9::text is null or carrier_filter = $9)
           and ($10::text is null or search_text like ('%' || $10 || '%'))
           and ($11::date is null or (upload_time >= $11::date and upload_time < $11::date + interval '1 day'))
+          and ($12::text is null or $12 = any(tag_codes))
           {age_clause}
         order by {sort_clause}
         limit $2
@@ -1819,6 +3027,7 @@ async fn list_documents(
         .bind(filters.carrier.as_deref())
         .bind(filters.q.as_deref())
         .bind(filters.date)
+        .bind(filters.tag.as_deref())
         .fetch_all(db)
         .await
     {
@@ -1828,6 +3037,235 @@ async fn list_documents(
             "document_list_query_failed",
         ),
     }
+}
+
+async fn list_document_intake(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DocumentIntakeQuery>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let source = normalize_document_review_source(query.source.as_deref());
+    let inbox_state = normalize_document_intake_state(query.state.as_deref());
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_DOCUMENT_LIST_LIMIT)
+        .clamp(1, MAX_DOCUMENT_LIST_LIMIT);
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let rows = match sqlx::query_as::<_, DocumentIntakeRow>(
+        r#"
+        select documents.id,
+               documents.file_name,
+               documents.document_type,
+               documents.status,
+               coalesce(nullif(documents.virus_scan_status, ''), 'pending') as virus_scan_status,
+               coalesce(nullif(documents.source, ''), 'upload') as source,
+               documents.external_source_id,
+               coalesce(documents.received_at, documents.created_at) as received_at,
+               ingestions.sender,
+               coalesce(matching.match_state, attachments.match_state) as import_status,
+               coalesce(matching.top_confidence, attachments.match_confidence) as match_confidence,
+               coalesce(matching.matched_record_type, attachments.matched_record_type) as matched_record_type,
+               coalesce(matching.matched_record_id, attachments.matched_record_id) as matched_record_id
+        from documents
+        left join document_email_attachments attachments
+          on attachments.company_name = documents.company_name
+         and attachments.document_id = documents.id
+        left join document_email_ingestions ingestions
+          on ingestions.company_name = documents.company_name
+         and ingestions.id = attachments.ingestion_id
+        left join document_matching_confidence matching
+          on matching.company_name = documents.company_name
+         and matching.document_id = documents.id
+        where documents.company_name = $1
+          and ($2::text is null or coalesce(nullif(documents.source, ''), 'upload') = $2)
+          and (
+              lower(documents.status) in ('uploaded', 'needs_review', 'scan_pending', 'scan_failed', 'missing_data')
+              or coalesce(matching.match_state, attachments.match_state) = 'needs_review'
+              or documents.entity_type = 'email'
+          )
+        order by coalesce(documents.received_at, documents.created_at) desc, documents.id asc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(source.as_deref())
+    .bind(limit)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_intake_query_failed",
+            )
+        }
+    };
+
+    let intake = rows
+        .into_iter()
+        .map(document_intake_item_from_row)
+        .filter(|item| {
+            inbox_state
+                .as_deref()
+                .map(|state| item.inbox_state == state)
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+
+    Json(DocumentIntakeResponse { intake }).into_response()
+}
+
+async fn list_document_tags(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(_) => Json(DocumentTagsResponse {
+            tags: document_controlled_tag_catalog().to_vec(),
+        })
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn list_document_classification_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_classification_rules(db, company_name).await {
+        Ok(rules) => Json(DocumentClassificationRulesResponse { rules }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_classification_rule_query_failed",
+        ),
+    }
+}
+
+async fn save_document_classification_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentClassificationRuleRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let rule = match validate_document_classification_rule_request(&request) {
+        Ok(rule) => rule,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let response = document_classification_rule_response(Uuid::new_v4(), &rule, &user, Utc::now());
+    if upsert_document_classification_rule(db, company_name, &response.rule)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_classification_rule_save_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_classification_rule_audit_event(
+        &user,
+        company_name,
+        &response.rule,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_classification_rule_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn list_document_compliance_validation_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_compliance_validation_rules(db, company_name).await {
+        Ok(rules) => Json(DocumentComplianceValidationRulesResponse { rules }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_compliance_validation_rule_query_failed",
+        ),
+    }
+}
+
+async fn save_document_compliance_validation_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentComplianceValidationRuleRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let rule = match validate_document_compliance_validation_rule_request(&request) {
+        Ok(rule) => rule,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let response =
+        document_compliance_validation_rule_response(Uuid::new_v4(), &rule, &user, Utc::now());
+    if upsert_document_compliance_validation_rule(db, company_name, &response.rule)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_compliance_validation_rule_save_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
 }
 
 async fn upload_document(
@@ -1872,6 +3310,150 @@ async fn upload_document(
         }
     }
 
+    let document = match create_uploaded_document_record(db, company_name, &upload).await {
+        Ok(document) => document,
+        Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit =
+        document_upload_audit_event(&user, company_name, &document, correlation_id.as_deref());
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_upload_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(DocumentUploadResponse {
+            document,
+            upload_state: "received",
+            progress_percent: 100,
+            failure: None,
+        }),
+    )
+        .into_response()
+}
+
+async fn upload_document_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentBatchUploadRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    if let Err(error) = validate_document_batch_upload_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let mut files = Vec::with_capacity(request.files.len());
+    let mut success_count = 0usize;
+
+    for (index, file_request) in request.files.iter().enumerate() {
+        let upload = match validate_document_upload_request(file_request) {
+            Ok(upload) => upload,
+            Err(error) => {
+                files.push(document_batch_upload_failure_item(
+                    index,
+                    file_request,
+                    error,
+                ));
+                continue;
+            }
+        };
+
+        match linked_record_exists(
+            db,
+            company_name,
+            &upload.linked_record_type,
+            upload.linked_record_id,
+        )
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                files.push(document_batch_upload_failure_from_upload(
+                    index,
+                    &upload,
+                    "linked_record_not_found",
+                ));
+                continue;
+            }
+            Err(_) => {
+                files.push(document_batch_upload_failure_from_upload(
+                    index,
+                    &upload,
+                    "linked_record_lookup_failed",
+                ));
+                continue;
+            }
+        }
+
+        let document = match create_uploaded_document_record(db, company_name, &upload).await {
+            Ok(document) => document,
+            Err(error) => {
+                files.push(document_batch_upload_failure_from_upload(
+                    index, &upload, error,
+                ));
+                continue;
+            }
+        };
+
+        let audit =
+            document_upload_audit_event(&user, company_name, &document, correlation_id.as_deref());
+        if write_search_audit(db, audit).await.is_err() {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_upload_audit_failed",
+            );
+        }
+
+        success_count += 1;
+        files.push(document_batch_upload_success_item(index, document));
+    }
+
+    let requested_count = request.files.len();
+    let failure_count = requested_count.saturating_sub(success_count);
+    let status = if success_count > 0 {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+
+    (
+        status,
+        Json(DocumentBatchUploadResponse {
+            batch_id: Uuid::new_v4(),
+            requested_count,
+            success_count,
+            failure_count,
+            progress_percent: 100,
+            files,
+        }),
+    )
+        .into_response()
+}
+
+async fn create_uploaded_document_record(
+    db: &PgPool,
+    company_name: &str,
+    upload: &NormalizedDocumentUpload,
+) -> Result<DocumentRecord, &'static str> {
     let id = Uuid::new_v4();
     let immutable_metadata = document_immutable_original_metadata(
         company_name,
@@ -1890,9 +3472,9 @@ async fn upload_document(
         immutable_metadata.file_hash.as_deref(),
     ) {
         Ok(contract) => contract,
-        Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        Err(error) => return Err(error),
     };
-    let document = match sqlx::query_as::<_, DocumentRecord>(
+    sqlx::query_as::<_, DocumentRecord>(
         r#"
         insert into documents (
             id, entity_type, entity_id, file_name, document_type, status,
@@ -1932,31 +3514,63 @@ async fn upload_document(
     .bind(&storage_contract.metadata)
     .fetch_one(db)
     .await
-    {
-        Ok(document) => document,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_upload_failed"),
-    };
+    .map_err(|_| "document_upload_failed")
+}
 
-    let correlation_id = correlation_id_from_headers(&headers);
-    let audit =
-        document_upload_audit_event(&user, company_name, &document, correlation_id.as_deref());
-    if write_search_audit(db, audit).await.is_err() {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "document_upload_audit_failed",
-        );
-    }
-
-    (
-        StatusCode::CREATED,
-        Json(DocumentUploadResponse {
-            document,
-            upload_state: "received",
-            progress_percent: 100,
-            failure: None,
-        }),
+async fn create_legacy_import_document_record(
+    db: &PgPool,
+    company_name: &str,
+    source_system: &str,
+    document: &NormalizedDocumentLegacyImportItem,
+) -> Result<DocumentRecord, &'static str> {
+    let id = Uuid::new_v4();
+    sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        insert into documents (
+            id, entity_type, entity_id, file_name, document_type, status,
+            virus_scan_status, company_name, file_hash, file_size_bytes,
+            source, external_source_id, received_at, original_file_name,
+            content_type, immutable_original_object_key, storage_bucket,
+            storage_object_key, storage_signed_url_policy, storage_encryption,
+            storage_metadata
+        )
+        values (
+            $1, $2, $3, $4, $5, 'uploaded', 'unknown', $6, $7, $8,
+            'import', $9, $10, $11, $12, $13, 'legacy-import',
+            $13, 'legacy_object_reference', 'legacy_preserved',
+            $14
+        )
+        returning id, entity_type, entity_id, file_name, document_type, status,
+                  coalesce(nullif(virus_scan_status, ''), 'unknown') as virus_scan_status,
+                  coalesce(nullif(source, ''), 'import') as source,
+                  external_source_id,
+                  coalesce(received_at, created_at) as received_at,
+                  created_at, updated_at
+        "#,
     )
-        .into_response()
+    .bind(id)
+    .bind(&document.linked_record_type)
+    .bind(document.linked_record_id)
+    .bind(&document.file_name)
+    .bind(&document.document_type)
+    .bind(company_name)
+    .bind(document.file_hash.as_deref())
+    .bind(document.file_size_bytes)
+    .bind(&document.source_document_ref)
+    .bind(document.received_at)
+    .bind(&document.file_name)
+    .bind(&document.content_type)
+    .bind(&document.source_object_ref)
+    .bind(json!({
+        "source_system": source_system,
+        "source_document_ref": document.source_document_ref,
+        "source_object_ref": document.source_object_ref,
+        "imported_without_file_copy": true,
+        "metadata": document.metadata,
+    }))
+    .fetch_one(db)
+    .await
+    .map_err(|_| "document_legacy_import_document_failed")
 }
 
 async fn ingest_email_documents(
@@ -2561,6 +4175,25 @@ async fn create_document_billing_handoff(
     if let Err(error) = document_billing_handoff_policy(&handoff, &documents) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    match fetch_latest_document_billing_packet_readiness(db, company_name, handoff.load_id).await {
+        Ok(Some(packet)) => {
+            if let Err(error) = document_billing_packet_allows_handoff(&packet) {
+                return api_error(StatusCode::BAD_REQUEST, error);
+            }
+        }
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "document_billing_handoff_packet_not_ready",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_billing_packet_readiness_query_failed",
+            )
+        }
+    }
 
     let handoff_id = Uuid::new_v4();
     let mut tx = match db.begin().await {
@@ -2658,6 +4291,178 @@ async fn create_document_billing_handoff(
         documents,
     })
     .into_response()
+}
+
+async fn check_document_billing_packet_readiness(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentBillingPacketReadinessRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let readiness = match validate_document_billing_packet_readiness_request(&request) {
+        Ok(readiness) => readiness,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match linked_record_exists(db, company_name, "load", readiness.load_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "linked_record_lookup_failed",
+            )
+        }
+    }
+    let documents = match billing_handoff_documents(db, company_name, &readiness.document_ids).await
+    {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_billing_packet_readiness_query_failed",
+            )
+        }
+    };
+    if documents.len() != readiness.document_ids.len() {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "document_billing_packet_readiness_document_not_found",
+        );
+    }
+    let response = document_billing_packet_readiness_response(
+        Uuid::new_v4(),
+        &readiness,
+        &documents,
+        &user,
+        Utc::now(),
+    );
+    if upsert_document_billing_packet_readiness(db, company_name, &response.packet)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_billing_packet_readiness_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_billing_packet_readiness_audit_event(
+        &user,
+        company_name,
+        &response.packet,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_billing_packet_readiness_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn check_document_claims_packet_readiness(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentClaimsPacketReadinessRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Export).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let readiness = match validate_document_claims_packet_readiness_request(
+        &request,
+        Utc::now().date_naive(),
+    ) {
+        Ok(readiness) => readiness,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match linked_record_exists(db, company_name, "claim", readiness.claim_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "linked_record_lookup_failed",
+            )
+        }
+    }
+    let documents = match billing_handoff_documents(db, company_name, &readiness.document_ids).await
+    {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_claims_packet_readiness_query_failed",
+            )
+        }
+    };
+    if documents.len() != readiness.document_ids.len() {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "document_claims_packet_readiness_document_not_found",
+        );
+    }
+    let visibility =
+        match fetch_document_claims_packet_visibility(db, company_name, &readiness.document_ids)
+            .await
+        {
+            Ok(visibility) => visibility,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_claims_packet_readiness_query_failed",
+                )
+            }
+        };
+    let response = document_claims_packet_readiness_response(
+        Uuid::new_v4(),
+        &readiness,
+        &documents,
+        &visibility,
+        &user,
+        Utc::now(),
+    );
+    if upsert_document_claims_packet_readiness(db, company_name, &response.packet)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_claims_packet_readiness_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_claims_packet_readiness_audit_event(
+        &user,
+        company_name,
+        &response.packet,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_claims_packet_readiness_audit_failed",
+        );
+    }
+    Json(response).into_response()
 }
 
 async fn create_document_compliance_handoff(
@@ -2917,6 +4722,213 @@ async fn get_document(
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_query_failed"),
     }
+}
+
+async fn compare_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DocumentCompareQuery>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let left =
+        match resolve_document_compare_subject(db, company_name, id, query.left_version_id, "left")
+            .await
+        {
+            Ok(Some(subject)) => subject,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_compare_query_failed",
+                )
+            }
+        };
+    let right_document_id = query.target_document_id.unwrap_or(id);
+    let right = match resolve_document_compare_subject(
+        db,
+        company_name,
+        right_document_id,
+        query.right_version_id,
+        "right",
+    )
+    .await
+    {
+        Ok(Some(subject)) => subject,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_compare_query_failed",
+            )
+        }
+    };
+
+    Json(document_compare_response_from_subjects(left, right)).into_response()
+}
+
+async fn get_document_relationship_graph(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_graph_query_failed",
+            )
+        }
+    };
+
+    match fetch_document_graph_related_records(db, company_name, &document).await {
+        Ok(related) => {
+            Json(document_relationship_graph_from_parts(&document, related)).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_graph_query_failed",
+        ),
+    }
+}
+
+async fn get_document_tags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_tag_query_failed",
+            )
+        }
+    }
+
+    match fetch_document_tag_codes(db, company_name, id).await {
+        Ok(tag_codes) => Json(DocumentTagAssignmentResponse {
+            document_id: id,
+            tags: document_tags_from_codes(&tag_codes),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_tag_query_failed",
+        ),
+    }
+}
+
+async fn update_document_tags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentTagAssignmentRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let assignment = match validate_document_tag_assignment_request(&request) {
+        Ok(assignment) => assignment,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_tag_query_failed",
+            )
+        }
+    }
+
+    if replace_document_tags(db, company_name, id, &assignment, &user)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_tag_update_failed",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_tag_assignment_audit_event(
+        &user,
+        company_name,
+        id,
+        &assignment,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_tag_audit_failed",
+        );
+    }
+
+    Json(DocumentTagAssignmentResponse {
+        document_id: id,
+        tags: document_tags_from_codes(&assignment.tag_codes),
+    })
+    .into_response()
 }
 
 async fn mark_document_duplicate(
@@ -3182,6 +5194,280 @@ async fn extract_document_text(
         redaction: document_text_redaction_summary(),
     })
     .into_response()
+}
+
+async fn classify_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentClassificationSignalsRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let signals = match validate_document_classification_signals_request(&request) {
+        Ok(signals) => signals,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_classification_query_failed",
+            )
+        }
+    };
+    let rules = match fetch_active_document_classification_rules(db, company_name).await {
+        Ok(rules) => rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_classification_rule_query_failed",
+            )
+        }
+    };
+    let response = match document_auto_classification_response(
+        &document,
+        &rules,
+        &signals,
+        Uuid::new_v4(),
+        Utc::now(),
+    ) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::CONFLICT, error),
+    };
+    if upsert_document_auto_classification(db, company_name, &response.classification)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_classification_update_failed",
+        );
+    }
+    if apply_document_auto_classification_result(
+        db,
+        company_name,
+        response.classification.document_id,
+        &response.classification.document_type,
+        response.route_to_review,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_classification_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_auto_classification_audit_event(
+        &user,
+        company_name,
+        &response.classification,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_classification_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn list_document_recognized_codes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_recognized_codes_query_failed",
+            )
+        }
+    }
+    match fetch_document_recognized_codes(db, company_name, id).await {
+        Ok(codes) => Json(DocumentRecognizedCodesResponse {
+            document_id: id,
+            matching_signals: document_recognized_code_matching_signals(&codes),
+            codes,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_recognized_codes_query_failed",
+        ),
+    }
+}
+
+async fn record_document_recognized_codes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentRecognizedCodesRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Ocr).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let recognized = match validate_document_recognized_codes_request(&request) {
+        Ok(recognized) => recognized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_recognized_codes_query_failed",
+            )
+        }
+    }
+    let response =
+        document_recognized_codes_response(id, &recognized, &user, Uuid::new_v4(), Utc::now());
+    if replace_document_recognized_codes(db, company_name, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_recognized_codes_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_recognized_codes_audit_event(
+        &user,
+        company_name,
+        &response,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_recognized_codes_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn validate_document_compliance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentComplianceValidationRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let validation = match validate_document_compliance_validation_request(&request) {
+        Ok(validation) => validation,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_compliance_validation_query_failed",
+            )
+        }
+    };
+    let rules = match fetch_active_document_compliance_validation_rules(db, company_name).await {
+        Ok(rules) => rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_compliance_validation_rule_query_failed",
+            )
+        }
+    };
+    let response = match document_compliance_validation_response(
+        &document,
+        &rules,
+        &validation,
+        Uuid::new_v4(),
+        &user,
+        Utc::now(),
+    ) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::CONFLICT, error),
+    };
+    if upsert_document_compliance_validation(db, company_name, &response.validation)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_compliance_validation_update_failed",
+        );
+    }
+    if response.block_compliance_ready
+        && route_document_compliance_validation_to_review(db, company_name, id)
+            .await
+            .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_compliance_validation_route_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_compliance_validation_audit_event(
+        &user,
+        company_name,
+        &response.validation,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_compliance_validation_audit_failed",
+        );
+    }
+    Json(response).into_response()
 }
 
 async fn get_document_expiration(
@@ -3556,6 +5842,97 @@ async fn update_document_retention(
     }
 
     Json(DocumentRetentionResponse { retention: record }).into_response()
+}
+
+async fn apply_document_storage_lifecycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentStorageLifecycleRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_storage_lifecycle_query_failed",
+            )
+        }
+    };
+    let retention = match fetch_document_retention(db, company_name, id).await {
+        Ok(retention) => retention,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_storage_lifecycle_query_failed",
+            )
+        }
+    };
+    let legal_hold = match fetch_document_legal_hold(db, company_name, id).await {
+        Ok(legal_hold) => legal_hold,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_storage_lifecycle_query_failed",
+            )
+        }
+    };
+    let lifecycle = match validate_document_storage_lifecycle_request(
+        &request,
+        &document,
+        retention.as_ref(),
+        legal_hold.as_ref(),
+        Utc::now(),
+    ) {
+        Ok(lifecycle) => lifecycle,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let response = document_storage_lifecycle_response(
+        Uuid::new_v4(),
+        &document,
+        &lifecycle,
+        &user,
+        company_name,
+        Utc::now(),
+    );
+    if insert_document_storage_lifecycle_transition(db, &response.transition)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_storage_lifecycle_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_storage_lifecycle_audit_event(
+        &user,
+        company_name,
+        &response.transition,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_storage_lifecycle_audit_failed",
+        );
+    }
+    Json(response).into_response()
 }
 
 async fn get_document_legal_hold(
@@ -4093,6 +6470,462 @@ async fn delete_document_note(
     .into_response()
 }
 
+async fn list_document_annotations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotations_query_failed",
+            )
+        }
+    }
+    match sqlx::query_as::<_, DocumentAnnotationRecord>(
+        r#"
+        select id, document_id, annotation_type, page_number, anchor_text, note_text,
+               redacted_note_text, color, visibility, published, annotation_state,
+               created_by_email, updated_by_email, resolved_by_email, resolved_reason,
+               deleted_by_email, delete_reason, created_at, updated_at, resolved_at, deleted_at
+        from document_annotations
+        where company_name = $1
+          and document_id = $2
+          and deleted_at is null
+        order by page_number asc, created_at desc, id
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(annotations) => Json(DocumentAnnotationsResponse { annotations }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_annotations_query_failed",
+        ),
+    }
+}
+
+async fn create_document_annotation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentAnnotationRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let annotation = match validate_document_annotation_request(&request) {
+        Ok(annotation) => annotation,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotation_create_failed",
+            )
+        }
+    }
+    let annotation_id = Uuid::new_v4();
+    let record = match sqlx::query_as::<_, DocumentAnnotationRecord>(
+        r#"
+        insert into document_annotations (
+            id, company_name, document_id, annotation_type, page_number, anchor_text,
+            note_text, redacted_note_text, color, visibility, published,
+            annotation_state, created_by_user_id, created_by_email
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'open', $12, $13)
+        returning id, document_id, annotation_type, page_number, anchor_text, note_text,
+                  redacted_note_text, color, visibility, published, annotation_state,
+                  created_by_email, updated_by_email, resolved_by_email, resolved_reason,
+                  deleted_by_email, delete_reason, created_at, updated_at, resolved_at, deleted_at
+        "#,
+    )
+    .bind(annotation_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&annotation.annotation_type)
+    .bind(annotation.page_number)
+    .bind(annotation.anchor_text.as_deref())
+    .bind(&annotation.note)
+    .bind(&annotation.redacted_note)
+    .bind(annotation.color.as_deref())
+    .bind(&annotation.visibility)
+    .bind(annotation.published)
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+    {
+        Ok(record) => record,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotation_create_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_annotation_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_annotation_created",
+        &record.annotation_type,
+        &record.visibility,
+        annotation.reason.as_deref(),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_annotation_audit_failed",
+        );
+    }
+    (
+        StatusCode::CREATED,
+        Json(DocumentAnnotationResponse {
+            annotation: record,
+            action: "created",
+        }),
+    )
+        .into_response()
+}
+
+async fn update_document_annotation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, annotation_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<DocumentAnnotationUpdateRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let update = match validate_document_annotation_update_request(&request) {
+        Ok(update) => update,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let current = match sqlx::query_as::<_, (String, String)>(
+        r#"
+        select note_text, visibility
+        from document_annotations
+        where company_name = $1
+          and document_id = $2
+          and id = $3
+          and deleted_at is null
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .bind(annotation_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(current)) => current,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotation_update_failed",
+            )
+        }
+    };
+    let effective_note = update.note.as_deref().unwrap_or(current.0.as_str());
+    let effective_visibility = update.visibility.as_deref().unwrap_or(current.1.as_str());
+    if effective_visibility == "published"
+        && document_text_contains_sensitive_markers(effective_note)
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "document_annotation_publish_sensitive",
+        );
+    }
+    let record = match sqlx::query_as::<_, DocumentAnnotationRecord>(
+        r#"
+        update document_annotations
+        set annotation_type = coalesce($1, annotation_type),
+            page_number = coalesce($2, page_number),
+            anchor_text = coalesce($3, anchor_text),
+            note_text = coalesce($4, note_text),
+            redacted_note_text = coalesce($5, redacted_note_text),
+            color = coalesce($6, color),
+            visibility = coalesce($7, visibility),
+            published = coalesce($8, published),
+            updated_by_user_id = $9,
+            updated_by_email = $10,
+            updated_at = now()
+        where company_name = $11
+          and document_id = $12
+          and id = $13
+          and deleted_at is null
+          and annotation_state <> 'deleted'
+        returning id, document_id, annotation_type, page_number, anchor_text, note_text,
+                  redacted_note_text, color, visibility, published, annotation_state,
+                  created_by_email, updated_by_email, resolved_by_email, resolved_reason,
+                  deleted_by_email, delete_reason, created_at, updated_at, resolved_at, deleted_at
+        "#,
+    )
+    .bind(update.annotation_type.as_deref())
+    .bind(update.page_number)
+    .bind(update.anchor_text.as_deref())
+    .bind(update.note.as_deref())
+    .bind(update.redacted_note.as_deref())
+    .bind(update.color.as_deref())
+    .bind(update.visibility.as_deref())
+    .bind(update.published)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(company_name)
+    .bind(id)
+    .bind(annotation_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotation_update_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_annotation_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_annotation_updated",
+        &record.annotation_type,
+        &record.visibility,
+        Some(&update.reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_annotation_audit_failed",
+        );
+    }
+    Json(DocumentAnnotationResponse {
+        annotation: record,
+        action: "updated",
+    })
+    .into_response()
+}
+
+async fn delete_document_annotation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, annotation_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<DocumentAnnotationDeleteRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let reason = match normalize_document_note_reason(
+        Some(request.reason.as_str()),
+        "document_annotation_delete_reason_required",
+    ) {
+        Ok(reason) => reason,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let record = match sqlx::query_as::<_, DocumentAnnotationRecord>(
+        r#"
+        update document_annotations
+        set published = false,
+            annotation_state = 'deleted',
+            updated_by_user_id = $1,
+            updated_by_email = $2,
+            deleted_by_user_id = $1,
+            deleted_by_email = $2,
+            delete_reason = $3,
+            updated_at = now(),
+            deleted_at = now()
+        where company_name = $4
+          and document_id = $5
+          and id = $6
+          and deleted_at is null
+        returning id, document_id, annotation_type, page_number, anchor_text, note_text,
+                  redacted_note_text, color, visibility, published, annotation_state,
+                  created_by_email, updated_by_email, resolved_by_email, resolved_reason,
+                  deleted_by_email, delete_reason, created_at, updated_at, resolved_at, deleted_at
+        "#,
+    )
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(&reason)
+    .bind(company_name)
+    .bind(id)
+    .bind(annotation_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotation_delete_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_annotation_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_annotation_deleted",
+        &record.annotation_type,
+        &record.visibility,
+        Some(&reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_annotation_audit_failed",
+        );
+    }
+    Json(DocumentAnnotationResponse {
+        annotation: record,
+        action: "deleted",
+    })
+    .into_response()
+}
+
+async fn resolve_document_annotation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, annotation_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<DocumentAnnotationResolutionRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Reject).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let resolution = match validate_document_annotation_resolution_request(&request) {
+        Ok(resolution) => resolution,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let record = match sqlx::query_as::<_, DocumentAnnotationRecord>(
+        r#"
+        update document_annotations
+        set annotation_state = 'resolved',
+            resolved_by_user_id = $1,
+            resolved_by_email = $2,
+            resolved_reason = $3,
+            resolved_at = now(),
+            updated_by_user_id = $1,
+            updated_by_email = $2,
+            updated_at = now()
+        where company_name = $4
+          and document_id = $5
+          and id = $6
+          and deleted_at is null
+          and annotation_state <> 'deleted'
+        returning id, document_id, annotation_type, page_number, anchor_text, note_text,
+                  redacted_note_text, color, visibility, published, annotation_state,
+                  created_by_email, updated_by_email, resolved_by_email, resolved_reason,
+                  deleted_by_email, delete_reason, created_at, updated_at, resolved_at, deleted_at
+        "#,
+    )
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(&resolution.reason)
+    .bind(company_name)
+    .bind(id)
+    .bind(annotation_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_annotation_resolve_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_annotation_audit_event(
+        &user,
+        company_name,
+        id,
+        record.id,
+        "document_annotation_resolved",
+        &record.annotation_type,
+        &record.visibility,
+        Some(&resolution.reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_annotation_audit_failed",
+        );
+    }
+    Json(DocumentAnnotationResponse {
+        annotation: record,
+        action: "resolved",
+    })
+    .into_response()
+}
+
 async fn get_document_audit(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4167,6 +7000,88 @@ async fn get_document_audit(
         audit,
     })
     .into_response()
+}
+
+async fn get_document_timeline(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DocumentTimelineQuery>,
+) -> Response {
+    let user = match require_document_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_timeline_query_failed",
+            )
+        }
+    }
+
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_DOCUMENT_LIST_LIMIT)
+        .clamp(1, MAX_DOCUMENT_LIST_LIMIT);
+    let event_type = normalize_document_timeline_event_type(query.event_type.as_deref());
+    let fetch_limit = (limit * 3).clamp(limit, 300);
+    let document_id = id.to_string();
+    let rows = match sqlx::query_as::<_, DocumentAuditLogRow>(
+        r#"
+        select id, user_id, route, operation, result_type, record_id,
+               correlation_id, filters, created_at
+        from search_audit_log
+        where company_name = $1
+          and scope = 'documents'
+          and (
+              record_id = $2
+              or filters @> jsonb_build_object('document_id', $2::text)
+              or filters @> jsonb_build_object('document_ids', jsonb_build_array($2::text))
+              or filters @> jsonb_build_object('successful_document_ids', jsonb_build_array($2::text))
+              or filters @> jsonb_build_object('failed_document_ids', jsonb_build_array($2::text))
+              or filters @> jsonb_build_object('duplicate_of_document_id', $2::text)
+          )
+        order by created_at asc, id asc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(&document_id)
+    .bind(fetch_limit)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_timeline_query_failed",
+            )
+        }
+    };
+
+    let records = rows
+        .into_iter()
+        .map(|row| document_audit_record_from_row(id, row))
+        .collect::<Vec<_>>();
+    let mut timeline = document_timeline_from_audit_records(id, records, event_type.as_deref());
+    timeline.events.truncate(limit as usize);
+
+    Json(timeline).into_response()
 }
 
 async fn bulk_document_action(
@@ -4365,6 +7280,422 @@ async fn export_documents(
     }
 
     Json(response).into_response()
+}
+
+async fn record_document_observability_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentObservabilityEventRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let event = match validate_document_observability_event_request(&request, Utc::now()) {
+        Ok(event) => event,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Some(document_id) = event.document_id {
+        match document_exists(db, company_name, document_id).await {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_observability_query_failed",
+                )
+            }
+        }
+    }
+
+    let response =
+        document_observability_event_response(Uuid::new_v4(), &event, &user, company_name);
+    if insert_document_observability_event(db, &response.event)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_observability_event_failed",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_observability_audit_event(
+        &user,
+        company_name,
+        &response.event,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_observability_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+async fn record_document_subscription_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentSubscriptionEventRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let event = match validate_document_subscription_event_request(&request, Utc::now()) {
+        Ok(event) => event,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_exists(db, company_name, event.document_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_subscription_event_query_failed",
+            )
+        }
+    }
+
+    if let (Some(linked_record_type), Some(linked_record_id)) =
+        (event.linked_record_type.as_deref(), event.linked_record_id)
+    {
+        match linked_record_exists(db, company_name, linked_record_type, linked_record_id).await {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_subscription_event_query_failed",
+                )
+            }
+        }
+    }
+
+    let response =
+        document_subscription_event_response(Uuid::new_v4(), &event, &user, company_name);
+    if insert_document_subscription_event(db, &response.event)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_subscription_event_failed",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_subscription_event_audit_event(
+        &user,
+        company_name,
+        &response.event,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_subscription_event_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+async fn record_document_webhook_delivery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentWebhookDeliveryRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let delivery = match validate_document_webhook_delivery_request(&request, Utc::now()) {
+        Ok(delivery) => delivery,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match document_subscription_event_exists(db, company_name, delivery.subscription_event_id).await
+    {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "subscription_event_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_webhook_delivery_query_failed",
+            )
+        }
+    }
+
+    let response =
+        document_webhook_delivery_response(Uuid::new_v4(), &delivery, &user, company_name);
+    if insert_document_webhook_delivery(db, &response.delivery)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_webhook_delivery_failed",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_webhook_delivery_audit_event(
+        &user,
+        company_name,
+        &response.delivery,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_webhook_delivery_audit_failed",
+        );
+    }
+
+    Json(response).into_response()
+}
+
+async fn get_document_webhook_delivery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(delivery_id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_document_webhook_delivery(db, company_name, delivery_id).await {
+        Ok(Some(delivery)) => Json(DocumentWebhookDeliveryResponse { delivery }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_webhook_delivery_query_failed",
+        ),
+    }
+}
+
+async fn import_legacy_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentLegacyImportRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let import = match validate_document_legacy_import_request(&request) {
+        Ok(import) => import,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    for document in &import.documents {
+        match linked_record_exists(
+            db,
+            company_name,
+            &document.linked_record_type,
+            document.linked_record_id,
+        )
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "linked_record_lookup_failed",
+                )
+            }
+        }
+    }
+
+    let batch_id = Uuid::new_v4();
+    let mut items = Vec::with_capacity(import.documents.len());
+    let mut imported_count = 0i32;
+    let mut duplicate_count = 0i32;
+    let mut failed_count = 0i32;
+    for document in &import.documents {
+        match legacy_import_source_exists(
+            db,
+            company_name,
+            &import.source_system,
+            &document.source_document_ref,
+            &document.source_object_ref,
+        )
+        .await
+        {
+            Ok(true) => {
+                duplicate_count += 1;
+                items.push(document_legacy_import_item_response(
+                    Uuid::new_v4(),
+                    &import.source_system,
+                    document,
+                    None,
+                    "duplicate_skipped",
+                    None,
+                    Utc::now(),
+                ));
+                continue;
+            }
+            Ok(false) => {}
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_legacy_import_query_failed",
+                )
+            }
+        }
+
+        match create_legacy_import_document_record(
+            db,
+            company_name,
+            &import.source_system,
+            document,
+        )
+        .await
+        {
+            Ok(created) => {
+                imported_count += 1;
+                items.push(document_legacy_import_item_response(
+                    Uuid::new_v4(),
+                    &import.source_system,
+                    document,
+                    Some(created.id),
+                    "imported",
+                    None,
+                    Utc::now(),
+                ));
+            }
+            Err(error) => {
+                failed_count += 1;
+                items.push(document_legacy_import_item_response(
+                    Uuid::new_v4(),
+                    &import.source_system,
+                    document,
+                    None,
+                    "failed",
+                    Some(error),
+                    Utc::now(),
+                ));
+            }
+        }
+    }
+
+    let response =
+        document_legacy_import_response(batch_id, &import, &user, company_name, Utc::now(), items);
+
+    if insert_document_legacy_import(db, &response.batch, &response.items)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_legacy_import_failed",
+        );
+    }
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_legacy_import_audit_event(
+        &user,
+        company_name,
+        &response.batch,
+        &response.items,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_legacy_import_audit_failed",
+        );
+    }
+
+    let _ = (imported_count, duplicate_count, failed_count);
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn get_document_legacy_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(batch_id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_document_legacy_import(db, company_name, batch_id).await {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_legacy_import_query_failed",
+        ),
+    }
 }
 
 async fn create_document_package(
@@ -4568,6 +7899,72 @@ async fn merge_documents(
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "document_merge_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn apply_document_page_operations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentPageOperationRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let page_operation = match validate_document_page_operation_request(&request) {
+        Ok(page_operation) => page_operation,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let source = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_page_operation_failed",
+            )
+        }
+    };
+    let response = match document_page_operation_response(
+        &source,
+        &page_operation,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Utc::now(),
+    ) {
+        Ok(response) => response,
+        Err(error) => return api_error(StatusCode::CONFLICT, error),
+    };
+    if insert_document_page_operation(db, company_name, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_page_operation_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_page_operation_audit_event(
+        &user,
+        company_name,
+        &response,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_page_operation_audit_failed",
         );
     }
     (StatusCode::CREATED, Json(response)).into_response()
@@ -5304,6 +8701,208 @@ async fn update_document_visibility(
     Json(response).into_response()
 }
 
+async fn list_document_portal_publications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_portal_publications_query_failed",
+            )
+        }
+    }
+    match fetch_document_portal_publications(db, company_name, id).await {
+        Ok(publications) => {
+            Json(DocumentPortalPublicationsResponse { publications }).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_portal_publications_query_failed",
+        ),
+    }
+}
+
+async fn publish_document_to_portal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentPortalPublicationRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Share).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let publish = match validate_document_portal_publication_request(&request) {
+        Ok(publish) => publish,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_portal_publish_failed",
+            )
+        }
+    };
+    let visibility = match fetch_document_visibility(db, company_name, id).await {
+        Ok(Some(visibility)) => visibility,
+        Ok(None) => document_default_visibility_record(id),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_portal_policy_query_failed",
+            )
+        }
+    };
+    let retention = match fetch_document_retention(db, company_name, id).await {
+        Ok(retention) => retention,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_portal_policy_query_failed",
+            )
+        }
+    };
+    let legal_hold = match fetch_document_legal_hold(db, company_name, id).await {
+        Ok(legal_hold) => legal_hold,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_portal_policy_query_failed",
+            )
+        }
+    };
+    if let Err(error) = document_portal_publication_policy(
+        &document,
+        &visibility,
+        retention.as_ref(),
+        legal_hold.as_ref(),
+        &publish,
+    ) {
+        return api_error(StatusCode::CONFLICT, error);
+    }
+    let response = document_portal_publication_response(
+        &document,
+        &visibility,
+        &publish,
+        &user,
+        Uuid::new_v4(),
+        Utc::now(),
+    );
+    if upsert_document_portal_publication(db, company_name, &response.publication)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_portal_publish_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_portal_publication_audit_event(
+        &user,
+        company_name,
+        &response.publication,
+        "document_portal_published",
+        Some(&publish.reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_portal_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn unpublish_document_from_portal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, publication_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<DocumentPortalUnpublishRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Share).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let unpublish = match validate_document_portal_unpublish_request(&request) {
+        Ok(unpublish) => unpublish,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let record = match unpublish_document_portal_publication(
+        db,
+        company_name,
+        id,
+        publication_id,
+        &user,
+        &unpublish.reason,
+    )
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_portal_unpublish_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_portal_publication_audit_event(
+        &user,
+        company_name,
+        &record,
+        "document_portal_unpublished",
+        Some(&unpublish.reason),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_portal_audit_failed",
+        );
+    }
+    Json(DocumentPortalPublicationResponse {
+        publication: record,
+        action: "unpublished",
+    })
+    .into_response()
+}
+
 async fn archive_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5931,6 +9530,165 @@ async fn create_document_request(
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "document_request_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn list_document_request_templates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_request_templates(db, company_name).await {
+        Ok(templates) => Json(DocumentRequestTemplatesResponse { templates }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_template_query_failed",
+        ),
+    }
+}
+
+async fn create_document_request_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentRequestTemplateRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let template = match validate_document_request_template_request(&request) {
+        Ok(template) => template,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let response = document_request_template_response(Uuid::new_v4(), &template, &user, Utc::now());
+    if upsert_document_request_template(db, company_name, &response.template)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_template_save_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_request_template_audit_event(
+        &user,
+        company_name,
+        &response.template,
+        "document_request_template_saved",
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_template_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn send_document_request_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(template_id): Path<Uuid>,
+    Json(request): Json<DocumentRequestTemplateSendRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let template = match fetch_document_request_template(db, company_name, template_id).await {
+        Ok(Some(template)) => template,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_request_template_query_failed",
+            )
+        }
+    };
+    let send = match validate_document_request_template_send_request(&request, &template) {
+        Ok(send) => send,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    match linked_record_exists(
+        db,
+        company_name,
+        &send.linked_record_type,
+        send.linked_record_id,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_request_record_lookup_failed",
+            )
+        }
+    }
+    let request_id = Uuid::new_v4();
+    let request_create = document_request_from_template(&send);
+    let request_response =
+        document_request_response(request_id, &request_create, &user, Utc::now());
+    if insert_document_request(db, company_name, &request_response.request)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_template_send_failed",
+        );
+    }
+    if insert_document_request_template_send(db, company_name, template.id, request_id, &user)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_template_send_failed",
+        );
+    }
+    let response = document_request_template_send_response(template, request_response, &send);
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_request_template_send_audit_event(
+        &user,
+        company_name,
+        &response.template,
+        &response.request.request,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_template_audit_failed",
         );
     }
     (StatusCode::CREATED, Json(response)).into_response()
@@ -6860,6 +10618,412 @@ async fn fetch_document_record(
     .await
 }
 
+async fn resolve_document_compare_subject(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    version_id: Option<Uuid>,
+    label: &str,
+) -> Result<Option<DocumentCompareSubject>, sqlx::Error> {
+    if let Some(version_id) = version_id {
+        return sqlx::query_as::<
+            _,
+            (
+                Uuid,
+                Uuid,
+                String,
+                String,
+                String,
+                String,
+                i64,
+                DateTime<Utc>,
+            ),
+        >(
+            r#"
+            select document_versions.document_id, document_versions.id,
+                   document_versions.file_name, document_versions.document_type,
+                   document_versions.status, document_versions.content_type,
+                   document_versions.file_size_bytes, document_versions.created_at
+            from document_versions
+            join documents on documents.id = document_versions.document_id
+                and documents.company_name = document_versions.company_name
+            where document_versions.company_name = $1
+              and document_versions.document_id = $2
+              and document_versions.id = $3
+            "#,
+        )
+        .bind(company_name)
+        .bind(document_id)
+        .bind(version_id)
+        .fetch_optional(db)
+        .await
+        .map(|row| {
+            row.map(
+                |(
+                    document_id,
+                    version_id,
+                    file_name,
+                    document_type,
+                    status,
+                    content_type,
+                    file_size_bytes,
+                    created_at,
+                )| DocumentCompareSubject {
+                    document_id,
+                    version_id: Some(version_id),
+                    label: label.to_string(),
+                    file_name,
+                    document_type,
+                    status,
+                    content_type,
+                    file_size_bytes,
+                    file_hash: None,
+                    page_count: None,
+                    created_at,
+                },
+            )
+        });
+    }
+
+    sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            DateTime<Utc>,
+        ),
+    >(
+        r#"
+        select id, file_name, document_type, status, content_type,
+               file_size_bytes, file_hash, created_at
+        from documents
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+    .map(|row| {
+        row.map(
+            |(
+                document_id,
+                file_name,
+                document_type,
+                status,
+                content_type,
+                file_size_bytes,
+                file_hash,
+                created_at,
+            )| DocumentCompareSubject {
+                document_id,
+                version_id: None,
+                label: label.to_string(),
+                file_name,
+                document_type,
+                status,
+                content_type,
+                file_size_bytes,
+                file_hash,
+                page_count: None,
+                created_at,
+            },
+        )
+    })
+}
+
+async fn fetch_document_tag_codes(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        r#"
+        select tag_code
+        from document_tags
+        where company_name = $1
+          and document_id = $2
+        order by tag_code asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_document_graph_related_records(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document: &DocumentRecord,
+) -> Result<Vec<DocumentGraphRelatedRecord>, sqlx::Error> {
+    let mut related = Vec::new();
+    if let Some(record_id) = document.entity_id {
+        if let Some(record) = fetch_document_graph_record(
+            db,
+            company_name,
+            &document.entity_type,
+            record_id,
+            "primary",
+        )
+        .await?
+        {
+            related.push(record);
+        }
+    }
+
+    let links = sqlx::query_as::<_, DocumentLinkRecord>(
+        r#"
+        select id, document_id, linked_record_type, linked_record_id, reason,
+               created_at, removed_at
+        from document_links
+        where company_name = $1
+          and document_id = $2
+          and removed_at is null
+        order by created_at asc, id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(document.id)
+    .fetch_all(db)
+    .await?;
+
+    for link in links {
+        if let Some(record) = fetch_document_graph_record(
+            db,
+            company_name,
+            &link.linked_record_type,
+            link.linked_record_id,
+            "linked",
+        )
+        .await?
+        {
+            related.push(record);
+        }
+    }
+
+    let mut load_ids = HashSet::new();
+    for record in &related {
+        if record.record_type == "load" {
+            load_ids.insert(record.record_id);
+        }
+    }
+    for load_id in load_ids {
+        related.extend(fetch_document_graph_load_context(db, company_name, load_id).await?);
+    }
+
+    Ok(related)
+}
+
+async fn fetch_document_graph_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    record_type: &str,
+    record_id: Uuid,
+    relationship: &'static str,
+) -> Result<Option<DocumentGraphRelatedRecord>, sqlx::Error> {
+    let label = match record_type {
+        "load" => sqlx::query_scalar::<_, String>(
+            "select load_number from loads where company_name = $1 and id = $2",
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        "invoice" => sqlx::query_scalar::<_, String>(
+            "select invoice_number from invoices where company_name = $1 and id = $2",
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        "claim" => sqlx::query_scalar::<_, String>(
+            r#"
+            select coalesce(nullif(load_events.event_data->>'claim_number', ''), load_events.event_type)
+            from load_events
+            join loads on loads.id = load_events.load_id
+            where loads.company_name = $1
+              and load_events.id = $2
+              and load_events.event_type = 'load_claim_opened'
+            "#,
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        "task" => sqlx::query_scalar::<_, String>(
+            "select title from tasks where company_name = $1 and id = $2",
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        "carrier" => sqlx::query_scalar::<_, String>(
+            "select name from carriers where company_name = $1 and id = $2",
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        "customer" => sqlx::query_scalar::<_, String>(
+            "select name from customers where company_name = $1 and id = $2",
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        "tracking_event" => sqlx::query_scalar::<_, String>(
+            r#"
+            select load_events.event_type
+            from load_events
+            join loads on loads.id = load_events.load_id
+            where loads.company_name = $1
+              and load_events.id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(record_id)
+        .fetch_optional(db)
+        .await?,
+        _ => None,
+    };
+
+    Ok(label.map(|label| DocumentGraphRelatedRecord {
+        record_type: record_type.to_string(),
+        record_id,
+        label,
+        relationship,
+        via_record_type: None,
+        via_record_id: None,
+    }))
+}
+
+async fn fetch_document_graph_load_context(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load_id: Uuid,
+) -> Result<Vec<DocumentGraphRelatedRecord>, sqlx::Error> {
+    let mut related = Vec::new();
+    if let Some((customer_id, customer_name)) = sqlx::query_as::<_, (Uuid, String)>(
+        r#"
+        select customers.id, customers.name
+        from loads
+        join customers on customers.id = loads.customer_id
+        where loads.company_name = $1
+          and customers.company_name = $1
+          and loads.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_optional(db)
+    .await?
+    {
+        related.push(DocumentGraphRelatedRecord {
+            record_type: "customer".to_string(),
+            record_id: customer_id,
+            label: customer_name,
+            relationship: "load_customer",
+            via_record_type: Some("load".to_string()),
+            via_record_id: Some(load_id),
+        });
+    }
+
+    if let Some((carrier_id, carrier_name)) = sqlx::query_as::<_, (Uuid, String)>(
+        r#"
+        select carriers.id, carriers.name
+        from load_events
+        join loads on loads.id = load_events.load_id
+        join carriers on carriers.id = case
+            when load_events.event_data->>'carrier_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            then (load_events.event_data->>'carrier_id')::uuid
+            else null
+        end
+        where loads.company_name = $1
+          and carriers.company_name = $1
+          and loads.id = $2
+        order by load_events.created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_optional(db)
+    .await?
+    {
+        related.push(DocumentGraphRelatedRecord {
+            record_type: "carrier".to_string(),
+            record_id: carrier_id,
+            label: carrier_name,
+            relationship: "load_carrier",
+            via_record_type: Some("load".to_string()),
+            via_record_id: Some(load_id),
+        });
+    }
+
+    Ok(related)
+}
+
+async fn replace_document_tags(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    assignment: &NormalizedDocumentTagAssignment,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from document_tags
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .execute(&mut *tx)
+    .await?;
+
+    for tag_code in &assignment.tag_codes {
+        let Some(tag) = document_controlled_tag_catalog()
+            .iter()
+            .find(|tag| tag.tag_code == tag_code)
+        else {
+            continue;
+        };
+        sqlx::query(
+            r#"
+            insert into document_tags (
+                company_name, document_id, folder_code, tag_code, assigned_by_user_id,
+                assigned_by_email
+            )
+            values ($1, $2, $3, $4, $5, $6)
+            on conflict (company_name, document_id, tag_code) do update
+                set folder_code = excluded.folder_code,
+                    assigned_by_user_id = excluded.assigned_by_user_id,
+                    assigned_by_email = excluded.assigned_by_email,
+                    assigned_at = now()
+            "#,
+        )
+        .bind(company_name)
+        .bind(document_id)
+        .bind(tag.folder_code)
+        .bind(tag.tag_code)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
 async fn fetch_document_package_documents(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -7001,6 +11165,28 @@ async fn fetch_document_visibility(
     .bind(company_name)
     .bind(document_id)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_document_portal_publications(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Vec<DocumentPortalPublicationRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentPortalPublicationRecord>(
+        r#"
+        select id, document_id, recipient_type, portal_reference, visibility,
+               publication_state, published_by_email, published_at,
+               unpublished_by_email, unpublished_reason, unpublished_at, updated_at
+        from document_portal_publications
+        where company_name = $1
+          and document_id = $2
+        order by updated_at desc, id
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_all(db)
     .await
 }
 
@@ -7590,6 +11776,7 @@ struct DocumentReviewQueueFilters {
     carrier: Option<String>,
     date: Option<NaiveDate>,
     age: Option<String>,
+    tag: Option<String>,
 }
 
 impl DocumentReviewQueueFilters {
@@ -7608,6 +11795,11 @@ impl DocumentReviewQueueFilters {
             carrier: normalize_document_review_text_filter(query.carrier.as_deref()),
             date: normalize_document_search_date(query.date.as_deref()),
             age: normalize_document_review_age(query.age.as_deref()),
+            tag: query
+                .tag
+                .as_deref()
+                .and_then(normalize_document_tag_code)
+                .map(ToString::to_string),
         }
     }
 }
@@ -7686,6 +11878,498 @@ fn normalize_document_review_source(value: Option<&str>) -> Option<String> {
     let value = value.map(str::trim).filter(|value| !value.is_empty())?;
     let source = normalize_document_source(Some(value));
     (source != "upload" || normalize_document_token(value) == "upload").then_some(source)
+}
+
+fn document_controlled_tag_catalog() -> &'static [DocumentControlledTag] {
+    &[
+        DocumentControlledTag {
+            folder_code: "billing",
+            folder_label: "Billing",
+            tag_code: "billing",
+            tag_label: "Billing",
+        },
+        DocumentControlledTag {
+            folder_code: "claims",
+            folder_label: "Claims",
+            tag_code: "claims",
+            tag_label: "Claims",
+        },
+        DocumentControlledTag {
+            folder_code: "compliance",
+            folder_label: "Compliance",
+            tag_code: "compliance",
+            tag_label: "Compliance",
+        },
+        DocumentControlledTag {
+            folder_code: "carrier_setup",
+            folder_label: "Carrier Setup",
+            tag_code: "carrier_setup",
+            tag_label: "Carrier Setup",
+        },
+        DocumentControlledTag {
+            folder_code: "customer_docs",
+            folder_label: "Customer Docs",
+            tag_code: "customer_docs",
+            tag_label: "Customer Docs",
+        },
+        DocumentControlledTag {
+            folder_code: "load_docs",
+            folder_label: "Load Docs",
+            tag_code: "load_docs",
+            tag_label: "Load Docs",
+        },
+    ]
+}
+
+fn normalize_document_tag_code(value: &str) -> Option<&'static str> {
+    let token = normalize_document_token(value);
+    document_controlled_tag_catalog()
+        .iter()
+        .find(|tag| {
+            token == tag.tag_code
+                || token == tag.folder_code
+                || token == normalize_document_token(tag.tag_label)
+                || token == normalize_document_token(tag.folder_label)
+        })
+        .map(|tag| tag.tag_code)
+}
+
+fn document_tags_from_codes(tag_codes: &[String]) -> Vec<DocumentControlledTag> {
+    tag_codes
+        .iter()
+        .filter_map(|tag_code| {
+            document_controlled_tag_catalog()
+                .iter()
+                .find(|tag| tag.tag_code == tag_code)
+                .copied()
+        })
+        .collect()
+}
+
+fn document_relationship_graph_from_parts(
+    document: &DocumentRecord,
+    related: Vec<DocumentGraphRelatedRecord>,
+) -> DocumentRelationshipGraphResponse {
+    let document_node_id = document_graph_node_id("document", document.id);
+    let mut nodes = vec![DocumentRelationshipGraphNode {
+        id: document_node_id.clone(),
+        node_type: "document".to_string(),
+        label: document.file_name.clone(),
+        record_id: Some(document.id),
+        route: document_graph_route("document", document.id),
+        restricted: false,
+    }];
+    let mut node_keys = HashSet::from([document_node_id.clone()]);
+    let mut edges = Vec::new();
+    let mut edge_keys = HashSet::new();
+
+    for record in related {
+        let node_id = document_graph_node_id(&record.record_type, record.record_id);
+        if node_keys.insert(node_id.clone()) {
+            nodes.push(DocumentRelationshipGraphNode {
+                id: node_id.clone(),
+                node_type: record.record_type.clone(),
+                label: record.label,
+                record_id: Some(record.record_id),
+                route: document_graph_route(&record.record_type, record.record_id),
+                restricted: false,
+            });
+        }
+
+        let from = match (record.via_record_type.as_deref(), record.via_record_id) {
+            (Some(via_record_type), Some(via_record_id)) => {
+                document_graph_node_id(via_record_type, via_record_id)
+            }
+            _ => document_node_id.clone(),
+        };
+        let edge_key = format!("{from}->{node_id}:{}", record.relationship);
+        if from != node_id && edge_keys.insert(edge_key) {
+            edges.push(DocumentRelationshipGraphEdge {
+                from,
+                to: node_id,
+                relationship: record.relationship.to_string(),
+            });
+        }
+    }
+
+    DocumentRelationshipGraphResponse {
+        document_id: document.id,
+        nodes,
+        edges,
+    }
+}
+
+fn document_graph_node_id(record_type: &str, record_id: Uuid) -> String {
+    format!("{}:{record_id}", normalize_document_token(record_type))
+}
+
+fn document_graph_route(record_type: &str, record_id: Uuid) -> Option<String> {
+    let route = match normalize_document_token(record_type).as_str() {
+        "document" => format!("/documents?selected_id={record_id}"),
+        "load" => format!("/loads/{record_id}"),
+        "invoice" => format!("/invoices/{record_id}"),
+        "claim" => format!("/loads/events/{record_id}"),
+        "task" => format!("/tasks/{record_id}"),
+        "carrier" => format!("/carriers/{record_id}"),
+        "customer" => format!("/customers/{record_id}"),
+        "tracking_event" => format!("/loads/events/{record_id}"),
+        _ => return None,
+    };
+    Some(route)
+}
+
+fn document_timeline_from_audit_records(
+    document_id: Uuid,
+    mut audit: Vec<DocumentAuditRecord>,
+    event_type: Option<&str>,
+) -> DocumentTimelineResponse {
+    audit.sort_by_key(|record| (record.created_at, record.id));
+    let events = audit
+        .into_iter()
+        .filter_map(document_timeline_event_from_audit_record)
+        .filter(|event| {
+            event_type
+                .map(|event_type| event.event_type == event_type)
+                .unwrap_or(true)
+        })
+        .collect();
+
+    DocumentTimelineResponse {
+        document_id,
+        events,
+    }
+}
+
+fn document_timeline_event_from_audit_record(
+    audit: DocumentAuditRecord,
+) -> Option<DocumentTimelineEvent> {
+    let event_type = document_timeline_event_type_for_operation(&audit.operation)?;
+    let result = document_timeline_result_from_audit(&audit);
+    let actor = audit
+        .custody
+        .as_ref()
+        .and_then(|custody| custody.actor.clone())
+        .or_else(|| {
+            audit
+                .details
+                .get("actor")
+                .or_else(|| audit.details.get("uploaded_by"))
+                .or_else(|| audit.details.get("reviewed_by"))
+                .or_else(|| audit.details.get("assigned_by"))
+                .or_else(|| audit.details.get("downloaded_by"))
+                .and_then(|value| value.as_str())
+                .map(ToString::to_string)
+        });
+
+    Some(DocumentTimelineEvent {
+        id: audit.id,
+        document_id: audit.document_id,
+        event_type,
+        actor,
+        timestamp: audit.created_at,
+        operation: audit.operation,
+        result,
+        route: audit.route,
+        record_id: audit.record_id,
+        correlation_id: audit.correlation_id,
+        custody: audit.custody,
+        details: audit.details,
+    })
+}
+
+fn document_timeline_event_type_for_operation(operation: &str) -> Option<String> {
+    let operation = normalize_document_token(operation);
+    let event_type = if operation.contains("review") {
+        "review"
+    } else if operation.contains("version") || operation.contains("correction") {
+        "version"
+    } else if operation.contains("link") {
+        "link"
+    } else if operation.contains("share") {
+        "share"
+    } else if operation.contains("download") || operation.contains("export") {
+        "download"
+    } else if operation.contains("note") {
+        "note"
+    } else if operation.contains("request") || operation.contains("reminder") {
+        "request"
+    } else if operation.contains("upload")
+        || operation.contains("ingest")
+        || operation.contains("sync")
+    {
+        "upload"
+    } else if operation.contains("archive")
+        || operation.contains("delete")
+        || operation.contains("restore")
+        || operation.contains("purge")
+        || operation.contains("retention")
+        || operation.contains("legal_hold")
+        || operation.contains("expiration")
+    {
+        "custody"
+    } else {
+        "audit"
+    };
+    Some(event_type.to_string())
+}
+
+fn normalize_document_timeline_event_type(value: Option<&str>) -> Option<String> {
+    match value.map(normalize_document_token).as_deref() {
+        Some("review") | Some("reviews") | Some("document_review") => Some("review".to_string()),
+        Some("version")
+        | Some("versions")
+        | Some("document_version")
+        | Some("document_versions") => Some("version".to_string()),
+        Some("link") | Some("links") | Some("document_link") => Some("link".to_string()),
+        Some("share") | Some("shares") | Some("external_share") => Some("share".to_string()),
+        Some("download") | Some("downloads") | Some("export") | Some("exports") => {
+            Some("download".to_string())
+        }
+        Some("custody") | Some("lifecycle") | Some("retention") | Some("legal_hold") => {
+            Some("custody".to_string())
+        }
+        Some("note") | Some("notes") => Some("note".to_string()),
+        Some("request") | Some("requests") | Some("reminder") | Some("reminders") => {
+            Some("request".to_string())
+        }
+        Some("upload") | Some("uploads") | Some("ingestion") | Some("sync") => {
+            Some("upload".to_string())
+        }
+        Some("audit") | None => None,
+        _ => None,
+    }
+}
+
+fn document_timeline_result_from_audit(audit: &DocumentAuditRecord) -> String {
+    audit
+        .details
+        .get("status")
+        .or_else(|| audit.details.get("delivery_state"))
+        .or_else(|| audit.details.get("action"))
+        .or_else(|| audit.details.get("download_state"))
+        .or_else(|| audit.details.get("export_state"))
+        .or_else(|| audit.details.get("package_state"))
+        .and_then(|value| value.as_str())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "recorded".to_string())
+}
+
+fn document_compare_response_from_subjects(
+    left: DocumentCompareSubject,
+    right: DocumentCompareSubject,
+) -> DocumentCompareResponse {
+    let mut metadata_differences = Vec::new();
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "file_name",
+        Some(left.file_name.clone()),
+        Some(right.file_name.clone()),
+    );
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "document_type",
+        Some(left.document_type.clone()),
+        Some(right.document_type.clone()),
+    );
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "status",
+        Some(left.status.clone()),
+        Some(right.status.clone()),
+    );
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "content_type",
+        Some(left.content_type.clone()),
+        Some(right.content_type.clone()),
+    );
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "file_size_bytes",
+        Some(left.file_size_bytes.to_string()),
+        Some(right.file_size_bytes.to_string()),
+    );
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "file_hash",
+        left.file_hash.clone(),
+        right.file_hash.clone(),
+    );
+    push_document_compare_difference(
+        &mut metadata_differences,
+        "created_at",
+        Some(left.created_at.to_rfc3339()),
+        Some(right.created_at.to_rfc3339()),
+    );
+
+    let mut page_differences = Vec::new();
+    push_document_compare_difference(
+        &mut page_differences,
+        "page_count",
+        left.page_count.map(|value| value.to_string()),
+        right.page_count.map(|value| value.to_string()),
+    );
+
+    let likely_duplicate = document_compare_likely_duplicate(&left, &right);
+    let compare_state = if likely_duplicate {
+        "likely_duplicate"
+    } else if metadata_differences.is_empty() && page_differences.is_empty() {
+        "same"
+    } else {
+        "different"
+    };
+
+    DocumentCompareResponse {
+        left,
+        right,
+        compare_state,
+        likely_duplicate,
+        metadata_differences,
+        page_differences,
+    }
+}
+
+fn push_document_compare_difference(
+    differences: &mut Vec<DocumentCompareDifference>,
+    field: &'static str,
+    left: Option<String>,
+    right: Option<String>,
+) {
+    if left != right {
+        differences.push(DocumentCompareDifference { field, left, right });
+    }
+}
+
+fn document_compare_likely_duplicate(
+    left: &DocumentCompareSubject,
+    right: &DocumentCompareSubject,
+) -> bool {
+    left.document_id != right.document_id
+        && left.document_type == right.document_type
+        && left.file_size_bytes == right.file_size_bytes
+        && left
+            .file_hash
+            .as_deref()
+            .zip(right.file_hash.as_deref())
+            .map(|(left_hash, right_hash)| left_hash == right_hash)
+            .unwrap_or(false)
+}
+
+fn normalize_document_intake_state(value: Option<&str>) -> Option<String> {
+    match value.map(normalize_document_token).as_deref() {
+        Some("received") => Some("received".to_string()),
+        Some("needs_review") | Some("review") => Some("needs_review".to_string()),
+        Some("auto_linked") | Some("matched") => Some("auto_linked".to_string()),
+        Some("scan_pending") => Some("scan_pending".to_string()),
+        Some("scan_failed") => Some("scan_failed".to_string()),
+        _ => None,
+    }
+}
+
+fn document_intake_item_from_row(row: DocumentIntakeRow) -> DocumentIntakeItem {
+    let document = DocumentRecord {
+        id: row.id,
+        entity_type: String::new(),
+        entity_id: None,
+        file_name: row.file_name,
+        document_type: row.document_type,
+        status: row.status,
+        virus_scan_status: row.virus_scan_status,
+        source: row.source,
+        external_source_id: row.external_source_id,
+        received_at: row.received_at,
+        created_at: row.received_at,
+        updated_at: row.received_at,
+    };
+    let matched_record = row
+        .matched_record_type
+        .as_deref()
+        .zip(row.matched_record_id);
+    document_intake_item_from_parts(
+        &document,
+        row.sender.as_deref(),
+        row.import_status.as_deref(),
+        row.match_confidence,
+        matched_record,
+    )
+}
+
+fn document_intake_item_from_parts(
+    document: &DocumentRecord,
+    sender: Option<&str>,
+    import_status: Option<&str>,
+    match_confidence: Option<f64>,
+    matched_record: Option<(&str, Uuid)>,
+) -> DocumentIntakeItem {
+    let import_status = document_intake_import_status(document, import_status).to_string();
+    let inbox_state = document_intake_state(document, &import_status).to_string();
+    DocumentIntakeItem {
+        id: document.id,
+        file_name: document_redacted_display_file_name(document),
+        document_type: document.document_type.clone(),
+        status: document.status.clone(),
+        virus_scan_status: document.virus_scan_status.clone(),
+        source: document.source.clone(),
+        external_source_id: document.external_source_id.clone(),
+        received_at: document.received_at,
+        sender: sender.map(str::to_string),
+        route_to_review: inbox_state == "needs_review",
+        import_status,
+        inbox_state,
+        match_confidence,
+        matched_record_type: matched_record.map(|(record_type, _)| record_type.to_string()),
+        matched_record_id: matched_record.map(|(_, record_id)| record_id),
+    }
+}
+
+fn document_intake_import_status<'a>(
+    document: &'a DocumentRecord,
+    import_status: Option<&'a str>,
+) -> &'a str {
+    if let Some(import_status) = import_status {
+        return match normalize_document_token(import_status).as_str() {
+            "needs_review" => "needs_review",
+            "auto_linked" => "auto_linked",
+            _ => "received",
+        };
+    }
+    match normalize_document_token(&document.status).as_str() {
+        "needs_review" | "scan_failed" | "missing_data" => "needs_review",
+        _ => "received",
+    }
+}
+
+fn document_intake_state(document: &DocumentRecord, import_status: &str) -> &'static str {
+    let scan = normalize_document_token(&document.virus_scan_status);
+    if matches!(scan.as_str(), "failed" | "infected") {
+        return "scan_failed";
+    }
+    if normalize_document_token(import_status) == "needs_review" {
+        return "needs_review";
+    }
+    if scan != "clean" {
+        return "scan_pending";
+    }
+    match normalize_document_token(import_status).as_str() {
+        "auto_linked" => "auto_linked",
+        _ => "received",
+    }
+}
+
+fn document_intake_includes_document(
+    document: &DocumentRecord,
+    import_status: Option<&str>,
+) -> bool {
+    if matches!(
+        normalize_document_token(&document.status).as_str(),
+        "uploaded" | "needs_review" | "scan_pending" | "scan_failed" | "missing_data"
+    ) {
+        return true;
+    }
+    matches!(
+        import_status.map(normalize_document_token).as_deref(),
+        Some("needs_review")
+    ) || normalize_document_token(&document.entity_type) == "email"
 }
 
 fn normalize_document_review_age(value: Option<&str>) -> Option<String> {
@@ -7926,6 +12610,610 @@ fn validate_document_export_request(
         recipient_type,
         reason,
     })
+}
+
+fn validate_document_observability_event_request(
+    request: &DocumentObservabilityEventRequest,
+    observed_at: DateTime<Utc>,
+) -> Result<NormalizedDocumentObservabilityEvent, &'static str> {
+    let event_type = normalize_document_observability_event_type(&request.event_type)
+        .ok_or("invalid_document_observability_event_type")?;
+    let operation = normalize_document_observability_operation(&request.operation)?;
+    let route = request
+        .route
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(160).collect::<String>());
+    let failure_code = normalize_document_observability_failure_code(&request.failure_code)?;
+    let failure_reason = request
+        .failure_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    let occurrence_count = request.occurrence_count.unwrap_or(1);
+    if !(1..=10_000).contains(&occurrence_count) {
+        return Err("invalid_document_observability_occurrence_count");
+    }
+    let alert_threshold = document_observability_alert_threshold(&event_type);
+    let alert_state = if occurrence_count >= alert_threshold {
+        "triggered"
+    } else {
+        "clear"
+    }
+    .to_string();
+    let severity = document_observability_severity(&event_type, occurrence_count).to_string();
+
+    Ok(NormalizedDocumentObservabilityEvent {
+        event_type,
+        operation,
+        route,
+        document_id: request.document_id,
+        failure_code,
+        failure_reason,
+        occurrence_count,
+        alert_threshold,
+        alert_state,
+        severity,
+        observed_at,
+    })
+}
+
+fn normalize_document_observability_event_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "upload_failure" | "upload_failed" => Some("upload_failure".to_string()),
+        "scan_failure" | "scan_failed" => Some("scan_failure".to_string()),
+        "ocr_failure" | "ocr_failed" => Some("ocr_failure".to_string()),
+        "preview_error" | "preview_failure" | "preview_failed" => Some("preview_error".to_string()),
+        "storage_error" | "storage_failure" | "storage_failed" => Some("storage_error".to_string()),
+        "sync_failure" | "sync_failed" | "stloads_sync_failure" => Some("sync_failure".to_string()),
+        "external_share_failure" | "share_failure" | "share_failed" => {
+            Some("external_share_failure".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn normalize_document_observability_operation(value: &str) -> Result<String, &'static str> {
+    let operation = normalize_document_token(value);
+    if operation.is_empty() {
+        return Err("document_observability_operation_required");
+    }
+    Ok(operation.chars().take(80).collect())
+}
+
+fn normalize_document_observability_failure_code(value: &str) -> Result<String, &'static str> {
+    let code = normalize_document_token(value);
+    if code.is_empty() {
+        return Err("document_observability_failure_code_required");
+    }
+    Ok(code.chars().take(120).collect())
+}
+
+fn document_observability_alert_threshold(event_type: &str) -> i32 {
+    match event_type {
+        "storage_error" => 1,
+        "scan_failure" | "ocr_failure" | "sync_failure" | "external_share_failure" => 3,
+        "upload_failure" | "preview_error" => 5,
+        _ => 5,
+    }
+}
+
+fn document_observability_severity(event_type: &str, occurrence_count: i32) -> &'static str {
+    let threshold = document_observability_alert_threshold(event_type);
+    if occurrence_count >= threshold {
+        match event_type {
+            "storage_error" | "scan_failure" | "external_share_failure" => "critical",
+            "ocr_failure" | "sync_failure" => "warning",
+            _ => "warning",
+        }
+    } else {
+        "info"
+    }
+}
+
+fn validate_document_subscription_event_request(
+    request: &DocumentSubscriptionEventRequest,
+    fallback_occurred_at: DateTime<Utc>,
+) -> Result<NormalizedDocumentSubscriptionEvent, &'static str> {
+    let document_id = request
+        .document_id
+        .ok_or("document_subscription_event_document_required")?;
+    let event_type = normalize_document_subscription_event_type(&request.event_type)
+        .ok_or("invalid_document_subscription_event_type")?;
+    let linked_record_type = request
+        .linked_record_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            normalize_document_link_record_type(value)
+                .ok_or("invalid_document_subscription_linked_record_type")
+        })
+        .transpose()?;
+    if linked_record_type.is_some() != request.linked_record_id.is_some() {
+        return Err("document_subscription_linked_record_incomplete");
+    }
+    let actor_email = request
+        .actor_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(320).collect::<String>());
+    let occurred_at = match request
+        .occurred_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => DateTime::parse_from_rfc3339(value)
+            .map(|value| value.with_timezone(&Utc))
+            .map_err(|_| "invalid_document_subscription_event_occurred_at")?,
+        None => fallback_occurred_at,
+    };
+    let payload = request.payload.clone().unwrap_or_else(|| json!({}));
+    if !payload.is_object() {
+        return Err("invalid_document_subscription_event_payload");
+    }
+
+    Ok(NormalizedDocumentSubscriptionEvent {
+        document_id,
+        event_type,
+        linked_record_type,
+        linked_record_id: request.linked_record_id,
+        actor_email,
+        occurred_at,
+        payload,
+    })
+}
+
+fn normalize_document_subscription_event_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "uploaded" | "document_uploaded" | "upload" => Some("uploaded".to_string()),
+        "approved" | "document_approved" | "approve" => Some("approved".to_string()),
+        "rejected" | "document_rejected" | "reject" => Some("rejected".to_string()),
+        "expired" | "document_expired" | "expire" => Some("expired".to_string()),
+        "shared" | "document_shared" | "share" => Some("shared".to_string()),
+        "archived" | "document_archived" | "archive" => Some("archived".to_string()),
+        "deleted" | "document_deleted" | "delete" => Some("deleted".to_string()),
+        "billing_ready" | "billingready" | "billing_ready_for_handoff" => {
+            Some("billing_ready".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn validate_document_webhook_delivery_request(
+    request: &DocumentWebhookDeliveryRequest,
+    now: DateTime<Utc>,
+) -> Result<NormalizedDocumentWebhookDelivery, &'static str> {
+    let subscription_event_id = request
+        .subscription_event_id
+        .ok_or("document_webhook_subscription_event_required")?;
+    let endpoint_url = normalize_document_webhook_endpoint_url(&request.endpoint_url)?;
+    let signing_secret_ref = normalize_document_webhook_secret_ref(&request.signing_secret_ref)?;
+    let signing_secret = request.signing_secret.trim().to_string();
+    if signing_secret.len() < 16 {
+        return Err("document_webhook_signing_secret_required");
+    }
+    let delivery_state = normalize_document_webhook_delivery_state(
+        request.delivery_state.as_deref().unwrap_or("queued"),
+    )?;
+    let attempt_count = request.attempt_count.unwrap_or(0);
+    if !(0..=100).contains(&attempt_count) {
+        return Err("invalid_document_webhook_attempt_count");
+    }
+    let response_status = match request.response_status {
+        Some(status) if (100..=599).contains(&status) => Some(status),
+        Some(_) => return Err("invalid_document_webhook_response_status"),
+        None => None,
+    };
+    let failure_reason = request
+        .failure_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    let next_retry_at = match request
+        .next_retry_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => Some(
+            DateTime::parse_from_rfc3339(value)
+                .map(|value| value.with_timezone(&Utc))
+                .map_err(|_| "invalid_document_webhook_next_retry_at")?,
+        ),
+        None if delivery_state == "retrying" => Some(now + Duration::minutes(5)),
+        None => None,
+    };
+    if !request.payload.is_object() {
+        return Err("invalid_document_webhook_payload");
+    }
+
+    Ok(NormalizedDocumentWebhookDelivery {
+        subscription_event_id,
+        endpoint_url,
+        signing_secret_ref,
+        signing_secret,
+        delivery_state,
+        attempt_count,
+        response_status,
+        failure_reason,
+        next_retry_at,
+        payload: request.payload.clone(),
+    })
+}
+
+fn normalize_document_webhook_endpoint_url(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 2_000 {
+        return Err("invalid_document_webhook_endpoint_url");
+    }
+    if !value.starts_with("https://") || value.chars().any(char::is_whitespace) {
+        return Err("invalid_document_webhook_endpoint_url");
+    }
+    Ok(value.to_string())
+}
+
+fn normalize_document_webhook_secret_ref(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 240
+        || value.contains('=')
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '/' | ':' | '.'))
+    {
+        return Err("invalid_document_webhook_signing_secret_ref");
+    }
+    Ok(value.to_string())
+}
+
+fn normalize_document_webhook_delivery_state(value: &str) -> Result<String, &'static str> {
+    match normalize_document_token(value).as_str() {
+        "queued" | "pending" => Ok("queued".to_string()),
+        "delivered" | "success" | "succeeded" => Ok("delivered".to_string()),
+        "retrying" | "retry" => Ok("retrying".to_string()),
+        "failed" | "failure" => Ok("failed".to_string()),
+        _ => Err("invalid_document_webhook_delivery_state"),
+    }
+}
+
+fn validate_document_legacy_import_request(
+    request: &DocumentLegacyImportRequest,
+) -> Result<NormalizedDocumentLegacyImport, &'static str> {
+    let migration_batch_id = request
+        .migration_batch_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(normalize_document_legacy_source_ref)
+        .transpose()?
+        .unwrap_or_else(|| format!("document-import-{}", Uuid::new_v4()));
+    let source_system = normalize_document_token(&request.source_system);
+    if source_system.is_empty() || source_system.len() > 80 {
+        return Err("document_legacy_import_source_system_required");
+    }
+    if request.documents.is_empty() {
+        return Err("document_legacy_import_document_required");
+    }
+    if request.documents.len() > 100 {
+        return Err("document_legacy_import_document_limit_exceeded");
+    }
+
+    let mut seen_source_refs = HashSet::new();
+    let mut seen_object_refs = HashSet::new();
+    let mut documents = Vec::with_capacity(request.documents.len());
+    for document in &request.documents {
+        let normalized = validate_document_legacy_import_item(document)?;
+        if !seen_source_refs.insert(normalized.source_document_ref.clone()) {
+            return Err("document_legacy_import_duplicate_source_ref");
+        }
+        if !seen_object_refs.insert(normalized.source_object_ref.clone()) {
+            return Err("document_legacy_import_duplicate_object_ref");
+        }
+        documents.push(normalized);
+    }
+
+    Ok(NormalizedDocumentLegacyImport {
+        migration_batch_id,
+        source_system,
+        documents,
+    })
+}
+
+fn validate_document_legacy_import_item(
+    document: &DocumentLegacyImportItemRequest,
+) -> Result<NormalizedDocumentLegacyImportItem, &'static str> {
+    let source_document_ref = normalize_document_legacy_source_ref(&document.source_document_ref)
+        .map_err(|_| "document_legacy_import_source_ref_required")?;
+    let source_object_ref = normalize_document_legacy_object_ref(&document.source_object_ref)?;
+    let linked_record_type = normalize_document_link_record_type(&document.linked_record_type)
+        .ok_or("invalid_document_legacy_import_linked_record_type")?;
+    let linked_record_id = document
+        .linked_record_id
+        .ok_or("document_legacy_import_linked_record_required")?;
+    let document_type = normalize_document_classification(&document.document_type)?;
+    let file_name = normalize_document_file_name(&document.file_name)?;
+    let content_type = normalize_document_content_type(Some(&document.content_type))
+        .ok_or("content_type_required")?;
+    if !is_approved_document_content_type(&content_type) {
+        return Err("unsupported_document_file_type");
+    }
+    let file_size_bytes = document.file_size_bytes.ok_or("file_size_required")?;
+    if file_size_bytes <= 0 {
+        return Err("invalid_file_size");
+    }
+    if file_size_bytes > MAX_DOCUMENT_UPLOAD_BYTES {
+        return Err("document_file_too_large");
+    }
+    let file_hash = normalize_document_file_hash(document.file_hash.as_deref())?;
+    let received_at = normalize_document_received_at(document.received_at.as_deref())?;
+    let metadata = document.metadata.clone().unwrap_or_else(|| json!({}));
+    if !metadata.is_object() {
+        return Err("invalid_document_legacy_import_metadata");
+    }
+
+    Ok(NormalizedDocumentLegacyImportItem {
+        source_document_ref,
+        source_object_ref,
+        linked_record_type,
+        linked_record_id,
+        document_type,
+        file_name,
+        content_type,
+        file_size_bytes,
+        file_hash,
+        received_at,
+        metadata,
+    })
+}
+
+fn normalize_document_legacy_source_ref(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 200
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.' | '/' | '#'))
+    {
+        return Err("document_legacy_import_source_ref_required");
+    }
+    Ok(value.to_string())
+}
+
+fn normalize_document_legacy_object_ref(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 500
+        || value.contains("..")
+        || value.starts_with('/')
+        || value.chars().any(char::is_whitespace)
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.' | '/' | '#'))
+    {
+        return Err("invalid_document_legacy_import_object_ref");
+    }
+    Ok(value.to_string())
+}
+
+fn document_observability_event_response(
+    event_id: Uuid,
+    event: &NormalizedDocumentObservabilityEvent,
+    user: &AuthUser,
+    company_name: &str,
+) -> DocumentObservabilityEventResponse {
+    let structured_log = json!({
+        "event": "documents.observability",
+        "scope": "documents",
+        "company": company_name,
+        "actor": user.email.as_str(),
+        "document_id": event.document_id.map(|value| value.to_string()),
+        "event_type": event.event_type.as_str(),
+        "operation": event.operation.as_str(),
+        "route": event.route.as_deref(),
+        "failure_code": event.failure_code.as_str(),
+        "failure_reason": event.failure_reason.as_deref().map(redact_document_sensitive_text),
+        "occurrence_count": event.occurrence_count,
+        "alert_threshold": event.alert_threshold,
+        "alert_state": event.alert_state.as_str(),
+        "severity": event.severity.as_str(),
+        "observed_at": event.observed_at.to_rfc3339(),
+    });
+    DocumentObservabilityEventResponse {
+        event: DocumentObservabilityEventRecord {
+            id: event_id,
+            company_name: company_name.to_string(),
+            document_id: event.document_id,
+            event_type: event.event_type.clone(),
+            operation: event.operation.clone(),
+            route: event.route.clone(),
+            failure_code: event.failure_code.clone(),
+            failure_reason: event.failure_reason.clone(),
+            occurrence_count: event.occurrence_count,
+            alert_threshold: event.alert_threshold,
+            alert_state: event.alert_state.clone(),
+            severity: event.severity.clone(),
+            structured_log,
+            recorded_by_email: user.email.clone(),
+            observed_at: event.observed_at,
+            recorded_at: Utc::now(),
+        },
+    }
+}
+
+fn document_subscription_event_response(
+    event_id: Uuid,
+    event: &NormalizedDocumentSubscriptionEvent,
+    user: &AuthUser,
+    company_name: &str,
+) -> DocumentSubscriptionEventResponse {
+    DocumentSubscriptionEventResponse {
+        event: DocumentSubscriptionEventRecord {
+            id: event_id,
+            company_name: company_name.to_string(),
+            document_id: event.document_id,
+            event_type: event.event_type.clone(),
+            linked_record_type: event.linked_record_type.clone(),
+            linked_record_id: event.linked_record_id,
+            actor_email: event
+                .actor_email
+                .clone()
+                .unwrap_or_else(|| user.email.clone()),
+            occurred_at: event.occurred_at,
+            payload: event.payload.clone(),
+            delivery_state: "pending".to_string(),
+            created_at: Utc::now(),
+        },
+    }
+}
+
+fn document_webhook_delivery_response(
+    delivery_id: Uuid,
+    delivery: &NormalizedDocumentWebhookDelivery,
+    user: &AuthUser,
+    company_name: &str,
+) -> DocumentWebhookDeliveryResponse {
+    let signature = document_webhook_payload_signature(&delivery.signing_secret, &delivery.payload);
+    let now = Utc::now();
+    DocumentWebhookDeliveryResponse {
+        delivery: DocumentWebhookDeliveryRecord {
+            id: delivery_id,
+            company_name: company_name.to_string(),
+            subscription_event_id: delivery.subscription_event_id,
+            endpoint_url: delivery.endpoint_url.clone(),
+            signing_secret_ref: delivery.signing_secret_ref.clone(),
+            signature_algorithm: "hmac-sha256".to_string(),
+            signature,
+            payload: delivery.payload.clone(),
+            delivery_state: delivery.delivery_state.clone(),
+            attempt_count: delivery.attempt_count,
+            response_status: delivery.response_status,
+            failure_reason: delivery.failure_reason.clone(),
+            next_retry_at: delivery.next_retry_at,
+            last_attempt_at: if delivery.attempt_count > 0 {
+                Some(now)
+            } else {
+                None
+            },
+            created_by_email: user.email.clone(),
+            created_at: now,
+            updated_at: now,
+        },
+    }
+}
+
+fn document_webhook_payload_signature(signing_secret: &str, payload: &serde_json::Value) -> String {
+    let payload = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    let mut mac = Hmac::<Sha256>::new_from_slice(signing_secret.as_bytes())
+        .expect("HMAC accepts keys of any length");
+    mac.update(payload.as_bytes());
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+fn document_legacy_import_response(
+    batch_id: Uuid,
+    import: &NormalizedDocumentLegacyImport,
+    user: &AuthUser,
+    company_name: &str,
+    now: DateTime<Utc>,
+    items: Vec<DocumentLegacyImportItemRecord>,
+) -> DocumentLegacyImportResponse {
+    let imported_count = items
+        .iter()
+        .filter(|item| item.import_status == "imported")
+        .count() as i32;
+    let duplicate_count = items
+        .iter()
+        .filter(|item| item.import_status == "duplicate_skipped")
+        .count() as i32;
+    let failed_count = items
+        .iter()
+        .filter(|item| item.import_status == "failed")
+        .count() as i32;
+    let import_state = if failed_count > 0 {
+        "completed_with_errors"
+    } else {
+        "completed"
+    };
+    DocumentLegacyImportResponse {
+        batch: DocumentLegacyImportBatchRecord {
+            id: batch_id,
+            company_name: company_name.to_string(),
+            migration_batch_id: import.migration_batch_id.clone(),
+            source_system: import.source_system.clone(),
+            import_state: import_state.to_string(),
+            requested_count: import.documents.len() as i32,
+            imported_count,
+            duplicate_count,
+            failed_count,
+            created_by_email: user.email.clone(),
+            created_at: now,
+        },
+        items,
+    }
+}
+
+fn document_legacy_import_item_response(
+    item_id: Uuid,
+    source_system: &str,
+    document: &NormalizedDocumentLegacyImportItem,
+    document_id: Option<Uuid>,
+    import_status: &str,
+    failure_code: Option<&str>,
+    now: DateTime<Utc>,
+) -> DocumentLegacyImportItemRecord {
+    DocumentLegacyImportItemRecord {
+        id: item_id,
+        company_name: String::new(),
+        batch_id: Uuid::nil(),
+        source_system: source_system.to_string(),
+        source_document_ref: document.source_document_ref.clone(),
+        source_object_ref: document.source_object_ref.clone(),
+        document_id,
+        linked_record_type: document.linked_record_type.clone(),
+        linked_record_id: document.linked_record_id,
+        document_type: document.document_type.clone(),
+        file_hash: document.file_hash.clone(),
+        import_status: import_status.to_string(),
+        failure_code: failure_code.map(ToString::to_string),
+        metadata: document.metadata.clone(),
+        created_at: now,
+    }
+}
+
+fn document_storage_lifecycle_response(
+    transition_id: Uuid,
+    document: &DocumentRecord,
+    lifecycle: &NormalizedDocumentStorageLifecycle,
+    user: &AuthUser,
+    company_name: &str,
+    now: DateTime<Utc>,
+) -> DocumentStorageLifecycleResponse {
+    DocumentStorageLifecycleResponse {
+        transition: DocumentStorageLifecycleTransitionRecord {
+            id: transition_id,
+            company_name: company_name.to_string(),
+            document_id: document.id,
+            current_storage_class: lifecycle.current_storage_class.clone(),
+            target_storage_class: lifecycle.target_storage_class.clone(),
+            access_state: lifecycle.access_state.clone(),
+            lifecycle_state: "transition_recorded".to_string(),
+            retention_class: lifecycle
+                .retention_class
+                .clone()
+                .unwrap_or_else(|| "unclassified".to_string()),
+            retention_until: lifecycle.retention_until,
+            legal_hold: lifecycle.legal_hold,
+            transition_reason: lifecycle.transition_reason.clone(),
+            transitioned_by_email: user.email.clone(),
+            transitioned_at: now,
+        },
+    }
 }
 
 fn document_export_block_reason(
@@ -8291,6 +13579,36 @@ fn document_review_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_tag_assignment_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document_id: Uuid,
+    assignment: &NormalizedDocumentTagAssignment,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("tag"),
+        "documents",
+        json!({
+            "action": "tag_assignment",
+            "document_id": document_id,
+            "tag_codes": assignment.tag_codes,
+            "assigned_by": user.email,
+            "assigned_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "tag_assignment", "documents", "document_tags"),
+        }),
+        assignment.tag_codes.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/tags")
+    .with_operation("document_tags_updated")
+    .with_record(Some("document"), Some(&document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_download_response(
     record: &DocumentRecord,
     company_name: &str,
@@ -8612,6 +13930,46 @@ fn document_merge_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_page_operation_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    page_operation: &DocumentPageOperationResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let operation_types = page_operation
+        .operations
+        .iter()
+        .map(|item| item.operation_type.clone())
+        .collect::<Vec<_>>();
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("page_operations"),
+        "documents",
+        json!({
+            "action": "page_operations",
+            "operation_id": page_operation.operation_id,
+            "source_document_id": page_operation.source_document_id,
+            "derived_document_id": page_operation.derived_document.id,
+            "operation_count": page_operation.operations.len(),
+            "operation_types": operation_types,
+            "reason": redact_document_sensitive_text(&page_operation.reason),
+            "actor": user.email,
+            "custody": document_custody_evidence(user, "page_operations", "documents", "derived_documents"),
+        }),
+        page_operation.operations.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/page-operations")
+    .with_operation("document_page_operations_applied")
+    .with_record(
+        Some("document"),
+        Some(&page_operation.source_document_id.to_string()),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_photo_metadata_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -8793,6 +14151,50 @@ fn document_visibility_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_portal_publication_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    publication: &DocumentPortalPublicationRecord,
+    operation: &'static str,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let action = match operation {
+        "document_portal_unpublished" => "portal_unpublished",
+        _ => "portal_published",
+    };
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("portal_publication"),
+        "documents",
+        json!({
+            "action": action,
+            "publication_id": publication.id,
+            "document_id": publication.document_id,
+            "recipient_type": publication.recipient_type,
+            "portal_reference": publication.portal_reference.as_deref().map(redact_document_sensitive_text),
+            "publication_state": publication.publication_state,
+            "visibility": publication.visibility,
+            "reason": reason.map(redact_document_sensitive_text),
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, action, "documents", publication.recipient_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route(match operation {
+        "document_portal_unpublished" => {
+            "/api/documents/:id/portal-publications/:publication_id/unpublish"
+        }
+        _ => "/api/documents/:id/portal-publications",
+    })
+    .with_operation(operation)
+    .with_record(Some("document"), Some(&publication.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_request_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -8826,6 +14228,182 @@ fn document_request_audit_event(
     .with_route("/api/documents/requests")
     .with_operation(operation)
     .with_record(Some("document_request"), Some(&request.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_request_template_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    template: &DocumentRequestTemplateRecord,
+    operation: &'static str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_request_template"),
+        "documents",
+        json!({
+            "action": "document_request_template",
+            "template_id": template.id,
+            "template_code": template.template_code,
+            "template_name": redact_document_sensitive_text(&template.template_name),
+            "recipient_types": template.recipient_types,
+            "requested_document_types": template.requested_document_types,
+            "channel": template.channel,
+            "active": template.active,
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, "document_request_template", "documents", template.channel.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/request-templates")
+    .with_operation(operation)
+    .with_record(Some("document_request_template"), Some(&template.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_request_template_send_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    template: &DocumentRequestTemplateRecord,
+    request: &DocumentRequestRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_request_template_send"),
+        "documents",
+        json!({
+            "action": "document_request_template_sent",
+            "template_id": template.id,
+            "template_code": template.template_code,
+            "request_id": request.id,
+            "recipient_type": request.recipient_type,
+            "recipient": redact_document_sensitive_text(&request.recipient),
+            "channel": request.channel,
+            "linked_record_type": request.linked_record_type,
+            "linked_record_id": request.linked_record_id,
+            "requested_document_types": request.requested_document_types,
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, "document_request_template_send", "documents", request.recipient_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/request-templates/:template_id/send")
+    .with_operation("document_request_template_sent")
+    .with_record(Some("document_request"), Some(&request.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_classification_rule_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    rule: &DocumentClassificationRuleRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_classification_rule"),
+        "documents",
+        json!({
+            "action": "classification_rule_saved",
+            "rule_id": rule.id,
+            "rule_name": redact_document_sensitive_text(&rule.rule_name),
+            "document_type": rule.document_type,
+            "confidence": rule.confidence,
+            "active": rule.active,
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, "classification_rule", "documents", rule.document_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/classification-rules")
+    .with_operation("document_classification_rule_saved")
+    .with_record(Some("document_classification_rule"), Some(&rule.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_auto_classification_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    classification: &DocumentAutoClassificationRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_auto_classification"),
+        "documents",
+        json!({
+            "action": "document_auto_classified",
+            "classification_id": classification.id,
+            "document_id": classification.document_id,
+            "rule_id": classification.rule_id.map(|value| value.to_string()),
+            "document_type": classification.document_type,
+            "confidence": classification.confidence,
+            "classification_state": classification.classification_state,
+            "matched_signals": classification.matched_signals,
+            "routed_to_review": classification.routed_to_review,
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, "auto_classification", "documents", classification.classification_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/classify")
+    .with_operation("document_auto_classified")
+    .with_record(Some("document"), Some(&classification.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_recognized_codes_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    response: &DocumentRecognizedCodesResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let code_types = response
+        .codes
+        .iter()
+        .map(|code| code.code_type.clone())
+        .collect::<Vec<_>>();
+    let high_confidence_count = response
+        .codes
+        .iter()
+        .filter(|code| code.high_confidence)
+        .count();
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_recognized_codes"),
+        "documents",
+        json!({
+            "action": "document_codes_recognized",
+            "document_id": response.document_id,
+            "code_count": response.codes.len(),
+            "high_confidence_count": high_confidence_count,
+            "code_types": code_types,
+            "matching_signals": response.matching_signals,
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, "recognized_codes", "documents", "barcode_qr_matching"),
+        }),
+        response.codes.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/recognized-codes")
+    .with_operation("document_codes_recognized")
+    .with_record(Some("document"), Some(&response.document_id.to_string()))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -9234,6 +14812,83 @@ fn document_billing_handoff_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_billing_packet_readiness_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    packet: &DocumentBillingPacketReadinessRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("billing_packet_readiness"),
+        "documents",
+        json!({
+            "action": "billing_packet_readiness_checked",
+            "packet_id": packet.id,
+            "load_id": packet.load_id,
+            "invoice_id": packet.invoice_id,
+            "packet_state": packet.packet_state,
+            "accounting_handoff_allowed": packet.accounting_handoff_allowed,
+            "required_document_types": packet.required_document_types,
+            "present_document_types": packet.present_document_types,
+            "missing_document_types": packet.missing_document_types,
+            "blockers": packet.blockers,
+            "document_count": packet.document_count,
+            "reason": packet.reason.as_deref().map(redact_document_sensitive_text),
+            "checked_by": user.email.as_str(),
+            "custody": document_custody_evidence(user, "billing_packet_readiness", "documents", packet.packet_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/billing/packet-readiness")
+    .with_operation("document_billing_packet_readiness_checked")
+    .with_record(Some("document_billing_packet"), Some(&packet.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_claims_packet_readiness_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    packet: &DocumentClaimsPacketReadinessRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("claims_packet_readiness"),
+        "documents",
+        json!({
+            "action": "claims_packet_readiness_checked",
+            "packet_id": packet.id,
+            "claim_id": packet.claim_id,
+            "packet_state": packet.packet_state,
+            "claim_submission_allowed": packet.claim_submission_allowed,
+            "required_document_types": packet.required_document_types,
+            "present_document_types": packet.present_document_types,
+            "missing_document_types": packet.missing_document_types,
+            "blockers": packet.blockers,
+            "deadline": packet.deadline.to_string(),
+            "deadline_state": packet.deadline_state,
+            "customer_visible_required": packet.customer_visible_required,
+            "carrier_visible_required": packet.carrier_visible_required,
+            "document_count": packet.document_count,
+            "reason": packet.reason.as_deref().map(redact_document_sensitive_text),
+            "checked_by": user.email.as_str(),
+            "custody": document_custody_evidence(user, "claims_packet_readiness", "documents", packet.packet_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/claims/packet-readiness")
+    .with_operation("document_claims_packet_readiness_checked")
+    .with_record(Some("document_claims_packet"), Some(&packet.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_compliance_handoff_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -9308,6 +14963,42 @@ fn document_text_extraction_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_compliance_validation_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    validation: &DocumentComplianceValidationRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("compliance_validation"),
+        "documents",
+        json!({
+            "action": "document_compliance_validated",
+            "validation_id": validation.id,
+            "document_id": validation.document_id,
+            "document_type": validation.document_type,
+            "rule_id": validation.rule_id.map(|value| value.to_string()),
+            "validation_state": validation.validation_state,
+            "missing_fields": validation.missing_fields,
+            "invalid_fields": validation.invalid_fields,
+            "expiration_status": validation.expiration_status,
+            "expiration_date": validation.expiration_date.map(|value| value.to_string()),
+            "validation_source": validation.validation_source,
+            "actor": user.email.as_str(),
+            "custody": document_custody_evidence(user, "compliance_validation", "documents", validation.validation_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/compliance/validate")
+    .with_operation("document_compliance_validated")
+    .with_record(Some("document"), Some(&validation.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_expiration_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -9374,6 +15065,43 @@ fn document_retention_audit_event(
     .with_route("/api/documents/:id/retention")
     .with_operation("document_retention_updated")
     .with_record(Some("document"), Some(&document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_storage_lifecycle_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    transition: &DocumentStorageLifecycleTransitionRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("storage_lifecycle"),
+        "documents",
+        json!({
+            "action": "storage_lifecycle_transition",
+            "transition_id": transition.id,
+            "document_id": transition.document_id,
+            "current_storage_class": transition.current_storage_class.as_str(),
+            "target_storage_class": transition.target_storage_class.as_str(),
+            "access_state": transition.access_state.as_str(),
+            "lifecycle_state": transition.lifecycle_state.as_str(),
+            "retention_class": transition.retention_class.as_str(),
+            "retention_until": transition.retention_until.to_string(),
+            "legal_hold": transition.legal_hold,
+            "reason": redact_document_sensitive_text(&transition.transition_reason),
+            "transitioned_by": transition.transitioned_by_email.as_str(),
+            "transitioned_at": transition.transitioned_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "storage_lifecycle", transition.current_storage_class.as_str(), transition.target_storage_class.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/storage-lifecycle")
+    .with_operation("document_storage_lifecycle_transitioned")
+    .with_record(Some("document_storage_lifecycle_transition"), Some(&transition.id.to_string()))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -9498,6 +15226,56 @@ fn document_note_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn document_annotation_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document_id: Uuid,
+    annotation_id: Uuid,
+    operation: &'static str,
+    annotation_type: &str,
+    visibility: &str,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let action = match operation {
+        "document_annotation_updated" => "annotation_updated",
+        "document_annotation_deleted" => "annotation_deleted",
+        "document_annotation_resolved" => "annotation_resolved",
+        _ => "annotation_created",
+    };
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some(action),
+        "documents",
+        json!({
+            "action": action,
+            "annotation_id": annotation_id,
+            "annotation_type": annotation_type,
+            "visibility": visibility,
+            "published": visibility == "published",
+            "reason": reason.map(redact_document_sensitive_text),
+            "actor": user.email.as_str(),
+            "acted_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, action, "documents", "annotations"),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route(match operation {
+        "document_annotation_updated" | "document_annotation_deleted" => {
+            "/api/documents/:id/annotations/:annotation_id"
+        }
+        "document_annotation_resolved" => "/api/documents/:id/annotations/:annotation_id/resolve",
+        _ => "/api/documents/:id/annotations",
+    })
+    .with_operation(operation)
+    .with_record(Some("document"), Some(&document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_bulk_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -9585,6 +15363,157 @@ fn document_export_audit_event(
     .with_route("/api/documents/export")
     .with_operation(operation)
     .with_record(Some("document_export"), Some(&export.format))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_observability_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    event: &DocumentObservabilityEventRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_observability"),
+        "documents",
+        json!({
+            "action": "document_observability_event_recorded",
+            "event_id": event.id,
+            "document_id": event.document_id,
+            "event_type": event.event_type.as_str(),
+            "operation": event.operation.as_str(),
+            "route": event.route.as_deref(),
+            "failure_code": event.failure_code.as_str(),
+            "failure_reason": event.failure_reason.as_deref().map(redact_document_sensitive_text),
+            "occurrence_count": event.occurrence_count,
+            "alert_threshold": event.alert_threshold,
+            "alert_state": event.alert_state.as_str(),
+            "severity": event.severity.as_str(),
+            "structured_log": event.structured_log.clone(),
+            "recorded_by": event.recorded_by_email.as_str(),
+            "observed_at": event.observed_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "observability_event", "documents", "monitoring"),
+        }),
+        event.occurrence_count as usize,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/observability/events")
+    .with_operation("document_observability_event_recorded")
+    .with_record(Some("document_observability_event"), Some(&event.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_subscription_event_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    event: &DocumentSubscriptionEventRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_subscription_event"),
+        "documents",
+        json!({
+            "action": "document_subscription_event_recorded",
+            "event_id": event.id,
+            "document_id": event.document_id,
+            "event_type": event.event_type.as_str(),
+            "linked_record_type": event.linked_record_type.as_deref(),
+            "linked_record_id": event.linked_record_id,
+            "actor": event.actor_email.as_str(),
+            "occurred_at": event.occurred_at.to_rfc3339(),
+            "delivery_state": event.delivery_state.as_str(),
+            "payload": event.payload.clone(),
+            "recorded_by": user.email.as_str(),
+            "custody": document_custody_evidence(user, "subscription_event", "documents", event.event_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/subscription-events")
+    .with_operation("document_subscription_event_recorded")
+    .with_record(Some("document_subscription_event"), Some(&event.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_webhook_delivery_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    delivery: &DocumentWebhookDeliveryRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_webhook_delivery"),
+        "documents",
+        json!({
+            "action": "document_webhook_delivery_recorded",
+            "delivery_id": delivery.id,
+            "subscription_event_id": delivery.subscription_event_id,
+            "endpoint_url": redact_document_sensitive_text(&delivery.endpoint_url),
+            "signing_secret_ref": delivery.signing_secret_ref.as_str(),
+            "signature_algorithm": delivery.signature_algorithm.as_str(),
+            "signature": delivery.signature.as_str(),
+            "delivery_state": delivery.delivery_state.as_str(),
+            "attempt_count": delivery.attempt_count,
+            "response_status": delivery.response_status,
+            "failure_reason": delivery.failure_reason.as_deref().map(redact_document_sensitive_text),
+            "next_retry_at": delivery.next_retry_at.map(|value| value.to_rfc3339()),
+            "last_attempt_at": delivery.last_attempt_at.map(|value| value.to_rfc3339()),
+            "created_by": delivery.created_by_email.as_str(),
+            "custody": document_custody_evidence(user, "webhook_delivery", "documents", delivery.delivery_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/webhooks/deliveries")
+    .with_operation("document_webhook_delivery_recorded")
+    .with_record(Some("document_webhook_delivery"), Some(&delivery.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_legacy_import_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    batch: &DocumentLegacyImportBatchRecord,
+    items: &[DocumentLegacyImportItemRecord],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_legacy_import"),
+        "documents",
+        json!({
+            "action": "document_legacy_imported",
+            "batch_id": batch.id,
+            "migration_batch_id": batch.migration_batch_id.as_str(),
+            "source_system": batch.source_system.as_str(),
+            "import_state": batch.import_state.as_str(),
+            "requested_count": batch.requested_count,
+            "imported_count": batch.imported_count,
+            "duplicate_count": batch.duplicate_count,
+            "failed_count": batch.failed_count,
+            "source_document_refs": items.iter().map(|item| item.source_document_ref.as_str()).collect::<Vec<_>>(),
+            "source_object_refs": items.iter().map(|item| item.source_object_ref.as_str()).collect::<Vec<_>>(),
+            "document_ids": items.iter().filter_map(|item| item.document_id).collect::<Vec<_>>(),
+            "created_by": batch.created_by_email.as_str(),
+            "created_at": batch.created_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "legacy_import", batch.source_system.as_str(), "documents"),
+        }),
+        batch.requested_count.max(0) as usize,
+        batch.failed_count.max(0) as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/imports/legacy")
+    .with_operation("document_legacy_imported")
+    .with_record(Some("document_legacy_import_batch"), Some(&batch.id.to_string()))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -9889,6 +15818,279 @@ fn document_request_response(
     }
 }
 
+fn document_request_template_response(
+    template_id: Uuid,
+    template: &NormalizedDocumentRequestTemplate,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentRequestTemplateResponse {
+    DocumentRequestTemplateResponse {
+        template: DocumentRequestTemplateRecord {
+            id: template_id,
+            template_code: template.template_code.clone(),
+            template_name: template.template_name.clone(),
+            recipient_types: template.recipient_types.clone(),
+            requested_document_types: template.requested_document_types.clone(),
+            channel: template.channel.clone(),
+            subject: template.subject.clone(),
+            message: template.message.clone(),
+            active: template.active,
+            created_by_email: user.email.clone(),
+            updated_by_email: None,
+            created_at: now,
+            updated_at: now,
+        },
+        action: "saved",
+    }
+}
+
+fn document_request_from_template(
+    send: &NormalizedDocumentRequestTemplateSend,
+) -> NormalizedDocumentRequestCreate {
+    NormalizedDocumentRequestCreate {
+        recipient_type: send.recipient_type.clone(),
+        recipient: send.recipient.clone(),
+        channel: send.channel.clone(),
+        linked_record_type: send.linked_record_type.clone(),
+        linked_record_id: send.linked_record_id,
+        requested_document_types: send.requested_document_types.clone(),
+        message: Some(send.message.clone()),
+        response_state: "pending".to_string(),
+    }
+}
+
+fn document_request_template_send_response(
+    template: DocumentRequestTemplateRecord,
+    request: DocumentRequestResponse,
+    _send: &NormalizedDocumentRequestTemplateSend,
+) -> DocumentRequestTemplateSendResponse {
+    DocumentRequestTemplateSendResponse {
+        template,
+        request,
+        delivery_state: "sent",
+    }
+}
+
+fn document_classification_rule_response(
+    rule_id: Uuid,
+    rule: &NormalizedDocumentClassificationRule,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentClassificationRuleResponse {
+    DocumentClassificationRuleResponse {
+        rule: DocumentClassificationRuleRecord {
+            id: rule_id,
+            rule_name: rule.rule_name.clone(),
+            document_type: rule.document_type.clone(),
+            confidence: rule.confidence,
+            sender_contains: rule.sender_contains.clone(),
+            file_name_contains: rule.file_name_contains.clone(),
+            ocr_text_contains: rule.ocr_text_contains.clone(),
+            source: rule.source.clone(),
+            load_number_contains: rule.load_number_contains.clone(),
+            carrier_contains: rule.carrier_contains.clone(),
+            customer_contains: rule.customer_contains.clone(),
+            active: rule.active,
+            created_by_email: user.email.clone(),
+            updated_by_email: None,
+            created_at: now,
+            updated_at: now,
+        },
+        action: "saved",
+    }
+}
+
+fn document_compliance_validation_rule_response(
+    rule_id: Uuid,
+    rule: &NormalizedDocumentComplianceValidationRule,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentComplianceValidationRuleResponse {
+    DocumentComplianceValidationRuleResponse {
+        rule: DocumentComplianceValidationRuleRecord {
+            id: rule_id,
+            rule_name: rule.rule_name.clone(),
+            document_type: rule.document_type.clone(),
+            required_fields: rule.required_fields.clone(),
+            expiration_required: rule.expiration_required,
+            active: rule.active,
+            created_by_email: user.email.clone(),
+            updated_by_email: None,
+            created_at: now,
+            updated_at: now,
+        },
+        action: "saved",
+    }
+}
+
+fn document_auto_classification_response(
+    document: &DocumentRecord,
+    rules: &[DocumentClassificationRuleRecord],
+    signals: &NormalizedDocumentClassificationSignals,
+    classification_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<DocumentAutoClassificationResponse, &'static str> {
+    let Some((rule, matched_signals)) = rules
+        .iter()
+        .filter_map(|rule| {
+            document_classification_rule_matches(document, rule, signals)
+                .map(|matched| (rule, matched))
+        })
+        .max_by(|left, right| left.0.confidence.total_cmp(&right.0.confidence))
+    else {
+        return Err("document_classification_rule_not_matched");
+    };
+    let route_to_review = rule.confidence < 0.85;
+    let classification_state = if route_to_review {
+        "needs_review"
+    } else {
+        "auto_classified"
+    };
+    Ok(DocumentAutoClassificationResponse {
+        classification: DocumentAutoClassificationRecord {
+            id: classification_id,
+            document_id: document.id,
+            rule_id: Some(rule.id),
+            document_type: rule.document_type.clone(),
+            confidence: rule.confidence,
+            classification_state: classification_state.to_string(),
+            matched_signals,
+            routed_to_review: route_to_review,
+            classified_by_email: "system".to_string(),
+            classified_at: now,
+            updated_at: now,
+        },
+        route_to_review,
+    })
+}
+
+fn document_classification_rule_matches(
+    document: &DocumentRecord,
+    rule: &DocumentClassificationRuleRecord,
+    signals: &NormalizedDocumentClassificationSignals,
+) -> Option<Vec<String>> {
+    if !rule.active {
+        return None;
+    }
+    let mut matched = Vec::new();
+    let checks = [
+        (
+            "sender",
+            rule.sender_contains.as_deref(),
+            signals.sender.as_deref(),
+        ),
+        (
+            "file_name",
+            rule.file_name_contains.as_deref(),
+            Some(document.file_name.as_str()),
+        ),
+        (
+            "ocr_text",
+            rule.ocr_text_contains.as_deref(),
+            signals.ocr_text.as_deref(),
+        ),
+        (
+            "source",
+            rule.source.as_deref(),
+            Some(document.source.as_str()),
+        ),
+        (
+            "load_number",
+            rule.load_number_contains.as_deref(),
+            signals.load_number.as_deref(),
+        ),
+        (
+            "carrier",
+            rule.carrier_contains.as_deref(),
+            signals.carrier.as_deref(),
+        ),
+        (
+            "customer",
+            rule.customer_contains.as_deref(),
+            signals.customer.as_deref(),
+        ),
+    ];
+    let mut has_condition = false;
+    for (name, needle, haystack) in checks {
+        let Some(needle) = needle else {
+            continue;
+        };
+        has_condition = true;
+        let haystack = haystack?;
+        if !haystack
+            .to_ascii_lowercase()
+            .contains(&needle.to_ascii_lowercase())
+        {
+            return None;
+        }
+        matched.push(name.to_string());
+    }
+    has_condition.then_some(matched)
+}
+
+fn document_recognized_codes_response(
+    document_id: Uuid,
+    recognized: &NormalizedDocumentRecognizedCodes,
+    user: &AuthUser,
+    first_code_id: Uuid,
+    now: DateTime<Utc>,
+) -> DocumentRecognizedCodesResponse {
+    let codes = recognized
+        .codes
+        .iter()
+        .enumerate()
+        .map(|(index, code)| DocumentRecognizedCodeRecord {
+            id: Uuid::from_u128(first_code_id.as_u128().wrapping_add(index as u128)),
+            document_id,
+            code_type: code.code_type.clone(),
+            value: code.value.clone(),
+            confidence: code.confidence,
+            source: code.source.clone(),
+            page_number: code.page_number,
+            symbology: code.symbology.clone(),
+            high_confidence: code.confidence >= 0.85,
+            created_by_email: user.email.clone(),
+            created_at: now,
+        })
+        .collect::<Vec<_>>();
+    DocumentRecognizedCodesResponse {
+        document_id,
+        matching_signals: document_recognized_code_matching_signals(&codes),
+        codes,
+    }
+}
+
+fn document_recognized_code_matching_signals(
+    codes: &[DocumentRecognizedCodeRecord],
+) -> DocumentRecognizedCodeMatchingSignals {
+    let mut signals = DocumentRecognizedCodeMatchingSignals {
+        bol_number: None,
+        pro_number: None,
+        load_number: None,
+        reference_codes: Vec::new(),
+    };
+    for code in codes.iter().filter(|code| code.high_confidence) {
+        match code.code_type.as_str() {
+            "bol" if signals.bol_number.is_none() => {
+                signals.bol_number = Some(code.value.clone());
+            }
+            "pro" if signals.pro_number.is_none() => {
+                signals.pro_number = Some(code.value.clone());
+            }
+            "load_number" if signals.load_number.is_none() => {
+                signals.load_number = Some(code.value.clone());
+            }
+            "reference" => {
+                if !signals.reference_codes.contains(&code.value) {
+                    signals.reference_codes.push(code.value.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    signals
+}
+
 fn document_request_link_response(
     request: &DocumentRequestRecord,
     link: &NormalizedDocumentRequestLink,
@@ -10177,6 +16379,57 @@ fn document_merge_response(
     })
 }
 
+fn document_page_operation_response(
+    source: &DocumentRecord,
+    page_operation: &NormalizedDocumentPageOperation,
+    operation_id: Uuid,
+    derived_document_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<DocumentPageOperationResponse, &'static str> {
+    if document_preview_content_type(&source.file_name) != "application/pdf" {
+        return Err("document_page_operation_pdf_required");
+    }
+    if !document_scan_allows_external_action(&source.virus_scan_status) {
+        return Err("document_page_operation_scan_not_clean");
+    }
+
+    let derived_document = DocumentRecord {
+        id: derived_document_id,
+        entity_type: source.entity_type.clone(),
+        entity_id: source.entity_id,
+        file_name: page_operation.output_file_name.clone(),
+        document_type: source.document_type.clone(),
+        status: "uploaded".to_string(),
+        virus_scan_status: "pending".to_string(),
+        source: "page_operations".to_string(),
+        external_source_id: Some(format!("page-operations:{operation_id}:{}", source.id)),
+        received_at: now,
+        created_at: now,
+        updated_at: now,
+    };
+    let operations = page_operation
+        .operations
+        .iter()
+        .map(|item| DocumentPageOperationItemResponse {
+            operation_type: item.operation_type.clone(),
+            page_start: item.page_start,
+            page_end: item.page_end,
+            rotation_degrees: item.rotation_degrees,
+            target_order: item.target_order,
+            document_type: item.document_type.clone(),
+        })
+        .collect::<Vec<_>>();
+
+    Ok(DocumentPageOperationResponse {
+        operation_id,
+        source_document_id: source.id,
+        action: "page_operations",
+        reason: page_operation.reason.clone(),
+        derived_document,
+        operations,
+    })
+}
+
 fn document_photo_metadata_response(
     document: &DocumentRecord,
     metadata: &NormalizedDocumentPhotoMetadata,
@@ -10299,6 +16552,33 @@ fn document_visibility_response(
             updated_at: now,
         },
         summary,
+    }
+}
+
+fn document_portal_publication_response(
+    document: &DocumentRecord,
+    visibility: &DocumentVisibilityRecord,
+    publish: &NormalizedDocumentPortalPublication,
+    user: &AuthUser,
+    publication_id: Uuid,
+    now: DateTime<Utc>,
+) -> DocumentPortalPublicationResponse {
+    DocumentPortalPublicationResponse {
+        publication: DocumentPortalPublicationRecord {
+            id: publication_id,
+            document_id: document.id,
+            recipient_type: publish.recipient_type.clone(),
+            portal_reference: publish.portal_reference.clone(),
+            visibility: visibility.visibility.clone(),
+            publication_state: "published".to_string(),
+            published_by_email: user.email.clone(),
+            published_at: now,
+            unpublished_by_email: None,
+            unpublished_reason: None,
+            unpublished_at: None,
+            updated_at: now,
+        },
+        action: "published",
     }
 }
 
@@ -10592,6 +16872,118 @@ fn validate_document_billing_handoff_request(
     })
 }
 
+fn validate_document_billing_packet_readiness_request(
+    request: &DocumentBillingPacketReadinessRequest,
+) -> Result<NormalizedDocumentBillingPacketReadiness, &'static str> {
+    let load_id = request.load_id.ok_or("linked_record_required")?;
+    if request.document_ids.is_empty() {
+        return Err("document_billing_packet_document_required");
+    }
+    if request.document_ids.len() > 100 {
+        return Err("document_billing_packet_document_limit_exceeded");
+    }
+    let mut document_ids = request.document_ids.clone();
+    document_ids.sort();
+    document_ids.dedup();
+    if document_ids.len() != request.document_ids.len() {
+        return Err("document_billing_packet_duplicate_document");
+    }
+    let required_document_types = match request.required_document_types.as_ref() {
+        Some(values) if !values.is_empty() => values
+            .iter()
+            .map(|value| normalize_document_classification(value))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => vec![
+            "pod".to_string(),
+            "rate_confirmation".to_string(),
+            "invoice".to_string(),
+        ],
+    };
+    let accessorial_document_types = match request.accessorial_document_types.as_ref() {
+        Some(values) if !values.is_empty() => values
+            .iter()
+            .map(|value| normalize_document_classification(value))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => vec![
+            "accessorial_proof".to_string(),
+            "lumper_receipt".to_string(),
+            "scale_ticket".to_string(),
+        ],
+    };
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    Ok(NormalizedDocumentBillingPacketReadiness {
+        load_id,
+        invoice_id: request.invoice_id,
+        document_ids,
+        required_document_types,
+        accessorial_proof_required: request.accessorial_proof_required.unwrap_or(false),
+        accessorial_document_types,
+        reason,
+    })
+}
+
+fn validate_document_claims_packet_readiness_request(
+    request: &DocumentClaimsPacketReadinessRequest,
+    today: NaiveDate,
+) -> Result<NormalizedDocumentClaimsPacketReadiness, &'static str> {
+    let claim_id = request.claim_id.ok_or("linked_record_required")?;
+    if request.document_ids.is_empty() {
+        return Err("document_claims_packet_document_required");
+    }
+    if request.document_ids.len() > 100 {
+        return Err("document_claims_packet_document_limit_exceeded");
+    }
+    let mut document_ids = request.document_ids.clone();
+    document_ids.sort();
+    document_ids.dedup();
+    if document_ids.len() != request.document_ids.len() {
+        return Err("document_claims_packet_duplicate_document");
+    }
+    let required_document_types = match request.required_document_types.as_ref() {
+        Some(values) if !values.is_empty() => values
+            .iter()
+            .map(|value| normalize_document_classification(value))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => vec![
+            "photo".to_string(),
+            "pod".to_string(),
+            "claim_document".to_string(),
+            "invoice".to_string(),
+        ],
+    };
+    let deadline = request
+        .deadline
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .map_err(|_| "invalid_document_claims_packet_deadline")
+        })
+        .transpose()?
+        .unwrap_or(today);
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    Ok(NormalizedDocumentClaimsPacketReadiness {
+        claim_id,
+        document_ids,
+        required_document_types,
+        deadline,
+        customer_visible_required: request.customer_visible_required.unwrap_or(false),
+        carrier_visible_required: request.carrier_visible_required.unwrap_or(false),
+        reason,
+    })
+}
+
 fn validate_document_compliance_handoff_request(
     request: &DocumentComplianceHandoffRequest,
 ) -> Result<NormalizedDocumentComplianceHandoff, &'static str> {
@@ -10636,6 +17028,122 @@ fn validate_document_compliance_handoff_request(
         required_document_types,
         reason,
     })
+}
+
+fn validate_document_compliance_validation_rule_request(
+    request: &DocumentComplianceValidationRuleRequest,
+) -> Result<NormalizedDocumentComplianceValidationRule, &'static str> {
+    let rule_name = request
+        .rule_name
+        .trim()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    if rule_name.is_empty() {
+        return Err("document_compliance_validation_rule_name_required");
+    }
+    let document_type = normalize_document_classification(&request.document_type)?;
+    if !matches!(
+        document_type.as_str(),
+        "insurance" | "w_9" | "carrier_packet" | "custom"
+    ) {
+        return Err("invalid_document_compliance_validation_type");
+    }
+    if request.required_fields.is_empty() {
+        return Err("document_compliance_validation_field_required");
+    }
+    if request.required_fields.len() > 50 {
+        return Err("document_compliance_validation_field_limit_exceeded");
+    }
+    let mut seen_fields = HashSet::new();
+    let mut required_fields = Vec::new();
+    for field in &request.required_fields {
+        let normalized = normalize_document_compliance_field_name(field)?;
+        if seen_fields.insert(normalized.clone()) {
+            required_fields.push(normalized);
+        }
+    }
+    if required_fields.is_empty() {
+        return Err("document_compliance_validation_field_required");
+    }
+    Ok(NormalizedDocumentComplianceValidationRule {
+        rule_name,
+        document_type,
+        required_fields,
+        expiration_required: request.expiration_required.unwrap_or(false),
+        active: request.active.unwrap_or(true),
+    })
+}
+
+fn validate_document_compliance_validation_request(
+    request: &DocumentComplianceValidationRequest,
+) -> Result<NormalizedDocumentComplianceValidation, &'static str> {
+    if !request.fields.is_object() {
+        return Err("document_compliance_validation_fields_required");
+    }
+    let document_type = request
+        .document_type
+        .as_deref()
+        .map(normalize_document_classification)
+        .transpose()?;
+    let expiration_date = request
+        .expiration_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .map_err(|_| "invalid_document_compliance_validation_expiration")
+        })
+        .transpose()?;
+    let validation_source =
+        normalize_document_compliance_validation_source(request.validation_source.as_deref())?;
+    Ok(NormalizedDocumentComplianceValidation {
+        document_type,
+        fields: document_compliance_normalized_fields(&request.fields),
+        expiration_date,
+        validation_source,
+    })
+}
+
+fn normalize_document_compliance_field_name(value: &str) -> Result<String, &'static str> {
+    let field = normalize_document_token(value);
+    if field.is_empty() || field.len() > 80 {
+        return Err("document_compliance_validation_field_required");
+    }
+    if field
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        Ok(field)
+    } else {
+        Err("invalid_document_compliance_validation_field")
+    }
+}
+
+fn normalize_document_compliance_validation_source(
+    value: Option<&str>,
+) -> Result<String, &'static str> {
+    match normalize_document_token(value.unwrap_or("manual")).as_str() {
+        "" => Ok("manual".to_string()),
+        "manual" | "ocr" | "portal" | "api" | "import" => {
+            Ok(normalize_document_token(value.unwrap_or("manual")))
+        }
+        _ => Err("invalid_document_compliance_validation_source"),
+    }
+}
+
+fn document_compliance_normalized_fields(fields: &serde_json::Value) -> serde_json::Value {
+    let Some(object) = fields.as_object() else {
+        return json!({});
+    };
+    let mut normalized = serde_json::Map::new();
+    for (key, value) in object {
+        if let Ok(field) = normalize_document_compliance_field_name(key) {
+            normalized.insert(field, value.clone());
+        }
+    }
+    serde_json::Value::Object(normalized)
 }
 
 fn normalize_document_compliance_entity_type(value: &str) -> Option<String> {
@@ -10927,6 +17435,128 @@ fn validate_document_upload_request(
     })
 }
 
+fn validate_document_batch_upload_request(
+    request: &DocumentBatchUploadRequest,
+) -> Result<(), &'static str> {
+    if request.files.is_empty() {
+        return Err("document_batch_upload_file_required");
+    }
+    if request.files.len() > MAX_DOCUMENT_BATCH_UPLOAD_FILES {
+        return Err("document_batch_upload_file_limit_exceeded");
+    }
+    Ok(())
+}
+
+fn validate_document_tag_assignment_request(
+    request: &DocumentTagAssignmentRequest,
+) -> Result<NormalizedDocumentTagAssignment, &'static str> {
+    if request.tags.is_empty() {
+        return Err("document_tag_required");
+    }
+    if request.tags.len() > MAX_DOCUMENT_TAGS_PER_DOCUMENT {
+        return Err("document_tag_limit_exceeded");
+    }
+
+    let mut seen = HashSet::new();
+    let mut tag_codes = Vec::new();
+    for tag in &request.tags {
+        let tag_code = normalize_document_tag_code(tag).ok_or("invalid_document_tag")?;
+        if seen.insert(tag_code) {
+            tag_codes.push(tag_code.to_string());
+        }
+    }
+    if tag_codes.is_empty() {
+        return Err("document_tag_required");
+    }
+
+    Ok(NormalizedDocumentTagAssignment { tag_codes })
+}
+
+fn document_batch_upload_validation_results(
+    request: &DocumentBatchUploadRequest,
+) -> Vec<Result<NormalizedDocumentUpload, &'static str>> {
+    request
+        .files
+        .iter()
+        .map(validate_document_upload_request)
+        .collect()
+}
+
+fn document_batch_upload_pending_item(
+    index: usize,
+    upload: &NormalizedDocumentUpload,
+) -> DocumentBatchUploadItemResponse {
+    DocumentBatchUploadItemResponse {
+        index,
+        file_name: upload.file_name.clone(),
+        document_type: Some(upload.document_type.clone()),
+        linked_record_type: Some(upload.linked_record_type.clone()),
+        linked_record_id: Some(upload.linked_record_id),
+        upload_state: "pending",
+        progress_percent: 0,
+        scan_state: "waiting_for_submit",
+        failure: None,
+        document: None,
+    }
+}
+
+fn document_batch_upload_success_item(
+    index: usize,
+    document: DocumentRecord,
+) -> DocumentBatchUploadItemResponse {
+    DocumentBatchUploadItemResponse {
+        index,
+        file_name: document.file_name.clone(),
+        document_type: Some(document.document_type.clone()),
+        linked_record_type: Some(document.entity_type.clone()),
+        linked_record_id: document.entity_id,
+        upload_state: "received",
+        progress_percent: 100,
+        scan_state: "pending",
+        failure: None,
+        document: Some(document),
+    }
+}
+
+fn document_batch_upload_failure_item(
+    index: usize,
+    request: &DocumentUploadRequest,
+    error: &'static str,
+) -> DocumentBatchUploadItemResponse {
+    let file_name = request.file_name.trim().to_string();
+    DocumentBatchUploadItemResponse {
+        index,
+        file_name,
+        document_type: normalize_document_classification(&request.document_type).ok(),
+        linked_record_type: normalize_linked_record_type(&request.linked_record_type),
+        linked_record_id: request.linked_record_id,
+        upload_state: "failed",
+        progress_percent: 100,
+        scan_state: "not_created",
+        failure: Some(error.to_string()),
+        document: None,
+    }
+}
+
+fn document_batch_upload_failure_from_upload(
+    index: usize,
+    upload: &NormalizedDocumentUpload,
+    error: &'static str,
+) -> DocumentBatchUploadItemResponse {
+    DocumentBatchUploadItemResponse {
+        index,
+        file_name: upload.file_name.clone(),
+        document_type: Some(upload.document_type.clone()),
+        linked_record_type: Some(upload.linked_record_type.clone()),
+        linked_record_id: Some(upload.linked_record_id),
+        upload_state: "failed",
+        progress_percent: 100,
+        scan_state: "not_created",
+        failure: Some(error.to_string()),
+        document: None,
+    }
+}
+
 fn validate_document_duplicate_mark_request(
     request: &DocumentDuplicateMarkRequest,
 ) -> Result<NormalizedDocumentDuplicateMark, &'static str> {
@@ -11072,6 +17702,81 @@ fn document_retention_purge_state(
         return (false, Some("retention_not_satisfied".to_string()));
     }
     (true, None)
+}
+
+fn validate_document_storage_lifecycle_request(
+    request: &DocumentStorageLifecycleRequest,
+    document: &DocumentRecord,
+    retention: Option<&DocumentRetentionRecord>,
+    legal_hold: Option<&DocumentLegalHoldRecord>,
+    now: DateTime<Utc>,
+) -> Result<NormalizedDocumentStorageLifecycle, &'static str> {
+    let target_storage_class = normalize_document_storage_class(&request.target_storage_class)
+        .ok_or("invalid_document_storage_lifecycle_class")?;
+    let current_storage_class = request
+        .current_storage_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(normalize_document_storage_class)
+        .unwrap_or_else(|| "standard".to_string());
+    if current_storage_class == target_storage_class {
+        return Err("document_storage_lifecycle_no_change");
+    }
+    if legal_hold.is_some_and(|hold| hold.legal_hold) {
+        return Err("document_storage_lifecycle_legal_hold");
+    }
+    let Some(retention) = retention else {
+        return Err("document_retention_not_tracked");
+    };
+    if retention.legal_hold {
+        return Err("document_storage_lifecycle_legal_hold");
+    }
+    let minimum_age_days = document_storage_lifecycle_minimum_age_days(&target_storage_class);
+    if now.signed_duration_since(document.received_at).num_days() < minimum_age_days {
+        return Err("document_storage_lifecycle_too_new");
+    }
+    let reason = request.reason.trim();
+    if reason.is_empty() {
+        return Err("document_storage_lifecycle_reason_required");
+    }
+
+    Ok(NormalizedDocumentStorageLifecycle {
+        current_storage_class,
+        target_storage_class: target_storage_class.clone(),
+        access_state: document_storage_lifecycle_access_state(&target_storage_class).to_string(),
+        transition_reason: reason.chars().take(500).collect(),
+        retention_class: Some(retention.retention_class.clone()),
+        retention_until: retention.retention_until,
+        legal_hold: false,
+    })
+}
+
+fn normalize_document_storage_class(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "standard" | "hot" => Some("standard".to_string()),
+        "standard_ia" | "infrequent_access" | "cool" => Some("standard_ia".to_string()),
+        "archive" | "cold" => Some("archive".to_string()),
+        "deep_archive" | "deep_cold" => Some("deep_archive".to_string()),
+        _ => None,
+    }
+}
+
+fn document_storage_lifecycle_minimum_age_days(storage_class: &str) -> i64 {
+    match storage_class {
+        "standard_ia" => 30,
+        "archive" => 180,
+        "deep_archive" => 365,
+        _ => 0,
+    }
+}
+
+fn document_storage_lifecycle_access_state(storage_class: &str) -> &'static str {
+    match storage_class {
+        "archive" => "restore_required",
+        "deep_archive" => "delayed_restore_required",
+        _ => "online",
+    }
 }
 
 fn validate_document_purge_request(
@@ -11239,6 +17944,46 @@ fn validate_document_note_request(
     })
 }
 
+fn validate_document_annotation_request(
+    request: &DocumentAnnotationRequest,
+) -> Result<NormalizedDocumentAnnotation, &'static str> {
+    let annotation_type = normalize_document_annotation_type(&request.annotation_type)
+        .ok_or("invalid_document_annotation_type")?;
+    if request.page_number < 1 {
+        return Err("invalid_document_annotation_page");
+    }
+    let note = normalize_document_note_text(Some(&request.note), "document_annotation_required")?;
+    let visibility = normalize_document_annotation_visibility(request.visibility.as_deref())?;
+    if visibility == "published" && document_text_contains_sensitive_markers(&note) {
+        return Err("document_annotation_publish_sensitive");
+    }
+    let color = normalize_document_annotation_color(request.color.as_deref())?;
+    let anchor_text = request
+        .anchor_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentAnnotation {
+        annotation_type,
+        page_number: request.page_number,
+        anchor_text,
+        redacted_note: redact_document_sensitive_text(&note),
+        note,
+        color,
+        published: visibility == "published",
+        visibility,
+        reason,
+    })
+}
+
 fn validate_document_share_request(
     request: &DocumentShareRequest,
 ) -> Result<NormalizedDocumentShare, &'static str> {
@@ -11377,6 +18122,97 @@ fn validate_document_merge_request(
         document_type,
         document_ids: request.document_ids.clone(),
         reason,
+    })
+}
+
+fn validate_document_page_operation_request(
+    request: &DocumentPageOperationRequest,
+) -> Result<NormalizedDocumentPageOperation, &'static str> {
+    let reason = normalize_document_required_reason(
+        Some(&request.reason),
+        "document_page_operation_reason_required",
+    )?;
+    if request.operations.is_empty() {
+        return Err("document_page_operation_required");
+    }
+    if request.operations.len() > 100 {
+        return Err("document_page_operation_limit_exceeded");
+    }
+    if document_preview_content_type(&request.output_file_name) != "application/pdf" {
+        return Err("document_page_operation_pdf_required");
+    }
+    let output_file_name = normalize_document_file_name(&request.output_file_name)?;
+    let mut operations = Vec::with_capacity(request.operations.len());
+    for item in &request.operations {
+        if item.page_start < 1 || item.page_end < item.page_start {
+            return Err("invalid_document_page_operation_range");
+        }
+        let operation_type = match item.operation_type.trim().to_ascii_lowercase().as_str() {
+            "rotate" => "rotate",
+            "reorder" => "reorder",
+            "remove_blank" => "remove_blank",
+            "mark_range" | "mark_type" => "mark_range",
+            _ => return Err("invalid_document_page_operation"),
+        }
+        .to_string();
+
+        let rotation_degrees = match operation_type.as_str() {
+            "rotate" => match item.rotation_degrees {
+                Some(90 | 180 | 270) => item.rotation_degrees,
+                _ => return Err("invalid_document_page_rotation"),
+            },
+            _ => {
+                if item.rotation_degrees.is_some() {
+                    return Err("invalid_document_page_operation");
+                }
+                None
+            }
+        };
+        let target_order = match operation_type.as_str() {
+            "reorder" => match item.target_order {
+                Some(value) if value > 0 => Some(value),
+                _ => return Err("document_page_operation_target_required"),
+            },
+            _ => {
+                if item.target_order.is_some() {
+                    return Err("invalid_document_page_operation");
+                }
+                None
+            }
+        };
+        let document_type = match operation_type.as_str() {
+            "mark_range" => match item.document_type.as_deref() {
+                Some(value) if !value.trim().is_empty() => {
+                    Some(normalize_document_classification(value)?)
+                }
+                _ => return Err("document_page_operation_type_required"),
+            },
+            _ => {
+                if item
+                    .document_type
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                {
+                    return Err("invalid_document_page_operation");
+                }
+                None
+            }
+        };
+
+        operations.push(NormalizedDocumentPageOperationItem {
+            operation_type,
+            page_start: item.page_start,
+            page_end: item.page_end,
+            rotation_degrees,
+            target_order,
+            document_type,
+        });
+    }
+
+    Ok(NormalizedDocumentPageOperation {
+        output_file_name,
+        reason,
+        operations,
     })
 }
 
@@ -11640,6 +18476,77 @@ fn validate_document_visibility_request(
     Ok(NormalizedDocumentVisibility { visibility, reason })
 }
 
+fn validate_document_portal_publication_request(
+    request: &DocumentPortalPublicationRequest,
+) -> Result<NormalizedDocumentPortalPublication, &'static str> {
+    let recipient_type =
+        match normalize_document_share_recipient_type(&request.recipient_type).as_deref() {
+            Some("customer") => "customer".to_string(),
+            Some("carrier") => "carrier".to_string(),
+            _ => return Err("invalid_document_portal_recipient"),
+        };
+    let reason = normalize_document_required_reason(
+        Some(&request.reason),
+        "document_portal_publish_reason_required",
+    )?;
+    let portal_reference =
+        normalize_document_external_source_id(request.portal_reference.as_deref())
+            .map_err(|_| "invalid_document_portal_reference")?;
+    Ok(NormalizedDocumentPortalPublication {
+        recipient_type,
+        portal_reference,
+        reason,
+    })
+}
+
+fn validate_document_portal_unpublish_request(
+    request: &DocumentPortalUnpublishRequest,
+) -> Result<NormalizedDocumentPortalUnpublish, &'static str> {
+    Ok(NormalizedDocumentPortalUnpublish {
+        reason: normalize_document_required_reason(
+            Some(&request.reason),
+            "document_portal_unpublish_reason_required",
+        )?,
+    })
+}
+
+fn document_portal_publication_policy(
+    document: &DocumentRecord,
+    visibility: &DocumentVisibilityRecord,
+    retention: Option<&DocumentRetentionRecord>,
+    legal_hold: Option<&DocumentLegalHoldRecord>,
+    publish: &NormalizedDocumentPortalPublication,
+) -> Result<(), &'static str> {
+    if !document_scan_allows_external_action(&document.virus_scan_status) {
+        return Err("document_portal_scan_not_clean");
+    }
+    if matches!(
+        normalize_document_token(&document.status).as_str(),
+        "legal_hold" | "legalhold" | "hold"
+    ) {
+        return Err("document_portal_legal_hold");
+    }
+    if matches!(
+        normalize_document_token(&document.status).as_str(),
+        "retention_expired" | "retention_blocked" | "expired" | "purged" | "deleted"
+    ) {
+        return Err("document_portal_retention_blocked");
+    }
+    if legal_hold.is_some_and(|hold| hold.legal_hold) {
+        return Err("document_portal_legal_hold");
+    }
+    if retention.is_some_and(|retention| retention.legal_hold) {
+        return Err("document_portal_legal_hold");
+    }
+    if !document_visibility_allows_recipient(
+        &document_visibility_summary(&visibility.visibility),
+        &publish.recipient_type,
+    ) {
+        return Err("document_portal_visibility_blocked");
+    }
+    Ok(())
+}
+
 fn validate_document_request_create_request(
     request: &DocumentRequestCreateRequest,
 ) -> Result<NormalizedDocumentRequestCreate, &'static str> {
@@ -11688,6 +18595,307 @@ fn validate_document_request_create_request(
         message,
         response_state: "pending".to_string(),
     })
+}
+
+fn validate_document_request_template_request(
+    request: &DocumentRequestTemplateRequest,
+) -> Result<NormalizedDocumentRequestTemplate, &'static str> {
+    let template_code = normalize_document_template_code(&request.template_code)?;
+    let template_name = request
+        .template_name
+        .trim()
+        .chars()
+        .take(120)
+        .collect::<String>();
+    if template_name.is_empty() {
+        return Err("document_request_template_name_required");
+    }
+    if request.recipient_types.is_empty() {
+        return Err("document_request_template_recipient_required");
+    }
+    let mut seen_recipients = HashSet::new();
+    let mut recipient_types = Vec::new();
+    for recipient_type in &request.recipient_types {
+        let normalized = normalize_document_request_recipient_type(recipient_type)
+            .ok_or("invalid_document_request_recipient_type")?;
+        if seen_recipients.insert(normalized.clone()) {
+            recipient_types.push(normalized);
+        }
+    }
+    if request.requested_document_types.is_empty() {
+        return Err("document_request_template_type_required");
+    }
+    if request.requested_document_types.len() > 25 {
+        return Err("document_request_template_type_limit_exceeded");
+    }
+    let mut seen_types = HashSet::new();
+    let requested_document_types = request
+        .requested_document_types
+        .iter()
+        .map(|document_type| normalize_document_classification(document_type))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|document_type| seen_types.insert(document_type.clone()))
+        .collect::<Vec<_>>();
+    let channel = normalize_document_request_channel(request.channel.as_deref())?;
+    let subject = request
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(160).collect::<String>());
+    let message = request
+        .message
+        .trim()
+        .chars()
+        .take(1_000)
+        .collect::<String>();
+    if message.is_empty() {
+        return Err("document_request_template_message_required");
+    }
+    Ok(NormalizedDocumentRequestTemplate {
+        template_code,
+        template_name,
+        recipient_types,
+        requested_document_types,
+        channel,
+        subject,
+        message,
+        active: request.active.unwrap_or(true),
+    })
+}
+
+fn validate_document_request_template_send_request(
+    request: &DocumentRequestTemplateSendRequest,
+    template: &DocumentRequestTemplateRecord,
+) -> Result<NormalizedDocumentRequestTemplateSend, &'static str> {
+    if !template.active {
+        return Err("document_request_template_inactive");
+    }
+    let recipient_type = normalize_document_request_recipient_type(&request.recipient_type)
+        .ok_or("invalid_document_request_recipient_type")?;
+    if !template
+        .recipient_types
+        .iter()
+        .any(|allowed| allowed == &recipient_type)
+    {
+        return Err("document_request_template_recipient_blocked");
+    }
+    let channel = match request.channel.as_deref() {
+        Some(value) => normalize_document_request_channel(Some(value))?,
+        None => template.channel.clone(),
+    };
+    let recipient = request.recipient.trim().to_ascii_lowercase();
+    if !document_request_recipient_is_valid(&recipient, &channel) {
+        return Err("invalid_document_request_recipient");
+    }
+    let linked_record_type = normalize_linked_record_type(&request.linked_record_type)
+        .ok_or("invalid_document_request_record_type")?;
+    let linked_record_id = request
+        .linked_record_id
+        .ok_or("document_request_record_required")?;
+    let message = request
+        .message_overrides
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(1_000).collect::<String>())
+        .unwrap_or_else(|| template.message.clone());
+    Ok(NormalizedDocumentRequestTemplateSend {
+        recipient_type,
+        recipient,
+        channel,
+        linked_record_type,
+        linked_record_id,
+        requested_document_types: template.requested_document_types.clone(),
+        message,
+    })
+}
+
+fn normalize_document_template_code(value: &str) -> Result<String, &'static str> {
+    let code = normalize_document_token(value);
+    if code.is_empty() || code.len() > 80 {
+        return Err("document_request_template_code_required");
+    }
+    if code
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        Ok(code)
+    } else {
+        Err("invalid_document_request_template_code")
+    }
+}
+
+fn validate_document_classification_rule_request(
+    request: &DocumentClassificationRuleRequest,
+) -> Result<NormalizedDocumentClassificationRule, &'static str> {
+    let rule_name = request
+        .rule_name
+        .trim()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    if rule_name.is_empty() {
+        return Err("document_classification_rule_name_required");
+    }
+    let document_type = normalize_document_classification(&request.document_type)?;
+    if !(0.0..=1.0).contains(&request.confidence) {
+        return Err("invalid_document_classification_confidence");
+    }
+    let sender_contains =
+        normalize_optional_classification_signal(request.sender_contains.as_deref());
+    let file_name_contains =
+        normalize_optional_classification_signal(request.file_name_contains.as_deref());
+    let ocr_text_contains =
+        normalize_optional_classification_signal(request.ocr_text_contains.as_deref());
+    let source = request
+        .source
+        .as_deref()
+        .map(|value| normalize_document_source(Some(value)))
+        .filter(|value| !value.is_empty());
+    let load_number_contains =
+        normalize_optional_classification_signal(request.load_number_contains.as_deref());
+    let carrier_contains =
+        normalize_optional_classification_signal(request.carrier_contains.as_deref());
+    let customer_contains =
+        normalize_optional_classification_signal(request.customer_contains.as_deref());
+    if sender_contains.is_none()
+        && file_name_contains.is_none()
+        && ocr_text_contains.is_none()
+        && source.is_none()
+        && load_number_contains.is_none()
+        && carrier_contains.is_none()
+        && customer_contains.is_none()
+    {
+        return Err("document_classification_signal_required");
+    }
+    Ok(NormalizedDocumentClassificationRule {
+        rule_name,
+        document_type,
+        confidence: request.confidence,
+        sender_contains,
+        file_name_contains,
+        ocr_text_contains,
+        source,
+        load_number_contains,
+        carrier_contains,
+        customer_contains,
+        active: request.active.unwrap_or(true),
+    })
+}
+
+fn validate_document_classification_signals_request(
+    request: &DocumentClassificationSignalsRequest,
+) -> Result<NormalizedDocumentClassificationSignals, &'static str> {
+    let signals = NormalizedDocumentClassificationSignals {
+        sender: normalize_optional_classification_signal(request.sender.as_deref()),
+        ocr_text: normalize_optional_classification_signal(request.ocr_text.as_deref()),
+        load_number: normalize_optional_classification_signal(request.load_number.as_deref()),
+        carrier: normalize_optional_classification_signal(request.carrier.as_deref()),
+        customer: normalize_optional_classification_signal(request.customer.as_deref()),
+        source: request
+            .source
+            .as_deref()
+            .map(|value| normalize_document_source(Some(value)))
+            .filter(|value| !value.is_empty()),
+    };
+    if signals.sender.is_none()
+        && signals.ocr_text.is_none()
+        && signals.load_number.is_none()
+        && signals.carrier.is_none()
+        && signals.customer.is_none()
+        && signals.source.is_none()
+    {
+        return Err("document_classification_signal_required");
+    }
+    Ok(signals)
+}
+
+fn validate_document_recognized_codes_request(
+    request: &DocumentRecognizedCodesRequest,
+) -> Result<NormalizedDocumentRecognizedCodes, &'static str> {
+    if request.codes.is_empty() {
+        return Err("document_recognized_code_required");
+    }
+    if request.codes.len() > 100 {
+        return Err("document_recognized_code_limit_exceeded");
+    }
+    let default_source =
+        normalize_document_recognized_code_source(request.extraction_source.as_deref())?;
+    let mut codes = Vec::with_capacity(request.codes.len());
+    for item in &request.codes {
+        let code_type = normalize_document_recognized_code_type(&item.code_type)
+            .ok_or("invalid_document_recognized_code_type")?;
+        let value = normalize_document_recognized_code_value(&item.value)?;
+        if !(0.0..=1.0).contains(&item.confidence) {
+            return Err("invalid_document_recognized_code_confidence");
+        }
+        if matches!(item.page_number, Some(page_number) if page_number <= 0) {
+            return Err("invalid_document_recognized_code_page");
+        }
+        let source = match item.source.as_deref() {
+            Some(value) => normalize_document_recognized_code_source(Some(value))?,
+            None => default_source.clone(),
+        };
+        let symbology = item
+            .symbology
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(80).collect::<String>());
+        codes.push(NormalizedDocumentRecognizedCode {
+            code_type,
+            value,
+            confidence: item.confidence,
+            source,
+            page_number: item.page_number,
+            symbology,
+        });
+    }
+    Ok(NormalizedDocumentRecognizedCodes { codes })
+}
+
+fn normalize_document_recognized_code_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "bol" | "bol_number" | "bill_of_lading" => Some("bol".to_string()),
+        "pro" | "pro_number" => Some("pro".to_string()),
+        "load" | "load_number" => Some("load_number".to_string()),
+        "reference" | "reference_code" | "ref" => Some("reference".to_string()),
+        "qr" | "qr_code" => Some("qr".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_document_recognized_code_source(value: Option<&str>) -> Result<String, &'static str> {
+    let source = normalize_document_token(value.unwrap_or("barcode"));
+    match source.as_str() {
+        "" => Ok("barcode".to_string()),
+        "barcode" | "qr" | "ocr" | "scanner" | "manual" => Ok(source),
+        _ => Err("invalid_document_recognized_code_source"),
+    }
+}
+
+fn normalize_document_recognized_code_value(value: &str) -> Result<String, &'static str> {
+    let normalized = value
+        .trim()
+        .chars()
+        .filter(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '/' | '.' | ':' | '#' | ' ')
+        })
+        .take(200)
+        .collect::<String>();
+    if normalized.is_empty() {
+        return Err("document_recognized_code_value_required");
+    }
+    Ok(normalized)
+}
+
+fn normalize_optional_classification_signal(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>())
 }
 
 fn validate_document_request_link_request(
@@ -12162,6 +19370,129 @@ fn validate_document_note_update_request(
     })
 }
 
+fn validate_document_annotation_update_request(
+    request: &DocumentAnnotationUpdateRequest,
+) -> Result<NormalizedDocumentAnnotationUpdate, &'static str> {
+    let reason = normalize_document_note_reason(
+        request.reason.as_deref(),
+        "document_annotation_update_reason_required",
+    )?;
+    let annotation_type = match request.annotation_type.as_deref() {
+        Some(value) => Some(
+            normalize_document_annotation_type(value).ok_or("invalid_document_annotation_type")?,
+        ),
+        None => None,
+    };
+    let page_number = match request.page_number {
+        Some(value) if value > 0 => Some(value),
+        Some(_) => return Err("invalid_document_annotation_page"),
+        None => None,
+    };
+    let note = match request.note.as_deref() {
+        Some(_) => Some(normalize_document_note_text(
+            request.note.as_deref(),
+            "document_annotation_required",
+        )?),
+        None => None,
+    };
+    let visibility = match request.visibility.as_deref() {
+        Some(value) => Some(normalize_document_annotation_visibility(Some(value))?),
+        None => None,
+    };
+    let color = match request.color.as_deref() {
+        Some(_) => normalize_document_annotation_color(request.color.as_deref())?,
+        None => None,
+    };
+    let anchor_text = request
+        .anchor_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    if annotation_type.is_none()
+        && page_number.is_none()
+        && anchor_text.is_none()
+        && note.is_none()
+        && color.is_none()
+        && visibility.is_none()
+    {
+        return Err("document_annotation_update_required");
+    }
+    if visibility.as_deref() == Some("published")
+        && note
+            .as_deref()
+            .is_some_and(document_text_contains_sensitive_markers)
+    {
+        return Err("document_annotation_publish_sensitive");
+    }
+
+    Ok(NormalizedDocumentAnnotationUpdate {
+        annotation_type,
+        page_number,
+        anchor_text,
+        redacted_note: note.as_deref().map(redact_document_sensitive_text),
+        note,
+        color,
+        published: visibility.as_deref().map(|value| value == "published"),
+        visibility,
+        reason,
+    })
+}
+
+fn validate_document_annotation_resolution_request(
+    request: &DocumentAnnotationResolutionRequest,
+) -> Result<NormalizedDocumentAnnotationResolution, &'static str> {
+    Ok(NormalizedDocumentAnnotationResolution {
+        reason: normalize_document_note_reason(
+            Some(&request.reason),
+            "document_annotation_resolution_reason_required",
+        )?,
+    })
+}
+
+fn normalize_document_annotation_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "note" | "comment" => Some("note".to_string()),
+        "highlight" => Some("highlight".to_string()),
+        "redline" | "red_line" | "replace" => Some("redline".to_string()),
+        "strikeout" | "strike" | "strikethrough" => Some("strikeout".to_string()),
+        "rectangle" | "box" | "area" => Some("rectangle".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_document_annotation_visibility(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("internal") => Ok("internal".to_string()),
+        Some("published") | Some("publish") | Some("external") | Some("customer_visible") => {
+            Ok("published".to_string())
+        }
+        _ => Err("invalid_document_annotation_visibility"),
+    }
+}
+
+fn normalize_document_annotation_color(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let color = value.chars().take(32).collect::<String>();
+    let valid_hex = color.len() == 7
+        && color.starts_with('#')
+        && color.chars().skip(1).all(|ch| ch.is_ascii_hexdigit());
+    if valid_hex
+        || matches!(
+            color.as_str(),
+            "yellow" | "red" | "blue" | "green" | "orange"
+        )
+    {
+        Ok(Some(color))
+    } else {
+        Err("invalid_document_annotation_color")
+    }
+}
+
 fn normalize_document_note_text(
     value: Option<&str>,
     missing_error: &'static str,
@@ -12344,6 +19675,112 @@ async fn fetch_document_retention(
     .await
 }
 
+async fn insert_document_storage_lifecycle_transition(
+    db: &PgPool,
+    transition: &DocumentStorageLifecycleTransitionRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_storage_lifecycle_transitions (
+            id, company_name, document_id, current_storage_class,
+            target_storage_class, access_state, lifecycle_state,
+            retention_class, retention_until, legal_hold, transition_reason,
+            transitioned_by_email, transitioned_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(transition.id)
+    .bind(&transition.company_name)
+    .bind(transition.document_id)
+    .bind(&transition.current_storage_class)
+    .bind(&transition.target_storage_class)
+    .bind(&transition.access_state)
+    .bind(&transition.lifecycle_state)
+    .bind(&transition.retention_class)
+    .bind(transition.retention_until)
+    .bind(transition.legal_hold)
+    .bind(&transition.transition_reason)
+    .bind(&transition.transitioned_by_email)
+    .bind(transition.transitioned_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn upsert_document_portal_publication(
+    db: &PgPool,
+    company_name: &str,
+    publication: &DocumentPortalPublicationRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_portal_publications (
+            id, company_name, document_id, recipient_type, portal_reference,
+            visibility, publication_state, published_by_email, published_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, 'published', $7, $8, $9)
+        on conflict (company_name, document_id, recipient_type)
+        do update set
+            portal_reference = excluded.portal_reference,
+            visibility = excluded.visibility,
+            publication_state = 'published',
+            published_by_email = excluded.published_by_email,
+            published_at = excluded.published_at,
+            unpublished_by_email = null,
+            unpublished_reason = null,
+            unpublished_at = null,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(publication.id)
+    .bind(company_name)
+    .bind(publication.document_id)
+    .bind(&publication.recipient_type)
+    .bind(publication.portal_reference.as_deref())
+    .bind(&publication.visibility)
+    .bind(&publication.published_by_email)
+    .bind(publication.published_at)
+    .bind(publication.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn unpublish_document_portal_publication(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    publication_id: Uuid,
+    user: &AuthUser,
+    reason: &str,
+) -> Result<Option<DocumentPortalPublicationRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentPortalPublicationRecord>(
+        r#"
+        update document_portal_publications
+        set publication_state = 'unpublished',
+            unpublished_by_email = $1,
+            unpublished_reason = $2,
+            unpublished_at = now(),
+            updated_at = now()
+        where company_name = $3
+          and document_id = $4
+          and id = $5
+          and publication_state = 'published'
+        returning id, document_id, recipient_type, portal_reference, visibility,
+                  publication_state, published_by_email, published_at,
+                  unpublished_by_email, unpublished_reason, unpublished_at, updated_at
+        "#,
+    )
+    .bind(&user.email)
+    .bind(reason)
+    .bind(company_name)
+    .bind(document_id)
+    .bind(publication_id)
+    .fetch_optional(db)
+    .await
+}
+
 async fn upsert_document_purge_record(
     db: &PgPool,
     company_name: &str,
@@ -12383,6 +19820,234 @@ async fn upsert_document_purge_record(
     .bind(purge.purged_at)
     .fetch_one(db)
     .await
+}
+
+async fn insert_document_observability_event(
+    db: &PgPool,
+    event: &DocumentObservabilityEventRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_observability_events (
+            id, company_name, document_id, event_type, operation, route,
+            failure_code, failure_reason, occurrence_count, alert_threshold,
+            alert_state, severity, structured_log, recorded_by_email,
+            observed_at, recorded_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        "#,
+    )
+    .bind(event.id)
+    .bind(&event.company_name)
+    .bind(event.document_id)
+    .bind(&event.event_type)
+    .bind(&event.operation)
+    .bind(event.route.as_deref())
+    .bind(&event.failure_code)
+    .bind(event.failure_reason.as_deref())
+    .bind(event.occurrence_count)
+    .bind(event.alert_threshold)
+    .bind(&event.alert_state)
+    .bind(&event.severity)
+    .bind(&event.structured_log)
+    .bind(&event.recorded_by_email)
+    .bind(event.observed_at)
+    .bind(event.recorded_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_document_subscription_event(
+    db: &PgPool,
+    event: &DocumentSubscriptionEventRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_subscription_events (
+            id, company_name, document_id, event_type, linked_record_type,
+            linked_record_id, actor_email, occurred_at, payload,
+            delivery_state, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(event.id)
+    .bind(&event.company_name)
+    .bind(event.document_id)
+    .bind(&event.event_type)
+    .bind(event.linked_record_type.as_deref())
+    .bind(event.linked_record_id)
+    .bind(&event.actor_email)
+    .bind(event.occurred_at)
+    .bind(&event.payload)
+    .bind(&event.delivery_state)
+    .bind(event.created_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_document_webhook_delivery(
+    db: &PgPool,
+    delivery: &DocumentWebhookDeliveryRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_webhook_deliveries (
+            id, company_name, subscription_event_id, endpoint_url,
+            signing_secret_ref, signature_algorithm, signature, payload,
+            delivery_state, attempt_count, response_status, failure_reason,
+            next_retry_at, last_attempt_at, created_by_email, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        "#,
+    )
+    .bind(delivery.id)
+    .bind(&delivery.company_name)
+    .bind(delivery.subscription_event_id)
+    .bind(&delivery.endpoint_url)
+    .bind(&delivery.signing_secret_ref)
+    .bind(&delivery.signature_algorithm)
+    .bind(&delivery.signature)
+    .bind(&delivery.payload)
+    .bind(&delivery.delivery_state)
+    .bind(delivery.attempt_count)
+    .bind(delivery.response_status)
+    .bind(delivery.failure_reason.as_deref())
+    .bind(delivery.next_retry_at)
+    .bind(delivery.last_attempt_at)
+    .bind(&delivery.created_by_email)
+    .bind(delivery.created_at)
+    .bind(delivery.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_webhook_delivery(
+    db: &PgPool,
+    company_name: &str,
+    delivery_id: Uuid,
+) -> Result<Option<DocumentWebhookDeliveryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentWebhookDeliveryRecord>(
+        r#"
+        select id, company_name, subscription_event_id, endpoint_url,
+               signing_secret_ref, signature_algorithm, signature, payload,
+               delivery_state, attempt_count, response_status, failure_reason,
+               next_retry_at, last_attempt_at, created_by_email, created_at, updated_at
+        from document_webhook_deliveries
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(delivery_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_document_legacy_import(
+    db: &PgPool,
+    batch: &DocumentLegacyImportBatchRecord,
+    items: &[DocumentLegacyImportItemRecord],
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into document_legacy_import_batches (
+            id, company_name, migration_batch_id, source_system, import_state,
+            requested_count, imported_count, duplicate_count, failed_count,
+            created_by_email, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(batch.id)
+    .bind(&batch.company_name)
+    .bind(&batch.migration_batch_id)
+    .bind(&batch.source_system)
+    .bind(&batch.import_state)
+    .bind(batch.requested_count)
+    .bind(batch.imported_count)
+    .bind(batch.duplicate_count)
+    .bind(batch.failed_count)
+    .bind(&batch.created_by_email)
+    .bind(batch.created_at)
+    .execute(&mut *tx)
+    .await?;
+
+    for item in items {
+        sqlx::query(
+            r#"
+            insert into document_legacy_import_items (
+                id, company_name, batch_id, source_system, source_document_ref, source_object_ref,
+                document_id, linked_record_type, linked_record_id, document_type,
+                file_hash, import_status, failure_code, metadata, created_at
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            "#,
+        )
+        .bind(item.id)
+        .bind(&batch.company_name)
+        .bind(batch.id)
+        .bind(&item.source_system)
+        .bind(&item.source_document_ref)
+        .bind(&item.source_object_ref)
+        .bind(item.document_id)
+        .bind(&item.linked_record_type)
+        .bind(item.linked_record_id)
+        .bind(&item.document_type)
+        .bind(item.file_hash.as_deref())
+        .bind(&item.import_status)
+        .bind(item.failure_code.as_deref())
+        .bind(&item.metadata)
+        .bind(item.created_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+async fn fetch_document_legacy_import(
+    db: &PgPool,
+    company_name: &str,
+    batch_id: Uuid,
+) -> Result<Option<DocumentLegacyImportResponse>, sqlx::Error> {
+    let Some(batch) = sqlx::query_as::<_, DocumentLegacyImportBatchRecord>(
+        r#"
+        select id, company_name, migration_batch_id, source_system, import_state,
+               requested_count, imported_count, duplicate_count, failed_count,
+               created_by_email, created_at
+        from document_legacy_import_batches
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(batch_id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let items = sqlx::query_as::<_, DocumentLegacyImportItemRecord>(
+        r#"
+        select id, company_name, batch_id, source_system, source_document_ref, source_object_ref,
+               document_id, linked_record_type, linked_record_id, document_type,
+               file_hash, import_status, failure_code, metadata, created_at
+        from document_legacy_import_items
+        where company_name = $1
+          and batch_id = $2
+        order by created_at asc, id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(batch_id)
+    .fetch_all(db)
+    .await?;
+    Ok(Some(DocumentLegacyImportResponse { batch, items }))
 }
 
 async fn document_restore_status(
@@ -12624,6 +20289,60 @@ async fn insert_document_merge_operation(
         .bind(*document_id)
         .bind(merge.merged_document.id)
         .bind((index + 1) as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+async fn insert_document_page_operation(
+    db: &PgPool,
+    company_name: &str,
+    page_operation: &DocumentPageOperationResponse,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    insert_derived_document_row(&mut tx, company_name, &page_operation.derived_document).await?;
+    sqlx::query(
+        r#"
+        insert into document_derived_operations (
+            id, company_name, operation_type, source_document_id, result_document_id,
+            reason, created_at
+        )
+        values ($1, $2, 'page_operations', $3, $4, $5, now())
+        "#,
+    )
+    .bind(page_operation.operation_id)
+    .bind(company_name)
+    .bind(page_operation.source_document_id)
+    .bind(page_operation.derived_document.id)
+    .bind(&page_operation.reason)
+    .execute(&mut *tx)
+    .await?;
+
+    for (index, item) in page_operation.operations.iter().enumerate() {
+        sqlx::query(
+            r#"
+            insert into document_derived_operation_items (
+                id, company_name, operation_id, source_document_id, result_document_id,
+                item_order, page_start, page_end, operation_action,
+                rotation_degrees, target_order, page_document_type
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(page_operation.operation_id)
+        .bind(page_operation.source_document_id)
+        .bind(page_operation.derived_document.id)
+        .bind((index + 1) as i32)
+        .bind(item.page_start)
+        .bind(item.page_end)
+        .bind(&item.operation_type)
+        .bind(item.rotation_degrees)
+        .bind(item.target_order)
+        .bind(&item.document_type)
         .execute(&mut *tx)
         .await?;
     }
@@ -12952,6 +20671,491 @@ async fn insert_document_request(
     .bind(request.requested_at)
     .bind(request.responded_at)
     .bind(request.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_request_templates(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DocumentRequestTemplateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentRequestTemplateRecord>(
+        r#"
+        select id, template_code, template_name, recipient_types,
+               requested_document_types, channel, subject, message, active,
+               created_by_email, updated_by_email, created_at, updated_at
+        from document_request_templates
+        where company_name = $1
+        order by active desc, template_name asc, id
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_document_request_template(
+    db: &PgPool,
+    company_name: &str,
+    template_id: Uuid,
+) -> Result<Option<DocumentRequestTemplateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentRequestTemplateRecord>(
+        r#"
+        select id, template_code, template_name, recipient_types,
+               requested_document_types, channel, subject, message, active,
+               created_by_email, updated_by_email, created_at, updated_at
+        from document_request_templates
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(template_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_document_request_template(
+    db: &PgPool,
+    company_name: &str,
+    template: &DocumentRequestTemplateRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_request_templates (
+            id, company_name, template_code, template_name, recipient_types,
+            requested_document_types, channel, subject, message, active,
+            created_by_email, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        on conflict (company_name, template_code)
+        do update set
+            template_name = excluded.template_name,
+            recipient_types = excluded.recipient_types,
+            requested_document_types = excluded.requested_document_types,
+            channel = excluded.channel,
+            subject = excluded.subject,
+            message = excluded.message,
+            active = excluded.active,
+            updated_by_email = excluded.created_by_email,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(template.id)
+    .bind(company_name)
+    .bind(&template.template_code)
+    .bind(&template.template_name)
+    .bind(&template.recipient_types)
+    .bind(&template.requested_document_types)
+    .bind(&template.channel)
+    .bind(template.subject.as_deref())
+    .bind(&template.message)
+    .bind(template.active)
+    .bind(&template.created_by_email)
+    .bind(template.created_at)
+    .bind(template.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_document_request_template_send(
+    db: &PgPool,
+    company_name: &str,
+    template_id: Uuid,
+    request_id: Uuid,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_request_template_sends (
+            id, company_name, template_id, request_id, sent_by_email
+        )
+        values ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(template_id)
+    .bind(request_id)
+    .bind(&user.email)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_classification_rules(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DocumentClassificationRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentClassificationRuleRecord>(
+        r#"
+        select id, rule_name, document_type, confidence, sender_contains,
+               file_name_contains, ocr_text_contains, source, load_number_contains,
+               carrier_contains, customer_contains, active, created_by_email,
+               updated_by_email, created_at, updated_at
+        from document_classification_rules
+        where company_name = $1
+        order by active desc, confidence desc, rule_name asc
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_active_document_classification_rules(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DocumentClassificationRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentClassificationRuleRecord>(
+        r#"
+        select id, rule_name, document_type, confidence, sender_contains,
+               file_name_contains, ocr_text_contains, source, load_number_contains,
+               carrier_contains, customer_contains, active, created_by_email,
+               updated_by_email, created_at, updated_at
+        from document_classification_rules
+        where company_name = $1
+          and active = true
+        order by confidence desc, rule_name asc
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn upsert_document_classification_rule(
+    db: &PgPool,
+    company_name: &str,
+    rule: &DocumentClassificationRuleRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_classification_rules (
+            id, company_name, rule_name, document_type, confidence, sender_contains,
+            file_name_contains, ocr_text_contains, source, load_number_contains,
+            carrier_contains, customer_contains, active, created_by_email, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        on conflict (company_name, rule_name)
+        do update set
+            document_type = excluded.document_type,
+            confidence = excluded.confidence,
+            sender_contains = excluded.sender_contains,
+            file_name_contains = excluded.file_name_contains,
+            ocr_text_contains = excluded.ocr_text_contains,
+            source = excluded.source,
+            load_number_contains = excluded.load_number_contains,
+            carrier_contains = excluded.carrier_contains,
+            customer_contains = excluded.customer_contains,
+            active = excluded.active,
+            updated_by_email = excluded.created_by_email,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(rule.id)
+    .bind(company_name)
+    .bind(&rule.rule_name)
+    .bind(&rule.document_type)
+    .bind(rule.confidence)
+    .bind(rule.sender_contains.as_deref())
+    .bind(rule.file_name_contains.as_deref())
+    .bind(rule.ocr_text_contains.as_deref())
+    .bind(rule.source.as_deref())
+    .bind(rule.load_number_contains.as_deref())
+    .bind(rule.carrier_contains.as_deref())
+    .bind(rule.customer_contains.as_deref())
+    .bind(rule.active)
+    .bind(&rule.created_by_email)
+    .bind(rule.created_at)
+    .bind(rule.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_compliance_validation_rules(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DocumentComplianceValidationRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentComplianceValidationRuleRecord>(
+        r#"
+        select id, rule_name, document_type, required_fields, expiration_required,
+               active, created_by_email, updated_by_email, created_at, updated_at
+        from document_compliance_validation_rules
+        where company_name = $1
+        order by active desc, document_type asc, rule_name asc
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_active_document_compliance_validation_rules(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DocumentComplianceValidationRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentComplianceValidationRuleRecord>(
+        r#"
+        select id, rule_name, document_type, required_fields, expiration_required,
+               active, created_by_email, updated_by_email, created_at, updated_at
+        from document_compliance_validation_rules
+        where company_name = $1
+          and active = true
+        order by document_type asc, array_length(required_fields, 1) desc, rule_name asc
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn upsert_document_compliance_validation_rule(
+    db: &PgPool,
+    company_name: &str,
+    rule: &DocumentComplianceValidationRuleRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_compliance_validation_rules (
+            id, company_name, rule_name, document_type, required_fields,
+            expiration_required, active, created_by_email, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        on conflict (company_name, rule_name)
+        do update set
+            document_type = excluded.document_type,
+            required_fields = excluded.required_fields,
+            expiration_required = excluded.expiration_required,
+            active = excluded.active,
+            updated_by_email = excluded.created_by_email,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(rule.id)
+    .bind(company_name)
+    .bind(&rule.rule_name)
+    .bind(&rule.document_type)
+    .bind(&rule.required_fields)
+    .bind(rule.expiration_required)
+    .bind(rule.active)
+    .bind(&rule.created_by_email)
+    .bind(rule.created_at)
+    .bind(rule.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn upsert_document_auto_classification(
+    db: &PgPool,
+    company_name: &str,
+    classification: &DocumentAutoClassificationRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_auto_classifications (
+            id, company_name, document_id, rule_id, document_type, confidence,
+            classification_state, matched_signals, routed_to_review,
+            classified_by_email, classified_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        on conflict (company_name, document_id)
+        do update set
+            rule_id = excluded.rule_id,
+            document_type = excluded.document_type,
+            confidence = excluded.confidence,
+            classification_state = excluded.classification_state,
+            matched_signals = excluded.matched_signals,
+            routed_to_review = excluded.routed_to_review,
+            classified_by_email = excluded.classified_by_email,
+            classified_at = excluded.classified_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(classification.id)
+    .bind(company_name)
+    .bind(classification.document_id)
+    .bind(classification.rule_id)
+    .bind(&classification.document_type)
+    .bind(classification.confidence)
+    .bind(&classification.classification_state)
+    .bind(&classification.matched_signals)
+    .bind(classification.routed_to_review)
+    .bind(&classification.classified_by_email)
+    .bind(classification.classified_at)
+    .bind(classification.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn apply_document_auto_classification_result(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+    document_type: &str,
+    route_to_review: bool,
+) -> Result<(), sqlx::Error> {
+    let status = if route_to_review {
+        Some("needs_review")
+    } else {
+        None
+    };
+    sqlx::query(
+        r#"
+        update documents
+        set document_type = $1,
+            status = coalesce($2, status),
+            updated_at = now()
+        where company_name = $3
+          and id = $4
+        "#,
+    )
+    .bind(document_type)
+    .bind(status)
+    .bind(company_name)
+    .bind(document_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_recognized_codes(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Vec<DocumentRecognizedCodeRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentRecognizedCodeRecord>(
+        r#"
+        select id, document_id, code_type, code_value as value, confidence,
+               recognition_source as source, page_number, symbology, high_confidence,
+               created_by_email, created_at
+        from document_recognized_codes
+        where company_name = $1
+          and document_id = $2
+        order by created_at asc, id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_document_recognized_codes(
+    db: &PgPool,
+    company_name: &str,
+    response: &DocumentRecognizedCodesResponse,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from document_recognized_codes
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(response.document_id)
+    .execute(&mut *tx)
+    .await?;
+    for code in &response.codes {
+        sqlx::query(
+            r#"
+            insert into document_recognized_codes (
+                id, company_name, document_id, code_type, code_value, confidence,
+                recognition_source, page_number, symbology, high_confidence,
+                created_by_email, created_at
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            "#,
+        )
+        .bind(code.id)
+        .bind(company_name)
+        .bind(code.document_id)
+        .bind(&code.code_type)
+        .bind(&code.value)
+        .bind(code.confidence)
+        .bind(&code.source)
+        .bind(code.page_number)
+        .bind(code.symbology.as_deref())
+        .bind(code.high_confidence)
+        .bind(&code.created_by_email)
+        .bind(code.created_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+async fn upsert_document_compliance_validation(
+    db: &PgPool,
+    company_name: &str,
+    validation: &DocumentComplianceValidationRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_compliance_validations (
+            id, company_name, document_id, document_type, rule_id, validation_state,
+            missing_fields, invalid_fields, expiration_status, expiration_date,
+            validation_source, validated_by_email, validated_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        on conflict (company_name, document_id)
+        do update set
+            document_type = excluded.document_type,
+            rule_id = excluded.rule_id,
+            validation_state = excluded.validation_state,
+            missing_fields = excluded.missing_fields,
+            invalid_fields = excluded.invalid_fields,
+            expiration_status = excluded.expiration_status,
+            expiration_date = excluded.expiration_date,
+            validation_source = excluded.validation_source,
+            validated_by_email = excluded.validated_by_email,
+            validated_at = excluded.validated_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(validation.id)
+    .bind(company_name)
+    .bind(validation.document_id)
+    .bind(&validation.document_type)
+    .bind(validation.rule_id)
+    .bind(&validation.validation_state)
+    .bind(&validation.missing_fields)
+    .bind(&validation.invalid_fields)
+    .bind(&validation.expiration_status)
+    .bind(validation.expiration_date)
+    .bind(&validation.validation_source)
+    .bind(&validation.validated_by_email)
+    .bind(validation.validated_at)
+    .bind(validation.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn route_document_compliance_validation_to_review(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update documents
+        set status = 'needs_review',
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+          and status not in ('archived', 'deleted', 'purged', 'legal_hold')
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
     .execute(db)
     .await
     .map(|_| ())
@@ -13656,6 +21860,7 @@ fn normalize_document_source(value: Option<&str>) -> String {
         "carrier_portal" => "carrier_portal".to_string(),
         "customer_portal" => "customer_portal".to_string(),
         "api" => "api".to_string(),
+        "drag_drop" => "drag_drop".to_string(),
         "generated_template" => "generated_template".to_string(),
         _ => "upload".to_string(),
     }
@@ -14030,6 +22235,60 @@ async fn linked_record_exists(
         .await
 }
 
+async fn document_subscription_event_exists(
+    db: &PgPool,
+    company_name: &str,
+    event_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from document_subscription_events
+            where company_name = $1
+              and id = $2
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(event_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn legacy_import_source_exists(
+    db: &PgPool,
+    company_name: &str,
+    source_system: &str,
+    source_document_ref: &str,
+    source_object_ref: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from document_legacy_import_batches batches
+            join document_legacy_import_items items
+              on items.batch_id = batches.id
+             and items.company_name = batches.company_name
+            where batches.company_name = $1
+              and items.source_system = $2
+              and items.import_status = 'imported'
+              and (
+                  items.source_document_ref = $3
+                  or items.source_object_ref = $4
+              )
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(source_system)
+    .bind(source_document_ref)
+    .bind(source_object_ref)
+    .fetch_one(db)
+    .await
+}
+
 async fn photo_evidence_linked_record_exists(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -14113,6 +22372,166 @@ async fn billing_handoff_documents(
     .await
 }
 
+async fn fetch_latest_document_billing_packet_readiness(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    load_id: Uuid,
+) -> Result<Option<DocumentBillingPacketReadinessRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentBillingPacketReadinessRecord>(
+        r#"
+        select id, load_id, invoice_id, packet_state, accounting_handoff_allowed,
+               required_document_types, present_document_types, missing_document_types,
+               blockers, document_count, reason, checked_by_email, checked_at, updated_at
+        from document_billing_packet_readiness
+        where company_name = $1
+          and load_id = $2
+        order by checked_at desc, id desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(load_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_document_billing_packet_readiness(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    packet: &DocumentBillingPacketReadinessRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_billing_packet_readiness (
+            id, company_name, load_id, invoice_id, packet_state, accounting_handoff_allowed,
+            required_document_types, present_document_types, missing_document_types,
+            blockers, document_count, reason, checked_by_email, checked_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        on conflict (company_name, load_id)
+        do update set
+            invoice_id = excluded.invoice_id,
+            packet_state = excluded.packet_state,
+            accounting_handoff_allowed = excluded.accounting_handoff_allowed,
+            required_document_types = excluded.required_document_types,
+            present_document_types = excluded.present_document_types,
+            missing_document_types = excluded.missing_document_types,
+            blockers = excluded.blockers,
+            document_count = excluded.document_count,
+            reason = excluded.reason,
+            checked_by_email = excluded.checked_by_email,
+            checked_at = excluded.checked_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(packet.id)
+    .bind(company_name)
+    .bind(packet.load_id)
+    .bind(packet.invoice_id)
+    .bind(&packet.packet_state)
+    .bind(packet.accounting_handoff_allowed)
+    .bind(&packet.required_document_types)
+    .bind(&packet.present_document_types)
+    .bind(&packet.missing_document_types)
+    .bind(&packet.blockers)
+    .bind(packet.document_count)
+    .bind(packet.reason.as_deref())
+    .bind(&packet.checked_by_email)
+    .bind(packet.checked_at)
+    .bind(packet.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_claims_packet_visibility(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_ids: &[Uuid],
+) -> Result<Vec<DocumentClaimsPacketVisibilityEvidence>, sqlx::Error> {
+    #[derive(FromRow)]
+    struct Row {
+        customer_visible: bool,
+        carrier_visible: bool,
+    }
+    let rows = sqlx::query_as::<_, Row>(
+        r#"
+        select customer_visible, carrier_visible
+        from document_visibility_policies
+        where company_name = $1
+          and document_id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_ids)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| DocumentClaimsPacketVisibilityEvidence {
+            customer_visible: row.customer_visible,
+            carrier_visible: row.carrier_visible,
+        })
+        .collect())
+}
+
+async fn upsert_document_claims_packet_readiness(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    packet: &DocumentClaimsPacketReadinessRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_claims_packet_readiness (
+            id, company_name, claim_id, packet_state, claim_submission_allowed,
+            required_document_types, present_document_types, missing_document_types,
+            blockers, deadline, deadline_state, customer_visible_required,
+            carrier_visible_required, document_count, reason, checked_by_email,
+            checked_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        on conflict (company_name, claim_id)
+        do update set
+            packet_state = excluded.packet_state,
+            claim_submission_allowed = excluded.claim_submission_allowed,
+            required_document_types = excluded.required_document_types,
+            present_document_types = excluded.present_document_types,
+            missing_document_types = excluded.missing_document_types,
+            blockers = excluded.blockers,
+            deadline = excluded.deadline,
+            deadline_state = excluded.deadline_state,
+            customer_visible_required = excluded.customer_visible_required,
+            carrier_visible_required = excluded.carrier_visible_required,
+            document_count = excluded.document_count,
+            reason = excluded.reason,
+            checked_by_email = excluded.checked_by_email,
+            checked_at = excluded.checked_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(packet.id)
+    .bind(company_name)
+    .bind(packet.claim_id)
+    .bind(&packet.packet_state)
+    .bind(packet.claim_submission_allowed)
+    .bind(&packet.required_document_types)
+    .bind(&packet.present_document_types)
+    .bind(&packet.missing_document_types)
+    .bind(&packet.blockers)
+    .bind(packet.deadline)
+    .bind(&packet.deadline_state)
+    .bind(packet.customer_visible_required)
+    .bind(packet.carrier_visible_required)
+    .bind(packet.document_count)
+    .bind(packet.reason.as_deref())
+    .bind(&packet.checked_by_email)
+    .bind(packet.checked_at)
+    .bind(packet.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
 async fn compliance_handoff_documents(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -14180,6 +22599,196 @@ fn document_billing_handoff_policy(
         }
     }
     Ok(())
+}
+
+fn document_billing_packet_readiness_response(
+    packet_id: Uuid,
+    readiness: &NormalizedDocumentBillingPacketReadiness,
+    documents: &[DocumentRecord],
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentBillingPacketReadinessResponse {
+    let present_document_types = documents
+        .iter()
+        .map(|document| document.document_type.clone())
+        .collect::<HashSet<_>>();
+    let mut missing_document_types = readiness
+        .required_document_types
+        .iter()
+        .filter(|required| !present_document_types.contains(*required))
+        .cloned()
+        .collect::<Vec<_>>();
+    if readiness.accessorial_proof_required
+        && !readiness
+            .accessorial_document_types
+            .iter()
+            .any(|required| present_document_types.contains(required))
+    {
+        missing_document_types.push("accessorial_proof".to_string());
+    }
+    missing_document_types.sort();
+    missing_document_types.dedup();
+
+    let mut blockers = Vec::new();
+    for document in documents {
+        if document.entity_type != "load" || document.entity_id != Some(readiness.load_id) {
+            blockers.push("load_mismatch".to_string());
+        }
+        if !document_billing_handoff_status_allowed(&document.status) {
+            blockers.push(format!("document_not_approved:{}", document.document_type));
+        }
+        if !document_scan_allows_external_action(&document.virus_scan_status) {
+            blockers.push(format!("scan_not_clean:{}", document.document_type));
+        }
+    }
+    if !missing_document_types.is_empty() {
+        blockers.push("required_document_missing".to_string());
+    }
+    if missing_document_types
+        .iter()
+        .any(|missing| missing == "accessorial_proof")
+    {
+        blockers.push("accessorial_proof_missing".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    let packet_state = if blockers.is_empty() {
+        "billing_ready"
+    } else {
+        "billing_hold"
+    };
+    let mut present_document_types = present_document_types.into_iter().collect::<Vec<_>>();
+    present_document_types.sort();
+    DocumentBillingPacketReadinessResponse {
+        packet: DocumentBillingPacketReadinessRecord {
+            id: packet_id,
+            load_id: readiness.load_id,
+            invoice_id: readiness.invoice_id,
+            packet_state: packet_state.to_string(),
+            accounting_handoff_allowed: blockers.is_empty(),
+            required_document_types: readiness.required_document_types.clone(),
+            present_document_types,
+            missing_document_types,
+            blockers,
+            document_count: documents.len() as i32,
+            reason: readiness.reason.clone(),
+            checked_by_email: user.email.clone(),
+            checked_at: now,
+            updated_at: now,
+        },
+    }
+}
+
+fn document_billing_packet_allows_handoff(
+    packet: &DocumentBillingPacketReadinessRecord,
+) -> Result<(), &'static str> {
+    if packet.accounting_handoff_allowed && packet.packet_state == "billing_ready" {
+        Ok(())
+    } else {
+        Err("document_billing_handoff_packet_not_ready")
+    }
+}
+
+fn document_claims_packet_readiness_response(
+    packet_id: Uuid,
+    readiness: &NormalizedDocumentClaimsPacketReadiness,
+    documents: &[DocumentRecord],
+    visibility: &[DocumentClaimsPacketVisibilityEvidence],
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentClaimsPacketReadinessResponse {
+    let present_document_types = documents
+        .iter()
+        .map(|document| document.document_type.clone())
+        .collect::<HashSet<_>>();
+    let mut missing_document_types = readiness
+        .required_document_types
+        .iter()
+        .filter(|required| !present_document_types.contains(*required))
+        .cloned()
+        .collect::<Vec<_>>();
+    let correspondence_present = present_document_types.contains("email_attachment")
+        || present_document_types.contains("custom");
+    if !correspondence_present {
+        missing_document_types.push("correspondence".to_string());
+    }
+    missing_document_types.sort();
+    missing_document_types.dedup();
+
+    let mut blockers = Vec::new();
+    for document in documents {
+        if document.entity_type != "claim" || document.entity_id != Some(readiness.claim_id) {
+            blockers.push("claim_mismatch".to_string());
+        }
+        if !document_billing_handoff_status_allowed(&document.status) {
+            blockers.push(format!("document_not_approved:{}", document.document_type));
+        }
+        if !document_scan_allows_external_action(&document.virus_scan_status) {
+            blockers.push(format!("scan_not_clean:{}", document.document_type));
+        }
+    }
+    if !missing_document_types.is_empty() {
+        blockers.push("required_document_missing".to_string());
+    }
+    if missing_document_types
+        .iter()
+        .any(|missing| missing == "correspondence")
+    {
+        blockers.push("correspondence_missing".to_string());
+    }
+    let deadline_state = if readiness.deadline < now.date_naive() {
+        blockers.push("deadline_missed".to_string());
+        "missed"
+    } else {
+        "open"
+    };
+    let visibility_confirmed = visibility.iter().any(|evidence| {
+        (!readiness.customer_visible_required || evidence.customer_visible)
+            && (!readiness.carrier_visible_required || evidence.carrier_visible)
+    });
+    if !visibility_confirmed {
+        blockers.push("visibility_not_confirmed".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    let packet_state = if blockers.is_empty() {
+        "claim_ready"
+    } else {
+        "claim_hold"
+    };
+    let mut present_document_types = present_document_types.into_iter().collect::<Vec<_>>();
+    present_document_types.sort();
+    DocumentClaimsPacketReadinessResponse {
+        packet: DocumentClaimsPacketReadinessRecord {
+            id: packet_id,
+            claim_id: readiness.claim_id,
+            packet_state: packet_state.to_string(),
+            claim_submission_allowed: blockers.is_empty(),
+            required_document_types: readiness.required_document_types.clone(),
+            present_document_types,
+            missing_document_types,
+            blockers,
+            deadline: readiness.deadline,
+            deadline_state: deadline_state.to_string(),
+            customer_visible_required: readiness.customer_visible_required,
+            carrier_visible_required: readiness.carrier_visible_required,
+            document_count: documents.len() as i32,
+            reason: readiness.reason.clone(),
+            checked_by_email: user.email.clone(),
+            checked_at: now,
+            updated_at: now,
+        },
+    }
+}
+
+fn document_claims_packet_allows_submission(
+    packet: &DocumentClaimsPacketReadinessRecord,
+) -> Result<(), &'static str> {
+    if packet.claim_submission_allowed && packet.packet_state == "claim_ready" {
+        Ok(())
+    } else {
+        Err("document_claim_submission_packet_not_ready")
+    }
 }
 
 fn document_billing_handoff_status_allowed(status: &str) -> bool {
@@ -14264,6 +22873,100 @@ fn document_compliance_handoff_state(
         "expiring".to_string()
     } else {
         "approved".to_string()
+    }
+}
+
+fn document_compliance_validation_response(
+    document: &DocumentRecord,
+    rules: &[DocumentComplianceValidationRuleRecord],
+    validation: &NormalizedDocumentComplianceValidation,
+    validation_id: Uuid,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> Result<DocumentComplianceValidationResponse, &'static str> {
+    let document_type = validation
+        .document_type
+        .clone()
+        .unwrap_or_else(|| document.document_type.clone());
+    let Some(rule) = rules
+        .iter()
+        .filter(|rule| rule.active && rule.document_type == document_type)
+        .max_by_key(|rule| rule.required_fields.len())
+    else {
+        return Err("document_compliance_validation_rule_not_matched");
+    };
+    let missing_fields = document_compliance_missing_fields(rule, &validation.fields);
+    let expiration_status = document_compliance_validation_expiration_status(
+        rule.expiration_required,
+        validation.expiration_date,
+        now.date_naive(),
+    );
+    let mut invalid_fields = Vec::new();
+    if expiration_status == "expired" {
+        invalid_fields.push("expiration_date".to_string());
+    }
+    let block_compliance_ready = !missing_fields.is_empty()
+        || expiration_status == "missing"
+        || expiration_status == "expired";
+    let validation_state = if block_compliance_ready {
+        "compliance_blocked"
+    } else {
+        "compliance_ready"
+    };
+    Ok(DocumentComplianceValidationResponse {
+        validation: DocumentComplianceValidationRecord {
+            id: validation_id,
+            document_id: document.id,
+            document_type,
+            rule_id: Some(rule.id),
+            validation_state: validation_state.to_string(),
+            missing_fields,
+            invalid_fields,
+            expiration_status,
+            expiration_date: validation.expiration_date,
+            validation_source: validation.validation_source.clone(),
+            validated_by_email: user.email.clone(),
+            validated_at: now,
+            updated_at: now,
+        },
+        block_compliance_ready,
+    })
+}
+
+fn document_compliance_missing_fields(
+    rule: &DocumentComplianceValidationRuleRecord,
+    fields: &serde_json::Value,
+) -> Vec<String> {
+    rule.required_fields
+        .iter()
+        .filter(|field| !document_compliance_field_present(fields, field))
+        .cloned()
+        .collect()
+}
+
+fn document_compliance_field_present(fields: &serde_json::Value, field: &str) -> bool {
+    fields
+        .as_object()
+        .and_then(|values| values.get(field))
+        .is_some_and(|value| match value {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(value) => !value.trim().is_empty(),
+            serde_json::Value::Array(values) => !values.is_empty(),
+            serde_json::Value::Object(values) => !values.is_empty(),
+            _ => true,
+        })
+}
+
+fn document_compliance_validation_expiration_status(
+    expiration_required: bool,
+    expiration_date: Option<NaiveDate>,
+    today: NaiveDate,
+) -> String {
+    match expiration_date {
+        Some(date) if date < today => "expired".to_string(),
+        Some(_) => "valid".to_string(),
+        None if expiration_required => "missing".to_string(),
+        None => "not_required".to_string(),
     }
 }
 
@@ -14372,6 +23075,7 @@ mod tests {
             carrier: Some("Blue Line".to_string()),
             date: None,
             age: Some("over_7_days".to_string()),
+            tag: None,
         });
 
         assert!(filters.review_only);
@@ -14399,6 +23103,7 @@ mod tests {
             carrier: Some(" ".to_string()),
             date: None,
             age: Some("forever".to_string()),
+            tag: Some("free form".to_string()),
         });
 
         assert!(!unsafe_filters.review_only);
@@ -14408,6 +23113,7 @@ mod tests {
         assert_eq!(unsafe_filters.document_type, None);
         assert_eq!(unsafe_filters.customer, None);
         assert_eq!(unsafe_filters.carrier, None);
+        assert_eq!(unsafe_filters.tag, None);
         assert_eq!(
             document_review_queue_age_clause(unsafe_filters.age.as_deref()),
             ""
@@ -14927,6 +23633,106 @@ mod tests {
     }
 
     #[test]
+    fn document_annotations_default_internal_and_audit_lifecycle_actions() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(17),
+            email: "annotations@saber.example".to_string(),
+            display_name: "Annotations".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let create = validate_document_annotation_request(&DocumentAnnotationRequest {
+            annotation_type: "redline".to_string(),
+            page_number: 2,
+            anchor_text: Some("Original detention amount".to_string()),
+            note: "Replace detention amount before customer copy".to_string(),
+            color: Some("#d92d20".to_string()),
+            visibility: None,
+            reason: Some("Internal billing correction".to_string()),
+        })
+        .expect("valid annotation");
+        assert_eq!(create.annotation_type, "redline");
+        assert_eq!(create.page_number, 2);
+        assert_eq!(create.visibility, "internal");
+        assert!(!create.published);
+        assert_eq!(create.color.as_deref(), Some("#d92d20"));
+
+        assert_eq!(
+            validate_document_annotation_request(&DocumentAnnotationRequest {
+                annotation_type: "note".to_string(),
+                page_number: 1,
+                anchor_text: None,
+                note: "SSN should never be published".to_string(),
+                color: None,
+                visibility: Some("published".to_string()),
+                reason: Some("publish it".to_string()),
+            })
+            .unwrap_err(),
+            "document_annotation_publish_sensitive"
+        );
+
+        let update =
+            validate_document_annotation_update_request(&DocumentAnnotationUpdateRequest {
+                annotation_type: None,
+                page_number: None,
+                anchor_text: None,
+                note: Some("Use revised detention total".to_string()),
+                color: None,
+                visibility: Some("published".to_string()),
+                reason: Some("Approved for customer copy".to_string()),
+            })
+            .expect("valid update");
+        assert_eq!(update.visibility.as_deref(), Some("published"));
+        assert_eq!(update.published, Some(true));
+        assert_eq!(
+            validate_document_annotation_update_request(&DocumentAnnotationUpdateRequest {
+                annotation_type: None,
+                page_number: None,
+                anchor_text: None,
+                note: None,
+                color: None,
+                visibility: None,
+                reason: Some("nothing changed".to_string()),
+            })
+            .unwrap_err(),
+            "document_annotation_update_required"
+        );
+
+        let resolve =
+            validate_document_annotation_resolution_request(&DocumentAnnotationResolutionRequest {
+                reason: "Redline incorporated in corrected copy".to_string(),
+            })
+            .expect("valid resolve");
+        assert_eq!(resolve.reason, "Redline incorporated in corrected copy");
+        assert_eq!(
+            validate_document_annotation_resolution_request(&DocumentAnnotationResolutionRequest {
+                reason: " ".to_string(),
+            })
+            .unwrap_err(),
+            "document_annotation_resolution_reason_required"
+        );
+
+        let audit = document_annotation_audit_event(
+            &actor,
+            "Saber Logistics",
+            Uuid::from_u128(101),
+            Uuid::from_u128(102),
+            "document_annotation_resolved",
+            "redline",
+            "internal",
+            Some("Redline incorporated in corrected copy"),
+            Some("corr-annotation"),
+        );
+        assert_eq!(
+            audit.route,
+            "/api/documents/:id/annotations/:annotation_id/resolve"
+        );
+        assert_eq!(audit.operation, "document_annotation_resolved");
+        assert_eq!(audit.filters["visibility"], "internal");
+        assert_eq!(audit.filters["annotation_type"], "redline");
+    }
+
+    #[test]
     fn document_bulk_request_validates_actions_reasons_owner_and_duplicates() {
         let first = Uuid::from_u128(91);
         let second = Uuid::from_u128(92);
@@ -15146,6 +23952,669 @@ mod tests {
         assert_eq!(audit.filters["recipient_type"], "customer");
         assert_eq!(audit.filters["metadata_included"], true);
         assert_eq!(audit.correlation_id.as_deref(), Some("corr-export"));
+    }
+
+    #[test]
+    fn document_observability_tracks_failures_logs_and_alert_thresholds() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(28),
+            email: "observability@saber.example".to_string(),
+            display_name: "Document Observability".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_ADMIN.to_string()],
+        };
+        let document_id = Uuid::from_u128(660);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 16, 0, 0).unwrap();
+
+        let event = validate_document_observability_event_request(
+            &DocumentObservabilityEventRequest {
+                event_type: "scan_failure".to_string(),
+                operation: "scan".to_string(),
+                route: Some("/api/documents/:id/quality".to_string()),
+                document_id: Some(document_id),
+                failure_code: "virus_scan_timeout".to_string(),
+                failure_reason: Some(" scanner timed out on retry ".to_string()),
+                occurrence_count: Some(4),
+            },
+            now,
+        )
+        .expect("valid observability event");
+        assert_eq!(event.event_type, "scan_failure");
+        assert_eq!(event.severity, "critical");
+        assert_eq!(event.alert_threshold, 3);
+        assert_eq!(
+            event.failure_reason.as_deref(),
+            Some("scanner timed out on retry")
+        );
+
+        assert_eq!(
+            validate_document_observability_event_request(
+                &DocumentObservabilityEventRequest {
+                    event_type: "unknown_failure".to_string(),
+                    operation: "scan".to_string(),
+                    route: None,
+                    document_id: None,
+                    failure_code: "bad".to_string(),
+                    failure_reason: None,
+                    occurrence_count: Some(1),
+                },
+                now,
+            )
+            .unwrap_err(),
+            "invalid_document_observability_event_type"
+        );
+        assert_eq!(
+            validate_document_observability_event_request(
+                &DocumentObservabilityEventRequest {
+                    event_type: "upload_failure".to_string(),
+                    operation: "upload".to_string(),
+                    route: None,
+                    document_id: None,
+                    failure_code: " ".to_string(),
+                    failure_reason: None,
+                    occurrence_count: Some(1),
+                },
+                now,
+            )
+            .unwrap_err(),
+            "document_observability_failure_code_required"
+        );
+
+        let response = document_observability_event_response(
+            Uuid::from_u128(661),
+            &event,
+            &actor,
+            "Saber Logistics",
+        );
+        assert_eq!(response.event.alert_state, "triggered");
+        assert_eq!(
+            response.event.structured_log["event"],
+            "documents.observability"
+        );
+        assert_eq!(
+            response.event.structured_log["failure_code"],
+            "virus_scan_timeout"
+        );
+        assert_eq!(response.event.company_name, "Saber Logistics");
+
+        let audit = document_observability_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.event,
+            Some("corr-observability"),
+        );
+        assert_eq!(audit.route, "/api/documents/observability/events");
+        assert_eq!(audit.operation, "document_observability_event_recorded");
+        assert_eq!(audit.filters["event_type"], "scan_failure");
+        assert_eq!(audit.filters["alert_state"], "triggered");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-observability"));
+    }
+
+    #[test]
+    fn document_subscription_events_capture_lifecycle_payloads_for_subscribers() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(29),
+            email: "subscriptions@saber.example".to_string(),
+            display_name: "Document Subscriptions".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_ADMIN.to_string()],
+        };
+        let document_id = Uuid::from_u128(760);
+        let load_id = Uuid::from_u128(761);
+        let occurred_at = Utc.with_ymd_and_hms(2026, 6, 1, 17, 30, 0).unwrap();
+
+        let event = validate_document_subscription_event_request(
+            &DocumentSubscriptionEventRequest {
+                document_id: Some(document_id),
+                event_type: "billing-ready".to_string(),
+                linked_record_type: Some("Load".to_string()),
+                linked_record_id: Some(load_id),
+                actor_email: Some(" billing.bot@saber.example ".to_string()),
+                occurred_at: Some("2026-06-01T17:30:00Z".to_string()),
+                payload: Some(json!({
+                    "required_document_types": ["pod", "invoice"],
+                    "document_count": 2,
+                })),
+            },
+            occurred_at,
+        )
+        .expect("valid subscription event");
+        assert_eq!(event.event_type, "billing_ready");
+        assert_eq!(event.linked_record_type.as_deref(), Some("load"));
+        assert_eq!(
+            event.actor_email.as_deref(),
+            Some("billing.bot@saber.example")
+        );
+        assert_eq!(event.occurred_at, occurred_at);
+
+        assert_eq!(
+            validate_document_subscription_event_request(
+                &DocumentSubscriptionEventRequest {
+                    document_id: None,
+                    event_type: "uploaded".to_string(),
+                    linked_record_type: None,
+                    linked_record_id: None,
+                    actor_email: None,
+                    occurred_at: None,
+                    payload: None,
+                },
+                occurred_at,
+            )
+            .unwrap_err(),
+            "document_subscription_event_document_required"
+        );
+        assert_eq!(
+            validate_document_subscription_event_request(
+                &DocumentSubscriptionEventRequest {
+                    document_id: Some(document_id),
+                    event_type: "downloaded".to_string(),
+                    linked_record_type: None,
+                    linked_record_id: None,
+                    actor_email: None,
+                    occurred_at: None,
+                    payload: None,
+                },
+                occurred_at,
+            )
+            .unwrap_err(),
+            "invalid_document_subscription_event_type"
+        );
+
+        let response = document_subscription_event_response(
+            Uuid::from_u128(762),
+            &event,
+            &actor,
+            "Saber Logistics",
+        );
+        assert_eq!(response.event.company_name, "Saber Logistics");
+        assert_eq!(response.event.document_id, document_id);
+        assert_eq!(response.event.event_type, "billing_ready");
+        assert_eq!(response.event.delivery_state, "pending");
+        assert_eq!(response.event.actor_email, "billing.bot@saber.example");
+        assert_eq!(response.event.payload["document_count"], 2);
+        assert_eq!(response.event.payload["required_document_types"][0], "pod");
+
+        let audit = document_subscription_event_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.event,
+            Some("corr-subscription"),
+        );
+        assert_eq!(audit.route, "/api/documents/subscription-events");
+        assert_eq!(audit.operation, "document_subscription_event_recorded");
+        assert_eq!(audit.filters["event_type"], "billing_ready");
+        assert_eq!(audit.filters["document_id"], document_id.to_string());
+        assert_eq!(audit.filters["linked_record_type"], "load");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-subscription"));
+    }
+
+    #[test]
+    fn document_webhook_contract_signs_payloads_and_tracks_delivery_retries() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(30),
+            email: "webhooks@saber.example".to_string(),
+            display_name: "Document Webhooks".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_ADMIN.to_string()],
+        };
+        let subscription_event_id = Uuid::from_u128(860);
+        let occurred_at = Utc.with_ymd_and_hms(2026, 6, 1, 18, 15, 0).unwrap();
+
+        let delivery = validate_document_webhook_delivery_request(
+            &DocumentWebhookDeliveryRequest {
+                subscription_event_id: Some(subscription_event_id),
+                endpoint_url: " https://integrations.example.com/documents ".to_string(),
+                signing_secret_ref: "kv/documents/webhook-primary".to_string(),
+                signing_secret: "super-secret-value".to_string(),
+                delivery_state: Some("retrying".to_string()),
+                attempt_count: Some(2),
+                response_status: Some(503),
+                failure_reason: Some(" upstream unavailable ".to_string()),
+                next_retry_at: Some("2026-06-01T18:20:00Z".to_string()),
+                payload: json!({
+                    "event_id": subscription_event_id,
+                    "event_type": "approved",
+                    "document_id": Uuid::from_u128(861),
+                }),
+            },
+            occurred_at,
+        )
+        .expect("valid webhook delivery");
+        assert_eq!(delivery.subscription_event_id, subscription_event_id);
+        assert_eq!(
+            delivery.endpoint_url,
+            "https://integrations.example.com/documents"
+        );
+        assert_eq!(delivery.delivery_state, "retrying");
+        assert_eq!(delivery.attempt_count, 2);
+        assert_eq!(delivery.response_status, Some(503));
+        assert_eq!(
+            delivery.failure_reason.as_deref(),
+            Some("upstream unavailable")
+        );
+
+        assert_eq!(
+            validate_document_webhook_delivery_request(
+                &DocumentWebhookDeliveryRequest {
+                    subscription_event_id: Some(subscription_event_id),
+                    endpoint_url: "ftp://integrations.example.com/documents".to_string(),
+                    signing_secret_ref: "kv/documents/webhook-primary".to_string(),
+                    signing_secret: "super-secret-value".to_string(),
+                    delivery_state: None,
+                    attempt_count: None,
+                    response_status: None,
+                    failure_reason: None,
+                    next_retry_at: None,
+                    payload: json!({ "event_type": "approved" }),
+                },
+                occurred_at,
+            )
+            .unwrap_err(),
+            "invalid_document_webhook_endpoint_url"
+        );
+
+        let response = document_webhook_delivery_response(
+            Uuid::from_u128(862),
+            &delivery,
+            &actor,
+            "Saber Logistics",
+        );
+        assert_eq!(response.delivery.company_name, "Saber Logistics");
+        assert_eq!(response.delivery.delivery_state, "retrying");
+        assert_eq!(response.delivery.signature_algorithm, "hmac-sha256");
+        assert!(response.delivery.signature.starts_with("sha256="));
+        assert!(!response.delivery.signature.contains("super-secret-value"));
+        assert_eq!(response.delivery.payload["event_type"], "approved");
+
+        let audit = document_webhook_delivery_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.delivery,
+            Some("corr-webhook"),
+        );
+        assert_eq!(audit.route, "/api/documents/webhooks/deliveries");
+        assert_eq!(audit.operation, "document_webhook_delivery_recorded");
+        assert_eq!(audit.filters["delivery_state"], "retrying");
+        assert_eq!(audit.filters["attempt_count"], 2);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-webhook"));
+    }
+
+    #[test]
+    fn document_legacy_import_validates_source_refs_and_records_batch_audit() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(31),
+            email: "legacy-import@saber.example".to_string(),
+            display_name: "Legacy Import".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_ADMIN.to_string()],
+        };
+        let load_id = Uuid::from_u128(960);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 19, 0, 0).unwrap();
+
+        let import = validate_document_legacy_import_request(&DocumentLegacyImportRequest {
+            migration_batch_id: Some("legacy-batch-2026-06-01".to_string()),
+            source_system: "legacy_dms".to_string(),
+            documents: vec![DocumentLegacyImportItemRequest {
+                source_document_ref: "LEGACY-DOC-1001".to_string(),
+                source_object_ref: "archive/2024/pod-1001.pdf".to_string(),
+                linked_record_type: "load".to_string(),
+                linked_record_id: Some(load_id),
+                document_type: "POD".to_string(),
+                file_name: "pod-1001.pdf".to_string(),
+                content_type: "application/pdf".to_string(),
+                file_size_bytes: Some(42_048),
+                file_hash: Some(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+                ),
+                received_at: Some("2024-05-01T12:00:00Z".to_string()),
+                metadata: Some(json!({ "legacy_folder": "2024-pods" })),
+            }],
+        })
+        .expect("valid legacy import");
+        assert_eq!(import.migration_batch_id, "legacy-batch-2026-06-01");
+        assert_eq!(import.source_system, "legacy_dms");
+        assert_eq!(import.documents[0].document_type, "pod");
+        assert_eq!(import.documents[0].linked_record_type, "load");
+        assert_eq!(import.documents[0].source_document_ref, "LEGACY-DOC-1001");
+        assert_eq!(
+            import.documents[0].source_object_ref,
+            "archive/2024/pod-1001.pdf"
+        );
+
+        assert_eq!(
+            validate_document_legacy_import_request(&DocumentLegacyImportRequest {
+                migration_batch_id: Some("legacy-batch-2026-06-01".to_string()),
+                source_system: "legacy_dms".to_string(),
+                documents: vec![DocumentLegacyImportItemRequest {
+                    source_document_ref: " ".to_string(),
+                    source_object_ref: "archive/2024/pod-1001.pdf".to_string(),
+                    linked_record_type: "load".to_string(),
+                    linked_record_id: Some(load_id),
+                    document_type: "pod".to_string(),
+                    file_name: "pod-1001.pdf".to_string(),
+                    content_type: "application/pdf".to_string(),
+                    file_size_bytes: Some(42_048),
+                    file_hash: None,
+                    received_at: None,
+                    metadata: None,
+                }],
+            })
+            .unwrap_err(),
+            "document_legacy_import_source_ref_required"
+        );
+
+        let response = document_legacy_import_response(
+            Uuid::from_u128(961),
+            &import,
+            &actor,
+            "Saber Logistics",
+            now,
+            vec![document_legacy_import_item_response(
+                Uuid::from_u128(962),
+                &import.source_system,
+                &import.documents[0],
+                Some(Uuid::from_u128(963)),
+                "imported",
+                None,
+                now,
+            )],
+        );
+        assert_eq!(response.batch.company_name, "Saber Logistics");
+        assert_eq!(response.batch.requested_count, 1);
+        assert_eq!(response.batch.imported_count, 1);
+        assert_eq!(response.batch.duplicate_count, 0);
+        assert_eq!(response.items[0].import_status, "imported");
+        assert_eq!(response.items[0].document_id, Some(Uuid::from_u128(963)));
+
+        let audit = document_legacy_import_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.batch,
+            &response.items,
+            Some("corr-import"),
+        );
+        assert_eq!(audit.route, "/api/documents/imports/legacy");
+        assert_eq!(audit.operation, "document_legacy_imported");
+        assert_eq!(
+            audit.filters["migration_batch_id"],
+            "legacy-batch-2026-06-01"
+        );
+        assert_eq!(audit.filters["imported_count"], 1);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-import"));
+    }
+
+    #[test]
+    fn document_storage_lifecycle_policy_moves_old_documents_and_blocks_legal_hold() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(32),
+            email: "storage-lifecycle@saber.example".to_string(),
+            display_name: "Storage Lifecycle".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_ADMIN.to_string()],
+        };
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 20, 0, 0).unwrap();
+        let document = DocumentRecord {
+            id: Uuid::from_u128(1_060),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(1_061)),
+            file_name: "pod-archive.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now - Duration::days(450),
+            created_at: now - Duration::days(450),
+            updated_at: now - Duration::days(440),
+        };
+        let retention = DocumentRetentionRecord {
+            document_id: document.id,
+            retention_class: "billing".to_string(),
+            retention_until: now.date_naive() + chrono::Days::new(365),
+            legal_hold: false,
+            purge_allowed: false,
+            purge_block_reason: Some("retention_active".to_string()),
+            policy_reason: Some("billing evidence".to_string()),
+            updated_by_email: "records@saber.example".to_string(),
+            updated_at: now - Duration::days(20),
+        };
+
+        let lifecycle = validate_document_storage_lifecycle_request(
+            &DocumentStorageLifecycleRequest {
+                target_storage_class: "archive".to_string(),
+                current_storage_class: Some("standard".to_string()),
+                reason: "older billing packet evidence".to_string(),
+            },
+            &document,
+            Some(&retention),
+            None,
+            now,
+        )
+        .expect("old retained document can move to archive storage");
+        assert_eq!(lifecycle.current_storage_class, "standard");
+        assert_eq!(lifecycle.target_storage_class, "archive");
+        assert_eq!(lifecycle.access_state, "restore_required");
+        assert_eq!(lifecycle.retention_class.as_deref(), Some("billing"));
+
+        let legal_hold = DocumentLegalHoldRecord {
+            document_id: document.id,
+            legal_hold: true,
+            reason: Some("claim dispute".to_string()),
+            release_reason: None,
+            hold_type: "claim".to_string(),
+            updated_by_email: "legal@saber.example".to_string(),
+            updated_at: now - Duration::days(5),
+        };
+        assert_eq!(
+            validate_document_storage_lifecycle_request(
+                &DocumentStorageLifecycleRequest {
+                    target_storage_class: "deep_archive".to_string(),
+                    current_storage_class: Some("standard".to_string()),
+                    reason: "age based move".to_string(),
+                },
+                &document,
+                Some(&retention),
+                Some(&legal_hold),
+                now,
+            )
+            .unwrap_err(),
+            "document_storage_lifecycle_legal_hold"
+        );
+
+        let response = document_storage_lifecycle_response(
+            Uuid::from_u128(1_062),
+            &document,
+            &lifecycle,
+            &actor,
+            "Saber Logistics",
+            now,
+        );
+        assert_eq!(response.transition.company_name, "Saber Logistics");
+        assert_eq!(response.transition.document_id, document.id);
+        assert_eq!(response.transition.lifecycle_state, "transition_recorded");
+        assert_eq!(response.transition.target_storage_class, "archive");
+        assert_eq!(response.transition.legal_hold, false);
+        assert_eq!(
+            response.transition.retention_until,
+            retention.retention_until
+        );
+
+        let audit = document_storage_lifecycle_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.transition,
+            Some("corr-lifecycle"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/storage-lifecycle");
+        assert_eq!(audit.operation, "document_storage_lifecycle_transitioned");
+        assert_eq!(audit.filters["target_storage_class"], "archive");
+        assert_eq!(audit.filters["document_id"], document.id.to_string());
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-lifecycle"));
+    }
+
+    #[test]
+    fn document_disaster_recovery_restore_drill_documents_runbook_acceptance_and_routes() {
+        let runbook = include_str!("../../../docs/documents-disaster-recovery-restore-drill.md")
+            .to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "documents disaster recovery restore drill",
+            "metadata and object files together",
+            "hash verification",
+            "link verification",
+            "permission verification",
+            "audit history verification",
+            "acceptance criteria",
+            "rto",
+            "rpo",
+            "company scope",
+            "no backend route",
+        ] {
+            assert!(
+                runbook.contains(required),
+                "documents restore drill runbook missing {required}"
+            );
+        }
+
+        for route in [
+            "get /api/documents/:id",
+            "get /api/documents/:id/audit",
+            "get /api/documents/:id/links",
+            "get /api/documents/:id/versions",
+            "get /api/documents/:id/retention",
+            "get /api/documents/:id/legal-hold",
+            "post /api/documents/:id/download",
+        ] {
+            assert!(
+                runbook.contains(route),
+                "documents restore drill runbook missing route {route}"
+            );
+        }
+
+        assert!(routes.contains("documents disaster recovery restore drill"));
+        assert!(routes.contains("docs/documents-disaster-recovery-restore-drill.md"));
+        assert!(routes.contains("adds no backend route"));
+    }
+
+    #[test]
+    fn documents_release_acceptance_checklist_blocks_release_until_evidence_is_complete() {
+        let checklist = include_str!("../../../docs/documents-production-readiness-review.md")
+            .to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            "documents production readiness review",
+            "release blocked",
+            "route docs",
+            "tests",
+            "permissions",
+            "migrations",
+            "audit",
+            "storage",
+            "scan",
+            "ocr",
+            "retention",
+            "legal hold",
+            "preview",
+            "download",
+            "smoke checks",
+            "engineering signoff",
+            "operations signoff",
+            "security signoff",
+            "business signoff",
+        ] {
+            assert!(
+                checklist.contains(required),
+                "documents readiness checklist missing {required}"
+            );
+        }
+
+        for route in [
+            "get /api/documents",
+            "post /api/documents",
+            "post /api/documents/export",
+            "post /api/documents/observability/events",
+            "get /api/documents/:id/preview",
+            "post /api/documents/:id/download",
+            "post /api/documents/:id/purge",
+        ] {
+            assert!(
+                checklist.contains(route),
+                "documents readiness checklist missing route {route}"
+            );
+        }
+
+        assert!(routes.contains("documents production readiness review"));
+        assert!(routes.contains("docs/documents-production-readiness-review.md"));
+        assert!(routes.contains("adds no backend route"));
+    }
+
+    #[test]
+    fn document_intake_inbox_preserves_source_sender_and_routes_unmatched_to_review() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 17, 0, 0).unwrap();
+        let email_document = DocumentRecord {
+            id: Uuid::from_u128(670),
+            entity_type: "email".to_string(),
+            entity_id: None,
+            file_name: "unmatched-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "needs_review".to_string(),
+            virus_scan_status: "pending".to_string(),
+            source: "email".to_string(),
+            external_source_id: Some("msg-123:unmatched-pod.pdf".to_string()),
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let uploaded_document = DocumentRecord {
+            id: Uuid::from_u128(671),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(672)),
+            file_name: "manual-rate-confirmation.pdf".to_string(),
+            document_type: "rate_confirmation".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now - Duration::minutes(15),
+            created_at: now - Duration::minutes(15),
+            updated_at: now - Duration::minutes(10),
+        };
+
+        let email_item = document_intake_item_from_parts(
+            &email_document,
+            Some("carrier@example.com"),
+            Some("needs_review"),
+            Some(0.42),
+            None,
+        );
+        assert_eq!(email_item.source, "email");
+        assert_eq!(email_item.sender.as_deref(), Some("carrier@example.com"));
+        assert_eq!(email_item.import_status, "needs_review");
+        assert_eq!(email_item.inbox_state, "needs_review");
+        assert!(email_item.route_to_review);
+        assert_eq!(email_item.match_confidence, Some(0.42));
+
+        let upload_item =
+            document_intake_item_from_parts(&uploaded_document, None, None, None, None);
+        assert_eq!(upload_item.source, "upload");
+        assert_eq!(upload_item.import_status, "received");
+        assert_eq!(upload_item.inbox_state, "received");
+        assert!(!upload_item.route_to_review);
+
+        assert!(document_intake_includes_document(
+            &email_document,
+            Some("needs_review")
+        ));
+        assert!(document_intake_includes_document(&uploaded_document, None));
+        assert!(!document_intake_includes_document(
+            &DocumentRecord {
+                status: "approved".to_string(),
+                ..uploaded_document.clone()
+            },
+            Some("auto_linked"),
+        ));
     }
 
     #[test]
@@ -15550,6 +25019,149 @@ mod tests {
     }
 
     #[test]
+    fn document_portal_publication_requires_visibility_clean_scan_and_audits_publish_controls() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(23),
+            email: "portal@saber.example".to_string(),
+            display_name: "Portal Publisher".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: Uuid::from_u128(66),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "customer-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 24, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 24, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 24, 1, 0, 0).unwrap(),
+        };
+        let publish =
+            validate_document_portal_publication_request(&DocumentPortalPublicationRequest {
+                recipient_type: "customer".to_string(),
+                portal_reference: Some("customer-portal:ACME".to_string()),
+                reason: "Release approved POD".to_string(),
+            })
+            .expect("valid publish");
+        assert_eq!(publish.recipient_type, "customer");
+        assert_eq!(
+            publish.portal_reference.as_deref(),
+            Some("customer-portal:ACME")
+        );
+        assert_eq!(
+            validate_document_portal_publication_request(&DocumentPortalPublicationRequest {
+                recipient_type: "driver".to_string(),
+                portal_reference: None,
+                reason: "wrong portal".to_string(),
+            },)
+            .unwrap_err(),
+            "invalid_document_portal_recipient"
+        );
+
+        let visibility = document_visibility_response(
+            &document,
+            &NormalizedDocumentVisibility {
+                visibility: "customer_visible".to_string(),
+                reason: Some("Customer portal release".to_string()),
+            },
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 20, 0, 0).unwrap(),
+        )
+        .visibility;
+        document_portal_publication_policy(&document, &visibility, None, None, &publish)
+            .expect("publish policy passes");
+        assert_eq!(
+            document_portal_publication_policy(
+                &document,
+                &document_default_visibility_record(document.id),
+                None,
+                None,
+                &publish,
+            )
+            .unwrap_err(),
+            "document_portal_visibility_blocked"
+        );
+        assert_eq!(
+            document_portal_publication_policy(
+                &DocumentRecord {
+                    virus_scan_status: "pending".to_string(),
+                    ..document.clone()
+                },
+                &visibility,
+                None,
+                None,
+                &publish,
+            )
+            .unwrap_err(),
+            "document_portal_scan_not_clean"
+        );
+        assert_eq!(
+            document_portal_publication_policy(
+                &document,
+                &visibility,
+                None,
+                Some(&DocumentLegalHoldRecord {
+                    document_id: document.id,
+                    legal_hold: true,
+                    reason: Some("Claim dispute".to_string()),
+                    release_reason: None,
+                    hold_type: "claim".to_string(),
+                    updated_by_email: "legal@saber.example".to_string(),
+                    updated_at: Utc.with_ymd_and_hms(2026, 5, 31, 20, 0, 0).unwrap(),
+                }),
+                &publish,
+            )
+            .unwrap_err(),
+            "document_portal_legal_hold"
+        );
+
+        let response = document_portal_publication_response(
+            &document,
+            &visibility,
+            &publish,
+            &actor,
+            Uuid::from_u128(67),
+            Utc.with_ymd_and_hms(2026, 5, 31, 20, 0, 0).unwrap(),
+        );
+        assert_eq!(response.action, "published");
+        assert_eq!(response.publication.publication_state, "published");
+        assert_eq!(response.publication.visibility, "customer_visible");
+
+        let unpublish =
+            validate_document_portal_unpublish_request(&DocumentPortalUnpublishRequest {
+                reason: "Customer requested removal".to_string(),
+            })
+            .expect("valid unpublish");
+        assert_eq!(unpublish.reason, "Customer requested removal");
+        assert_eq!(
+            validate_document_portal_unpublish_request(&DocumentPortalUnpublishRequest {
+                reason: " ".to_string(),
+            })
+            .unwrap_err(),
+            "document_portal_unpublish_reason_required"
+        );
+        let audit = document_portal_publication_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.publication,
+            "document_portal_unpublished",
+            Some(&unpublish.reason),
+            Some("corr-portal"),
+        );
+        assert_eq!(
+            audit.route,
+            "/api/documents/:id/portal-publications/:publication_id/unpublish"
+        );
+        assert_eq!(audit.operation, "document_portal_unpublished");
+        assert_eq!(audit.filters["recipient_type"], "customer");
+    }
+
+    #[test]
     fn document_request_workflow_tracks_recipient_response_and_links_documents() {
         let actor = AuthUser {
             id: Uuid::from_u128(21),
@@ -15678,6 +25290,340 @@ mod tests {
             first_document_id.to_string()
         );
         assert_eq!(link_audit.correlation_id.as_deref(), Some("corr-link"));
+    }
+
+    #[test]
+    fn document_request_templates_gate_recipients_and_audit_sends() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(24),
+            email: "templates@saber.example".to_string(),
+            display_name: "Template Sender".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let load_id = Uuid::from_u128(681);
+        let now = Utc.with_ymd_and_hms(2026, 5, 31, 21, 0, 0).unwrap();
+
+        let template =
+            validate_document_request_template_request(&DocumentRequestTemplateRequest {
+                template_code: "missing_pod".to_string(),
+                template_name: "Missing POD".to_string(),
+                recipient_types: vec!["carrier".to_string(), "driver".to_string()],
+                requested_document_types: vec!["pod".to_string()],
+                channel: Some("email".to_string()),
+                subject: Some("POD needed for {{load.number}}".to_string()),
+                message: "Please upload the signed POD for {{load.number}}.".to_string(),
+                active: Some(true),
+            })
+            .expect("valid template");
+        assert_eq!(template.template_code, "missing_pod");
+        assert_eq!(template.recipient_types, vec!["carrier", "driver"]);
+        assert_eq!(template.requested_document_types, vec!["pod"]);
+
+        assert_eq!(
+            validate_document_request_template_request(&DocumentRequestTemplateRequest {
+                template_code: "bad".to_string(),
+                template_name: "Bad".to_string(),
+                recipient_types: vec!["customer".to_string()],
+                requested_document_types: vec!["pod".to_string()],
+                channel: Some("fax".to_string()),
+                subject: None,
+                message: "Bad channel".to_string(),
+                active: Some(true),
+            })
+            .unwrap_err(),
+            "invalid_document_request_channel"
+        );
+
+        let record =
+            document_request_template_response(Uuid::from_u128(682), &template, &actor, now)
+                .template;
+        let send = validate_document_request_template_send_request(
+            &DocumentRequestTemplateSendRequest {
+                recipient_type: "carrier".to_string(),
+                recipient: "carrier@example.com".to_string(),
+                linked_record_type: "load".to_string(),
+                linked_record_id: Some(load_id),
+                channel: None,
+                message_overrides: None,
+            },
+            &record,
+        )
+        .expect("valid send");
+        assert_eq!(send.recipient_type, "carrier");
+        assert_eq!(send.channel, "email");
+        assert_eq!(send.requested_document_types, vec!["pod"]);
+        assert_eq!(
+            validate_document_request_template_send_request(
+                &DocumentRequestTemplateSendRequest {
+                    recipient_type: "customer".to_string(),
+                    recipient: "ap@example.com".to_string(),
+                    linked_record_type: "load".to_string(),
+                    linked_record_id: Some(load_id),
+                    channel: None,
+                    message_overrides: None,
+                },
+                &record,
+            )
+            .unwrap_err(),
+            "document_request_template_recipient_blocked"
+        );
+
+        let request = document_request_from_template(&send);
+        assert_eq!(request.message.as_deref(), Some(record.message.as_str()));
+        let request_response =
+            document_request_response(Uuid::from_u128(683), &request, &actor, now);
+        let send_response = document_request_template_send_response(
+            record.clone(),
+            request_response.clone(),
+            &send,
+        );
+        assert_eq!(send_response.template.template_code, "missing_pod");
+        assert_eq!(send_response.request.request.id, Uuid::from_u128(683));
+
+        let audit = document_request_template_send_audit_event(
+            &actor,
+            "Saber Logistics",
+            &record,
+            &request_response.request,
+            Some("corr-template"),
+        );
+        assert_eq!(
+            audit.route,
+            "/api/documents/request-templates/:template_id/send"
+        );
+        assert_eq!(audit.operation, "document_request_template_sent");
+        assert_eq!(audit.filters["template_code"], "missing_pod");
+        assert_eq!(audit.filters["recipient_type"], "carrier");
+    }
+
+    #[test]
+    fn document_auto_classification_rules_store_confidence_and_route_low_confidence_to_review() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(25),
+            email: "classify@saber.example".to_string(),
+            display_name: "Classifier".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: Uuid::from_u128(701),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(702)),
+            file_name: "ACME POD signed.pdf".to_string(),
+            document_type: "custom".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "email".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 31, 22, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 31, 22, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 31, 22, 0, 0).unwrap(),
+        };
+        let rule =
+            validate_document_classification_rule_request(&DocumentClassificationRuleRequest {
+                rule_name: "POD from ACME email".to_string(),
+                document_type: "pod".to_string(),
+                confidence: 0.94,
+                sender_contains: Some("@acme.example".to_string()),
+                file_name_contains: Some("pod".to_string()),
+                ocr_text_contains: Some("proof of delivery".to_string()),
+                source: Some("email".to_string()),
+                load_number_contains: None,
+                carrier_contains: None,
+                customer_contains: Some("ACME".to_string()),
+                active: Some(true),
+            })
+            .expect("valid rule");
+        assert_eq!(rule.document_type, "pod");
+        assert_eq!(rule.confidence, 0.94);
+
+        assert_eq!(
+            validate_document_classification_rule_request(&DocumentClassificationRuleRequest {
+                rule_name: "bad confidence".to_string(),
+                document_type: "pod".to_string(),
+                confidence: 1.2,
+                sender_contains: None,
+                file_name_contains: None,
+                ocr_text_contains: None,
+                source: None,
+                load_number_contains: None,
+                carrier_contains: None,
+                customer_contains: None,
+                active: Some(true),
+            },)
+            .unwrap_err(),
+            "invalid_document_classification_confidence"
+        );
+
+        let rule_record =
+            document_classification_rule_response(Uuid::from_u128(703), &rule, &actor, Utc::now())
+                .rule;
+        let signals = validate_document_classification_signals_request(
+            &DocumentClassificationSignalsRequest {
+                sender: Some("dispatch@acme.example".to_string()),
+                ocr_text: Some("Signed proof of delivery for load 1001".to_string()),
+                load_number: Some("1001".to_string()),
+                carrier: Some("Roadrunner".to_string()),
+                customer: Some("ACME".to_string()),
+                source: Some("email".to_string()),
+            },
+        )
+        .expect("valid signals");
+        let response = document_auto_classification_response(
+            &document,
+            &[rule_record.clone()],
+            &signals,
+            Uuid::from_u128(704),
+            Utc::now(),
+        )
+        .expect("classification response");
+        assert_eq!(response.classification.document_type, "pod");
+        assert_eq!(response.classification.rule_id, Some(rule_record.id));
+        assert_eq!(response.classification.confidence, 0.94);
+        assert_eq!(
+            response.classification.classification_state,
+            "auto_classified"
+        );
+        assert!(!response.route_to_review);
+
+        let low_rule = DocumentClassificationRuleRecord {
+            id: Uuid::from_u128(705),
+            confidence: 0.62,
+            ..rule_record.clone()
+        };
+        let low = document_auto_classification_response(
+            &document,
+            &[low_rule.clone()],
+            &signals,
+            Uuid::from_u128(706),
+            Utc::now(),
+        )
+        .expect("low confidence response");
+        assert_eq!(low.classification.rule_id, Some(low_rule.id));
+        assert_eq!(low.classification.classification_state, "needs_review");
+        assert!(low.route_to_review);
+
+        let audit = document_auto_classification_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.classification,
+            Some("corr-classify"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/classify");
+        assert_eq!(audit.operation, "document_auto_classified");
+        assert_eq!(audit.filters["rule_id"], rule_record.id.to_string());
+    }
+
+    #[test]
+    fn document_recognized_codes_store_confidence_and_high_confidence_matching_signals() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(26),
+            email: "codes@saber.example".to_string(),
+            display_name: "Code Scanner".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document_id = Uuid::from_u128(721);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
+
+        let recognized =
+            validate_document_recognized_codes_request(&DocumentRecognizedCodesRequest {
+                extraction_source: Some("scanner".to_string()),
+                codes: vec![
+                    DocumentRecognizedCodeRequest {
+                        code_type: "BOL".to_string(),
+                        value: " BOL-998877 ".to_string(),
+                        confidence: 0.93,
+                        source: Some("barcode".to_string()),
+                        page_number: Some(1),
+                        symbology: Some("Code128".to_string()),
+                    },
+                    DocumentRecognizedCodeRequest {
+                        code_type: "pro_number".to_string(),
+                        value: "PRO-445566".to_string(),
+                        confidence: 0.88,
+                        source: Some("qr".to_string()),
+                        page_number: Some(1),
+                        symbology: Some("QR".to_string()),
+                    },
+                    DocumentRecognizedCodeRequest {
+                        code_type: "load".to_string(),
+                        value: "LD-1001".to_string(),
+                        confidence: 0.91,
+                        source: None,
+                        page_number: Some(2),
+                        symbology: None,
+                    },
+                    DocumentRecognizedCodeRequest {
+                        code_type: "reference".to_string(),
+                        value: "REF-LOW".to_string(),
+                        confidence: 0.82,
+                        source: Some("ocr".to_string()),
+                        page_number: None,
+                        symbology: None,
+                    },
+                ],
+            })
+            .expect("valid recognized codes");
+
+        assert_eq!(recognized.codes[0].code_type, "bol");
+        assert_eq!(recognized.codes[0].value, "BOL-998877");
+        assert_eq!(recognized.codes[2].source, "scanner");
+
+        let response = document_recognized_codes_response(
+            document_id,
+            &recognized,
+            &actor,
+            Uuid::from_u128(722),
+            now,
+        );
+        assert_eq!(response.document_id, document_id);
+        assert_eq!(response.codes.len(), 4);
+        assert!(response.codes[0].high_confidence);
+        assert!(response.codes[1].high_confidence);
+        assert!(response.codes[2].high_confidence);
+        assert!(!response.codes[3].high_confidence);
+        assert_eq!(
+            response.matching_signals.bol_number.as_deref(),
+            Some("BOL-998877")
+        );
+        assert_eq!(
+            response.matching_signals.pro_number.as_deref(),
+            Some("PRO-445566")
+        );
+        assert_eq!(
+            response.matching_signals.load_number.as_deref(),
+            Some("LD-1001")
+        );
+        assert!(response.matching_signals.reference_codes.is_empty());
+
+        assert_eq!(
+            validate_document_recognized_codes_request(&DocumentRecognizedCodesRequest {
+                extraction_source: None,
+                codes: vec![DocumentRecognizedCodeRequest {
+                    code_type: "bol".to_string(),
+                    value: "BOL-1".to_string(),
+                    confidence: 1.2,
+                    source: None,
+                    page_number: None,
+                    symbology: None,
+                }],
+            })
+            .unwrap_err(),
+            "invalid_document_recognized_code_confidence"
+        );
+
+        let audit = document_recognized_codes_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response,
+            Some("corr-codes"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/recognized-codes");
+        assert_eq!(audit.operation, "document_codes_recognized");
+        assert_eq!(audit.filters["code_count"], 4);
+        assert_eq!(audit.filters["high_confidence_count"], 3);
     }
 
     #[test]
@@ -17452,6 +27398,7 @@ mod tests {
             carrier: Some("Blue Line".to_string()),
             date: Some("2026-05-23".to_string()),
             age: Some("over_7_days".to_string()),
+            tag: Some("Billing".to_string()),
         };
 
         let filters = DocumentReviewQueueFilters::from_query(&query);
@@ -17467,6 +27414,7 @@ mod tests {
             Some(NaiveDate::from_ymd_opt(2026, 5, 23).unwrap())
         );
         assert_eq!(filters.age.as_deref(), Some("over_7_days"));
+        assert_eq!(filters.tag.as_deref(), Some("billing"));
 
         let unsafe_query = DocumentListQuery {
             q: Some("x'; drop table documents; --".to_string()),
@@ -17481,6 +27429,7 @@ mod tests {
             carrier: Some("Blue|Line".to_string()),
             date: Some("05/23/2026".to_string()),
             age: Some("last decade".to_string()),
+            tag: Some("free form".to_string()),
         };
         let filters = DocumentReviewQueueFilters::from_query(&unsafe_query);
         assert_eq!(filters.q, None);
@@ -17492,6 +27441,7 @@ mod tests {
         assert_eq!(filters.carrier, None);
         assert_eq!(filters.date, None);
         assert_eq!(filters.age, None);
+        assert_eq!(filters.tag, None);
     }
 
     #[test]
@@ -17605,6 +27555,626 @@ mod tests {
         assert_eq!(
             validate_document_upload_request(&missing_link).unwrap_err(),
             "linked_record_required"
+        );
+    }
+
+    #[test]
+    fn document_drag_drop_batch_upload_validates_per_file_progress_and_failures() {
+        let load_id = Uuid::from_u128(10);
+        let carrier_id = Uuid::from_u128(11);
+        let request = DocumentBatchUploadRequest {
+            files: vec![
+                DocumentUploadRequest {
+                    document_type: "POD".to_string(),
+                    linked_record_type: "load".to_string(),
+                    linked_record_id: Some(load_id),
+                    file_name: " delivered-pod.pdf ".to_string(),
+                    content_type: Some("application/pdf".to_string()),
+                    file_size_bytes: Some(2048),
+                    file_hash: Some(
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            .to_string(),
+                    ),
+                    source: Some("drag_drop".to_string()),
+                    external_source_id: Some("dropzone-file-1".to_string()),
+                    received_at: Some("2026-06-01T14:15:00Z".to_string()),
+                },
+                DocumentUploadRequest {
+                    document_type: "insurance certificate".to_string(),
+                    linked_record_type: "carrier".to_string(),
+                    linked_record_id: Some(carrier_id),
+                    file_name: "insurance.png".to_string(),
+                    content_type: Some("image/png".to_string()),
+                    file_size_bytes: Some(4096),
+                    file_hash: None,
+                    source: Some("drag_drop".to_string()),
+                    external_source_id: Some("dropzone-file-2".to_string()),
+                    received_at: None,
+                },
+                DocumentUploadRequest {
+                    document_type: "pod".to_string(),
+                    linked_record_type: "load".to_string(),
+                    linked_record_id: Some(load_id),
+                    file_name: "script.exe".to_string(),
+                    content_type: Some("application/x-msdownload".to_string()),
+                    file_size_bytes: Some(1024),
+                    file_hash: None,
+                    source: Some("drag_drop".to_string()),
+                    external_source_id: Some("dropzone-file-3".to_string()),
+                    received_at: None,
+                },
+            ],
+        };
+
+        validate_document_batch_upload_request(&request).unwrap();
+        let normalized = document_batch_upload_validation_results(&request);
+
+        assert_eq!(normalized.len(), 3);
+        assert_eq!(normalized[0].as_ref().unwrap().document_type, "pod");
+        assert_eq!(normalized[0].as_ref().unwrap().linked_record_type, "load");
+        assert_eq!(
+            normalized[0].as_ref().unwrap().source,
+            "drag_drop".to_string()
+        );
+        assert_eq!(
+            normalized[1].as_ref().unwrap().linked_record_type,
+            "carrier"
+        );
+        assert_eq!(
+            normalized[2].as_ref().unwrap_err(),
+            &"unsupported_document_file_type"
+        );
+
+        let pending = document_batch_upload_pending_item(0, &normalized[0].as_ref().unwrap());
+        assert_eq!(pending.index, 0);
+        assert_eq!(pending.file_name, "delivered-pod.pdf");
+        assert_eq!(pending.document_type.as_deref(), Some("pod"));
+        assert_eq!(pending.linked_record_type.as_deref(), Some("load"));
+        assert_eq!(pending.linked_record_id, Some(load_id));
+        assert_eq!(pending.upload_state, "pending");
+        assert_eq!(pending.progress_percent, 0);
+        assert_eq!(pending.scan_state, "waiting_for_submit");
+        assert!(pending.failure.is_none());
+
+        let failed = document_batch_upload_failure_item(
+            2,
+            &request.files[2],
+            "unsupported_document_file_type",
+        );
+        assert_eq!(failed.index, 2);
+        assert_eq!(failed.file_name, "script.exe");
+        assert_eq!(failed.document_type.as_deref(), Some("pod"));
+        assert_eq!(failed.upload_state, "failed");
+        assert_eq!(failed.progress_percent, 100);
+        assert_eq!(failed.scan_state, "not_created");
+        assert_eq!(
+            failed.failure.as_deref(),
+            Some("unsupported_document_file_type")
+        );
+
+        let empty = DocumentBatchUploadRequest { files: vec![] };
+        assert_eq!(
+            validate_document_batch_upload_request(&empty).unwrap_err(),
+            "document_batch_upload_file_required"
+        );
+
+        let too_many = DocumentBatchUploadRequest {
+            files: (0..=MAX_DOCUMENT_BATCH_UPLOAD_FILES)
+                .map(|index| DocumentUploadRequest {
+                    document_type: "pod".to_string(),
+                    linked_record_type: "load".to_string(),
+                    linked_record_id: Some(load_id),
+                    file_name: format!("pod-{index}.pdf"),
+                    content_type: Some("application/pdf".to_string()),
+                    file_size_bytes: Some(1024),
+                    file_hash: None,
+                    source: Some("drag_drop".to_string()),
+                    external_source_id: None,
+                    received_at: None,
+                })
+                .collect(),
+        };
+        assert_eq!(
+            validate_document_batch_upload_request(&too_many).unwrap_err(),
+            "document_batch_upload_file_limit_exceeded"
+        );
+    }
+
+    #[test]
+    fn document_folder_and_tag_model_uses_controlled_catalog_and_blocks_drift() {
+        let catalog = document_controlled_tag_catalog();
+        assert_eq!(catalog.len(), 6);
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|tag| tag.folder_code)
+                .collect::<Vec<_>>(),
+            vec![
+                "billing",
+                "claims",
+                "compliance",
+                "carrier_setup",
+                "customer_docs",
+                "load_docs"
+            ]
+        );
+
+        let request = DocumentTagAssignmentRequest {
+            tags: vec![
+                "Billing".to_string(),
+                "load docs".to_string(),
+                "billing".to_string(),
+            ],
+        };
+        let normalized = validate_document_tag_assignment_request(&request).unwrap();
+        assert_eq!(normalized.tag_codes, vec!["billing", "load_docs"]);
+
+        let invalid = DocumentTagAssignmentRequest {
+            tags: vec!["random free-form tag".to_string()],
+        };
+        assert_eq!(
+            validate_document_tag_assignment_request(&invalid).unwrap_err(),
+            "invalid_document_tag"
+        );
+
+        let empty = DocumentTagAssignmentRequest { tags: vec![] };
+        assert_eq!(
+            validate_document_tag_assignment_request(&empty).unwrap_err(),
+            "document_tag_required"
+        );
+
+        let filters = DocumentReviewQueueFilters::from_query(&DocumentListQuery {
+            q: None,
+            sort: None,
+            limit: None,
+            view: None,
+            owner: None,
+            status: None,
+            source: None,
+            document_type: None,
+            customer: None,
+            carrier: None,
+            date: None,
+            age: None,
+            tag: Some("Carrier Setup".to_string()),
+        });
+        assert_eq!(filters.tag.as_deref(), Some("carrier_setup"));
+    }
+
+    #[test]
+    fn document_relationship_graph_links_supported_records_with_routes_and_dedupes_nodes() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 18, 0, 0).unwrap();
+        let document_id = Uuid::from_u128(700);
+        let load_id = Uuid::from_u128(701);
+        let invoice_id = Uuid::from_u128(702);
+        let claim_id = Uuid::from_u128(703);
+        let task_id = Uuid::from_u128(704);
+        let carrier_id = Uuid::from_u128(705);
+        let customer_id = Uuid::from_u128(706);
+        let tracking_event_id = Uuid::from_u128(707);
+        let document = DocumentRecord {
+            id: document_id,
+            entity_type: "load".to_string(),
+            entity_id: Some(load_id),
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let related = vec![
+            DocumentGraphRelatedRecord {
+                record_type: "load".to_string(),
+                record_id: load_id,
+                label: "SBR-1001".to_string(),
+                relationship: "primary",
+                via_record_type: None,
+                via_record_id: None,
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "invoice".to_string(),
+                record_id: invoice_id,
+                label: "INV-1001".to_string(),
+                relationship: "linked",
+                via_record_type: None,
+                via_record_id: None,
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "claim".to_string(),
+                record_id: claim_id,
+                label: "OS&D claim".to_string(),
+                relationship: "linked",
+                via_record_type: None,
+                via_record_id: None,
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "task".to_string(),
+                record_id: task_id,
+                label: "Review POD".to_string(),
+                relationship: "linked",
+                via_record_type: None,
+                via_record_id: None,
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "tracking_event".to_string(),
+                record_id: tracking_event_id,
+                label: "delivery_departed".to_string(),
+                relationship: "linked",
+                via_record_type: None,
+                via_record_id: None,
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "carrier".to_string(),
+                record_id: carrier_id,
+                label: "Blue Line".to_string(),
+                relationship: "load_carrier",
+                via_record_type: Some("load".to_string()),
+                via_record_id: Some(load_id),
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "customer".to_string(),
+                record_id: customer_id,
+                label: "Acme Foods".to_string(),
+                relationship: "load_customer",
+                via_record_type: Some("load".to_string()),
+                via_record_id: Some(load_id),
+            },
+            DocumentGraphRelatedRecord {
+                record_type: "load".to_string(),
+                record_id: load_id,
+                label: "SBR-1001 duplicate".to_string(),
+                relationship: "linked",
+                via_record_type: None,
+                via_record_id: None,
+            },
+        ];
+
+        let graph = document_relationship_graph_from_parts(&document, related);
+
+        assert_eq!(graph.document_id, document_id);
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.node_type == "load")
+                .count(),
+            1
+        );
+        for node_type in [
+            "document",
+            "load",
+            "invoice",
+            "claim",
+            "task",
+            "carrier",
+            "customer",
+            "tracking_event",
+        ] {
+            assert!(
+                graph.nodes.iter().any(|node| node.node_type == node_type),
+                "missing graph node type {node_type}"
+            );
+        }
+        assert!(graph.nodes.iter().any(|node| node.node_type == "task"
+            && node.route.as_deref() == Some("/tasks/00000000-0000-0000-0000-0000000002c0")));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.relationship == "load_customer"
+                && edge.from == "load:00000000-0000-0000-0000-0000000002bd"
+                && edge.to == "customer:00000000-0000-0000-0000-0000000002c2"));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.relationship == "load_carrier"
+                && edge.from == "load:00000000-0000-0000-0000-0000000002bd"
+                && edge.to == "carrier:00000000-0000-0000-0000-0000000002c1"));
+    }
+
+    #[test]
+    fn document_timeline_orders_events_and_filters_by_event_type() {
+        let document_id = Uuid::from_u128(720);
+        let base = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
+        let review = DocumentAuditRecord {
+            id: Uuid::from_u128(722),
+            document_id,
+            actor_user_id: Some(Uuid::from_u128(721)),
+            route: "/api/documents/:id/review".to_string(),
+            operation: "document_review_approved".to_string(),
+            result_type: Some("document".to_string()),
+            record_id: Some(document_id.to_string()),
+            linked_record_type: None,
+            linked_record_id: None,
+            correlation_id: Some("corr-review".to_string()),
+            custody: Some(DocumentCustodyRecord {
+                actor: Some("Timeline User".to_string()),
+                action: "approve".to_string(),
+                source: Some("review_queue".to_string()),
+                destination: Some("documents".to_string()),
+                timestamp: Some((base + Duration::minutes(5)).to_rfc3339()),
+            }),
+            details: json!({"status": "approved", "reason": "clean pod"}),
+            created_at: base + Duration::minutes(5),
+        };
+        let version = DocumentAuditRecord {
+            id: Uuid::from_u128(723),
+            document_id,
+            actor_user_id: Some(Uuid::from_u128(721)),
+            route: "/api/documents/:id/versions".to_string(),
+            operation: "document_version_created".to_string(),
+            result_type: Some("document".to_string()),
+            record_id: Some(document_id.to_string()),
+            linked_record_type: None,
+            linked_record_id: None,
+            correlation_id: Some("corr-version".to_string()),
+            custody: None,
+            details: json!({"version_number": 2, "reason": "corrected scan"}),
+            created_at: base + Duration::minutes(2),
+        };
+        let share = DocumentAuditRecord {
+            id: Uuid::from_u128(725),
+            document_id,
+            actor_user_id: Some(Uuid::from_u128(721)),
+            route: "/api/documents/:id/share".to_string(),
+            operation: "document_external_shared".to_string(),
+            result_type: Some("document".to_string()),
+            record_id: Some(document_id.to_string()),
+            linked_record_type: None,
+            linked_record_id: None,
+            correlation_id: Some("corr-share".to_string()),
+            custody: None,
+            details: json!({"delivery_state": "sent", "recipient_type": "customer"}),
+            created_at: base + Duration::minutes(9),
+        };
+
+        let timeline = document_timeline_from_audit_records(
+            document_id,
+            vec![share.clone(), review.clone(), version.clone()],
+            None,
+        );
+        assert_eq!(
+            timeline
+                .events
+                .iter()
+                .map(|event| event.event_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["version", "review", "share"]
+        );
+        assert_eq!(timeline.events[0].operation, "document_version_created");
+        assert_eq!(timeline.events[1].actor.as_deref(), Some("Timeline User"));
+        assert_eq!(timeline.events[1].result, "approved");
+        assert_eq!(
+            timeline.events[1].correlation_id.as_deref(),
+            Some("corr-review")
+        );
+        assert_eq!(
+            timeline.events[1]
+                .custody
+                .as_ref()
+                .map(|custody| custody.action.as_str()),
+            Some("approve")
+        );
+
+        let filtered = document_timeline_from_audit_records(
+            document_id,
+            vec![share, review, version],
+            Some("review"),
+        );
+        assert_eq!(filtered.events.len(), 1);
+        assert_eq!(filtered.events[0].event_type, "review");
+        assert_eq!(
+            normalize_document_timeline_event_type(Some("document versions")).as_deref(),
+            Some("version")
+        );
+        assert_eq!(
+            normalize_document_timeline_event_type(Some("free form")),
+            None
+        );
+    }
+
+    #[test]
+    fn document_compare_highlights_metadata_page_and_duplicate_differences() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 19, 0, 0).unwrap();
+        let left = DocumentCompareSubject {
+            document_id: Uuid::from_u128(740),
+            version_id: Some(Uuid::from_u128(741)),
+            label: "Version 1".to_string(),
+            file_name: "pod-original.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "uploaded".to_string(),
+            content_type: "application/pdf".to_string(),
+            file_size_bytes: 2048,
+            file_hash: Some("aaa".to_string()),
+            page_count: Some(2),
+            created_at: now,
+        };
+        let right = DocumentCompareSubject {
+            document_id: Uuid::from_u128(740),
+            version_id: Some(Uuid::from_u128(742)),
+            label: "Version 2".to_string(),
+            file_name: "pod-corrected.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "uploaded".to_string(),
+            content_type: "application/pdf".to_string(),
+            file_size_bytes: 4096,
+            file_hash: Some("bbb".to_string()),
+            page_count: Some(3),
+            created_at: now + Duration::minutes(5),
+        };
+
+        let compare = document_compare_response_from_subjects(left, right);
+        assert_eq!(compare.compare_state, "different");
+        assert_eq!(compare.metadata_differences.len(), 4);
+        assert!(compare
+            .metadata_differences
+            .iter()
+            .any(|difference| difference.field == "file_name"
+                && difference.left.as_deref() == Some("pod-original.pdf")
+                && difference.right.as_deref() == Some("pod-corrected.pdf")));
+        assert_eq!(compare.page_differences.len(), 1);
+        assert_eq!(compare.page_differences[0].field, "page_count");
+        assert_eq!(compare.page_differences[0].left.as_deref(), Some("2"));
+        assert_eq!(compare.page_differences[0].right.as_deref(), Some("3"));
+        assert!(!compare.likely_duplicate);
+
+        let duplicate = document_compare_response_from_subjects(
+            DocumentCompareSubject {
+                document_id: Uuid::from_u128(743),
+                version_id: None,
+                label: "Invoice A".to_string(),
+                file_name: "invoice.pdf".to_string(),
+                document_type: "invoice".to_string(),
+                status: "uploaded".to_string(),
+                content_type: "application/pdf".to_string(),
+                file_size_bytes: 1000,
+                file_hash: Some("samehash".to_string()),
+                page_count: Some(1),
+                created_at: now,
+            },
+            DocumentCompareSubject {
+                document_id: Uuid::from_u128(744),
+                version_id: None,
+                label: "Invoice B".to_string(),
+                file_name: "invoice-copy.pdf".to_string(),
+                document_type: "invoice".to_string(),
+                status: "uploaded".to_string(),
+                content_type: "application/pdf".to_string(),
+                file_size_bytes: 1000,
+                file_hash: Some("samehash".to_string()),
+                page_count: Some(1),
+                created_at: now + Duration::minutes(1),
+            },
+        );
+        assert!(duplicate.likely_duplicate);
+        assert_eq!(duplicate.compare_state, "likely_duplicate");
+    }
+
+    #[test]
+    fn document_pdf_page_operations_preserve_original_and_record_page_history() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 20, 0, 0).unwrap();
+        let source = DocumentRecord {
+            id: Uuid::from_u128(760),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(761)),
+            file_name: "signed-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let request = DocumentPageOperationRequest {
+            output_file_name: "signed-pod-cleaned.pdf".to_string(),
+            reason: "Rotate page 1, remove blank page 2, and mark invoice range".to_string(),
+            operations: vec![
+                DocumentPageOperationItemRequest {
+                    operation_type: "rotate".to_string(),
+                    page_start: 1,
+                    page_end: 1,
+                    rotation_degrees: Some(90),
+                    target_order: None,
+                    document_type: None,
+                },
+                DocumentPageOperationItemRequest {
+                    operation_type: "remove_blank".to_string(),
+                    page_start: 2,
+                    page_end: 2,
+                    rotation_degrees: None,
+                    target_order: None,
+                    document_type: None,
+                },
+                DocumentPageOperationItemRequest {
+                    operation_type: "reorder".to_string(),
+                    page_start: 3,
+                    page_end: 3,
+                    rotation_degrees: None,
+                    target_order: Some(1),
+                    document_type: None,
+                },
+                DocumentPageOperationItemRequest {
+                    operation_type: "mark_range".to_string(),
+                    page_start: 4,
+                    page_end: 5,
+                    rotation_degrees: None,
+                    target_order: None,
+                    document_type: Some("invoice".to_string()),
+                },
+            ],
+        };
+
+        let normalized = validate_document_page_operation_request(&request).unwrap();
+        assert_eq!(normalized.operations.len(), 4);
+        assert_eq!(normalized.operations[0].operation_type, "rotate");
+        assert_eq!(normalized.operations[0].rotation_degrees, Some(90));
+        assert_eq!(normalized.operations[1].operation_type, "remove_blank");
+        assert_eq!(normalized.operations[2].target_order, Some(1));
+        assert_eq!(
+            normalized.operations[3].document_type.as_deref(),
+            Some("invoice")
+        );
+
+        let response = document_page_operation_response(
+            &source,
+            &normalized,
+            Uuid::from_u128(762),
+            Uuid::from_u128(763),
+            now,
+        )
+        .expect("page operation response");
+        assert_eq!(response.action, "page_operations");
+        assert_eq!(response.source_document_id, source.id);
+        assert_ne!(response.derived_document.id, source.id);
+        assert_eq!(response.derived_document.source, "page_operations");
+        assert_eq!(
+            response.derived_document.file_name,
+            "signed-pod-cleaned.pdf"
+        );
+        assert_eq!(response.operations.len(), 4);
+        assert_eq!(response.operations[0].page_start, 1);
+        assert_eq!(response.operations[0].rotation_degrees, Some(90));
+        assert_eq!(
+            response.operations[3].document_type.as_deref(),
+            Some("invoice")
+        );
+
+        assert_eq!(
+            validate_document_page_operation_request(&DocumentPageOperationRequest {
+                output_file_name: "bad.pdf".to_string(),
+                reason: "bad rotation".to_string(),
+                operations: vec![DocumentPageOperationItemRequest {
+                    operation_type: "rotate".to_string(),
+                    page_start: 1,
+                    page_end: 1,
+                    rotation_degrees: Some(45),
+                    target_order: None,
+                    document_type: None,
+                }],
+            })
+            .unwrap_err(),
+            "invalid_document_page_rotation"
+        );
+        assert_eq!(
+            validate_document_page_operation_request(&DocumentPageOperationRequest {
+                output_file_name: "bad.pdf".to_string(),
+                reason: "missing type".to_string(),
+                operations: vec![DocumentPageOperationItemRequest {
+                    operation_type: "mark_range".to_string(),
+                    page_start: 1,
+                    page_end: 1,
+                    rotation_degrees: None,
+                    target_order: None,
+                    document_type: None,
+                }],
+            })
+            .unwrap_err(),
+            "document_page_operation_type_required"
         );
     }
 
@@ -18014,6 +28584,265 @@ mod tests {
     }
 
     #[test]
+    fn document_billing_packet_readiness_blocks_handoff_until_required_evidence_is_ready() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(28),
+            email: "billing@saber.example".to_string(),
+            display_name: "Billing Reviewer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let load_id = Uuid::from_u128(820);
+        let pod_id = Uuid::from_u128(821);
+        let invoice_id = Uuid::from_u128(822);
+        let accessorial_id = Uuid::from_u128(823);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 14, 0, 0).unwrap();
+        let request = DocumentBillingPacketReadinessRequest {
+            load_id: Some(load_id),
+            invoice_id: Some(Uuid::from_u128(824)),
+            document_ids: vec![pod_id, invoice_id],
+            required_document_types: Some(vec!["pod".to_string(), "invoice".to_string()]),
+            accessorial_proof_required: Some(true),
+            accessorial_document_types: Some(vec!["accessorial proof".to_string()]),
+            reason: Some("Check billing packet before accounting handoff".to_string()),
+        };
+        let readiness = validate_document_billing_packet_readiness_request(&request)
+            .expect("valid readiness request");
+        assert_eq!(
+            readiness.required_document_types,
+            vec!["pod".to_string(), "invoice".to_string()]
+        );
+        assert!(readiness.accessorial_proof_required);
+
+        let pod = DocumentRecord {
+            id: pod_id,
+            entity_type: "load".to_string(),
+            entity_id: Some(load_id),
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let invoice = DocumentRecord {
+            id: invoice_id,
+            document_type: "invoice".to_string(),
+            file_name: "carrier-invoice.pdf".to_string(),
+            ..pod.clone()
+        };
+        let hold = document_billing_packet_readiness_response(
+            Uuid::from_u128(825),
+            &readiness,
+            &[pod.clone(), invoice.clone()],
+            &actor,
+            now,
+        );
+        assert_eq!(hold.packet.packet_state, "billing_hold");
+        assert!(!hold.packet.accounting_handoff_allowed);
+        assert!(hold
+            .packet
+            .blockers
+            .contains(&"accessorial_proof_missing".to_string()));
+        assert_eq!(
+            document_billing_packet_allows_handoff(&hold.packet).unwrap_err(),
+            "document_billing_handoff_packet_not_ready"
+        );
+
+        let accessorial = DocumentRecord {
+            id: accessorial_id,
+            document_type: "accessorial_proof".to_string(),
+            file_name: "lumper-receipt.pdf".to_string(),
+            ..pod.clone()
+        };
+        let ready_request = DocumentBillingPacketReadinessRequest {
+            document_ids: vec![pod_id, invoice_id, accessorial_id],
+            ..request
+        };
+        let ready_readiness = validate_document_billing_packet_readiness_request(&ready_request)
+            .expect("valid ready request");
+        let ready = document_billing_packet_readiness_response(
+            Uuid::from_u128(826),
+            &ready_readiness,
+            &[pod, invoice, accessorial],
+            &actor,
+            now,
+        );
+        assert_eq!(ready.packet.packet_state, "billing_ready");
+        assert!(ready.packet.accounting_handoff_allowed);
+        assert!(ready.packet.blockers.is_empty());
+        assert!(document_billing_packet_allows_handoff(&ready.packet).is_ok());
+
+        let audit = document_billing_packet_readiness_audit_event(
+            &actor,
+            "Saber Logistics",
+            &ready.packet,
+            Some("corr-billing-packet"),
+        );
+        assert_eq!(audit.route, "/api/documents/billing/packet-readiness");
+        assert_eq!(audit.operation, "document_billing_packet_readiness_checked");
+        assert_eq!(audit.filters["packet_state"], "billing_ready");
+    }
+
+    #[test]
+    fn document_claims_packet_readiness_blocks_submission_until_evidence_deadlines_and_visibility_pass(
+    ) {
+        let actor = AuthUser {
+            id: Uuid::from_u128(29),
+            email: "claims@saber.example".to_string(),
+            display_name: "Claims Reviewer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let claim_id = Uuid::from_u128(840);
+        let photo_id = Uuid::from_u128(841);
+        let pod_id = Uuid::from_u128(842);
+        let osd_id = Uuid::from_u128(843);
+        let claim_form_id = Uuid::from_u128(844);
+        let invoice_id = Uuid::from_u128(845);
+        let correspondence_id = Uuid::from_u128(846);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 15, 0, 0).unwrap();
+
+        let request = DocumentClaimsPacketReadinessRequest {
+            claim_id: Some(claim_id),
+            document_ids: vec![photo_id, pod_id, osd_id, claim_form_id, invoice_id],
+            required_document_types: Some(vec![
+                "photo".to_string(),
+                "pod".to_string(),
+                "claim document".to_string(),
+                "invoice".to_string(),
+            ]),
+            deadline: Some("2026-06-15".to_string()),
+            customer_visible_required: Some(true),
+            carrier_visible_required: Some(true),
+            reason: Some("Prepare claim submission packet".to_string()),
+        };
+        let readiness =
+            validate_document_claims_packet_readiness_request(&request, now.date_naive())
+                .expect("valid claims readiness request");
+        assert_eq!(readiness.claim_id, claim_id);
+        assert!(readiness.customer_visible_required);
+        assert!(readiness.carrier_visible_required);
+
+        let photo = DocumentRecord {
+            id: photo_id,
+            entity_type: "claim".to_string(),
+            entity_id: Some(claim_id),
+            file_name: "damage-photo.jpg".to_string(),
+            document_type: "photo".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let pod = DocumentRecord {
+            id: pod_id,
+            document_type: "pod".to_string(),
+            file_name: "pod.pdf".to_string(),
+            ..photo.clone()
+        };
+        let osd = DocumentRecord {
+            id: osd_id,
+            document_type: "claim_document".to_string(),
+            file_name: "osd-notes.pdf".to_string(),
+            ..photo.clone()
+        };
+        let claim_form = DocumentRecord {
+            id: claim_form_id,
+            document_type: "claim_document".to_string(),
+            file_name: "claim-form.pdf".to_string(),
+            ..photo.clone()
+        };
+        let invoice = DocumentRecord {
+            id: invoice_id,
+            document_type: "invoice".to_string(),
+            file_name: "invoice.pdf".to_string(),
+            ..photo.clone()
+        };
+        let hold = document_claims_packet_readiness_response(
+            Uuid::from_u128(847),
+            &readiness,
+            &[
+                photo.clone(),
+                pod.clone(),
+                osd.clone(),
+                claim_form.clone(),
+                invoice.clone(),
+            ],
+            &[],
+            &actor,
+            now,
+        );
+        assert_eq!(hold.packet.packet_state, "claim_hold");
+        assert!(!hold.packet.claim_submission_allowed);
+        assert!(hold
+            .packet
+            .blockers
+            .contains(&"correspondence_missing".to_string()));
+        assert!(hold
+            .packet
+            .blockers
+            .contains(&"visibility_not_confirmed".to_string()));
+        assert_eq!(
+            document_claims_packet_allows_submission(&hold.packet).unwrap_err(),
+            "document_claim_submission_packet_not_ready"
+        );
+
+        let correspondence = DocumentRecord {
+            id: correspondence_id,
+            document_type: "email_attachment".to_string(),
+            file_name: "carrier-correspondence.pdf".to_string(),
+            ..photo.clone()
+        };
+        let ready_request = DocumentClaimsPacketReadinessRequest {
+            document_ids: vec![
+                photo_id,
+                pod_id,
+                osd_id,
+                claim_form_id,
+                invoice_id,
+                correspondence_id,
+            ],
+            ..request
+        };
+        let ready_readiness =
+            validate_document_claims_packet_readiness_request(&ready_request, now.date_naive())
+                .expect("valid ready claims readiness request");
+        let visibility = DocumentClaimsPacketVisibilityEvidence {
+            customer_visible: true,
+            carrier_visible: true,
+        };
+        let ready = document_claims_packet_readiness_response(
+            Uuid::from_u128(848),
+            &ready_readiness,
+            &[photo, pod, osd, claim_form, invoice, correspondence],
+            &[visibility],
+            &actor,
+            now,
+        );
+        assert_eq!(ready.packet.packet_state, "claim_ready");
+        assert!(ready.packet.claim_submission_allowed);
+        assert!(ready.packet.blockers.is_empty());
+        assert!(document_claims_packet_allows_submission(&ready.packet).is_ok());
+
+        let audit = document_claims_packet_readiness_audit_event(
+            &actor,
+            "Saber Logistics",
+            &ready.packet,
+            Some("corr-claims-packet"),
+        );
+        assert_eq!(audit.route, "/api/documents/claims/packet-readiness");
+        assert_eq!(audit.operation, "document_claims_packet_readiness_checked");
+        assert_eq!(audit.filters["packet_state"], "claim_ready");
+    }
+
+    #[test]
     fn document_compliance_handoff_tracks_approved_expired_missing_and_rejected_states() {
         let carrier_id = Uuid::from_u128(77);
         let insurance_id = Uuid::from_u128(78);
@@ -18095,6 +28924,159 @@ mod tests {
             document_compliance_handoff_policy(&normalized, &rejected_items, &[]).unwrap_err(),
             "document_compliance_handoff_rejected"
         );
+    }
+
+    #[test]
+    fn document_compliance_validation_rules_block_missing_and_expired_documents() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(27),
+            email: "compliance@saber.example".to_string(),
+            display_name: "Compliance Reviewer".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: Uuid::from_u128(801),
+            entity_type: "carrier".to_string(),
+            entity_id: Some(Uuid::from_u128(802)),
+            file_name: "insurance.pdf".to_string(),
+            document_type: "insurance".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+        };
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
+
+        let rule = validate_document_compliance_validation_rule_request(
+            &DocumentComplianceValidationRuleRequest {
+                rule_name: "Insurance certificate required fields".to_string(),
+                document_type: "insurance".to_string(),
+                required_fields: vec![
+                    "policy_number".to_string(),
+                    "carrier_name".to_string(),
+                    "coverage_amount".to_string(),
+                ],
+                expiration_required: Some(true),
+                active: Some(true),
+            },
+        )
+        .expect("valid compliance rule");
+        assert_eq!(rule.document_type, "insurance");
+        assert_eq!(rule.required_fields.len(), 3);
+        assert!(rule.expiration_required);
+
+        assert_eq!(
+            validate_document_compliance_validation_rule_request(
+                &DocumentComplianceValidationRuleRequest {
+                    rule_name: "Bad".to_string(),
+                    document_type: "insurance".to_string(),
+                    required_fields: vec![],
+                    expiration_required: Some(false),
+                    active: Some(true),
+                },
+            )
+            .unwrap_err(),
+            "document_compliance_validation_field_required"
+        );
+
+        let rule_record =
+            document_compliance_validation_rule_response(Uuid::from_u128(803), &rule, &actor, now)
+                .rule;
+        let missing =
+            validate_document_compliance_validation_request(&DocumentComplianceValidationRequest {
+                document_type: None,
+                fields: json!({
+                    "policy_number": "POL-1001",
+                    "carrier_name": "Great Lakes Insurance"
+                }),
+                expiration_date: Some("2026-12-31".to_string()),
+                validation_source: Some("ocr".to_string()),
+            })
+            .expect("missing-field request");
+        let missing_response = document_compliance_validation_response(
+            &document,
+            &[rule_record.clone()],
+            &missing,
+            Uuid::from_u128(804),
+            &actor,
+            now,
+        )
+        .expect("missing validation response");
+        assert_eq!(
+            missing_response.validation.validation_state,
+            "compliance_blocked"
+        );
+        assert_eq!(
+            missing_response.validation.missing_fields,
+            vec!["coverage_amount".to_string()]
+        );
+        assert!(missing_response.block_compliance_ready);
+
+        let expired =
+            validate_document_compliance_validation_request(&DocumentComplianceValidationRequest {
+                document_type: None,
+                fields: json!({
+                    "policy_number": "POL-1001",
+                    "carrier_name": "Great Lakes Insurance",
+                    "coverage_amount": "$1,000,000"
+                }),
+                expiration_date: Some("2026-05-31".to_string()),
+                validation_source: Some("manual".to_string()),
+            })
+            .expect("expired request");
+        let expired_response = document_compliance_validation_response(
+            &document,
+            &[rule_record.clone()],
+            &expired,
+            Uuid::from_u128(805),
+            &actor,
+            now,
+        )
+        .expect("expired validation response");
+        assert_eq!(expired_response.validation.expiration_status, "expired");
+        assert!(expired_response.block_compliance_ready);
+
+        let ready =
+            validate_document_compliance_validation_request(&DocumentComplianceValidationRequest {
+                document_type: None,
+                fields: json!({
+                    "policy_number": "POL-1001",
+                    "carrier_name": "Great Lakes Insurance",
+                    "coverage_amount": "$1,000,000"
+                }),
+                expiration_date: Some("2026-12-31".to_string()),
+                validation_source: None,
+            })
+            .expect("ready request");
+        let ready_response = document_compliance_validation_response(
+            &document,
+            &[rule_record.clone()],
+            &ready,
+            Uuid::from_u128(806),
+            &actor,
+            now,
+        )
+        .expect("ready validation response");
+        assert_eq!(
+            ready_response.validation.validation_state,
+            "compliance_ready"
+        );
+        assert_eq!(ready_response.validation.expiration_status, "valid");
+        assert!(!ready_response.block_compliance_ready);
+
+        let audit = document_compliance_validation_audit_event(
+            &actor,
+            "Saber Logistics",
+            &ready_response.validation,
+            Some("corr-compliance-validation"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/compliance/validate");
+        assert_eq!(audit.operation, "document_compliance_validated");
+        assert_eq!(audit.filters["validation_state"], "compliance_ready");
     }
 
     #[test]

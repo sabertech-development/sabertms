@@ -220,6 +220,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
+ "hmac",
  "password-hash",
  "reqwest",
  "serde",
