@@ -14,7 +14,12 @@ pub enum FeatureGroup {
     Support,
 }
 
-pub const FEATURES: [Feature; 30] = [
+pub const FEATURES: [Feature; 31] = [
+    Feature {
+        label: "Command Center",
+        path: "/operations",
+        group: FeatureGroup::Operations,
+    },
     Feature {
         label: "Search",
         path: "/search",
@@ -173,7 +178,7 @@ mod tests {
 
     #[test]
     fn includes_ascend_level_feature_count() {
-        assert_eq!(FEATURES.len(), 30);
+        assert_eq!(FEATURES.len(), 31);
     }
 
     #[test]
@@ -181,6 +186,7 @@ mod tests {
         let paths: Vec<_> = FEATURES.iter().map(|feature| feature.path).collect();
         assert!(paths.contains(&"/loads"));
         assert!(paths.contains(&"/dashboard"));
+        assert!(paths.contains(&"/operations"));
         assert!(paths.contains(&"/edi"));
         assert!(paths.contains(&"/accounting"));
         assert!(paths.contains(&"/documents"));

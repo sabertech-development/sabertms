@@ -2600,4 +2600,42 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn xyz_demo_pack_migration_is_account_scoped_and_covers_operations_tabs() {
+        let migration = include_str!("../migrations/0137_xyz_xpress_operations_demo_pack.sql")
+            .to_ascii_lowercase();
+
+        for required in [
+            "info@xyzxpressltd.com",
+            "xyz xpress ltd",
+            "company_name = 'xyz xpress ltd'",
+            "demo_pack",
+            "insert into customers",
+            "insert into carriers",
+            "insert into locations",
+            "insert into loads",
+            "insert into load_events",
+            "insert into tasks",
+            "insert into documents",
+            "insert into messages",
+            "insert into invoices",
+            "insert into document_template_seed_templates",
+            "customer_tender_received",
+            "tracking_check_call",
+            "stloads_push",
+            "ltl_demo",
+            "on conflict",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing scoped XYZ demo pack requirement {required}"
+            );
+        }
+
+        assert!(
+            !migration.contains("__base__"),
+            "demo pack must not write global/base demo data"
+        );
+    }
 }

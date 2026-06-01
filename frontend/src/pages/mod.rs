@@ -21,6 +21,7 @@ pub mod locations;
 pub mod login;
 pub mod ltl_orders;
 pub mod messages;
+pub mod operations;
 pub mod rates;
 pub mod reporting;
 pub mod search;

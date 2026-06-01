@@ -25,6 +25,7 @@ fn group_label(group: FeatureGroup) -> &'static str {
 
 fn module_code(label: &str) -> &'static str {
     match label {
+        "Command Center" => "OC",
         "Search" => "SE",
         "Dashboard" => "DB",
         "Loads" => "LD",
@@ -62,7 +63,7 @@ fn module_code(label: &str) -> &'static str {
 fn has_badge(label: &str) -> bool {
     matches!(
         label,
-        "Tasks" | "Documents" | "Messages" | "Compliance" | "Audit"
+        "Command Center" | "Tasks" | "Documents" | "Messages" | "Compliance" | "Audit"
     )
 }
 
@@ -146,6 +147,7 @@ mod tests {
     #[test]
     fn module_codes_are_short() {
         assert_eq!(module_code("Loads"), "LD");
+        assert_eq!(module_code("Command Center"), "OC");
         assert_eq!(module_code("Accounting"), "AR");
         assert_eq!(module_code("Contact Log"), "CL");
         assert_eq!(module_code("Search Quality"), "SQ");

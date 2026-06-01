@@ -6,7 +6,8 @@ use crate::{
         contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
-        messages::message_routes, recent_searches::recent_search_routes, search::search_routes,
+        messages::message_routes, operations::operations_routes,
+        recent_searches::recent_search_routes, search::search_routes,
         search_alerts::search_alert_routes, search_quality::search_quality_routes,
         search_views::search_view_routes, shippers::shipper_routes, tasks::task_routes,
     },
@@ -26,6 +27,7 @@ pub mod invoices;
 pub mod loadboard;
 pub mod locations;
 pub mod messages;
+pub mod operations;
 pub mod permissions;
 pub mod recent_searches;
 pub mod search;
@@ -49,6 +51,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/documents", document_routes())
         .nest("/document-templates", document_template_routes())
         .nest("/messages", message_routes())
+        .nest("/operations", operations_routes())
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
         .nest("/loadboard", loadboard_routes())
@@ -210,6 +213,48 @@ mod route_integration_tests {
                 Method::GET,
                 "/api/dashboard/stream?sections=summary,loads".to_string(),
                 None,
+            ),
+            (
+                Method::GET,
+                "/api/operations/command-center".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/operations/exceptions".to_string(), None),
+            (
+                Method::POST,
+                "/api/operations/exceptions".to_string(),
+                Some(operations_exception_body()),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/operations/exceptions/{id}"),
+                Some(operations_exception_body()),
+            ),
+            (
+                Method::POST,
+                format!("/api/operations/exceptions/{id}/assign"),
+                Some(operations_exception_action_body()),
+            ),
+            (
+                Method::POST,
+                format!("/api/operations/exceptions/{id}/escalate"),
+                Some(operations_exception_action_body()),
+            ),
+            (
+                Method::POST,
+                format!("/api/operations/exceptions/{id}/resolve"),
+                Some(operations_exception_action_body()),
+            ),
+            (
+                Method::POST,
+                format!("/api/operations/exceptions/{id}/reopen"),
+                Some(operations_exception_action_body()),
+            ),
+            (Method::GET, "/api/operations/preferences".to_string(), None),
+            (
+                Method::PUT,
+                "/api/operations/preferences".to_string(),
+                Some(r#"{"sort":"owner_asc"}"#),
             ),
             (Method::GET, "/api/assets".to_string(), None),
             (
@@ -1183,5 +1228,13 @@ mod route_integration_tests {
 
     fn alert_body() -> &'static str {
         r#"{"name":"Entered","query":"SBR","scope":"loads","filters":{},"enabled":true}"#
+    }
+
+    fn operations_exception_body() -> &'static str {
+        r#"{"source_module":"tracking","source_route":"/tracking","related_record_type":"load","related_record_id":"00000000-0000-0000-0000-000000000001","severity":"high","owner":"Dispatcher","reason_code":"late_delivery","reason":"Late delivery risk","blocking_status":"open_blocker","next_action":"Call carrier"}"#
+    }
+
+    fn operations_exception_action_body() -> &'static str {
+        r#"{"owner":"Dispatcher","reason_code":"late_delivery","reason":"Late delivery risk","next_action":"Call carrier"}"#
     }
 }

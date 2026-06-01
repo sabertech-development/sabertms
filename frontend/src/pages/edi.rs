@@ -3306,28 +3306,29 @@ pub fn EdiPage() -> impl IntoView {
                     if let Ok(session) = response.json::<EdiSessionResponse>().await {
                         let user = session.user.unwrap_or_default();
                         let scope = edi_user_scope(&user.email);
-                        permissions.set(user.permissions);
-                        user_scope.set(scope.clone());
+                        let _ = permissions.try_set(user.permissions);
+                        let _ = user_scope.try_set(scope.clone());
                         let preferences = edi_load_user_preferences(&scope);
-                        custom_saved_views.set(preferences.custom_saved_views.clone());
-                        selected_view.set(preferences.selected_view.clone());
-                        hidden_columns.set(preferences.hidden_columns.clone());
-                        edi_density.set(preferences.density.clone());
-                        inspector_width.set(preferences.inspector_width.clone());
-                        let mut filters = command_filters.get_untracked();
-                        let route_has_filters = !query_map
-                            .get_untracked()
-                            .to_query_string()
-                            .trim()
-                            .is_empty();
+                        let _ = custom_saved_views.try_set(preferences.custom_saved_views.clone());
+                        let _ = selected_view.try_set(preferences.selected_view.clone());
+                        let _ = hidden_columns.try_set(preferences.hidden_columns.clone());
+                        let _ = edi_density.try_set(preferences.density.clone());
+                        let _ = inspector_width.try_set(preferences.inspector_width.clone());
+                        let Some(mut filters) = command_filters.try_get_untracked() else {
+                            return;
+                        };
+                        let Some(route_query) = query_map.try_get_untracked() else {
+                            return;
+                        };
+                        let route_has_filters = !route_query.to_query_string().trim().is_empty();
                         if !route_has_filters && !edi_filters_are_default(&preferences.filters) {
                             filters = preferences.filters.clone();
                             filters.sort = preferences.sort.clone();
-                            command_filters.set(filters.clone());
+                            let _ = command_filters.try_set(filters.clone());
                             edi_replace_command_route(&filters);
                         } else if filters.sort.trim().is_empty() {
                             filters.sort = preferences.sort.clone();
-                            command_filters.set(filters.clone());
+                            let _ = command_filters.try_set(filters.clone());
                             if filters.sort != "updated_desc" {
                                 edi_replace_command_route(&filters);
                             }
@@ -3367,32 +3368,34 @@ pub fn EdiPage() -> impl IntoView {
                 Ok(response) if response.ok() => {
                     match response.json::<EdiTenderListResponse>().await {
                         Ok(payload) => {
-                            next_cursor.set(payload.next_cursor);
-                            page_limit.set(if payload.limit == 0 {
+                            let _ = next_cursor.try_set(payload.next_cursor);
+                            let _ = page_limit.try_set(if payload.limit == 0 {
                                 normalize_edi_page_limit(&filters.limit)
                             } else {
                                 payload.limit
                             });
-                            page_cursor.set(payload.cursor);
+                            let _ = page_cursor.try_set(payload.cursor);
                             let rows = payload
                                 .tenders
                                 .into_iter()
                                 .map(EdiTenderRow::from_record)
                                 .collect::<Vec<_>>();
-                            if !selected_tender_id.get_untracked().is_empty() {
-                                let selected = edi_preserved_selected_tender(
-                                    &selected_tender_id.get_untracked(),
-                                    &rows,
-                                )
-                                .unwrap_or_default();
+                            let current_selected =
+                                selected_tender_id.try_get_untracked().unwrap_or_default();
+                            if !current_selected.is_empty() {
+                                let selected =
+                                    edi_preserved_selected_tender(&current_selected, &rows)
+                                        .unwrap_or_default();
                                 if selected.is_empty() {
-                                    edi_inspector_open.set(false);
+                                    let _ = edi_inspector_open.try_set(false);
                                 }
-                                selected_tender_id.set(selected);
+                                let _ = selected_tender_id.try_set(selected);
                             }
-                            tenders.set(rows);
+                            let _ = tenders.try_set(rows);
                         }
-                        Err(_) => error.set(Some("EDI tenders unavailable".to_string())),
+                        Err(_) => {
+                            let _ = error.try_set(Some("EDI tenders unavailable".to_string()));
+                        }
                     }
                 }
                 Ok(response) => {
@@ -3400,14 +3403,16 @@ pub fn EdiPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some("EDI tenders unavailable".to_string()));
+                        let _ = error.try_set(Some("EDI tenders unavailable".to_string()));
                     }
                 }
-                Err(_) => error.set(Some("EDI tenders unavailable".to_string())),
+                Err(_) => {
+                    let _ = error.try_set(Some("EDI tenders unavailable".to_string()));
+                }
             }
 
-            loading.set(false);
-            page_loading.set(false);
+            let _ = loading.try_set(false);
+            let _ = page_loading.try_set(false);
         });
     });
 
@@ -13413,6 +13418,29 @@ mod tests {
         assert!(source.contains("set_edi_page_limit"));
         assert!(styles.contains(".edi-pagination-footer"));
         assert!(styles.contains("min-height"));
+    }
+
+    #[test]
+    fn edi_async_loaders_use_disposal_safe_signal_access() {
+        let source = include_str!("edi.rs")
+            .split("mod tests")
+            .next()
+            .unwrap_or_default();
+
+        for required in [
+            "permissions.try_set",
+            "user_scope.try_set",
+            "next_cursor.try_set",
+            "selected_tender_id.try_get_untracked",
+            "selected_tender_id.try_set",
+            "loading.try_set(false)",
+            "page_loading.try_set(false)",
+        ] {
+            assert!(
+                source.contains(required),
+                "EDI async loaders must use disposal-safe signal access: {required}"
+            );
+        }
     }
 
     #[test]

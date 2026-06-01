@@ -101,6 +101,47 @@ Current local backend API prefix:
 /api
 ```
 
+XYZ XPRESS LTD demo pack:
+
+```text
+backend/migrations/0137_xyz_xpress_operations_demo_pack.sql
+```
+
+No new API route is added. The migration seeds demo operations data only for `info@xyzxpressltd.com` / `XYZ XPRESS LTD`, using company-scoped records across customers, carriers, locations, loads, load events, tasks, documents, messages, invoices, EDI tenders, document templates, and dashboard preferences. All other signed-up accounts remain free of demo data.
+
+Unified Operations Command Center:
+
+```text
+GET /api/operations/command-center
+GET /api/operations/exceptions
+POST /api/operations/exceptions
+PATCH /api/operations/exceptions/:exception_id
+POST /api/operations/exceptions/:exception_id/assign
+POST /api/operations/exceptions/:exception_id/escalate
+POST /api/operations/exceptions/:exception_id/resolve
+POST /api/operations/exceptions/:exception_id/reopen
+GET /api/operations/preferences
+PUT /api/operations/preferences
+GET /api/operations/sla-rules
+POST /api/operations/sla-rules
+```
+
+Authenticated, company-scoped Operations routes. Requires `search.read`. `GET /api/operations/command-center` returns one cross-tab queue covering loads, tasks, EDI tenders, tracking work, documents, load board sync work, and LTL orders. Each item includes urgency, SLA risk, customer priority, revenue impact, assigned owner, due time, blocking state, customer, carrier, severity, next action, source route, and record ID. Supported filters are `module`, `owner`, `customer`, `carrier`, `severity`, `due_window`, `unresolved_blockers`, `limit`, `cursor`, and `sort`. Supported sort tokens are `priority_desc`, `due_asc`, `owner_asc`, `customer_priority_desc`, `revenue_desc`, and `module_asc`; all sorts use deterministic tie breakers so refreshes do not reorder equal-priority work. `GET /api/operations/preferences` returns the current user/company sort preference. `PUT /api/operations/preferences` stores `{ "sort": "<token>" }` in `operations_user_preferences` scoped by `company_name` and `user_id`, normalizing unknown tokens to `priority_desc`. Stable errors are `authentication_required`, `forbidden`, `company_scope_required`, `database_unconfigured`, `operations_query_failed`, `operations_preferences_query_failed`, and `operations_preferences_write_failed`. Durable storage is added by `backend/migrations/0138_operations_user_preferences.sql`.
+
+Operations ownership rules are exposed through the existing `GET /api/operations/command-center` and `GET /api/operations/exceptions` responses; no separate route is added. Command-center items and normalized exceptions include `responsible_role`, `assignment_state`, and `blocked_state`; command-center items also include `assignment_source`. Supported responsible roles are `dispatcher`, `csr`, `billing`, `tracking`, `document_owner`, `manager`, and `admin`. Records with a durable record owner return `assignment_state=assigned` and `assignment_source=record_owner`; safe module defaults such as document ownership return `assignment_source=module_default`; ambiguous unassigned work returns the module fallback queue, `assignment_state=manual_assignment_required`, `assignment_source=fallback_queue`, and `blocked_state=ownership_blocked` so unowned work is visible and filterable through the shared Operations queue. The same `search.read` permission, company scope, and stable read-route errors apply.
+
+Unowned-work escalation is exposed through the existing `GET /api/operations/command-center` and `GET /api/operations/exceptions` responses; no separate route is added. Command-center items and normalized exceptions include `escalation_state`, `escalation_owner`, `escalation_reason_code`, `escalation_reason`, `escalation_due_time`, and `escalation_threshold_minutes`. Supported states are `not_required`, `waiting_for_threshold`, `pending_business_hours`, `escalated`, and `duplicate_suppressed`. Unowned work is detected from the shared ownership contract when `assignment_state=manual_assignment_required` or `blocked_state=ownership_blocked`; module rules route fallback work to team queues and escalate overdue unowned work to supervisor owners after configured thresholds. Business-hour gating uses UTC timestamps and suppresses supervisor duplicate escalation when an item is already attached to the configured supervisor owner. The same `search.read` permission, company scope, and stable read-route errors apply.
+
+Operations SLA timers are exposed through the existing `GET /api/operations/command-center` and `GET /api/operations/exceptions` responses; no separate route is added. Command-center items and normalized exceptions include `sla_timer_kind`, `sla_timer_state`, `sla_timer_due_time`, `sla_timer_minutes_remaining`, `sla_timer_threshold_minutes`, `sla_timer_business_calendar`, `sla_timer_customer_rule`, and `sla_timer_reason_code`. Timer kinds cover `pickup_risk`, `delivery_risk`, `tender_response_deadline`, `document_deadline`, `billing_packet_deadline`, `carrier_response_deadline`, `tracking_update_deadline`, plus module fallback timers for tasks, load boards, LTL orders, and general operations work. Supported timer states are `unscheduled`, `current`, `due_soon`, `overdue`, and `business_calendar_paused`. Timer math uses UTC timestamps from the backend, the `us_operations` business calendar, configured business hours, weekend and core holiday pauses, and customer priority reductions for `priority`, `premium`, `vip`, `expedite`, `expedited`, and `critical` customer rules. The same `search.read` permission, company scope, and stable read-route errors apply.
+
+Operations SLA rule configuration is owned by `GET /api/operations/sla-rules` and `POST /api/operations/sla-rules`. `GET /api/operations/sla-rules` requires authentication, non-empty company scope, and `search.read`; supported filters are `module`, `timer_kind`, `active`, `limit`, and `cursor`, and responses return `{ route, rules, next_cursor }`. `POST /api/operations/sla-rules` requires `operations.sla_rules.write`, `operations.admin`, or `search.admin`; request fields are optional `id`, optional `customer`, optional `carrier`, optional `lane`, optional `service_type`, required `module`, optional `priority`, required `timer_kind`, required positive `threshold_minutes`, optional `business_calendar`, optional `active`, and required `reason`. Rules are stored company-scoped in `operations_sla_rules`, may target customer, carrier, lane, service type, module, and priority, and are applied to Operations timer thresholds by most-specific match with defaults when no configured rule matches. Every successful rule upsert writes `operations_sla_rule_audit_events` with actor, route, reason, before/after snapshots, and correlation id. Stable errors include `authentication_required`, `forbidden`, `company_scope_required`, `database_unconfigured`, `operations_sla_rules_query_failed`, `operations_sla_rule_mutation_not_permitted`, `operations_sla_rule_module_required`, `operations_sla_rule_module_invalid`, `operations_sla_rule_timer_kind_required`, `operations_sla_rule_timer_kind_invalid`, `operations_sla_rule_threshold_invalid`, `operations_sla_rule_business_calendar_invalid`, `operations_sla_rule_reason_required`, and `operations_sla_rule_write_failed`. Durable storage is added by `backend/migrations/0141_operations_sla_rules.sql`.
+
+`GET /api/operations/exceptions` returns the shared global exception model for Operations. It normalizes local problem states from loads, tasks, EDI tenders, tracking, documents, load boards, and LTL orders into one contract with `id`, `severity`, `owner`, `reason`, `blocking_status`, `next_action`, `due_time`, `source_module`, `source_route`, `related_records[]`, and permission-filtered `audit_trail[]`. Supported filters are `module`, `severity`, `owner`, `include_audit`, `limit`, and `cursor`. `include_audit=true` only returns audit entries to operators with `search.admin`; other permitted readers receive the same exception rows with empty `audit_trail`. Stable errors are `authentication_required`, `forbidden`, `company_scope_required`, `database_unconfigured`, and `operations_exceptions_query_failed`. This route is read-only; create, update, assign, escalate, resolve, and reopen mutations use the separate routes below.
+
+Operations exception reassignment history is exposed on the same exception response contract as permission-filtered `reassignment_history[]`; no separate route is added. Owner changes through `PATCH /api/operations/exceptions/:exception_id`, `POST /api/operations/exceptions/:exception_id/assign`, and `POST /api/operations/exceptions/:exception_id/escalate` record previous owner, new owner, actor email, reason, source route, correlation id, and timestamp in `operations_exception_reassignment_events`. Ownerless resolve/reopen calls do not create fake reassignment events. `include_audit=true` with `search.admin` returns reassignment history for relevant inspectors; other readers receive the same exception row with empty reassignment history. Durable storage is added by `backend/migrations/0140_operations_exception_reassignment_history.sql`.
+
+Global Operations exception mutations are owned by `POST /api/operations/exceptions`, `PATCH /api/operations/exceptions/:exception_id`, `POST /api/operations/exceptions/:exception_id/assign`, `POST /api/operations/exceptions/:exception_id/escalate`, `POST /api/operations/exceptions/:exception_id/resolve`, and `POST /api/operations/exceptions/:exception_id/reopen`. These routes require authentication, non-empty company scope, and `operations.exceptions.write`, `operations.admin`, or `search.admin`. Create and update require `source_module`, `source_route`, `related_record_type`, `related_record_id`, `reason_code`, `reason`, and `next_action`; action routes require `reason_code` and `reason`, while assign and escalate also require `owner`. Every successful mutation writes to `operations_exceptions` scoped by `company_name` and writes an `operations_exception_audit_events` row with actor id, actor email, operation, route, correlation id, and timestamp. Stable errors include `operations_exception_mutation_not_permitted`, `operations_exception_source_module_required`, `operations_exception_source_route_required`, `operations_exception_related_record_type_required`, `operations_exception_related_record_id_required`, `operations_exception_reason_code_required`, `operations_exception_reason_required`, `operations_exception_next_action_required`, `operations_exception_owner_required`, `operations_exception_not_found`, `operations_exception_create_failed`, `operations_exception_update_failed`, and `operations_exception_action_failed`. Durable storage is added by `backend/migrations/0139_operations_exceptions.sql`.
+
 Implemented routes:
 
 ```text
@@ -124,6 +165,18 @@ GET  /api/loadboard/search?q={query}&limit={limit}
 POST /api/loadboard/loads
 PATCH /api/loadboard/loads/:id/status
 POST /api/loadboard/stloads/push?load_id={load_id}
+GET  /api/operations/command-center?limit={limit}&cursor={cursor}&module={module}&owner={owner}&customer={customer}&carrier={carrier}&severity={severity}&due_window={overdue|due_soon|due_today|no_due}&unresolved_blockers={true|false}&sort={priority_desc|due_asc|owner_asc|customer_priority_desc|revenue_desc|module_asc}
+GET  /api/operations/exceptions?limit={limit}&cursor={cursor}&module={module}&severity={critical|high|normal}&owner={owner}&include_audit={true|false}
+POST /api/operations/exceptions
+PATCH /api/operations/exceptions/:exception_id
+POST /api/operations/exceptions/:exception_id/assign
+POST /api/operations/exceptions/:exception_id/escalate
+POST /api/operations/exceptions/:exception_id/resolve
+POST /api/operations/exceptions/:exception_id/reopen
+GET  /api/operations/preferences
+PUT  /api/operations/preferences
+GET  /api/operations/sla-rules?module={module}&timer_kind={timer_kind}&active={true|false}&limit={limit}&cursor={cursor}
+POST /api/operations/sla-rules
 GET  /api/customers/:id
 GET  /api/assets?limit={limit}&cursor={cursor}&sort={unit_number_asc|unit_number_desc|status_asc|status_desc|asset_type_asc|asset_type_desc|terminal_asc|terminal_desc|maintenance_due_asc|maintenance_due_desc|inspection_date_asc|inspection_date_desc|last_movement_asc|last_movement_desc|owner_asc|owner_desc|updated_asc|updated_desc}&asset_type={asset_type}&status={status}&equipment_type={equipment_type}&terminal={terminal}&assigned_state={assigned|unassigned}&maintenance_due={due|overdue|clear}&expired_compliance={true|false}&reefer_capable={true|false}&hazmat_capable={true|false}&available_now={true|false}&out_of_service={true|false}&retired={true|false}
 POST /api/assets

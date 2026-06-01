@@ -297,6 +297,7 @@ fn ShellRoutes() -> impl IntoView {
                             <TopCommand/>
                             <Routes>
                                 <Route path="/dashboard" view=dashboard::DashboardPage/>
+                                <Route path="/operations" view=operations::OperationsPage/>
                                 <Route path="/search" view=search::SearchPage/>
                                 <Route path="/search-quality" view=search_quality::SearchQualityPage/>
                                 <Route path="/loads" view=loads::LoadsPage/>
