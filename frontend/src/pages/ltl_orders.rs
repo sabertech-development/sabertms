@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const LTL_ORDER_INTAKE_BROWSER_ROUTE: &str = "/ltl-orders/new";
 const LTL_ORDER_INTAKE_CREATE_ROUTE: &str = "/api/ltl/orders";
 const LTL_ORDER_RATING_ROUTE: &str = "/api/ltl/orders/rates";
+const LTL_ORDER_RATE_EXPIRATION_ROUTE_SUFFIX: &str = "rate-expiration";
 const LTL_ORDER_CARRIER_SELECTION_ROUTE_SUFFIX: &str = "carrier-selection";
 const LTL_ORDER_TENDER_ROUTE_SUFFIX: &str = "tenders";
 const LTL_ORDER_ACCESSORIAL_EVIDENCE_ROUTE_SUFFIX: &str = "accessorial-evidence";
@@ -19,9 +20,14 @@ const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
 const LTL_ORDER_SERVICE_CALENDAR_ROUTE_SUFFIX: &str = "service-calendar";
 const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
 const LTL_ORDER_LABELS_ROUTE_SUFFIX: &str = "labels";
+const LTL_ORDER_FREIGHT_HIERARCHY_ROUTE_SUFFIX: &str = "freight-hierarchy";
+const LTL_ORDER_HAZMAT_DOCUMENTS_ROUTE_SUFFIX: &str = "hazmat-documents";
 const LTL_ORDER_PROVIDER_EDI_ROUTE_SUFFIX: &str = "providers/edi";
 const LTL_ORDER_PROVIDER_API_ROUTE_SUFFIX: &str = "providers/api";
 const LTL_ORDER_CUSTOMER_QUOTE_EXPIRATION_ROUTE_SUFFIX: &str = "customer-quote-expiration";
+const LTL_ORDER_QUOTE_CONVERSION_ROUTE_SUFFIX: &str = "quotes";
+const LTL_ORDER_CUSTOMER_APPROVALS_ROUTE_SUFFIX: &str = "customer-approvals";
+const LTL_ORDER_MANUAL_QUOTES_ROUTE_SUFFIX: &str = "manual-quotes";
 const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
 const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
 const LTL_ORDER_BILLING_READINESS_ROUTE_SUFFIX: &str = "billing-readiness";
@@ -546,6 +552,157 @@ struct LtlCustomerQuoteExpirationState {
     approved_by: Option<String>,
     approval_method: Option<String>,
     approval_note: Option<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlQuoteToOrderConversionInput {
+    quote_id: String,
+    quote_version: String,
+    customer: String,
+    shipper: String,
+    consignee: String,
+    pickup_date: String,
+    freight_summary: String,
+    selected_carrier: String,
+    selected_service: String,
+    rate_id: String,
+    customer_approval_state: String,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlQuoteToOrderConversionResult {
+    order_id: String,
+    quote_id: String,
+    quote_version: String,
+    customer: String,
+    shipper: String,
+    consignee: String,
+    pickup_date: String,
+    freight_summary: String,
+    selected_carrier: String,
+    selected_service: String,
+    rate_id: String,
+    customer_approval_state: String,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    status: String,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerApprovalRequest {
+    order_id: String,
+    approval_id: String,
+    approval_type: String,
+    subject: String,
+    required: bool,
+    approval_state: String,
+    approver: Option<String>,
+    approved_at: Option<String>,
+    approval_method: Option<String>,
+    approval_note: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerApproval {
+    order_id: String,
+    approval_id: String,
+    approval_type: String,
+    subject: String,
+    required: bool,
+    approval_state: String,
+    approver: Option<String>,
+    approved_at: Option<String>,
+    approval_method: Option<String>,
+    approval_note: Option<String>,
+    release_state: String,
+    can_tender: bool,
+    can_approve_billing: bool,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerApprovalReleaseGate {
+    can_tender: bool,
+    can_approve_billing: bool,
+    blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlManualQuoteRequest {
+    order_id: String,
+    manual_quote_id: String,
+    quote_source: String,
+    carrier: String,
+    carrier_contact: String,
+    quoted_amount_cents: i64,
+    service_level: String,
+    expires_at: String,
+    evidence_document_ids: Vec<String>,
+    evidence_note: String,
+    permission_granted: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlManualQuote {
+    order_id: String,
+    manual_quote_id: String,
+    quote_source: String,
+    carrier: String,
+    carrier_contact: String,
+    quoted_amount_cents: i64,
+    service_level: String,
+    expires_at: String,
+    evidence_document_ids: Vec<String>,
+    evidence_note: String,
+    evidence_count: usize,
+    quote_state: String,
+    selection_state: String,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlRateExpirationInput {
+    order_id: String,
+    quote_id: String,
+    rate_id: String,
+    rate_expires_at: String,
+    current_time: String,
+    freight_changed: bool,
+    pickup_date_changed: bool,
+    accessorials_changed: bool,
+    carrier_changed: bool,
+    quote_expiration_changed: bool,
+    override_stale_or_expired_rate: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlRateExpirationState {
+    order_id: String,
+    quote_id: String,
+    rate_id: String,
+    rate_expires_at: String,
+    rate_state: String,
+    rerate_state: String,
+    change_reasons: Vec<String>,
+    blockers: Vec<String>,
+    can_tender: bool,
     actor: String,
     route: String,
     audit_state: String,
@@ -1100,6 +1257,84 @@ struct LtlGeneratedLabel {
     generated_at: String,
     generation_count: u32,
     regenerated_from: Option<String>,
+    label_state: String,
+    last_action_at: String,
+    reprint_count: u32,
+    voided_by: Option<String>,
+    voided_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlFreightHierarchyUnit {
+    unit_id: String,
+    unit_type: String,
+    parent_id: Option<String>,
+    piece_count: i64,
+    weight_lbs: i64,
+    length_in: i64,
+    width_in: i64,
+    height_in: i64,
+    label_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlFreightHierarchyInput {
+    order_id: String,
+    handling_units: Vec<LtlFreightHierarchyUnit>,
+    freight_lines: Vec<LtlFreightLineItem>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlFreightHierarchyState {
+    order_id: String,
+    unit_count: usize,
+    total_pieces: i64,
+    total_weight_lbs: i64,
+    freight_line_pieces: i64,
+    freight_line_weight_lbs: i64,
+    label_ids: Vec<String>,
+    validation_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlHazmatDocumentationInput {
+    order_id: String,
+    un_number: String,
+    packing_group: String,
+    hazard_class: String,
+    emergency_contact: String,
+    sds_document_id: String,
+    hazmat_document_ids: Vec<String>,
+    freight_lines: Vec<LtlFreightLineItem>,
+    carrier: String,
+    carrier_supports_hazmat: bool,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlHazmatDocumentationState {
+    order_id: String,
+    un_number: String,
+    packing_group: String,
+    hazard_class: String,
+    emergency_contact: String,
+    sds_document_id: String,
+    hazmat_document_ids: Vec<String>,
+    required_documents: Vec<String>,
+    hazmat_required: bool,
+    documentation_complete: bool,
+    carrier: String,
+    carrier_compatible: bool,
+    validation_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -2478,6 +2713,18 @@ fn ltl_order_rating_route() -> &'static str {
     LTL_ORDER_RATING_ROUTE
 }
 
+fn ltl_order_rate_expiration_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_RATE_EXPIRATION_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_rate_rerate_route(order_id: &str) -> String {
+    format!("{}/rerate", ltl_order_rate_expiration_route(order_id))
+}
+
 fn ltl_order_tariff_rules_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2684,6 +2931,42 @@ fn ltl_order_label_regeneration_route(order_id: &str, label_id: &str) -> String 
     )
 }
 
+fn ltl_order_label_void_route(order_id: &str, label_id: &str) -> String {
+    format!(
+        "{}/{}/void",
+        ltl_order_labels_route(order_id),
+        label_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_label_reprint_route(order_id: &str, label_id: &str) -> String {
+    format!(
+        "{}/{}/reprint",
+        ltl_order_labels_route(order_id),
+        label_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_freight_hierarchy_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_FREIGHT_HIERARCHY_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_hazmat_documents_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_HAZMAT_DOCUMENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_hazmat_validation_route(order_id: &str) -> String {
+    format!("{}/validate", ltl_order_hazmat_documents_route(order_id))
+}
+
 fn ltl_order_provider_edi_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2735,6 +3018,46 @@ fn ltl_order_customer_quote_approval_route(order_id: &str) -> String {
     format!(
         "{}/approval",
         ltl_order_customer_quote_expiration_route(order_id)
+    )
+}
+
+fn ltl_order_quote_conversion_route(quote_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}/convert",
+        LTL_ORDER_QUOTE_CONVERSION_ROUTE_SUFFIX,
+        quote_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_customer_approvals_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CUSTOMER_APPROVALS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_customer_approval_decision_route(order_id: &str, approval_id: &str) -> String {
+    format!(
+        "{}/{}/decision",
+        ltl_order_customer_approvals_route(order_id),
+        approval_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_manual_quotes_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_MANUAL_QUOTES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_manual_quote_selection_route(order_id: &str, manual_quote_id: &str) -> String {
+    format!(
+        "{}/{}/select",
+        ltl_order_manual_quotes_route(order_id),
+        manual_quote_id.trim_matches('/')
     )
 }
 
@@ -3644,6 +3967,7 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "cancellation",
         "route_contract",
         "rating",
+        "rate_expiration",
         "dimensional_rating",
         "linear_feet",
         "volume_quote",
@@ -3652,8 +3976,13 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "customer_routing_constraints",
         "carrier_credentials",
         "label_format",
+        "freight_hierarchy",
+        "hazmat_documentation",
         "provider_integrations",
         "customer_quote_expiration",
+        "quote_conversion",
+        "customer_approval",
+        "manual_quote",
         "appointment_management",
         "tendering",
         "exception",
@@ -3780,6 +4109,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "customer,shipper,consignee,pickup_date,delivery_date,freight_lines,accessorials,billing_terms",
             response_fields: "request_id,state,source_responses,quote_id,rate_id,expires_at",
             stable_errors: "ltl_rating_input_required,ltl_rating_source_unavailable,ltl_rating_provider_failed,ltl_rating_no_rates_available",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "rate_expiration",
+            route: "/api/ltl/orders/:order_id/rate-expiration",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.rate,ltl.orders.tender",
+            request_fields: "order_id,quote_id,rate_id,rate_expires_at,current_time,freight_changed,pickup_date_changed,accessorials_changed,carrier_changed,quote_expiration_changed,override_stale_or_expired_rate,actor",
+            response_fields: "rate_expiration,quote_id,rate_id,rate_state,rerate_state,change_reasons,blockers,can_tender,audit_state",
+            stable_errors: "ltl_rate_expiration_order_required,ltl_rate_expiration_quote_required,ltl_rate_expiration_rate_required,ltl_rate_expiration_time_required,ltl_rate_expiration_actor_required,ltl_rate_expiration_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "rate_expiration",
+            route: "/api/ltl/orders/:order_id/rate-expiration/rerate",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,quote_id,rate_id,rate_expires_at,actor,idempotency_key,csrf_token",
+            response_fields: "rate_expiration,quote_id,rate_id,rate_expires_at,rate_state,rerate_state,can_tender,audit_state",
+            stable_errors: "ltl_rate_expiration_quote_required,ltl_rate_expiration_rate_required,ltl_rate_expiration_time_required,ltl_rate_expiration_actor_required,ltl_rate_rerate_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -4293,6 +4642,56 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             audit_required: true,
         },
         LtlRouteContract {
+            domain: "label_format",
+            route: "/api/ltl/orders/:order_id/labels/:label_id/void",
+            methods: &["POST"],
+            permission: "ltl.orders.documents,search.documents",
+            request_fields: "order_id,label_id,piece_id,format,actor,voided_at,idempotency_key,csrf_token",
+            response_fields: "label,label_id,piece_id,format,label_state,voided_by,voided_at,audit_state",
+            stable_errors: "ltl_label_order_required,ltl_label_id_required,ltl_label_piece_required,ltl_label_actor_required,ltl_label_time_required,ltl_label_void_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "label_format",
+            route: "/api/ltl/orders/:order_id/labels/:label_id/reprint",
+            methods: &["POST"],
+            permission: "ltl.orders.documents,search.documents",
+            request_fields: "order_id,label_id,piece_id,format,actor,reprinted_at,idempotency_key,csrf_token",
+            response_fields: "label,label_id,piece_id,format,label_state,reprint_count,last_action_at,audit_state",
+            stable_errors: "ltl_label_order_required,ltl_label_id_required,ltl_label_piece_required,ltl_label_actor_required,ltl_label_time_required,ltl_label_reprint_voided,ltl_label_reprint_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "freight_hierarchy",
+            route: "/api/ltl/orders/:order_id/freight-hierarchy",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.edit,ltl.orders.documents",
+            request_fields: "order_id,handling_units,unit_id,unit_type,parent_id,piece_count,weight_lbs,length_in,width_in,height_in,label_ids,freight_lines,actor,idempotency_key,csrf_token",
+            response_fields: "freight_hierarchy,unit_count,total_pieces,total_weight_lbs,freight_line_pieces,freight_line_weight_lbs,label_ids,validation_state,blockers,audit_state",
+            stable_errors: "ltl_freight_hierarchy_order_required,ltl_freight_hierarchy_unit_required,ltl_freight_hierarchy_unit_type_invalid,ltl_freight_hierarchy_parent_missing,ltl_freight_hierarchy_piece_total_mismatch,ltl_freight_hierarchy_weight_total_mismatch,ltl_freight_hierarchy_actor_required,ltl_freight_hierarchy_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "hazmat_documentation",
+            route: "/api/ltl/orders/:order_id/hazmat-documents",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.edit,ltl.orders.documents,ltl.orders.tender",
+            request_fields: "order_id,un_number,packing_group,hazard_class,emergency_contact,sds_document_id,hazmat_document_ids,freight_lines,carrier,carrier_supports_hazmat,actor,idempotency_key,csrf_token",
+            response_fields: "hazmat_documentation,hazmat_required,documentation_complete,carrier_compatible,required_documents,validation_state,blockers,audit_state",
+            stable_errors: "ltl_hazmat_order_required,ltl_hazmat_un_number_required,ltl_hazmat_packing_group_required,ltl_hazmat_hazard_class_required,ltl_hazmat_emergency_contact_required,ltl_hazmat_sds_required,ltl_hazmat_document_required,ltl_hazmat_carrier_incompatible,ltl_hazmat_actor_required,ltl_hazmat_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "hazmat_documentation",
+            route: "/api/ltl/orders/:order_id/hazmat-documents/validate",
+            methods: &["POST"],
+            permission: "ltl.orders.rate,ltl.orders.tender,ltl.orders.admin",
+            request_fields: "order_id,un_number,packing_group,hazard_class,emergency_contact,sds_document_id,hazmat_document_ids,freight_lines,carrier,carrier_supports_hazmat,actor,idempotency_key,csrf_token",
+            response_fields: "hazmat_documentation,hazmat_required,documentation_complete,carrier_compatible,required_documents,validation_state,blockers,audit_state",
+            stable_errors: "ltl_hazmat_order_required,ltl_hazmat_un_number_required,ltl_hazmat_packing_group_required,ltl_hazmat_hazard_class_required,ltl_hazmat_emergency_contact_required,ltl_hazmat_sds_required,ltl_hazmat_document_required,ltl_hazmat_carrier_incompatible,ltl_hazmat_actor_required,ltl_hazmat_validation_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
             domain: "provider_integrations",
             route: "/api/ltl/orders/:order_id/providers/edi",
             methods: &["GET", "POST"],
@@ -4350,6 +4749,56 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,quote_id,approval_state,approved_by,approval_method,approval_note,idempotency_key,csrf_token",
             response_fields: "customer_quote,customer_approval_state,approved_by,approval_method,can_tender,can_approve_billing,audit_state",
             stable_errors: "ltl_customer_quote_approval_state_invalid,ltl_customer_quote_approver_required,ltl_customer_quote_approval_method_required,ltl_customer_quote_approval_note_required,ltl_customer_quote_approval_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "quote_conversion",
+            route: "/api/ltl/orders/quotes/:quote_id/convert",
+            methods: &["POST"],
+            permission: "ltl.orders.create,ltl.orders.rate",
+            request_fields: "quote_id,quote_version,customer,shipper,consignee,pickup_date,freight_summary,selected_carrier,selected_service,rate_id,customer_approval_state,approved_by,approved_at,actor,idempotency_key,csrf_token",
+            response_fields: "order,order_id,quote_id,quote_version,customer_approval_state,selected_service,selected_carrier,rate_id,status,audit_state",
+            stable_errors: "ltl_quote_conversion_quote_required,ltl_quote_conversion_version_required,ltl_quote_conversion_customer_required,ltl_quote_conversion_shipper_required,ltl_quote_conversion_consignee_required,ltl_quote_conversion_pickup_required,ltl_quote_conversion_freight_required,ltl_quote_conversion_carrier_required,ltl_quote_conversion_service_required,ltl_quote_conversion_rate_required,ltl_quote_conversion_customer_approval_required,ltl_quote_conversion_actor_required,ltl_quote_conversion_duplicate,ltl_quote_conversion_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_approval",
+            route: "/api/ltl/orders/:order_id/customer-approvals",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.tender,ltl.orders.billing,ltl.orders.rate",
+            request_fields: "order_id,approval_id,approval_type,subject,required,approval_state,approver,approved_at,approval_method,approval_note,actor,idempotency_key,csrf_token",
+            response_fields: "customer_approvals,approval_id,approval_type,approval_state,approver,approved_at,approval_method,approval_note,release_state,can_tender,can_approve_billing,blockers,audit_state",
+            stable_errors: "ltl_customer_approval_order_required,ltl_customer_approval_id_required,ltl_customer_approval_type_invalid,ltl_customer_approval_subject_required,ltl_customer_approval_state_invalid,ltl_customer_approval_actor_required,ltl_customer_approval_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_approval",
+            route: "/api/ltl/orders/:order_id/customer-approvals/:approval_id/decision",
+            methods: &["POST"],
+            permission: "ltl.orders.tender,ltl.orders.billing",
+            request_fields: "order_id,approval_id,approval_state,approver,approved_at,approval_method,approval_note,idempotency_key,csrf_token",
+            response_fields: "customer_approval,approval_state,approver,approved_at,approval_method,approval_note,release_state,can_tender,can_approve_billing,blockers,audit_state",
+            stable_errors: "ltl_customer_approval_id_required,ltl_customer_approval_state_invalid,ltl_customer_approval_approver_required,ltl_customer_approval_time_required,ltl_customer_approval_method_required,ltl_customer_approval_note_required,ltl_customer_approval_decision_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "manual_quote",
+            route: "/api/ltl/orders/:order_id/manual-quotes",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.rate,ltl.orders.override",
+            request_fields: "order_id,manual_quote_id,quote_source,carrier,carrier_contact,quoted_amount_cents,service_level,expires_at,evidence_document_ids,evidence_note,actor,idempotency_key,csrf_token",
+            response_fields: "manual_quotes,manual_quote_id,quote_source,carrier,carrier_contact,quoted_amount_cents,service_level,expires_at,evidence_count,quote_state,selection_state,audit_state",
+            stable_errors: "ltl_manual_quote_permission_required,ltl_manual_quote_order_required,ltl_manual_quote_id_required,ltl_manual_quote_source_invalid,ltl_manual_quote_carrier_required,ltl_manual_quote_contact_required,ltl_manual_quote_amount_required,ltl_manual_quote_service_required,ltl_manual_quote_expiration_required,ltl_manual_quote_evidence_required,ltl_manual_quote_actor_required,ltl_manual_quote_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "manual_quote",
+            route: "/api/ltl/orders/:order_id/manual-quotes/:manual_quote_id/select",
+            methods: &["POST"],
+            permission: "ltl.orders.rate,ltl.orders.override",
+            request_fields: "order_id,manual_quote_id,selected_at,actor,idempotency_key,csrf_token",
+            response_fields: "manual_quote,manual_quote_id,quote_source,carrier,quoted_amount_cents,service_level,selection_state,audit_state",
+            stable_errors: "ltl_manual_quote_order_required,ltl_manual_quote_id_required,ltl_manual_quote_selection_time_required,ltl_manual_quote_actor_required,ltl_manual_quote_expired,ltl_manual_quote_selection_failed",
             audit_required: true,
         },
     ]
@@ -4930,6 +5379,346 @@ fn ltl_customer_quote_expiration_audit_event(
     )
 }
 
+fn ltl_convert_quote_to_order(
+    input: &LtlQuoteToOrderConversionInput,
+) -> Result<LtlQuoteToOrderConversionResult, &'static str> {
+    let quote_id = input.quote_id.trim();
+    if quote_id.is_empty() {
+        return Err("ltl_quote_conversion_quote_required");
+    }
+    let quote_version = input.quote_version.trim();
+    if quote_version.is_empty() {
+        return Err("ltl_quote_conversion_version_required");
+    }
+    if input.customer.trim().is_empty() {
+        return Err("ltl_quote_conversion_customer_required");
+    }
+    if input.shipper.trim().is_empty() {
+        return Err("ltl_quote_conversion_shipper_required");
+    }
+    if input.consignee.trim().is_empty() {
+        return Err("ltl_quote_conversion_consignee_required");
+    }
+    if input.pickup_date.trim().is_empty() {
+        return Err("ltl_quote_conversion_pickup_required");
+    }
+    if input.freight_summary.trim().is_empty() {
+        return Err("ltl_quote_conversion_freight_required");
+    }
+    if input.selected_carrier.trim().is_empty() {
+        return Err("ltl_quote_conversion_carrier_required");
+    }
+    if input.selected_service.trim().is_empty() {
+        return Err("ltl_quote_conversion_service_required");
+    }
+    if input.rate_id.trim().is_empty() {
+        return Err("ltl_quote_conversion_rate_required");
+    }
+    if input.customer_approval_state.trim() != "approved" {
+        return Err("ltl_quote_conversion_customer_approval_required");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_quote_conversion_actor_required");
+    }
+
+    let order_id = format!(
+        "ltl-from-{}-{}",
+        quote_id.replace('/', "-"),
+        quote_version.replace('/', "-")
+    );
+    Ok(LtlQuoteToOrderConversionResult {
+        order_id,
+        quote_id: quote_id.to_string(),
+        quote_version: quote_version.to_string(),
+        customer: input.customer.trim().to_string(),
+        shipper: input.shipper.trim().to_string(),
+        consignee: input.consignee.trim().to_string(),
+        pickup_date: input.pickup_date.trim().to_string(),
+        freight_summary: input.freight_summary.trim().to_string(),
+        selected_carrier: input.selected_carrier.trim().to_string(),
+        selected_service: input.selected_service.trim().to_string(),
+        rate_id: input.rate_id.trim().to_string(),
+        customer_approval_state: input.customer_approval_state.trim().to_string(),
+        approved_by: input.approved_by.clone(),
+        approved_at: input.approved_at.clone(),
+        status: "draft".to_string(),
+        actor: input.actor.trim().to_string(),
+        route: ltl_order_quote_conversion_route(quote_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_quote_to_order_conversion_audit_event(result: &LtlQuoteToOrderConversionResult) -> String {
+    format!(
+        "ltl_quote_to_order_conversion:{}:{}:{}:{}:{}:{}",
+        result.quote_id,
+        result.quote_version,
+        result.order_id,
+        result.selected_service,
+        result.customer_approval_state,
+        result.actor
+    )
+}
+
+fn ltl_customer_approval_type_valid(approval_type: &str) -> bool {
+    matches!(
+        approval_type.trim(),
+        "quote" | "carrier" | "service_level" | "accessorial" | "rebill"
+    )
+}
+
+fn ltl_customer_approval_state_valid(approval_state: &str) -> bool {
+    matches!(
+        approval_state.trim(),
+        "pending" | "approved" | "rejected" | "not_required"
+    )
+}
+
+fn ltl_customer_approval_blocker(approval_type: &str) -> String {
+    format!("customer_approval_required:{}", approval_type.trim())
+}
+
+fn ltl_record_customer_approval(
+    request: &LtlCustomerApprovalRequest,
+) -> Result<LtlCustomerApproval, &'static str> {
+    let order_id = request.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_customer_approval_order_required");
+    }
+    let approval_id = request.approval_id.trim();
+    if approval_id.is_empty() {
+        return Err("ltl_customer_approval_id_required");
+    }
+    let approval_type = request.approval_type.trim();
+    if !ltl_customer_approval_type_valid(approval_type) {
+        return Err("ltl_customer_approval_type_invalid");
+    }
+    if request.subject.trim().is_empty() {
+        return Err("ltl_customer_approval_subject_required");
+    }
+    let approval_state = request.approval_state.trim();
+    if !ltl_customer_approval_state_valid(approval_state) {
+        return Err("ltl_customer_approval_state_invalid");
+    }
+    if request.actor.trim().is_empty() {
+        return Err("ltl_customer_approval_actor_required");
+    }
+
+    let blocked =
+        request.required && approval_state != "approved" && approval_state != "not_required";
+    let blockers = if blocked {
+        vec![ltl_customer_approval_blocker(approval_type)]
+    } else {
+        Vec::new()
+    };
+    Ok(LtlCustomerApproval {
+        order_id: order_id.to_string(),
+        approval_id: approval_id.to_string(),
+        approval_type: approval_type.to_string(),
+        subject: request.subject.trim().to_string(),
+        required: request.required,
+        approval_state: approval_state.to_string(),
+        approver: request.approver.clone(),
+        approved_at: request.approved_at.clone(),
+        approval_method: request.approval_method.clone(),
+        approval_note: request.approval_note.clone(),
+        release_state: if blocked { "blocked" } else { "released" }.to_string(),
+        can_tender: !blocked,
+        can_approve_billing: !blocked,
+        blockers,
+        actor: request.actor.trim().to_string(),
+        route: ltl_order_customer_approvals_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_decide_customer_approval(
+    approval: &LtlCustomerApproval,
+    approval_state: &str,
+    approver: &str,
+    approved_at: &str,
+    approval_method: &str,
+    approval_note: &str,
+) -> Result<LtlCustomerApproval, &'static str> {
+    let approval_state = approval_state.trim();
+    if !ltl_customer_approval_state_valid(approval_state) || approval_state == "pending" {
+        return Err("ltl_customer_approval_state_invalid");
+    }
+    let approver = approver.trim();
+    if approver.is_empty() {
+        return Err("ltl_customer_approval_approver_required");
+    }
+    let approved_at = approved_at.trim();
+    if approved_at.is_empty() {
+        return Err("ltl_customer_approval_time_required");
+    }
+    let approval_method = approval_method.trim();
+    if approval_method.is_empty() {
+        return Err("ltl_customer_approval_method_required");
+    }
+    let approval_note = approval_note.trim();
+    if approval_note.is_empty() {
+        return Err("ltl_customer_approval_note_required");
+    }
+
+    let blocked =
+        approval.required && approval_state != "approved" && approval_state != "not_required";
+    let mut next = approval.clone();
+    next.approval_state = approval_state.to_string();
+    next.approver = Some(approver.to_string());
+    next.approved_at = Some(approved_at.to_string());
+    next.approval_method = Some(approval_method.to_string());
+    next.approval_note = Some(approval_note.to_string());
+    next.release_state = if blocked { "blocked" } else { "released" }.to_string();
+    next.can_tender = !blocked;
+    next.can_approve_billing = !blocked;
+    next.blockers = if blocked {
+        vec![ltl_customer_approval_blocker(&approval.approval_type)]
+    } else {
+        Vec::new()
+    };
+    next.actor = approver.to_string();
+    next.route =
+        ltl_order_customer_approval_decision_route(&approval.order_id, &approval.approval_id);
+    Ok(next)
+}
+
+fn ltl_customer_approval_release_gate(
+    approvals: &[LtlCustomerApproval],
+) -> LtlCustomerApprovalReleaseGate {
+    let blockers = approvals
+        .iter()
+        .flat_map(|approval| approval.blockers.clone())
+        .collect::<Vec<_>>();
+    LtlCustomerApprovalReleaseGate {
+        can_tender: blockers.is_empty(),
+        can_approve_billing: blockers.is_empty(),
+        blockers,
+    }
+}
+
+fn ltl_customer_approval_audit_event(approval: &LtlCustomerApproval, operation: &str) -> String {
+    format!(
+        "ltl_customer_approval_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        approval.order_id,
+        approval.approval_id,
+        approval.approval_type,
+        approval.approval_state,
+        approval.actor
+    )
+}
+
+fn ltl_manual_quote_source_valid(quote_source: &str) -> bool {
+    matches!(quote_source.trim(), "spot_quote" | "manual_quote")
+}
+
+fn ltl_record_manual_quote(
+    request: &LtlManualQuoteRequest,
+) -> Result<LtlManualQuote, &'static str> {
+    if !request.permission_granted {
+        return Err("ltl_manual_quote_permission_required");
+    }
+    let order_id = request.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_manual_quote_order_required");
+    }
+    let manual_quote_id = request.manual_quote_id.trim();
+    if manual_quote_id.is_empty() {
+        return Err("ltl_manual_quote_id_required");
+    }
+    let quote_source = request.quote_source.trim();
+    if !ltl_manual_quote_source_valid(quote_source) {
+        return Err("ltl_manual_quote_source_invalid");
+    }
+    if request.carrier.trim().is_empty() {
+        return Err("ltl_manual_quote_carrier_required");
+    }
+    if request.carrier_contact.trim().is_empty() {
+        return Err("ltl_manual_quote_contact_required");
+    }
+    if request.quoted_amount_cents <= 0 {
+        return Err("ltl_manual_quote_amount_required");
+    }
+    if request.service_level.trim().is_empty() {
+        return Err("ltl_manual_quote_service_required");
+    }
+    if request.expires_at.trim().is_empty() {
+        return Err("ltl_manual_quote_expiration_required");
+    }
+    let evidence_count =
+        if request.evidence_document_ids.is_empty() && !request.evidence_note.trim().is_empty() {
+            1
+        } else {
+            request.evidence_document_ids.len()
+        };
+    if evidence_count == 0 {
+        return Err("ltl_manual_quote_evidence_required");
+    }
+    if request.actor.trim().is_empty() {
+        return Err("ltl_manual_quote_actor_required");
+    }
+
+    Ok(LtlManualQuote {
+        order_id: order_id.to_string(),
+        manual_quote_id: manual_quote_id.to_string(),
+        quote_source: quote_source.to_string(),
+        carrier: request.carrier.trim().to_string(),
+        carrier_contact: request.carrier_contact.trim().to_string(),
+        quoted_amount_cents: request.quoted_amount_cents,
+        service_level: request.service_level.trim().to_string(),
+        expires_at: request.expires_at.trim().to_string(),
+        evidence_document_ids: request.evidence_document_ids.clone(),
+        evidence_note: request.evidence_note.trim().to_string(),
+        evidence_count,
+        quote_state: "available".to_string(),
+        selection_state: "not_selected".to_string(),
+        actor: request.actor.trim().to_string(),
+        route: ltl_order_manual_quotes_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_select_manual_quote(
+    quote: &LtlManualQuote,
+    selected_at: &str,
+    actor: &str,
+) -> Result<LtlManualQuote, &'static str> {
+    if quote.order_id.trim().is_empty() {
+        return Err("ltl_manual_quote_order_required");
+    }
+    if quote.manual_quote_id.trim().is_empty() {
+        return Err("ltl_manual_quote_id_required");
+    }
+    if selected_at.trim().is_empty() {
+        return Err("ltl_manual_quote_selection_time_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_manual_quote_actor_required");
+    }
+
+    let mut selected = quote.clone();
+    selected.selection_state = "selected".to_string();
+    selected.actor = actor.to_string();
+    selected.route =
+        ltl_order_manual_quote_selection_route(&quote.order_id, &quote.manual_quote_id);
+    Ok(selected)
+}
+
+fn ltl_manual_quote_audit_event(quote: &LtlManualQuote, operation: &str) -> String {
+    format!(
+        "ltl_manual_quote_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        quote.order_id,
+        quote.manual_quote_id,
+        quote.quote_source,
+        quote.carrier,
+        quote.quoted_amount_cents,
+        quote.actor
+    )
+}
+
 fn ltl_order_intake_prepare_rating_request(draft: &LtlOrderIntakeDraft) -> LtlRatingRequestDraft {
     let mut request = LtlRatingRequestDraft {
         state: "requested".to_string(),
@@ -5444,6 +6233,144 @@ fn ltl_rate_comparison_highlight(row: &LtlRateComparisonRow) -> Option<&'static 
 
 fn ltl_rate_selection_allowed(row: &LtlRateComparisonRow) -> bool {
     row.selection_state == "selectable"
+}
+
+fn ltl_rate_expiration_change_reasons(input: &LtlRateExpirationInput) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if input.freight_changed {
+        reasons.push("freight_changed".to_string());
+    }
+    if input.pickup_date_changed {
+        reasons.push("pickup_date_changed".to_string());
+    }
+    if input.accessorials_changed {
+        reasons.push("accessorials_changed".to_string());
+    }
+    if input.carrier_changed {
+        reasons.push("carrier_changed".to_string());
+    }
+    if input.quote_expiration_changed {
+        reasons.push("quote_expiration_changed".to_string());
+    }
+    reasons
+}
+
+fn ltl_evaluate_rate_expiration(
+    input: &LtlRateExpirationInput,
+) -> Result<LtlRateExpirationState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_rate_expiration_order_required");
+    }
+    let quote_id = input.quote_id.trim();
+    if quote_id.is_empty() {
+        return Err("ltl_rate_expiration_quote_required");
+    }
+    let rate_id = input.rate_id.trim();
+    if rate_id.is_empty() {
+        return Err("ltl_rate_expiration_rate_required");
+    }
+    if input.rate_expires_at.trim().is_empty() || input.current_time.trim().is_empty() {
+        return Err("ltl_rate_expiration_time_required");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_rate_expiration_actor_required");
+    }
+
+    let change_reasons = ltl_rate_expiration_change_reasons(input);
+    let expired = input.rate_expires_at.as_str() <= input.current_time.as_str();
+    let stale = !change_reasons.is_empty();
+    let blocked = (expired || stale) && !input.override_stale_or_expired_rate;
+    let rate_state = if expired && input.override_stale_or_expired_rate {
+        "expired_override"
+    } else if stale && input.override_stale_or_expired_rate {
+        "stale_override"
+    } else if expired {
+        "expired"
+    } else if stale {
+        "stale"
+    } else {
+        "active"
+    };
+    let rerate_state = if stale || expired {
+        "rerate_required"
+    } else {
+        "current"
+    };
+    let blockers = if blocked && expired {
+        vec!["rate_expired".to_string()]
+    } else if blocked && stale {
+        vec!["rate_rerate_required".to_string()]
+    } else {
+        Vec::new()
+    };
+
+    Ok(LtlRateExpirationState {
+        order_id: order_id.to_string(),
+        quote_id: quote_id.to_string(),
+        rate_id: rate_id.to_string(),
+        rate_expires_at: input.rate_expires_at.trim().to_string(),
+        rate_state: rate_state.to_string(),
+        rerate_state: rerate_state.to_string(),
+        change_reasons,
+        blockers,
+        can_tender: !blocked,
+        actor: input.actor.trim().to_string(),
+        route: ltl_order_rate_expiration_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_record_rate_rerate(
+    state: &LtlRateExpirationState,
+    quote_id: &str,
+    rate_id: &str,
+    rate_expires_at: &str,
+    actor: &str,
+) -> Result<LtlRateExpirationState, &'static str> {
+    let quote_id = quote_id.trim();
+    if quote_id.is_empty() {
+        return Err("ltl_rate_expiration_quote_required");
+    }
+    let rate_id = rate_id.trim();
+    if rate_id.is_empty() {
+        return Err("ltl_rate_expiration_rate_required");
+    }
+    let rate_expires_at = rate_expires_at.trim();
+    if rate_expires_at.is_empty() {
+        return Err("ltl_rate_expiration_time_required");
+    }
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_rate_expiration_actor_required");
+    }
+
+    Ok(LtlRateExpirationState {
+        order_id: state.order_id.clone(),
+        quote_id: quote_id.to_string(),
+        rate_id: rate_id.to_string(),
+        rate_expires_at: rate_expires_at.to_string(),
+        rate_state: "active".to_string(),
+        rerate_state: "refreshed".to_string(),
+        change_reasons: Vec::new(),
+        blockers: Vec::new(),
+        can_tender: true,
+        actor: actor.to_string(),
+        route: ltl_order_rate_rerate_route(&state.order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_rate_expiration_audit_event(state: &LtlRateExpirationState, operation: &str) -> String {
+    format!(
+        "ltl_rate_expiration_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.quote_id,
+        state.rate_id,
+        state.rate_state,
+        state.actor
+    )
 }
 
 fn ltl_lowest_cost_rate_id(rows: &[LtlRateComparisonRow]) -> Option<&str> {
@@ -6295,6 +7222,11 @@ fn ltl_generate_label_with_format(
         generated_at: request.generated_at.trim().to_string(),
         generation_count: 1,
         regenerated_from: None,
+        label_state: "generated".to_string(),
+        last_action_at: request.generated_at.trim().to_string(),
+        reprint_count: 0,
+        voided_by: None,
+        voided_at: None,
     })
 }
 
@@ -6318,6 +7250,8 @@ fn ltl_regenerate_label_format(
     );
     regenerated.actor = actor.trim().to_string();
     regenerated.generated_at = generated_at.trim().to_string();
+    regenerated.label_state = "regenerated".to_string();
+    regenerated.last_action_at = generated_at.trim().to_string();
     regenerated
 }
 
@@ -6330,6 +7264,353 @@ fn ltl_label_format_audit_event(label: &LtlGeneratedLabel, operation: &str, acto
         label.format,
         label.label_scope,
         actor.trim()
+    )
+}
+
+fn ltl_generate_multi_piece_labels(
+    requests: &[LtlLabelFormatRequest],
+) -> Result<Vec<LtlGeneratedLabel>, &'static str> {
+    let base = requests.first().ok_or("ltl_label_piece_required")?;
+    requests
+        .iter()
+        .map(|request| {
+            let normalized = LtlLabelFormatRequest {
+                order_id: if request.order_id.trim().is_empty() {
+                    base.order_id.clone()
+                } else {
+                    request.order_id.clone()
+                },
+                carrier: if request.carrier.trim().is_empty() {
+                    base.carrier.clone()
+                } else {
+                    request.carrier.clone()
+                },
+                pro_number: if request.pro_number.trim().is_empty() {
+                    base.pro_number.clone()
+                } else {
+                    request.pro_number.clone()
+                },
+                format: if request.format.trim().is_empty() {
+                    base.format.clone()
+                } else {
+                    request.format.clone()
+                },
+                label_scope: if request.label_scope.trim().is_empty() {
+                    base.label_scope.clone()
+                } else {
+                    request.label_scope.clone()
+                },
+                piece_id: request.piece_id.clone().or_else(|| base.piece_id.clone()),
+                carrier_template_id: request
+                    .carrier_template_id
+                    .clone()
+                    .or_else(|| base.carrier_template_id.clone()),
+                generated_document_link: if request.generated_document_link.trim().is_empty() {
+                    base.generated_document_link.clone()
+                } else {
+                    request.generated_document_link.clone()
+                },
+                actor: if request.actor.trim().is_empty() {
+                    base.actor.clone()
+                } else {
+                    request.actor.clone()
+                },
+                generated_at: if request.generated_at.trim().is_empty() {
+                    base.generated_at.clone()
+                } else {
+                    request.generated_at.clone()
+                },
+            };
+            if normalized
+                .piece_id
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
+                return Err("ltl_label_piece_required");
+            }
+            ltl_generate_label_with_format(&normalized)
+        })
+        .collect()
+}
+
+fn ltl_label_can_reprint(label: &LtlGeneratedLabel) -> bool {
+    label.label_state != "voided"
+}
+
+fn ltl_label_lifecycle_action(
+    label: &LtlGeneratedLabel,
+    action: &str,
+    actor: &str,
+    occurred_at: &str,
+) -> Result<LtlGeneratedLabel, &'static str> {
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_label_actor_required");
+    }
+    let occurred_at = occurred_at.trim();
+    if occurred_at.is_empty() {
+        return Err("ltl_label_time_required");
+    }
+    match action.trim() {
+        "regenerate" => Ok(ltl_regenerate_label_format(label, actor, occurred_at)),
+        "reprint" => {
+            if !ltl_label_can_reprint(label) {
+                return Err("ltl_label_reprint_voided");
+            }
+            let mut reprinted = label.clone();
+            reprinted.label_state = "reprinted".to_string();
+            reprinted.reprint_count += 1;
+            reprinted.actor = actor.to_string();
+            reprinted.last_action_at = occurred_at.to_string();
+            Ok(reprinted)
+        }
+        "void" => {
+            let mut voided = label.clone();
+            voided.label_state = "voided".to_string();
+            voided.actor = actor.to_string();
+            voided.last_action_at = occurred_at.to_string();
+            voided.voided_by = Some(actor.to_string());
+            voided.voided_at = Some(occurred_at.to_string());
+            Ok(voided)
+        }
+        _ => Err("ltl_label_lifecycle_action_invalid"),
+    }
+}
+
+fn ltl_label_lifecycle_audit_event(label: &LtlGeneratedLabel, operation: &str) -> String {
+    format!(
+        "ltl_label_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        label.order_id,
+        label.label_id,
+        label
+            .piece_id
+            .as_deref()
+            .unwrap_or(label.label_scope.as_str()),
+        label.format,
+        label.actor,
+        label.last_action_at
+    )
+}
+
+fn ltl_freight_hierarchy_unit_type_valid(unit_type: &str) -> bool {
+    matches!(unit_type.trim(), "pallet" | "carton" | "piece")
+}
+
+fn ltl_freight_hierarchy_line_total(
+    freight_lines: &[LtlFreightLineItem],
+    field: &str,
+) -> Result<i64, &'static str> {
+    freight_lines
+        .iter()
+        .map(|line| {
+            let value = if field == "pieces" {
+                line.pieces.trim()
+            } else {
+                line.weight.trim()
+            };
+            value
+                .parse::<i64>()
+                .map_err(|_| "ltl_freight_hierarchy_total_invalid")
+        })
+        .sum()
+}
+
+fn ltl_validate_freight_hierarchy(
+    input: &LtlFreightHierarchyInput,
+) -> Result<LtlFreightHierarchyState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_freight_hierarchy_order_required");
+    }
+    if input.handling_units.is_empty() {
+        return Err("ltl_freight_hierarchy_unit_required");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_freight_hierarchy_actor_required");
+    }
+
+    let unit_ids = input
+        .handling_units
+        .iter()
+        .map(|unit| unit.unit_id.trim().to_string())
+        .collect::<Vec<_>>();
+    for unit in &input.handling_units {
+        if unit.unit_id.trim().is_empty()
+            || unit.piece_count <= 0
+            || unit.weight_lbs <= 0
+            || unit.length_in <= 0
+            || unit.width_in <= 0
+            || unit.height_in <= 0
+        {
+            return Err("ltl_freight_hierarchy_unit_required");
+        }
+        if !ltl_freight_hierarchy_unit_type_valid(&unit.unit_type) {
+            return Err("ltl_freight_hierarchy_unit_type_invalid");
+        }
+        if let Some(parent_id) = unit.parent_id.as_deref() {
+            if !unit_ids.iter().any(|id| id == parent_id.trim()) {
+                return Err("ltl_freight_hierarchy_parent_missing");
+            }
+        }
+    }
+
+    let top_level_units = input
+        .handling_units
+        .iter()
+        .filter(|unit| unit.parent_id.as_deref().unwrap_or("").trim().is_empty())
+        .collect::<Vec<_>>();
+    let total_pieces = top_level_units.iter().map(|unit| unit.piece_count).sum();
+    let total_weight_lbs = top_level_units.iter().map(|unit| unit.weight_lbs).sum();
+    let freight_line_pieces = ltl_freight_hierarchy_line_total(&input.freight_lines, "pieces")?;
+    let freight_line_weight_lbs = ltl_freight_hierarchy_line_total(&input.freight_lines, "weight")?;
+    let mut blockers = Vec::new();
+    if total_pieces != freight_line_pieces {
+        blockers.push("freight_hierarchy_piece_total_mismatch".to_string());
+    }
+    if total_weight_lbs != freight_line_weight_lbs {
+        blockers.push("freight_hierarchy_weight_total_mismatch".to_string());
+    }
+    let label_ids = input
+        .handling_units
+        .iter()
+        .flat_map(|unit| unit.label_ids.clone())
+        .collect::<Vec<_>>();
+
+    Ok(LtlFreightHierarchyState {
+        order_id: order_id.to_string(),
+        unit_count: input.handling_units.len(),
+        total_pieces,
+        total_weight_lbs,
+        freight_line_pieces,
+        freight_line_weight_lbs,
+        label_ids,
+        validation_state: if blockers.is_empty() {
+            "valid"
+        } else {
+            "blocked"
+        }
+        .to_string(),
+        blockers,
+        actor: input.actor.trim().to_string(),
+        route: ltl_order_freight_hierarchy_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_freight_hierarchy_audit_event(state: &LtlFreightHierarchyState, operation: &str) -> String {
+    format!(
+        "ltl_freight_hierarchy_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.unit_count,
+        state.total_pieces,
+        state.total_weight_lbs,
+        state.validation_state,
+        state.actor
+    )
+}
+
+fn ltl_validate_hazmat_documentation(
+    input: &LtlHazmatDocumentationInput,
+) -> Result<LtlHazmatDocumentationState, &'static str> {
+    let order_id = input.order_id.trim();
+    let un_number = input.un_number.trim();
+    let packing_group = input.packing_group.trim();
+    let hazard_class = input.hazard_class.trim();
+    let emergency_contact = input.emergency_contact.trim();
+    let actor = input.actor.trim();
+    if order_id.is_empty() {
+        return Err("ltl_hazmat_order_required");
+    }
+    if actor.is_empty() {
+        return Err("ltl_hazmat_actor_required");
+    }
+
+    let hazmat_required = input.freight_lines.iter().any(|line| line.hazardous);
+    let mut blockers = Vec::new();
+    let mut required_documents = Vec::new();
+    if hazmat_required {
+        required_documents.push("sds".to_string());
+        required_documents.push("hazmat_declaration".to_string());
+        if un_number.is_empty() {
+            return Err("ltl_hazmat_un_number_required");
+        }
+        if packing_group.is_empty() {
+            return Err("ltl_hazmat_packing_group_required");
+        }
+        if hazard_class.is_empty() {
+            return Err("ltl_hazmat_hazard_class_required");
+        }
+        if emergency_contact.is_empty() {
+            return Err("ltl_hazmat_emergency_contact_required");
+        }
+        if input.sds_document_id.trim().is_empty() {
+            blockers.push("hazmat_sds_required".to_string());
+        }
+        if input
+            .hazmat_document_ids
+            .iter()
+            .all(|document_id| document_id.trim().is_empty())
+        {
+            blockers.push("hazmat_document_required".to_string());
+        }
+        if !input.carrier_supports_hazmat {
+            blockers.push("hazmat_carrier_incompatible".to_string());
+        }
+    }
+
+    let validation_state = if blockers.is_empty() {
+        "valid".to_string()
+    } else {
+        "blocked".to_string()
+    };
+    let documentation_complete = hazmat_required
+        && !blockers.iter().any(|blocker| {
+            blocker == "hazmat_sds_required" || blocker == "hazmat_document_required"
+        });
+
+    Ok(LtlHazmatDocumentationState {
+        order_id: order_id.to_string(),
+        un_number: un_number.to_string(),
+        packing_group: packing_group.to_string(),
+        hazard_class: hazard_class.to_string(),
+        emergency_contact: emergency_contact.to_string(),
+        sds_document_id: input.sds_document_id.trim().to_string(),
+        hazmat_document_ids: input
+            .hazmat_document_ids
+            .iter()
+            .map(|document_id| document_id.trim().to_string())
+            .filter(|document_id| !document_id.is_empty())
+            .collect(),
+        required_documents,
+        hazmat_required,
+        documentation_complete,
+        carrier: input.carrier.trim().to_string(),
+        carrier_compatible: !hazmat_required || input.carrier_supports_hazmat,
+        validation_state,
+        blockers,
+        actor: actor.to_string(),
+        route: ltl_order_hazmat_validation_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_hazmat_documentation_audit_event(
+    state: &LtlHazmatDocumentationState,
+    operation: &str,
+) -> String {
+    format!(
+        "ltl_hazmat_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.un_number,
+        state.hazard_class,
+        state.packing_group,
+        state.validation_state,
+        state.actor
     )
 }
 
@@ -12372,6 +13653,289 @@ mod tests {
     }
 
     #[test]
+    fn ltl_quote_to_order_conversion_preserves_quote_approval_service_and_audits() {
+        assert_eq!(
+            ltl_order_quote_conversion_route(":quote_id"),
+            "/api/ltl/orders/quotes/:quote_id/convert"
+        );
+
+        let conversion = LtlQuoteToOrderConversionInput {
+            quote_id: "customer-quote-88".to_string(),
+            quote_version: "v3".to_string(),
+            customer: "Saber Customer".to_string(),
+            shipper: "Dallas Dock".to_string(),
+            consignee: "Austin Receiver".to_string(),
+            pickup_date: "2026-06-15".to_string(),
+            freight_summary: "4 pallets / 1800 lb / class 70".to_string(),
+            selected_carrier: "Carrier A".to_string(),
+            selected_service: "standard_ltl".to_string(),
+            rate_id: "rate-200".to_string(),
+            customer_approval_state: "approved".to_string(),
+            approved_by: Some("customer@saber.example".to_string()),
+            approved_at: Some("2026-06-01T14:00:00Z".to_string()),
+            actor: "ops@saber.example".to_string(),
+        };
+
+        let order = ltl_convert_quote_to_order(&conversion).expect("quote conversion validates");
+        assert_eq!(order.order_id, "ltl-from-customer-quote-88-v3");
+        assert_eq!(order.quote_id, "customer-quote-88");
+        assert_eq!(order.quote_version, "v3");
+        assert_eq!(order.customer_approval_state, "approved");
+        assert_eq!(order.approved_by.as_deref(), Some("customer@saber.example"));
+        assert_eq!(order.selected_service, "standard_ltl");
+        assert_eq!(order.selected_carrier, "Carrier A");
+        assert_eq!(order.status, "draft");
+        assert_eq!(order.audit_state, "audit_required");
+        assert_eq!(
+            order.route,
+            "/api/ltl/orders/quotes/customer-quote-88/convert"
+        );
+        assert_eq!(
+            ltl_quote_to_order_conversion_audit_event(&order),
+            "ltl_quote_to_order_conversion:customer-quote-88:v3:ltl-from-customer-quote-88-v3:standard_ltl:approved:ops@saber.example"
+        );
+
+        let unapproved = LtlQuoteToOrderConversionInput {
+            customer_approval_state: "approval_required".to_string(),
+            approved_by: None,
+            approved_at: None,
+            ..conversion.clone()
+        };
+        assert_eq!(
+            ltl_convert_quote_to_order(&unapproved),
+            Err("ltl_quote_conversion_customer_approval_required")
+        );
+
+        let missing_service = LtlQuoteToOrderConversionInput {
+            selected_service: " ".to_string(),
+            ..conversion.clone()
+        };
+        assert_eq!(
+            ltl_convert_quote_to_order(&missing_service),
+            Err("ltl_quote_conversion_service_required")
+        );
+
+        let missing_freight = LtlQuoteToOrderConversionInput {
+            freight_summary: " ".to_string(),
+            ..conversion
+        };
+        assert_eq!(
+            ltl_convert_quote_to_order(&missing_freight),
+            Err("ltl_quote_conversion_freight_required")
+        );
+    }
+
+    #[test]
+    fn ltl_customer_approval_workflow_records_approver_blocks_release_and_audits() {
+        assert_eq!(
+            ltl_order_customer_approvals_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-approvals"
+        );
+        assert_eq!(
+            ltl_order_customer_approval_decision_route(":order_id", ":approval_id"),
+            "/api/ltl/orders/:order_id/customer-approvals/:approval_id/decision"
+        );
+
+        let request = LtlCustomerApprovalRequest {
+            order_id: "ltl-101".to_string(),
+            approval_id: "approval-quote-77".to_string(),
+            approval_type: "quote".to_string(),
+            subject: "Customer quote 77".to_string(),
+            required: true,
+            approval_state: "pending".to_string(),
+            approver: None,
+            approved_at: None,
+            approval_method: None,
+            approval_note: None,
+            actor: "ops@saber.example".to_string(),
+        };
+        let pending = ltl_record_customer_approval(&request).expect("pending approval validates");
+        assert_eq!(pending.approval_type, "quote");
+        assert_eq!(pending.release_state, "blocked");
+        assert!(!pending.can_tender);
+        assert!(!pending.can_approve_billing);
+        assert_eq!(pending.blockers, vec!["customer_approval_required:quote"]);
+
+        let service = LtlCustomerApprovalRequest {
+            approval_id: "approval-service-11".to_string(),
+            approval_type: "service_level".to_string(),
+            subject: "Guaranteed AM".to_string(),
+            ..request.clone()
+        };
+        let accessorial = LtlCustomerApprovalRequest {
+            approval_id: "approval-accessorial-12".to_string(),
+            approval_type: "accessorial".to_string(),
+            subject: "Inside delivery".to_string(),
+            ..request.clone()
+        };
+        let rebill = LtlCustomerApprovalRequest {
+            approval_id: "approval-rebill-13".to_string(),
+            approval_type: "rebill".to_string(),
+            subject: "Customer rebill".to_string(),
+            ..request.clone()
+        };
+        let gate = ltl_customer_approval_release_gate(&[
+            pending.clone(),
+            ltl_record_customer_approval(&service).expect("service approval validates"),
+            ltl_record_customer_approval(&accessorial).expect("accessorial approval validates"),
+            ltl_record_customer_approval(&rebill).expect("rebill approval validates"),
+        ]);
+        assert_eq!(
+            gate.blockers,
+            vec![
+                "customer_approval_required:quote",
+                "customer_approval_required:service_level",
+                "customer_approval_required:accessorial",
+                "customer_approval_required:rebill"
+            ]
+        );
+        assert!(!gate.can_tender);
+        assert!(!gate.can_approve_billing);
+
+        let approved = ltl_decide_customer_approval(
+            &pending,
+            "approved",
+            "customer@saber.example",
+            "2026-06-01T14:00:00Z",
+            "portal",
+            "Approved quote and service",
+        )
+        .expect("approval decision validates");
+        assert_eq!(approved.approval_state, "approved");
+        assert_eq!(approved.release_state, "released");
+        assert_eq!(approved.approver.as_deref(), Some("customer@saber.example"));
+        assert_eq!(
+            approved.approved_at.as_deref(),
+            Some("2026-06-01T14:00:00Z")
+        );
+        assert_eq!(approved.approval_method.as_deref(), Some("portal"));
+        assert_eq!(
+            approved.approval_note.as_deref(),
+            Some("Approved quote and service")
+        );
+        assert!(approved.can_tender);
+        assert!(approved.can_approve_billing);
+        assert!(approved.blockers.is_empty());
+        assert_eq!(
+            ltl_customer_approval_audit_event(&approved, "decision"),
+            "ltl_customer_approval_decision:ltl-101:approval-quote-77:quote:approved:customer@saber.example"
+        );
+
+        let carrier = LtlCustomerApprovalRequest {
+            approval_type: "carrier".to_string(),
+            ..request.clone()
+        };
+        assert!(ltl_record_customer_approval(&carrier).is_ok());
+
+        let invalid_type = LtlCustomerApprovalRequest {
+            approval_type: "margin".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_customer_approval(&invalid_type),
+            Err("ltl_customer_approval_type_invalid")
+        );
+        assert_eq!(
+            ltl_decide_customer_approval(&pending, "approved", "", "", "portal", "Approved"),
+            Err("ltl_customer_approval_approver_required")
+        );
+    }
+
+    #[test]
+    fn ltl_spot_and_manual_quote_workflow_captures_carrier_contact_amount_evidence_and_audit() {
+        assert_eq!(
+            ltl_order_manual_quotes_route(":order_id"),
+            "/api/ltl/orders/:order_id/manual-quotes"
+        );
+        assert_eq!(
+            ltl_order_manual_quote_selection_route(":order_id", ":manual_quote_id"),
+            "/api/ltl/orders/:order_id/manual-quotes/:manual_quote_id/select"
+        );
+
+        let request = LtlManualQuoteRequest {
+            order_id: "ltl-101".to_string(),
+            manual_quote_id: "manual-quote-55".to_string(),
+            quote_source: "spot_quote".to_string(),
+            carrier: "Carrier A".to_string(),
+            carrier_contact: "spotdesk@carrier.example".to_string(),
+            quoted_amount_cents: 125_000,
+            service_level: "standard_ltl".to_string(),
+            expires_at: "2026-06-05T17:00:00Z".to_string(),
+            evidence_document_ids: vec!["doc-rate-email-1".to_string()],
+            evidence_note: "Carrier emailed spot quote".to_string(),
+            permission_granted: true,
+            actor: "pricing@saber.example".to_string(),
+        };
+
+        let quote = ltl_record_manual_quote(&request).expect("manual quote validates");
+        assert_eq!(quote.quote_source, "spot_quote");
+        assert_eq!(quote.carrier_contact, "spotdesk@carrier.example");
+        assert_eq!(quote.quoted_amount_cents, 125_000);
+        assert_eq!(quote.service_level, "standard_ltl");
+        assert_eq!(quote.expires_at, "2026-06-05T17:00:00Z");
+        assert_eq!(quote.evidence_count, 1);
+        assert_eq!(quote.quote_state, "available");
+        assert_eq!(quote.audit_state, "audit_required");
+        assert_eq!(
+            ltl_manual_quote_audit_event(&quote, "record"),
+            "ltl_manual_quote_record:ltl-101:manual-quote-55:spot_quote:Carrier A:125000:pricing@saber.example"
+        );
+
+        let selected =
+            ltl_select_manual_quote(&quote, "2026-06-01T12:00:00Z", "pricing@saber.example")
+                .expect("manual quote selection validates");
+        assert_eq!(selected.selection_state, "selected");
+        assert_eq!(
+            selected.route,
+            "/api/ltl/orders/ltl-101/manual-quotes/manual-quote-55/select"
+        );
+        assert_eq!(
+            ltl_manual_quote_audit_event(&selected, "select"),
+            "ltl_manual_quote_select:ltl-101:manual-quote-55:spot_quote:Carrier A:125000:pricing@saber.example"
+        );
+
+        let manual = LtlManualQuoteRequest {
+            quote_source: "manual_quote".to_string(),
+            manual_quote_id: "manual-quote-56".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_manual_quote(&manual)
+                .expect("manual quote source validates")
+                .quote_source,
+            "manual_quote"
+        );
+
+        let missing_permission = LtlManualQuoteRequest {
+            permission_granted: false,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_manual_quote(&missing_permission),
+            Err("ltl_manual_quote_permission_required")
+        );
+
+        let missing_evidence = LtlManualQuoteRequest {
+            evidence_document_ids: Vec::new(),
+            evidence_note: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_manual_quote(&missing_evidence),
+            Err("ltl_manual_quote_evidence_required")
+        );
+
+        let expired = LtlManualQuoteRequest {
+            expires_at: " ".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_record_manual_quote(&expired),
+            Err("ltl_manual_quote_expiration_required")
+        );
+    }
+
+    #[test]
     fn ltl_tariff_rules_engine_applies_deficit_minimum_fak_class_exception_and_customer_pricing() {
         assert_eq!(
             ltl_order_tariff_rules_route(":order_id"),
@@ -12568,6 +14132,104 @@ mod tests {
         );
         assert!(ltl_rate_selection_allowed(&comparison[0]));
         assert!(!ltl_rate_selection_allowed(&comparison[2]));
+    }
+
+    #[test]
+    fn ltl_rate_expiration_rerating_marks_stale_rates_and_blocks_tender_until_refreshed() {
+        assert_eq!(
+            ltl_order_rate_expiration_route(":order_id"),
+            "/api/ltl/orders/:order_id/rate-expiration"
+        );
+        assert_eq!(
+            ltl_order_rate_rerate_route(":order_id"),
+            "/api/ltl/orders/:order_id/rate-expiration/rerate"
+        );
+
+        let active = LtlRateExpirationInput {
+            order_id: "ltl-101".to_string(),
+            quote_id: "quote-100".to_string(),
+            rate_id: "rate-200".to_string(),
+            rate_expires_at: "2026-06-05T12:00:00Z".to_string(),
+            current_time: "2026-06-01T12:00:00Z".to_string(),
+            freight_changed: false,
+            pickup_date_changed: false,
+            accessorials_changed: false,
+            carrier_changed: false,
+            quote_expiration_changed: false,
+            override_stale_or_expired_rate: false,
+            actor: "pricing@saber.example".to_string(),
+        };
+        let active_state = ltl_evaluate_rate_expiration(&active).expect("active rate validates");
+        assert_eq!(active_state.rate_state, "active");
+        assert_eq!(active_state.rerate_state, "current");
+        assert!(active_state.can_tender);
+        assert!(active_state.blockers.is_empty());
+
+        let stale = LtlRateExpirationInput {
+            freight_changed: true,
+            pickup_date_changed: true,
+            ..active.clone()
+        };
+        let stale_state = ltl_evaluate_rate_expiration(&stale).expect("stale rate validates");
+        assert_eq!(stale_state.rate_state, "stale");
+        assert_eq!(stale_state.rerate_state, "rerate_required");
+        assert_eq!(
+            stale_state.change_reasons,
+            vec!["freight_changed", "pickup_date_changed"]
+        );
+        assert_eq!(stale_state.blockers, vec!["rate_rerate_required"]);
+        assert!(!stale_state.can_tender);
+        assert_eq!(
+            ltl_rate_expiration_audit_event(&stale_state, "evaluate"),
+            "ltl_rate_expiration_evaluate:ltl-101:quote-100:rate-200:stale:pricing@saber.example"
+        );
+
+        let expired = LtlRateExpirationInput {
+            current_time: "2026-06-06T12:00:00Z".to_string(),
+            ..active.clone()
+        };
+        let expired_state = ltl_evaluate_rate_expiration(&expired).expect("expired rate validates");
+        assert_eq!(expired_state.rate_state, "expired");
+        assert_eq!(expired_state.blockers, vec!["rate_expired"]);
+        assert!(!expired_state.can_tender);
+
+        let overridden = LtlRateExpirationInput {
+            current_time: "2026-06-06T12:00:00Z".to_string(),
+            override_stale_or_expired_rate: true,
+            ..active.clone()
+        };
+        let override_state =
+            ltl_evaluate_rate_expiration(&overridden).expect("override rate validates");
+        assert_eq!(override_state.rate_state, "expired_override");
+        assert!(override_state.can_tender);
+        assert!(override_state.blockers.is_empty());
+
+        let refreshed = ltl_record_rate_rerate(
+            &stale_state,
+            "quote-101",
+            "rate-201",
+            "2026-06-08T12:00:00Z",
+            "pricing@saber.example",
+        )
+        .expect("rerate validates");
+        assert_eq!(refreshed.quote_id, "quote-101");
+        assert_eq!(refreshed.rate_id, "rate-201");
+        assert_eq!(refreshed.rate_state, "active");
+        assert_eq!(refreshed.rerate_state, "refreshed");
+        assert!(refreshed.can_tender);
+        assert_eq!(
+            ltl_rate_expiration_audit_event(&refreshed, "rerate"),
+            "ltl_rate_expiration_rerate:ltl-101:quote-101:rate-201:active:pricing@saber.example"
+        );
+
+        let missing_rate = LtlRateExpirationInput {
+            rate_id: " ".to_string(),
+            ..active
+        };
+        assert_eq!(
+            ltl_evaluate_rate_expiration(&missing_rate),
+            Err("ltl_rate_expiration_rate_required")
+        );
     }
 
     #[test]
@@ -13429,6 +15091,329 @@ mod tests {
         assert_eq!(
             ltl_generate_label_with_format(&missing_template),
             Err("ltl_label_carrier_template_required")
+        );
+    }
+
+    #[test]
+    fn ltl_multi_piece_label_management_generates_regenerates_voids_reprints_and_audits() {
+        assert_eq!(
+            ltl_order_label_void_route(":order_id", ":label_id"),
+            "/api/ltl/orders/:order_id/labels/:label_id/void"
+        );
+        assert_eq!(
+            ltl_order_label_reprint_route(":order_id", ":label_id"),
+            "/api/ltl/orders/:order_id/labels/:label_id/reprint"
+        );
+
+        let requests = vec![
+            LtlLabelFormatRequest {
+                order_id: "ltl-100".to_string(),
+                carrier: "Carrier A".to_string(),
+                pro_number: "PRO-CONF-123".to_string(),
+                format: "4x6".to_string(),
+                label_scope: "carton".to_string(),
+                piece_id: Some("CTN-01".to_string()),
+                carrier_template_id: None,
+                generated_document_link: "/api/ltl/orders/ltl-100/documents/label-ctn-01"
+                    .to_string(),
+                actor: "docs@saber.example".to_string(),
+                generated_at: "2026-06-01T15:00:00Z".to_string(),
+            },
+            LtlLabelFormatRequest {
+                piece_id: Some("CTN-02".to_string()),
+                generated_document_link: "/api/ltl/orders/ltl-100/documents/label-ctn-02"
+                    .to_string(),
+                ..Default::default()
+            },
+        ];
+        let labels =
+            ltl_generate_multi_piece_labels(&requests).expect("multi-piece labels validate");
+        assert_eq!(labels.len(), 2);
+        assert_eq!(
+            labels
+                .iter()
+                .map(|label| (
+                    label.label_id.as_str(),
+                    label.piece_id.as_deref(),
+                    label.format.as_str(),
+                    label.label_state.as_str(),
+                    label.actor.as_str(),
+                    label.last_action_at.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "ltl-100-label-4x6-CTN-01-1",
+                    Some("CTN-01"),
+                    "4x6",
+                    "generated",
+                    "docs@saber.example",
+                    "2026-06-01T15:00:00Z",
+                ),
+                (
+                    "ltl-100-label-4x6-CTN-02-1",
+                    Some("CTN-02"),
+                    "4x6",
+                    "generated",
+                    "docs@saber.example",
+                    "2026-06-01T15:00:00Z",
+                ),
+            ]
+        );
+
+        let regenerated = ltl_label_lifecycle_action(
+            &labels[0],
+            "regenerate",
+            "docs@saber.example",
+            "2026-06-01T16:00:00Z",
+        )
+        .expect("label regenerate validates");
+        assert_eq!(regenerated.label_state, "regenerated");
+        assert_eq!(regenerated.generation_count, 2);
+        assert_eq!(
+            regenerated.regenerated_from.as_deref(),
+            Some("ltl-100-label-4x6-CTN-01-1")
+        );
+
+        let reprinted = ltl_label_lifecycle_action(
+            &regenerated,
+            "reprint",
+            "docs@saber.example",
+            "2026-06-01T16:15:00Z",
+        )
+        .expect("label reprint validates");
+        assert_eq!(reprinted.label_state, "reprinted");
+        assert_eq!(reprinted.reprint_count, 1);
+        assert_eq!(reprinted.generation_count, 2);
+        assert_eq!(
+            ltl_label_lifecycle_audit_event(&reprinted, "reprint"),
+            "ltl_label_reprint:ltl-100:ltl-100-label-4x6-CTN-01-2:CTN-01:4x6:docs@saber.example:2026-06-01T16:15:00Z"
+        );
+
+        let voided = ltl_label_lifecycle_action(
+            &reprinted,
+            "void",
+            "docs@saber.example",
+            "2026-06-01T16:30:00Z",
+        )
+        .expect("label void validates");
+        assert_eq!(voided.label_state, "voided");
+        assert_eq!(voided.voided_by.as_deref(), Some("docs@saber.example"));
+        assert_eq!(voided.voided_at.as_deref(), Some("2026-06-01T16:30:00Z"));
+        assert!(!ltl_label_can_reprint(&voided));
+        assert_eq!(
+            ltl_label_lifecycle_action(
+                &voided,
+                "reprint",
+                "docs@saber.example",
+                "2026-06-01T16:45:00Z"
+            ),
+            Err("ltl_label_reprint_voided")
+        );
+    }
+
+    #[test]
+    fn ltl_pallet_carton_hierarchy_preserves_totals_labels_and_validates_freight_lines() {
+        assert_eq!(
+            ltl_order_freight_hierarchy_route(":order_id"),
+            "/api/ltl/orders/:order_id/freight-hierarchy"
+        );
+
+        let freight_lines = vec![LtlFreightLineItem {
+            pieces: "6".to_string(),
+            package_type: "carton".to_string(),
+            weight: "300".to_string(),
+            length: "20".to_string(),
+            width: "16".to_string(),
+            height: "12".to_string(),
+            nmfc: "123456".to_string(),
+            freight_class: "70".to_string(),
+            commodity: "Fixtures".to_string(),
+            stackable: false,
+            hazardous: false,
+            temperature: false,
+        }];
+        let hierarchy = LtlFreightHierarchyInput {
+            order_id: "ltl-100".to_string(),
+            handling_units: vec![
+                LtlFreightHierarchyUnit {
+                    unit_id: "PAL-01".to_string(),
+                    unit_type: "pallet".to_string(),
+                    parent_id: None,
+                    piece_count: 4,
+                    weight_lbs: 200,
+                    length_in: 48,
+                    width_in: 40,
+                    height_in: 54,
+                    label_ids: vec!["label-pal-01".to_string()],
+                },
+                LtlFreightHierarchyUnit {
+                    unit_id: "CTN-01".to_string(),
+                    unit_type: "carton".to_string(),
+                    parent_id: Some("PAL-01".to_string()),
+                    piece_count: 2,
+                    weight_lbs: 100,
+                    length_in: 20,
+                    width_in: 16,
+                    height_in: 12,
+                    label_ids: vec!["label-ctn-01".to_string()],
+                },
+                LtlFreightHierarchyUnit {
+                    unit_id: "CTN-02".to_string(),
+                    unit_type: "carton".to_string(),
+                    parent_id: Some("PAL-01".to_string()),
+                    piece_count: 2,
+                    weight_lbs: 100,
+                    length_in: 20,
+                    width_in: 16,
+                    height_in: 12,
+                    label_ids: vec!["label-ctn-02".to_string()],
+                },
+                LtlFreightHierarchyUnit {
+                    unit_id: "PCS-01".to_string(),
+                    unit_type: "piece".to_string(),
+                    parent_id: None,
+                    piece_count: 2,
+                    weight_lbs: 100,
+                    length_in: 18,
+                    width_in: 12,
+                    height_in: 10,
+                    label_ids: vec!["label-pcs-01".to_string()],
+                },
+            ],
+            freight_lines: freight_lines.clone(),
+            actor: "ops@saber.example".to_string(),
+        };
+        let state = ltl_validate_freight_hierarchy(&hierarchy).expect("hierarchy validates");
+        assert_eq!(state.total_pieces, 6);
+        assert_eq!(state.total_weight_lbs, 300);
+        assert_eq!(state.freight_line_pieces, 6);
+        assert_eq!(state.freight_line_weight_lbs, 300);
+        assert_eq!(state.validation_state, "valid");
+        assert!(state.blockers.is_empty());
+        assert_eq!(
+            state.label_ids,
+            vec![
+                "label-pal-01",
+                "label-ctn-01",
+                "label-ctn-02",
+                "label-pcs-01"
+            ]
+        );
+        assert_eq!(
+            ltl_freight_hierarchy_audit_event(&state, "validate"),
+            "ltl_freight_hierarchy_validate:ltl-100:4:6:300:valid:ops@saber.example"
+        );
+
+        let mismatched = LtlFreightHierarchyInput {
+            freight_lines: vec![LtlFreightLineItem {
+                pieces: "5".to_string(),
+                ..freight_lines[0].clone()
+            }],
+            ..hierarchy.clone()
+        };
+        assert_eq!(
+            ltl_validate_freight_hierarchy(&mismatched)
+                .expect("mismatch returns blocked state")
+                .blockers,
+            vec!["freight_hierarchy_piece_total_mismatch"]
+        );
+
+        let invalid_parent = LtlFreightHierarchyInput {
+            handling_units: vec![LtlFreightHierarchyUnit {
+                parent_id: Some("MISSING-PALLET".to_string()),
+                ..hierarchy.handling_units[1].clone()
+            }],
+            ..hierarchy
+        };
+        assert_eq!(
+            ltl_validate_freight_hierarchy(&invalid_parent),
+            Err("ltl_freight_hierarchy_parent_missing")
+        );
+    }
+
+    #[test]
+    fn ltl_hazmat_documentation_captures_required_fields_and_blocks_incompatible_carriers() {
+        assert_eq!(
+            ltl_order_hazmat_documents_route(":order_id"),
+            "/api/ltl/orders/:order_id/hazmat-documents"
+        );
+        assert_eq!(
+            ltl_order_hazmat_validation_route(":order_id"),
+            "/api/ltl/orders/:order_id/hazmat-documents/validate"
+        );
+
+        let freight_lines = vec![LtlFreightLineItem {
+            pieces: "2".to_string(),
+            package_type: "drum".to_string(),
+            weight: "450".to_string(),
+            length: "24".to_string(),
+            width: "24".to_string(),
+            height: "36".to_string(),
+            nmfc: "456789".to_string(),
+            freight_class: "85".to_string(),
+            commodity: "Flammable adhesive".to_string(),
+            stackable: false,
+            hazardous: true,
+            temperature: false,
+        }];
+        let request = LtlHazmatDocumentationInput {
+            order_id: "ltl-200".to_string(),
+            un_number: "UN1133".to_string(),
+            packing_group: "II".to_string(),
+            hazard_class: "3".to_string(),
+            emergency_contact: "CHEMTREC 800-424-9300".to_string(),
+            sds_document_id: "doc-sds-1133".to_string(),
+            hazmat_document_ids: vec!["doc-hazmat-declaration-1".to_string()],
+            freight_lines: freight_lines.clone(),
+            carrier: "Hazmat Carrier".to_string(),
+            carrier_supports_hazmat: true,
+            actor: "ops@saber.example".to_string(),
+        };
+
+        let state =
+            ltl_validate_hazmat_documentation(&request).expect("hazmat documentation validates");
+        assert!(state.hazmat_required);
+        assert!(state.documentation_complete);
+        assert!(state.carrier_compatible);
+        assert_eq!(state.validation_state, "valid");
+        assert!(state.blockers.is_empty());
+        assert_eq!(state.required_documents, vec!["sds", "hazmat_declaration"]);
+        assert_eq!(
+            ltl_hazmat_documentation_audit_event(&state, "validate"),
+            "ltl_hazmat_validate:ltl-200:UN1133:3:II:valid:ops@saber.example"
+        );
+
+        let missing_documents = LtlHazmatDocumentationInput {
+            sds_document_id: " ".to_string(),
+            hazmat_document_ids: Vec::new(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_validate_hazmat_documentation(&missing_documents)
+                .expect("missing documents returns blocked state")
+                .blockers,
+            vec!["hazmat_sds_required", "hazmat_document_required"]
+        );
+
+        let incompatible_carrier = LtlHazmatDocumentationInput {
+            carrier_supports_hazmat: false,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_validate_hazmat_documentation(&incompatible_carrier)
+                .expect("carrier incompatibility returns blocked state")
+                .blockers,
+            vec!["hazmat_carrier_incompatible"]
+        );
+
+        let missing_un = LtlHazmatDocumentationInput {
+            un_number: " ".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_validate_hazmat_documentation(&missing_un),
+            Err("ltl_hazmat_un_number_required")
         );
     }
 
@@ -16183,6 +18168,7 @@ mod tests {
                 "cancellation",
                 "route_contract",
                 "rating",
+                "rate_expiration",
                 "dimensional_rating",
                 "linear_feet",
                 "volume_quote",
@@ -16191,8 +18177,13 @@ mod tests {
                 "customer_routing_constraints",
                 "carrier_credentials",
                 "label_format",
+                "freight_hierarchy",
+                "hazmat_documentation",
                 "provider_integrations",
                 "customer_quote_expiration",
+                "quote_conversion",
+                "customer_approval",
+                "manual_quote",
                 "appointment_management",
                 "tendering",
                 "exception",
@@ -16230,6 +18221,8 @@ mod tests {
             "/ltl-orders",
             "/api/ltl/orders",
             "/api/ltl/orders/rates",
+            "/api/ltl/orders/:order_id/rate-expiration",
+            "/api/ltl/orders/:order_id/rate-expiration/rerate",
             "/api/ltl/orders/:order_id/dimensional-rating",
             "/api/ltl/orders/:order_id/linear-feet",
             "/api/ltl/orders/:order_id/volume-quotes",
@@ -16244,12 +18237,22 @@ mod tests {
             "/api/ltl/orders/:order_id/carrier-credentials/validate",
             "/api/ltl/orders/:order_id/labels",
             "/api/ltl/orders/:order_id/labels/:label_id/regenerate",
+            "/api/ltl/orders/:order_id/labels/:label_id/void",
+            "/api/ltl/orders/:order_id/labels/:label_id/reprint",
+            "/api/ltl/orders/:order_id/freight-hierarchy",
+            "/api/ltl/orders/:order_id/hazmat-documents",
+            "/api/ltl/orders/:order_id/hazmat-documents/validate",
             "/api/ltl/orders/:order_id/providers/edi",
             "/api/ltl/orders/:order_id/providers/edi/:transaction",
             "/api/ltl/orders/:order_id/providers/api/:flow",
             "/api/ltl/orders/:order_id/customer-quote-expiration",
             "/api/ltl/orders/:order_id/customer-quote-expiration/refresh",
             "/api/ltl/orders/:order_id/customer-quote-expiration/approval",
+            "/api/ltl/orders/quotes/:quote_id/convert",
+            "/api/ltl/orders/:order_id/customer-approvals",
+            "/api/ltl/orders/:order_id/customer-approvals/:approval_id/decision",
+            "/api/ltl/orders/:order_id/manual-quotes",
+            "/api/ltl/orders/:order_id/manual-quotes/:manual_quote_id/select",
             "/api/ltl/orders/:order_id/lifecycle-transitions",
             "/api/ltl/orders/:order_id/cancel",
             "/api/ltl/orders/:order_id/appointments",

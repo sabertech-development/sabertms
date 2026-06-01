@@ -3432,15 +3432,27 @@ pub fn EdiPage() -> impl IntoView {
             >
                 <section class="work-area edi-work-area">
                     <nav class="queue-tabs" aria-label="EDI tender queues">
-                        {EDI_TENDER_TABS.iter().enumerate().map(|(index, tab)| view! {
-                            <button
-                                type="button"
-                                class:active=move || index == 0
-                                aria-current=if index == 0 { "page" } else { "false" }
-                                aria-label=format!("Show {tab} EDI tenders")
-                            >
-                                {*tab}
-                            </button>
+                        {EDI_TENDER_TABS.iter().map(|tab| {
+                            let tab_filter = edi_tender_tab_filter(tab).unwrap_or("new_tenders");
+                            let selected = selected_view;
+                            let scope = user_scope;
+                            view! {
+                                <button
+                                    type="button"
+                                    class:active=move || selected.get() == tab_filter
+                                    aria-current=move || if selected.get() == tab_filter { "page" } else { "false" }
+                                    aria-label=format!("Show {tab} EDI tenders")
+                                    on:click=move |_| {
+                                        let mut selected_view_id = selected.get_untracked();
+                                        if edi_apply_tender_tab(tab, &mut selected_view_id) {
+                                            selected.set(selected_view_id);
+                                            edi_save_selected_view(&scope.get_untracked(), tab_filter);
+                                        }
+                                    }
+                                >
+                                    {*tab}
+                                </button>
+                            }
                         }).collect_view()}
                     </nav>
                     <div class="grid-header">
@@ -4703,6 +4715,26 @@ fn edi_apply_saved_view_with_custom(
         .filter(|row| edi_row_matches_saved_filter(row, &filter))
         .cloned()
         .collect()
+}
+
+fn edi_tender_tab_filter(tab: &str) -> Option<&'static str> {
+    match tab {
+        "Incoming" => Some("new_tenders"),
+        "Pending Review" => Some("pending_review"),
+        "Accepted" => Some("accepted"),
+        "Rejected" => Some("rejected"),
+        "Response Issues" => Some("failed_responses"),
+        _ => None,
+    }
+}
+
+fn edi_apply_tender_tab(tab: &str, selected_view: &mut String) -> bool {
+    let Some(filter) = edi_tender_tab_filter(tab) else {
+        return false;
+    };
+    selected_view.clear();
+    selected_view.push_str(filter);
+    true
 }
 
 fn edi_row_matches_saved_filter(row: &EdiTenderRow, filter: &str) -> bool {
@@ -12329,6 +12361,27 @@ mod tests {
                 .all(|view| !view.filter.is_empty() && !view.label.contains("Tenders")),
             "saved views should use compact operator-facing labels"
         );
+    }
+
+    #[test]
+    fn edi_tender_queue_tabs_are_clickable_saved_view_filters() {
+        assert_eq!(edi_tender_tab_filter("Incoming"), Some("new_tenders"));
+        assert_eq!(
+            edi_tender_tab_filter("Pending Review"),
+            Some("pending_review")
+        );
+        assert_eq!(edi_tender_tab_filter("Accepted"), Some("accepted"));
+        assert_eq!(edi_tender_tab_filter("Rejected"), Some("rejected"));
+        assert_eq!(
+            edi_tender_tab_filter("Response Issues"),
+            Some("failed_responses")
+        );
+
+        let mut selected = "new_tenders".to_string();
+        assert!(edi_apply_tender_tab("Rejected", &mut selected));
+        assert_eq!(selected, "rejected");
+        assert!(!edi_apply_tender_tab("Unknown", &mut selected));
+        assert_eq!(selected, "rejected");
     }
 
     #[test]
