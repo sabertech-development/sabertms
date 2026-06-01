@@ -25,7 +25,11 @@ pub fn document_template_routes() -> Router<AppState> {
             get(list_document_templates).post(create_document_template),
         )
         .route("/categories", get(list_document_template_categories))
-        .route("/merge-fields", get(list_document_template_merge_fields))
+        .route(
+            "/merge-fields",
+            get(list_document_template_merge_fields)
+                .put(save_document_template_merge_field_catalog),
+        )
         .route("/permissions", get(list_document_template_permissions))
         .route("/import", post(import_document_template_package_route))
         .route("/bulk", post(bulk_document_template_action))
@@ -370,9 +374,50 @@ pub struct DocumentTemplateMergeFieldRecord {
     pub label: &'static str,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateMergeFieldCatalogRecord {
+    pub group: String,
+    pub value: String,
+    pub label: String,
+    pub data_type: String,
+    pub source: String,
+    pub sensitivity: String,
+    pub external_visibility: bool,
+    pub example_value: String,
+    pub version: u32,
+    pub active: bool,
+    pub retired_at: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DocumentTemplateMergeFieldListResponse {
-    pub fields: Vec<DocumentTemplateMergeFieldRecord>,
+    pub fields: Vec<DocumentTemplateMergeFieldCatalogRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DocumentTemplateMergeFieldCatalogMutationRequest {
+    pub action: String,
+    pub field: DocumentTemplateMergeFieldCatalogRecord,
+    #[serde(default)]
+    pub current_catalog: Vec<DocumentTemplateMergeFieldCatalogRecord>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateMergeFieldCatalogAuditEvent {
+    pub operation: &'static str,
+    pub field_value: String,
+    pub actor: String,
+    pub version: u32,
+    pub reason: Option<String>,
+    pub route: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentTemplateMergeFieldCatalogMutationResponse {
+    pub field: DocumentTemplateMergeFieldCatalogRecord,
+    pub catalog: Vec<DocumentTemplateMergeFieldCatalogRecord>,
+    pub audit_event: DocumentTemplateMergeFieldCatalogAuditEvent,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -493,6 +538,8 @@ pub struct DocumentTemplateMergeFieldValidationResponse {
 pub struct DocumentTemplatePreviewRequest {
     pub load_id: String,
     pub template_type: String,
+    pub generation_context: Option<String>,
+    pub sample_data: Option<bool>,
     pub recipient_mode: Option<String>,
     pub recipient_controls: Option<DocumentTemplateRecipientControls>,
     pub draft: DocumentTemplateEditorDraft,
@@ -513,6 +560,8 @@ pub struct DocumentTemplatePreviewResponse {
     pub rendered_footer: String,
     pub rendered_terms: String,
     pub missing_fields: Vec<DocumentTemplatePreviewMissingField>,
+    pub sample_preview: bool,
+    pub sample_notice: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -523,6 +572,7 @@ pub struct DocumentTemplatePdfGenerationRequest {
     pub allow_inactive_generation: Option<bool>,
     pub generation_context: Option<String>,
     pub internal_only: Option<bool>,
+    pub sample_data: Option<bool>,
     pub recipient_mode: Option<String>,
     pub recipient_controls: Option<DocumentTemplateRecipientControls>,
     pub draft: DocumentTemplateEditorDraft,
@@ -655,6 +705,7 @@ pub struct DocumentTemplateDocxExportRequest {
     pub allow_inactive_generation: Option<bool>,
     pub generation_context: Option<String>,
     pub internal_only: Option<bool>,
+    pub sample_data: Option<bool>,
     pub recipient_mode: Option<String>,
     pub recipient_controls: Option<DocumentTemplateRecipientControls>,
     pub draft: DocumentTemplateEditorDraft,
@@ -1834,6 +1885,26 @@ fn document_template_api_contract_matrix() -> Vec<DocumentTemplateApiContract> {
             ],
         },
         DocumentTemplateApiContract {
+            method: "PUT",
+            path: "/api/document-templates/merge-fields",
+            action: "edit",
+            permission: "document_templates.edit",
+            audit_operation: Some("document_template_merge_field_updated"),
+            stable_errors: &[
+                "authentication_required",
+                "document_template_permission_forbidden",
+                "invalid_document_template_merge_field_catalog_action",
+                "document_template_merge_field_catalog_required",
+                "invalid_document_template_merge_field_catalog_value",
+                "invalid_document_template_merge_field_data_type",
+                "invalid_document_template_merge_field_sensitivity",
+                "document_template_merge_field_external_visibility_forbidden",
+                "document_template_merge_field_already_exists",
+                "document_template_merge_field_not_found",
+                "document_template_audit_write_failed",
+            ],
+        },
+        DocumentTemplateApiContract {
             method: "POST",
             path: "/api/document-templates/:template_id/preview",
             action: "view",
@@ -2455,6 +2526,22 @@ fn document_template_audit_operation(
         "edit" => Ok((
             "PUT /api/document-templates/:template_id/editor",
             "document_template_edited",
+        )),
+        "merge_field_create" => Ok((
+            "PUT /api/document-templates/merge-fields",
+            "document_template_merge_field_created",
+        )),
+        "merge_field_update" => Ok((
+            "PUT /api/document-templates/merge-fields",
+            "document_template_merge_field_updated",
+        )),
+        "merge_field_retire" => Ok((
+            "PUT /api/document-templates/merge-fields",
+            "document_template_merge_field_retired",
+        )),
+        "merge_field_restore" => Ok((
+            "PUT /api/document-templates/merge-fields",
+            "document_template_merge_field_restored",
         )),
         "approve" => Ok((
             "POST /api/document-templates/:template_id/approval",
@@ -5817,7 +5904,102 @@ impl DocumentTemplateRecipientMode {
     }
 }
 
-const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 54] = [
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DocumentTemplateSampleDataSurface {
+    Preview,
+    Generation,
+    ExternalSend,
+    AuditAsReal,
+}
+
+const DOCUMENT_TEMPLATE_SAMPLE_PREVIEW_NOTICE: &str =
+    "Sample preview only. Not valid for generation, send, or audit.";
+
+fn validate_document_template_sample_data_policy(
+    surface: DocumentTemplateSampleDataSurface,
+    sample_data: bool,
+) -> Result<(), &'static str> {
+    if !sample_data {
+        return Ok(());
+    }
+
+    match surface {
+        DocumentTemplateSampleDataSurface::Preview => Ok(()),
+        DocumentTemplateSampleDataSurface::Generation => {
+            Err("document_template_sample_data_generation_blocked")
+        }
+        DocumentTemplateSampleDataSurface::ExternalSend => {
+            Err("document_template_sample_data_send_blocked")
+        }
+        DocumentTemplateSampleDataSurface::AuditAsReal => {
+            Err("document_template_sample_data_audit_blocked")
+        }
+    }
+}
+
+fn document_template_request_uses_sample_data(
+    sample_data: Option<bool>,
+    generation_context: Option<&str>,
+) -> bool {
+    sample_data.unwrap_or(false)
+        || generation_context.is_some_and(|context| {
+            context
+                .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+                .any(|token| token.trim().eq_ignore_ascii_case("sample"))
+        })
+}
+
+fn document_template_sample_preview_data(
+    template_type: &str,
+) -> Result<HashMap<String, String>, &'static str> {
+    let template_type = template_type.trim();
+    if template_type.is_empty() {
+        return Err("document_template_sample_template_type_required");
+    }
+
+    Ok(HashMap::from([
+        ("load.number".to_string(), "SAMPLE-LOAD".to_string()),
+        ("load.status".to_string(), "Sample only".to_string()),
+        ("customer.name".to_string(), "Sample Customer".to_string()),
+        ("carrier.name".to_string(), "Sample Carrier".to_string()),
+        ("pricing.total_rate".to_string(), "0.00".to_string()),
+        (
+            "company.legal_name".to_string(),
+            "Sample Company".to_string(),
+        ),
+        (
+            "document.generated_at".to_string(),
+            "2026-05-31T12:00:00Z".to_string(),
+        ),
+        ("document.type".to_string(), template_type.to_string()),
+    ]))
+}
+
+fn render_document_template_preview_sample(
+    template_id: &str,
+    draft: &DocumentTemplateEditorDraft,
+    load_data: &HashMap<String, String>,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> DocumentTemplatePreviewResponse {
+    let mut preview = render_document_template_preview_for_recipient(
+        template_id,
+        "sample-design-preview",
+        draft,
+        load_data,
+        recipient_mode,
+    );
+    preview.sample_preview = true;
+    preview.sample_notice = Some(DOCUMENT_TEMPLATE_SAMPLE_PREVIEW_NOTICE.to_string());
+    preview
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DocumentTemplateFieldSensitivityLevel {
+    sensitivity: &'static str,
+    external_visibility: bool,
+}
+
+const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 55] = [
     DocumentTemplateMergeFieldRecord {
         group: "load",
         value: "load.number",
@@ -6088,6 +6270,11 @@ const DOCUMENT_TEMPLATE_MERGE_FIELDS: [DocumentTemplateMergeFieldRecord; 54] = [
         value: "accounting.internal_cost",
         label: "Internal Cost",
     },
+    DocumentTemplateMergeFieldRecord {
+        group: "compliance",
+        value: "compliance.regulatory_note",
+        label: "Regulatory Note",
+    },
 ];
 
 fn document_template_merge_field_groups() -> Vec<&'static str> {
@@ -6105,6 +6292,298 @@ fn document_template_merge_field_values() -> Vec<&'static str> {
         .iter()
         .map(|field| field.value)
         .collect()
+}
+
+fn document_template_merge_field_sensitivity(
+    field: &DocumentTemplateMergeFieldRecord,
+) -> &'static str {
+    document_template_field_sensitivity_for_value(field.value, field.group).sensitivity
+}
+
+fn document_template_field_sensitivity_for_value(
+    value: &str,
+    group: &str,
+) -> DocumentTemplateFieldSensitivityLevel {
+    let sensitivity = match value {
+        "credentials.api_key"
+        | "customer.private_contact_email"
+        | "carrier.private_contact_email" => "restricted",
+        "internal.notes" => "internal",
+        "accounting.internal_cost" => "accounting-only",
+        "compliance.regulatory_note" => "compliance-only",
+        "carrier.name" | "carrier.mc_number" | "carrier.contact_email" => "carrier-visible",
+        "pricing.margin" | "calc.margin_total" => "internal",
+        _ if group == "accounting" => "accounting-only",
+        _ if group == "compliance" => "compliance-only",
+        _ if group == "credentials" => "restricted",
+        _ if group == "internal" => "internal",
+        _ if group == "carrier" => "carrier-visible",
+        _ => "customer-visible",
+    };
+
+    DocumentTemplateFieldSensitivityLevel {
+        sensitivity,
+        external_visibility: matches!(sensitivity, "customer-visible" | "carrier-visible"),
+    }
+}
+
+fn document_template_merge_field_data_type(value: &str) -> &'static str {
+    if value.ends_with("_at") || value.ends_with("_time") {
+        "datetime"
+    } else if value.contains("amount")
+        || value.contains("cost")
+        || value.contains("rate")
+        || value.contains("total")
+        || value.contains("linehaul")
+        || value.contains("surcharge")
+        || value.contains("margin")
+    {
+        "currency"
+    } else if value.ends_with("weight") || value.ends_with("pieces") || value.ends_with("sequence")
+    {
+        "number"
+    } else {
+        "string"
+    }
+}
+
+fn document_template_merge_field_example_value(value: &str) -> &'static str {
+    match value {
+        "load.number" => "SBR-1001",
+        "load.status" => "covered",
+        "load.mode" => "truckload",
+        "stop.pickup_city" => "Chicago",
+        "stop.delivery_city" => "Dallas",
+        "stop.appointment_time" => "2026-05-31T10:00:00Z",
+        "customer.name" => "Acme Foods",
+        "carrier.name" => "Northstar Carrier",
+        "pricing.total_rate" => "2250.00",
+        "company.legal_name" => "Saber Logistics LLC",
+        _ => "Example value",
+    }
+}
+
+fn document_template_merge_field_external_visibility(sensitivity: &str, group: &str) -> bool {
+    matches!(sensitivity, "customer-visible" | "carrier-visible")
+        && !matches!(group, "internal" | "credentials" | "accounting")
+}
+
+fn document_template_field_sensitivity_level(
+    field: &str,
+) -> Option<DocumentTemplateFieldSensitivityLevel> {
+    let field = field.trim();
+    DOCUMENT_TEMPLATE_MERGE_FIELDS
+        .iter()
+        .find(|record| record.value == field)
+        .map(|record| document_template_field_sensitivity_for_value(record.value, record.group))
+}
+
+fn document_template_field_visible_for_recipient(
+    field: &str,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> bool {
+    let Some(level) = document_template_field_sensitivity_level(field) else {
+        return false;
+    };
+
+    match level.sensitivity {
+        "restricted" => false,
+        "internal" => matches!(recipient_mode, DocumentTemplateRecipientMode::Internal),
+        "customer-visible" => matches!(
+            recipient_mode,
+            DocumentTemplateRecipientMode::Internal
+                | DocumentTemplateRecipientMode::Customer
+                | DocumentTemplateRecipientMode::Carrier
+                | DocumentTemplateRecipientMode::Driver
+        ),
+        "carrier-visible" => matches!(
+            recipient_mode,
+            DocumentTemplateRecipientMode::Internal | DocumentTemplateRecipientMode::Carrier
+        ),
+        "accounting-only" => matches!(
+            recipient_mode,
+            DocumentTemplateRecipientMode::Internal | DocumentTemplateRecipientMode::Accounting
+        ),
+        "compliance-only" => matches!(
+            recipient_mode,
+            DocumentTemplateRecipientMode::Internal | DocumentTemplateRecipientMode::Compliance
+        ),
+        _ => false,
+    }
+}
+
+fn document_template_merge_field_catalog() -> Vec<DocumentTemplateMergeFieldCatalogRecord> {
+    DOCUMENT_TEMPLATE_MERGE_FIELDS
+        .iter()
+        .map(|field| {
+            let sensitivity = document_template_merge_field_sensitivity(field);
+            DocumentTemplateMergeFieldCatalogRecord {
+                group: field.group.to_string(),
+                value: field.value.to_string(),
+                label: field.label.to_string(),
+                data_type: document_template_merge_field_data_type(field.value).to_string(),
+                source: field.group.to_string(),
+                sensitivity: sensitivity.to_string(),
+                external_visibility: document_template_merge_field_external_visibility(
+                    sensitivity,
+                    field.group,
+                ),
+                example_value: document_template_merge_field_example_value(field.value).to_string(),
+                version: 1,
+                active: true,
+                retired_at: None,
+            }
+        })
+        .collect()
+}
+
+fn validate_document_template_merge_field_catalog_record(
+    field: &DocumentTemplateMergeFieldCatalogRecord,
+) -> Result<(), &'static str> {
+    if field.group.trim().is_empty()
+        || field.value.trim().is_empty()
+        || field.label.trim().is_empty()
+        || field.source.trim().is_empty()
+        || field.example_value.trim().is_empty()
+    {
+        return Err("document_template_merge_field_catalog_required");
+    }
+    if !field
+        .value
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_'))
+        || !field.value.contains('.')
+    {
+        return Err("invalid_document_template_merge_field_catalog_value");
+    }
+    if !matches!(
+        field.data_type.as_str(),
+        "string" | "number" | "date" | "datetime" | "boolean" | "currency"
+    ) {
+        return Err("invalid_document_template_merge_field_data_type");
+    }
+    if !matches!(
+        field.sensitivity.as_str(),
+        "internal"
+            | "customer-visible"
+            | "carrier-visible"
+            | "accounting-only"
+            | "compliance-only"
+            | "restricted"
+    ) {
+        return Err("invalid_document_template_merge_field_sensitivity");
+    }
+    if field.external_visibility
+        && matches!(
+            field.sensitivity.as_str(),
+            "internal" | "accounting-only" | "compliance-only" | "restricted"
+        )
+    {
+        return Err("document_template_merge_field_external_visibility_forbidden");
+    }
+    Ok(())
+}
+
+fn document_template_merge_field_catalog_operation(
+    action: &str,
+) -> Result<&'static str, &'static str> {
+    match action.trim() {
+        "create" => Ok("document_template_merge_field_created"),
+        "update" => Ok("document_template_merge_field_updated"),
+        "retire" => Ok("document_template_merge_field_retired"),
+        "restore" => Ok("document_template_merge_field_restored"),
+        _ => Err("invalid_document_template_merge_field_catalog_action"),
+    }
+}
+
+fn document_template_apply_merge_field_catalog_mutation(
+    current_catalog: Vec<DocumentTemplateMergeFieldCatalogRecord>,
+    request: DocumentTemplateMergeFieldCatalogMutationRequest,
+    actor: &str,
+) -> Result<DocumentTemplateMergeFieldCatalogMutationResponse, &'static str> {
+    let operation = document_template_merge_field_catalog_operation(&request.action)?;
+    let mut catalog = if current_catalog.is_empty() {
+        request.current_catalog
+    } else {
+        current_catalog
+    };
+    if catalog.is_empty() {
+        catalog = document_template_merge_field_catalog();
+    }
+    let mut field = request.field;
+    field.group = field.group.trim().to_string();
+    field.value = field.value.trim().to_string();
+    field.label = field.label.trim().to_string();
+    field.data_type = field.data_type.trim().to_string();
+    field.source = field.source.trim().to_string();
+    field.sensitivity = field.sensitivity.trim().to_string();
+    field.example_value = field.example_value.trim().to_string();
+
+    let existing_index = catalog
+        .iter()
+        .position(|existing| existing.value.eq_ignore_ascii_case(&field.value));
+
+    match request.action.trim() {
+        "create" => {
+            if existing_index.is_some() {
+                return Err("document_template_merge_field_already_exists");
+            }
+            field.version = 1;
+            field.active = true;
+            field.retired_at = None;
+            validate_document_template_merge_field_catalog_record(&field)?;
+            catalog.push(field.clone());
+        }
+        "update" => {
+            let Some(index) = existing_index else {
+                return Err("document_template_merge_field_not_found");
+            };
+            validate_document_template_merge_field_catalog_record(&field)?;
+            field.version = catalog[index].version.saturating_add(1);
+            field.active = true;
+            field.retired_at = None;
+            catalog[index] = field.clone();
+        }
+        "retire" => {
+            let Some(index) = existing_index else {
+                return Err("document_template_merge_field_not_found");
+            };
+            field = catalog[index].clone();
+            field.version = field.version.saturating_add(1);
+            field.active = false;
+            field.retired_at = Some("pending_persisted_timestamp".to_string());
+            catalog[index] = field.clone();
+        }
+        "restore" => {
+            let Some(index) = existing_index else {
+                return Err("document_template_merge_field_not_found");
+            };
+            field = catalog[index].clone();
+            field.version = field.version.saturating_add(1);
+            field.active = true;
+            field.retired_at = None;
+            catalog[index] = field.clone();
+        }
+        _ => return Err("invalid_document_template_merge_field_catalog_action"),
+    }
+
+    Ok(DocumentTemplateMergeFieldCatalogMutationResponse {
+        audit_event: DocumentTemplateMergeFieldCatalogAuditEvent {
+            operation,
+            field_value: field.value.clone(),
+            actor: actor.trim().to_string(),
+            version: field.version,
+            reason: request
+                .reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            route: "PUT /api/document-templates/merge-fields",
+        },
+        field,
+        catalog,
+    })
 }
 
 fn validate_document_template_merge_fields(
@@ -6186,10 +6665,6 @@ fn validate_document_template_redaction_for_recipient(
     draft: &DocumentTemplateEditorDraft,
     recipient_mode: DocumentTemplateRecipientMode,
 ) -> Vec<DocumentTemplateMergeFieldValidationIssue> {
-    if !recipient_mode.external() {
-        return Vec::new();
-    }
-
     let mut issues = Vec::new();
     for field in document_template_merge_fields_used(draft) {
         if document_template_field_restricted_for_recipient(&field, recipient_mode) {
@@ -6221,18 +6696,7 @@ fn document_template_field_restricted_for_recipient(
     field: &str,
     recipient_mode: DocumentTemplateRecipientMode,
 ) -> bool {
-    if !recipient_mode.external() {
-        return false;
-    }
-
-    field.starts_with("internal.")
-        || field.starts_with("credentials.")
-        || field.starts_with("accounting.")
-        || field == "calc.margin_total"
-        || matches!(
-            field,
-            "pricing.margin" | "customer.private_contact_email" | "carrier.private_contact_email"
-        )
+    !document_template_field_visible_for_recipient(field, recipient_mode)
 }
 
 fn document_template_merge_fields_used(draft: &DocumentTemplateEditorDraft) -> Vec<String> {
@@ -6598,6 +7062,8 @@ fn render_document_template_preview_for_recipient(
         rendered_footer,
         rendered_terms,
         missing_fields: missing,
+        sample_preview: false,
+        sample_notice: None,
     }
 }
 
@@ -7072,8 +7538,34 @@ fn document_template_pdf_generation_contract(
     existing_file_names: &[String],
     watermarks: Vec<DocumentTemplateAppliedWatermark>,
 ) -> Result<DocumentTemplateGeneratedDocumentMetadata, &'static str> {
-    let preview =
-        render_document_template_preview(template_id, &load_id.to_string(), draft, load_data);
+    document_template_pdf_generation_contract_for_recipient(
+        template_id,
+        load_id,
+        draft,
+        load_data,
+        existing_file_names,
+        watermarks,
+        DocumentTemplateRecipientMode::Internal,
+    )
+}
+
+fn document_template_pdf_generation_contract_for_recipient(
+    template_id: &str,
+    load_id: Uuid,
+    draft: &DocumentTemplateEditorDraft,
+    load_data: &HashMap<String, String>,
+    existing_file_names: &[String],
+    watermarks: Vec<DocumentTemplateAppliedWatermark>,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> Result<DocumentTemplateGeneratedDocumentMetadata, &'static str> {
+    validate_document_template_output_redaction(draft, recipient_mode)?;
+    let preview = render_document_template_preview_for_recipient(
+        template_id,
+        &load_id.to_string(),
+        draft,
+        load_data,
+        recipient_mode,
+    );
     let output_validation = document_template_validate_rendered_output("pdf", draft, &preview);
     document_template_require_output_validation(&output_validation, "document_template_pdf")?;
     let quality_check =
@@ -7523,6 +8015,27 @@ fn document_template_docx_export_contract(
     existing_file_names: &[String],
     watermarks: Vec<DocumentTemplateAppliedWatermark>,
 ) -> Result<DocumentTemplateDocxExportResponse, &'static str> {
+    document_template_docx_export_contract_for_recipient(
+        template_id,
+        load_id,
+        draft,
+        load_data,
+        existing_file_names,
+        watermarks,
+        DocumentTemplateRecipientMode::Internal,
+    )
+}
+
+fn document_template_docx_export_contract_for_recipient(
+    template_id: &str,
+    load_id: Uuid,
+    draft: &DocumentTemplateEditorDraft,
+    load_data: &HashMap<String, String>,
+    existing_file_names: &[String],
+    watermarks: Vec<DocumentTemplateAppliedWatermark>,
+    recipient_mode: DocumentTemplateRecipientMode,
+) -> Result<DocumentTemplateDocxExportResponse, &'static str> {
+    validate_document_template_output_redaction(draft, recipient_mode)?;
     let template_type = draft
         .template_type
         .as_deref()
@@ -7534,8 +8047,13 @@ fn document_template_docx_export_contract(
         return Err("document_template_docx_export_not_permitted");
     }
 
-    let preview =
-        render_document_template_preview(template_id, &load_id.to_string(), draft, load_data);
+    let preview = render_document_template_preview_for_recipient(
+        template_id,
+        &load_id.to_string(),
+        draft,
+        load_data,
+        recipient_mode,
+    );
     let output_validation = document_template_validate_rendered_output("docx", draft, &preview);
     document_template_require_output_validation(&output_validation, "document_template_docx")?;
 
@@ -7720,9 +8238,65 @@ async fn list_document_template_merge_fields(
     }
 
     Json(DocumentTemplateMergeFieldListResponse {
-        fields: DOCUMENT_TEMPLATE_MERGE_FIELDS.to_vec(),
+        fields: document_template_merge_field_catalog(),
     })
     .into_response()
+}
+
+async fn save_document_template_merge_field_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentTemplateMergeFieldCatalogMutationRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_document_template_action_permission(&user, "edit") {
+        return response;
+    }
+
+    let catalog = if request.current_catalog.is_empty() {
+        document_template_merge_field_catalog()
+    } else {
+        request.current_catalog.clone()
+    };
+    let response =
+        match document_template_apply_merge_field_catalog_mutation(catalog, request, &user.email) {
+            Ok(response) => response,
+            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit_action = match response.audit_event.operation {
+        "document_template_merge_field_created" => "merge_field_create",
+        "document_template_merge_field_updated" => "merge_field_update",
+        "document_template_merge_field_retired" => "merge_field_retire",
+        "document_template_merge_field_restored" => "merge_field_restore",
+        _ => "merge_field_update",
+    };
+    if let Err(error) = write_document_template_audit(
+        state.db.as_ref(),
+        &user,
+        audit_action,
+        &response.field.value,
+        Some(&response.field.version.to_string()),
+        correlation_id.as_deref(),
+        serde_json::json!({
+            "operation": response.audit_event.operation,
+            "field_value": response.field.value.as_str(),
+            "field_label": response.field.label.as_str(),
+            "field_version": response.field.version,
+            "reason": response.audit_event.reason.as_deref(),
+        }),
+    )
+    .await
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    }
+
+    Json(response).into_response()
 }
 
 async fn list_document_template_permissions(
@@ -8232,7 +8806,7 @@ async fn preview_document_template(
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_document_template_preview_load_id",
-            )
+            );
         }
     };
 
@@ -8247,7 +8821,7 @@ async fn preview_document_template(
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "document_template_preview_company_required",
-            )
+            );
         }
     };
 
@@ -8270,6 +8844,32 @@ async fn preview_document_template(
     if let Err(error) = validate_document_template_output_redaction(&draft, recipient_mode) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    let uses_sample_data = document_template_request_uses_sample_data(
+        request.sample_data,
+        request.generation_context.as_deref(),
+    );
+    if let Err(error) = validate_document_template_sample_data_policy(
+        DocumentTemplateSampleDataSurface::Preview,
+        uses_sample_data,
+    ) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    if uses_sample_data {
+        let load_data = match document_template_sample_preview_data(
+            draft.template_type.as_deref().unwrap_or("custom"),
+        ) {
+            Ok(load_data) => load_data,
+            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        };
+        return Json(render_document_template_preview_sample(
+            &template_id,
+            &draft,
+            &load_data,
+            recipient_mode,
+        ))
+        .into_response();
+    }
 
     let Some(db) = state.db.as_ref() else {
         return api_error(
@@ -8284,13 +8884,13 @@ async fn preview_document_template(
             return api_error(
                 StatusCode::NOT_FOUND,
                 "document_template_preview_load_not_found",
-            )
+            );
         }
         Err(_) => {
             return api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "document_template_preview_data_unavailable",
-            )
+            );
         }
     };
 
@@ -8333,7 +8933,7 @@ async fn generate_document_template_pdf(
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_document_template_pdf_load_id",
-            )
+            );
         }
     };
 
@@ -8348,7 +8948,7 @@ async fn generate_document_template_pdf(
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "document_template_pdf_company_required",
-            )
+            );
         }
     };
 
@@ -8369,6 +8969,16 @@ async fn generate_document_template_pdf(
         return api_error(StatusCode::FORBIDDEN, error);
     }
     if let Err(error) = validate_document_template_output_redaction(&draft, recipient_mode) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    let uses_sample_data = document_template_request_uses_sample_data(
+        request.sample_data,
+        request.generation_context.as_deref(),
+    );
+    if let Err(error) = validate_document_template_sample_data_policy(
+        DocumentTemplateSampleDataSurface::Generation,
+        uses_sample_data,
+    ) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
     if let Err(error) = validate_document_template_generation_status(
@@ -8404,13 +9014,13 @@ async fn generate_document_template_pdf(
             return api_error(
                 StatusCode::NOT_FOUND,
                 "document_template_pdf_load_not_found",
-            )
+            );
         }
         Err(_) => {
             return api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "document_template_pdf_data_unavailable",
-            )
+            );
         }
     };
 
@@ -8421,17 +9031,18 @@ async fn generate_document_template_pdf(
                 return api_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "document_template_output_names_unavailable",
-                )
+                );
             }
         };
 
-    let document = match document_template_pdf_generation_contract(
+    let document = match document_template_pdf_generation_contract_for_recipient(
         &template_id,
         load_id,
         &draft,
         &load_data,
         &existing_file_names,
         watermarks,
+        recipient_mode,
     ) {
         Ok(document) => document,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
@@ -8443,7 +9054,7 @@ async fn generate_document_template_pdf(
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "document_template_pdf_metadata_record_failed",
-            )
+            );
         }
     };
 
@@ -8536,7 +9147,7 @@ async fn export_document_template_docx(
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_document_template_docx_load_id",
-            )
+            );
         }
     };
 
@@ -8551,7 +9162,7 @@ async fn export_document_template_docx(
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "document_template_docx_company_required",
-            )
+            );
         }
     };
 
@@ -8572,6 +9183,16 @@ async fn export_document_template_docx(
         return api_error(StatusCode::FORBIDDEN, error);
     }
     if let Err(error) = validate_document_template_output_redaction(&draft, recipient_mode) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    let uses_sample_data = document_template_request_uses_sample_data(
+        request.sample_data,
+        request.generation_context.as_deref(),
+    );
+    if let Err(error) = validate_document_template_sample_data_policy(
+        DocumentTemplateSampleDataSurface::Generation,
+        uses_sample_data,
+    ) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
     if let Err(error) = validate_document_template_generation_status(
@@ -8607,13 +9228,13 @@ async fn export_document_template_docx(
             return api_error(
                 StatusCode::NOT_FOUND,
                 "document_template_docx_load_not_found",
-            )
+            );
         }
         Err(_) => {
             return api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "document_template_docx_data_unavailable",
-            )
+            );
         }
     };
 
@@ -8624,17 +9245,18 @@ async fn export_document_template_docx(
                 return api_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "document_template_output_names_unavailable",
-                )
+                );
             }
         };
 
-    match document_template_docx_export_contract(
+    match document_template_docx_export_contract_for_recipient(
         &template_id,
         load_id,
         &draft,
         &load_data,
         &existing_file_names,
         watermarks,
+        recipient_mode,
     ) {
         Ok(export) => {
             let correlation_id = correlation_id_from_headers(&headers);
@@ -10201,6 +10823,7 @@ mod tests {
                 "internal",
                 "credentials",
                 "accounting",
+                "compliance",
             ]
         );
         assert!(document_template_merge_field_values().contains(&"load.number"));
@@ -10222,6 +10845,281 @@ mod tests {
         assert!(document_template_merge_field_values().contains(&"internal.notes"));
         assert!(document_template_merge_field_values().contains(&"credentials.api_key"));
         assert!(document_template_merge_field_values().contains(&"accounting.internal_cost"));
+    }
+
+    #[test]
+    fn document_template_merge_field_catalog_records_management_metadata() {
+        let catalog = document_template_merge_field_catalog();
+        let load_number = catalog
+            .iter()
+            .find(|field| field.value == "load.number")
+            .expect("load number field");
+
+        assert_eq!(load_number.label, "Load Number");
+        assert_eq!(load_number.data_type, "string");
+        assert_eq!(load_number.source, "load");
+        assert_eq!(load_number.sensitivity, "customer-visible");
+        assert!(load_number.external_visibility);
+        assert_eq!(load_number.example_value, "SBR-1001");
+        assert_eq!(load_number.version, 1);
+        assert!(load_number.active);
+        assert_eq!(load_number.retired_at, None);
+    }
+
+    #[test]
+    fn document_template_merge_field_catalog_versions_create_update_retire_and_restore() {
+        let catalog = document_template_merge_field_catalog();
+        let created = document_template_apply_merge_field_catalog_mutation(
+            catalog.clone(),
+            DocumentTemplateMergeFieldCatalogMutationRequest {
+                action: "create".to_string(),
+                field: DocumentTemplateMergeFieldCatalogRecord {
+                    group: "load".to_string(),
+                    value: "load.dispatch_note".to_string(),
+                    label: "Dispatch Note".to_string(),
+                    data_type: "string".to_string(),
+                    source: "load".to_string(),
+                    sensitivity: "internal".to_string(),
+                    external_visibility: false,
+                    example_value: "Call before arrival".to_string(),
+                    version: 0,
+                    active: true,
+                    retired_at: None,
+                },
+                current_catalog: Vec::new(),
+                reason: Some("New operations note field".to_string()),
+            },
+            "ops@saber.test",
+        )
+        .expect("create should succeed");
+        assert_eq!(created.field.version, 1);
+        assert_eq!(
+            created.audit_event.operation,
+            "document_template_merge_field_created"
+        );
+
+        let mut update_field = created.field.clone();
+        update_field.label = "Dispatch Instructions".to_string();
+        let updated = document_template_apply_merge_field_catalog_mutation(
+            created.catalog.clone(),
+            DocumentTemplateMergeFieldCatalogMutationRequest {
+                action: "update".to_string(),
+                field: update_field,
+                current_catalog: Vec::new(),
+                reason: Some("Clarify label".to_string()),
+            },
+            "ops@saber.test",
+        )
+        .expect("update should succeed");
+        assert_eq!(updated.field.version, 2);
+        assert_eq!(updated.field.label, "Dispatch Instructions");
+        assert_eq!(
+            updated.audit_event.operation,
+            "document_template_merge_field_updated"
+        );
+
+        let retired = document_template_apply_merge_field_catalog_mutation(
+            updated.catalog.clone(),
+            DocumentTemplateMergeFieldCatalogMutationRequest {
+                action: "retire".to_string(),
+                field: updated.field.clone(),
+                current_catalog: Vec::new(),
+                reason: Some("No longer approved".to_string()),
+            },
+            "ops@saber.test",
+        )
+        .expect("retire should succeed");
+        assert_eq!(retired.field.version, 3);
+        assert!(!retired.field.active);
+        assert_eq!(
+            retired.field.retired_at.as_deref(),
+            Some("pending_persisted_timestamp")
+        );
+        assert_eq!(
+            retired.audit_event.operation,
+            "document_template_merge_field_retired"
+        );
+
+        let restored = document_template_apply_merge_field_catalog_mutation(
+            retired.catalog,
+            DocumentTemplateMergeFieldCatalogMutationRequest {
+                action: "restore".to_string(),
+                field: retired.field,
+                current_catalog: Vec::new(),
+                reason: Some("Approved again".to_string()),
+            },
+            "ops@saber.test",
+        )
+        .expect("restore should succeed");
+        assert_eq!(restored.field.version, 4);
+        assert!(restored.field.active);
+        assert_eq!(restored.field.retired_at, None);
+        assert_eq!(
+            restored.audit_event.operation,
+            "document_template_merge_field_restored"
+        );
+    }
+
+    #[test]
+    fn document_template_field_sensitivity_levels_cover_catalog_and_recipient_visibility() {
+        let catalog = document_template_merge_field_catalog();
+        let levels = catalog
+            .iter()
+            .map(|field| field.sensitivity.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+
+        assert_eq!(
+            levels,
+            std::collections::BTreeSet::from([
+                "internal",
+                "customer-visible",
+                "carrier-visible",
+                "accounting-only",
+                "compliance-only",
+                "restricted",
+            ])
+        );
+        assert_eq!(
+            document_template_field_sensitivity_level("pricing.total_rate")
+                .map(|level| level.sensitivity),
+            Some("customer-visible")
+        );
+        assert_eq!(
+            document_template_field_sensitivity_level("carrier.mc_number")
+                .map(|level| level.sensitivity),
+            Some("carrier-visible")
+        );
+        assert!(document_template_field_visible_for_recipient(
+            "accounting.internal_cost",
+            DocumentTemplateRecipientMode::Accounting
+        ));
+        assert!(document_template_field_visible_for_recipient(
+            "compliance.regulatory_note",
+            DocumentTemplateRecipientMode::Compliance
+        ));
+        assert!(!document_template_field_visible_for_recipient(
+            "credentials.api_key",
+            DocumentTemplateRecipientMode::Internal
+        ));
+    }
+
+    #[test]
+    fn document_template_field_sensitivity_enforces_recipient_specific_visibility() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("custom".to_string()),
+            template_body: concat!(
+                "{{load.number}} ",
+                "{{pricing.total_rate}} ",
+                "{{carrier.mc_number}} ",
+                "{{accounting.internal_cost}} ",
+                "{{compliance.regulatory_note}} ",
+                "{{internal.notes}} ",
+                "{{credentials.api_key}}"
+            )
+            .to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        let customer_issues = validate_document_template_redaction_for_recipient(
+            &draft,
+            DocumentTemplateRecipientMode::Customer,
+        );
+        assert!(customer_issues.iter().any(|issue| {
+            issue.field.as_deref() == Some("carrier.mc_number")
+                && issue.code == "restricted_merge_field_for_recipient"
+        }));
+        assert!(customer_issues.iter().any(|issue| {
+            issue.field.as_deref() == Some("accounting.internal_cost")
+                && issue.code == "restricted_merge_field_for_recipient"
+        }));
+
+        let carrier_issues = validate_document_template_redaction_for_recipient(
+            &draft,
+            DocumentTemplateRecipientMode::Carrier,
+        );
+        assert!(carrier_issues.iter().any(|issue| {
+            issue.field.as_deref() == Some("accounting.internal_cost")
+                && issue.code == "restricted_merge_field_for_recipient"
+        }));
+
+        let accounting_issues = validate_document_template_redaction_for_recipient(
+            &draft,
+            DocumentTemplateRecipientMode::Accounting,
+        );
+        assert!(accounting_issues.iter().any(|issue| {
+            issue.field.as_deref() == Some("compliance.regulatory_note")
+                && issue.code == "restricted_merge_field_for_recipient"
+        }));
+        assert!(accounting_issues.iter().any(|issue| {
+            issue.field.as_deref() == Some("credentials.api_key")
+                && issue.code == "restricted_merge_field_for_recipient"
+        }));
+    }
+
+    #[test]
+    fn document_template_field_sensitivity_blocks_preview_generation_and_export_for_recipient() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("invoice".to_string()),
+            template_body:
+                "{{load.number}} {{customer.name}} {{pricing.total_rate}} {{company.legal_name}} {{accounting.internal_cost}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = HashMap::from([
+            ("load.number".to_string(), "SBR-777".to_string()),
+            ("customer.name".to_string(), "Acme Foods".to_string()),
+            ("pricing.total_rate".to_string(), "1750".to_string()),
+            (
+                "company.legal_name".to_string(),
+                "Saber Logistics".to_string(),
+            ),
+            ("accounting.internal_cost".to_string(), "1400".to_string()),
+            (
+                "document.generated_at".to_string(),
+                "2026-05-31T12:00:00Z".to_string(),
+            ),
+        ]);
+
+        let preview = render_document_template_preview_for_recipient(
+            "tmpl-invoice",
+            "load-777",
+            &draft,
+            &load_data,
+            DocumentTemplateRecipientMode::Customer,
+        );
+        assert!(preview.rendered_body.contains("[Redacted: Internal Cost]"));
+        assert_eq!(
+            validate_document_template_output_redaction(
+                &draft,
+                DocumentTemplateRecipientMode::Customer
+            ),
+            Err("document_template_restricted_field_for_recipient")
+        );
+        assert_eq!(
+            document_template_pdf_generation_contract_for_recipient(
+                "tmpl-invoice",
+                Uuid::from_u128(777),
+                &draft,
+                &load_data,
+                &[],
+                Vec::new(),
+                DocumentTemplateRecipientMode::Customer,
+            )
+            .unwrap_err(),
+            "document_template_restricted_field_for_recipient"
+        );
+        assert_eq!(
+            document_template_docx_export_contract_for_recipient(
+                "tmpl-invoice",
+                Uuid::from_u128(777),
+                &draft,
+                &load_data,
+                &[],
+                Vec::new(),
+                DocumentTemplateRecipientMode::Customer,
+            )
+            .unwrap_err(),
+            "document_template_restricted_field_for_recipient"
+        );
     }
 
     #[test]
@@ -10749,6 +11647,59 @@ mod tests {
         )
         .expect("watermarked pdf generation contract should be valid");
         assert_eq!(generated.watermarks, watermarks);
+    }
+
+    #[test]
+    fn document_template_sample_data_policy_marks_design_preview_and_blocks_generation() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: Some("custom".to_string()),
+            template_body: "Preview {{load.number}} for {{customer.name}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let load_data = document_template_sample_preview_data("custom")
+            .expect("sample preview data should be available for design");
+
+        let preview = render_document_template_preview_sample(
+            "tmpl-sample",
+            &draft,
+            &load_data,
+            DocumentTemplateRecipientMode::Internal,
+        );
+
+        assert!(preview.sample_preview);
+        assert_eq!(
+            preview.sample_notice.as_deref(),
+            Some("Sample preview only. Not valid for generation, send, or audit.")
+        );
+        assert!(preview.rendered_body.contains("SAMPLE-LOAD"));
+        assert_eq!(
+            validate_document_template_sample_data_policy(
+                DocumentTemplateSampleDataSurface::Preview,
+                true
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_document_template_sample_data_policy(
+                DocumentTemplateSampleDataSurface::Generation,
+                true
+            ),
+            Err("document_template_sample_data_generation_blocked")
+        );
+        assert_eq!(
+            validate_document_template_sample_data_policy(
+                DocumentTemplateSampleDataSurface::ExternalSend,
+                true
+            ),
+            Err("document_template_sample_data_send_blocked")
+        );
+        assert_eq!(
+            validate_document_template_sample_data_policy(
+                DocumentTemplateSampleDataSurface::AuditAsReal,
+                true
+            ),
+            Err("document_template_sample_data_audit_blocked")
+        );
     }
 
     #[test]
@@ -12952,6 +13903,7 @@ mod tests {
             ("POST", "/api/document-templates/import"),
             ("POST", "/api/document-templates/:template_id/export"),
             ("PUT", "/api/document-templates/assignments"),
+            ("PUT", "/api/document-templates/merge-fields"),
         ] {
             assert!(
                 route_keys.contains(&required),
@@ -13036,6 +13988,26 @@ mod tests {
                 "edit",
                 "PUT /api/document-templates/:template_id/editor",
                 "document_template_edited",
+            ),
+            (
+                "merge_field_create",
+                "PUT /api/document-templates/merge-fields",
+                "document_template_merge_field_created",
+            ),
+            (
+                "merge_field_update",
+                "PUT /api/document-templates/merge-fields",
+                "document_template_merge_field_updated",
+            ),
+            (
+                "merge_field_retire",
+                "PUT /api/document-templates/merge-fields",
+                "document_template_merge_field_retired",
+            ),
+            (
+                "merge_field_restore",
+                "PUT /api/document-templates/merge-fields",
+                "document_template_merge_field_restored",
             ),
             (
                 "approve",

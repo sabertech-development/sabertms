@@ -1,181 +1,161 @@
 # LTL Orders Completion Tasks
 
-1. [ ] Add lane and service reliability analytics.
-    - Track carrier service performance by lane, customer, terminal, and exception type.
-    - Surface reliability in rate comparison.
-    - Preserve source metrics and calculation date.
-
-2. [ ] Add customer routing constraints.
-    - Support customer-required carriers, service levels, accounts, labels, and documents.
-    - Block incompatible tender choices unless override is permitted.
-    - Audit routing constraint overrides.
-
-3. [ ] Add carrier credential and account validation.
-    - Validate account number, SCAC, API credentials, billing account, and tender capability.
-    - Show credential health and last validation time.
-    - Block tender when required credentials are invalid.
-
-4. [ ] Add label format support.
-    - Support 4x6, 8.5x11, pallet labels, carton labels, and carrier-specific label formats.
-    - Preserve label metadata and generated document links.
-    - Add tests for supported label formats.
-
-5. [ ] Add EDI and API provider integration contracts.
+1. [ ] Add EDI and API provider integration contracts.
     - Support 204, 990, 214, and 210 transactions where applicable.
     - Support API rating, pickup, tracking, document, and invoicing flows.
     - Record provider route contracts in apiroutes.md.
 
-6. [ ] Add LTL inspector panel.
+2. [ ] Add LTL inspector panel.
     - Show selected order summary, freight, rates, tracking, documents, billing, exceptions, claims, and audit.
     - Keep actions permission-gated.
     - Avoid placeholder text when no order is selected.
 
-7. [ ] Add order lifecycle state machine.
+3. [ ] Add order lifecycle state machine.
     - Define valid transitions from draft to rated, tendered, pickup scheduled, picked up, in transit, delivered, billed, closed, and canceled.
     - Block invalid transitions.
     - Audit every lifecycle transition.
 
-8. [ ] Add cancellation workflow.
+4. [ ] Add cancellation workflow.
     - Support cancellation before tender, after tender, after pickup request, and after pickup with different rules.
     - Require cancellation reason.
     - Audit cancellation and carrier notification.
 
-9. [ ] Add accessorial evidence workflow.
+5. [ ] Add accessorial evidence workflow.
     - Require proof for detention, liftgate, residential, inside delivery, appointment, storage, and sort and segregation.
     - Link proof documents and photos.
     - Block billing approval when required evidence is missing.
 
-10. [ ] Add customer quote expiration.
+6. [ ] Add customer quote expiration.
     - Track quote valid-until time, re-rate requirement, customer approval, and expired quote handling.
     - Block tender or billing from expired quotes unless permitted.
     - Audit quote refresh and approval actions.
 
-11. [ ] Add LTL release acceptance checklist.
+7. [ ] Add LTL release acceptance checklist.
     - Define production-ready acceptance criteria for the LTL Orders tab.
     - Include route docs, tests, permissions, migrations, rating, tendering, documents, tracking, billing, claims, audit, and smoke checks.
     - Block release until every acceptance item is verified.
 
-12. [ ] Add LTL quote-to-order conversion.
+8. [ ] Add LTL quote-to-order conversion.
     - Convert a customer quote into an LTL order without re-entering freight data.
     - Preserve quote id, quote version, customer approval, and selected service.
     - Audit conversion actions.
 
-13. [ ] Add customer approval workflow.
+9. [ ] Add customer approval workflow.
     - Require customer approval for quote, carrier, service level, accessorials, or rebill when configured.
     - Store approver, approval time, approval method, and approval note.
     - Block tender or billing when required approval is missing.
 
-14. [ ] Add spot quote and manual quote workflow.
+10. [ ] Add spot quote and manual quote workflow.
     - Support manual carrier quotes when API or tariff rates are unavailable.
     - Capture carrier contact, quote amount, service level, expiration, and evidence.
     - Require permission and audit for manual quote use.
 
-15. [ ] Add rate expiration re-rating.
+11. [ ] Add rate expiration re-rating.
     - Force re-rate when freight, pickup date, accessorials, carrier, or quote expiration changes.
     - Mark stale rates clearly.
     - Block tender from stale or expired rates unless permitted.
 
-16. [ ] Add multi-piece label management.
+12. [ ] Add multi-piece label management.
     - Generate, regenerate, void, and reprint labels per handling unit.
     - Track label id, piece id, format, actor, and timestamp.
     - Audit label lifecycle actions.
 
-17. [ ] Add pallet and carton hierarchy.
+13. [ ] Add pallet and carton hierarchy.
     - Model pallets containing cartons or pieces.
     - Preserve piece counts, dimensions, weights, and labels at each level.
     - Validate totals against freight line items.
 
-18. [ ] Add hazmat documentation.
+14. [ ] Add hazmat documentation.
     - Capture UN or NA number, packing group, hazard class, emergency contact, SDS, and hazmat documents.
     - Validate required hazmat fields before rating and tender.
     - Block incompatible carriers.
 
-19. [ ] Add temperature protection workflow.
+15. [ ] Add temperature protection workflow.
     - Support freeze protection, protect from heat, reefer, controlled temperature requirements, and seasonal rules.
     - Apply temperature rules to rating and carrier eligibility.
     - Audit temperature requirement changes.
 
-20. [ ] Add high-value shipment controls.
+16. [ ] Add high-value shipment controls.
     - Require approval, insurance review, eligible carrier selection, documentation, and audit for high-value shipments.
     - Show declared value and liability exposure.
     - Block tender when high-value controls are incomplete.
 
-21. [ ] Add pickup manifest.
+17. [ ] Add pickup manifest.
     - Build carrier pickup manifest for multiple LTL orders.
     - Include order, PRO, BOL, pieces, weight, shipper, consignee, and pickup instructions.
     - Audit manifest generation and release.
 
-22. [ ] Add driver pickup signoff.
+18. [ ] Add driver pickup signoff.
     - Capture pickup driver name, signature, time, and piece count.
     - Store signoff document or image.
     - Flag piece count discrepancies.
 
-23. [ ] Add dock and warehouse workflow.
+19. [ ] Add dock and warehouse workflow.
     - Track staged, ready for pickup, loaded, short loaded, and refused at dock states.
     - Capture dock location, handler, timestamp, and exception reason.
     - Link dock events to pickup and documents.
 
-24. [ ] Add crossdock and pool distribution.
+20. [ ] Add crossdock and pool distribution.
     - Support pool point, crossdock scan, outbound carrier, and final-mile handoff.
     - Preserve scan events and handoff documents.
     - Audit pool and crossdock changes.
 
-25. [ ] Add final-mile handoff.
+21. [ ] Add final-mile handoff.
     - Track final-mile provider when different from linehaul LTL carrier.
     - Store handoff timestamp, provider reference, status, and proof.
     - Show final-mile tracking in the inspector.
 
-26. [ ] Add partial delivery.
+22. [ ] Add partial delivery.
     - Support partial delivered state with remaining pieces, reason, and follow-up tracking.
     - Link partial delivery to OS&D and claims when applicable.
     - Notify customer when required.
 
-27. [ ] Add refused delivery workflow.
+23. [ ] Add refused delivery workflow.
     - Capture refusal reason, disposition, return, redelivery, or claim path.
     - Require owner and next action.
     - Audit refusal and disposition decisions.
 
-28. [ ] Add redelivery workflow.
+24. [ ] Add redelivery workflow.
     - Schedule redelivery with fees, appointment, approval, and customer notification.
     - Track redelivery attempts and outcome.
     - Audit redelivery charges and approvals.
 
-29. [ ] Add storage charges workflow.
+25. [ ] Add storage charges workflow.
     - Track terminal storage start, end, charges, approval, and dispute state.
     - Require evidence for storage billing.
     - Link storage charges to billing readiness.
 
-30. [ ] Add freeze and heat embargo handling.
+26. [ ] Add freeze and heat embargo handling.
     - Block incompatible shipments during weather or seasonal embargoes.
     - Show embargo source, effective dates, affected lanes, and exception path.
     - Audit embargo overrides.
 
-31. [ ] Add LTL-specific KPIs.
+27. [ ] Add LTL-specific KPIs.
     - Track on-time pickup, on-time delivery, claims ratio, reweigh rate, reclass rate, invoice variance, damage rate, and carrier scorecard.
     - Filter KPIs by customer, carrier, lane, terminal, and date range.
     - Preserve calculation date and source.
 
-32. [ ] Add customer SLA rules.
+28. [ ] Add customer SLA rules.
     - Define SLA by customer, lane, service level, accessorials, and delivery requirement.
     - Apply SLA rules to saved views, alerts, and billing readiness.
     - Add tests for SLA classification.
 
-33. [ ] Add carrier scorecard.
+29. [ ] Add carrier scorecard.
     - Score carriers by price, service, claims, invoice accuracy, exceptions, tracking quality, and responsiveness.
     - Surface scorecard data during carrier selection.
     - Preserve score calculation details.
 
-34. [ ] Add LTL data import.
+30. [ ] Add LTL data import.
     - Import orders from CSV, API, or customer portal.
     - Validate imported customer, shipper, consignee, freight, accessorials, and references.
     - Route invalid imports to review.
 
-35. [ ] Add LTL export and reporting.
+31. [ ] Add LTL export and reporting.
     - Export order, rate, tracking, billing, exception, claims, and KPI data when permitted.
     - Enforce permissions and company scope.
     - Audit exports.
 
-36. [ ] Add LTL observability.
+32. [ ] Add LTL observability.
     - Track rating failures, tender failures, pickup failures, stale tracking, invoice mismatch, and provider latency.
     - Emit structured logs for LTL operations.
     - Add alert thresholds for repeated failures.

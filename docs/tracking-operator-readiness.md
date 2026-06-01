@@ -573,4 +573,4 @@ Release is blocked if any of these remain true:
 - Closeout can complete with unresolved required exceptions, POD/customer update blockers, open required tasks, claim/dispute holds, or billing handoff blockers.
 - Audit export omits route evidence, source labels, selected filters, or retention/hold-sensitive exclusions.
 - Monitoring lacks owner, severity, threshold, route coverage, or response steps.
-- Operator SOPs, escalation ladder, ownership rules, reason codes, SLA timers, shift handoff, hold/do-not-contact controls, supervisor override queue, billing handoff, carrier score impact, and historical analytics are undocumented or unowned.
+- Escalation ladder, hold/do-not-contact controls, supervisor override queue, billing handoff, and historical analytics are undocumented or unowned.

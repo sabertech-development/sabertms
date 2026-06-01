@@ -17,6 +17,7 @@ const LTL_ORDER_TRACKING_EVENTS_ROUTE_SUFFIX: &str = "tracking-events";
 const LTL_ORDER_EXCEPTIONS_ROUTE_SUFFIX: &str = "exceptions";
 const LTL_ORDER_SERVICE_CALENDAR_ROUTE_SUFFIX: &str = "service-calendar";
 const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
+const LTL_ORDER_LABELS_ROUTE_SUFFIX: &str = "labels";
 const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
 const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
 const LTL_ORDER_BILLING_READINESS_ROUTE_SUFFIX: &str = "billing-readiness";
@@ -39,6 +40,9 @@ const LTL_ORDER_DIMENSIONAL_RATING_ROUTE_SUFFIX: &str = "dimensional-rating";
 const LTL_ORDER_LINEAR_FEET_ROUTE_SUFFIX: &str = "linear-feet";
 const LTL_ORDER_VOLUME_QUOTES_ROUTE_SUFFIX: &str = "volume-quotes";
 const LTL_ORDER_GUARANTEED_SERVICE_ROUTE_SUFFIX: &str = "guaranteed-service";
+const LTL_ORDER_LANE_RELIABILITY_ROUTE_SUFFIX: &str = "lane-reliability";
+const LTL_ORDER_ROUTING_CONSTRAINTS_ROUTE_SUFFIX: &str = "routing-constraints";
+const LTL_ORDER_CARRIER_CREDENTIALS_ROUTE_SUFFIX: &str = "carrier-credentials";
 const LTL_ORDER_APPOINTMENTS_ROUTE_SUFFIX: &str = "appointments";
 const LTL_ORDER_TERMINAL_HOLDS_ROUTE_SUFFIX: &str = "terminal-holds";
 const LTL_ORDER_BLIND_SHIPMENT_ROUTE_SUFFIX: &str = "blind-shipment";
@@ -598,6 +602,38 @@ struct LtlRateComparisonRow {
     selection_state: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLaneReliabilityMetricInput {
+    carrier: String,
+    origin: String,
+    destination: String,
+    customer: String,
+    terminal: String,
+    exception_type: String,
+    total_shipments: i32,
+    on_time_shipments: i32,
+    exception_shipments: i32,
+    damage_shipments: i32,
+    shortage_shipments: i32,
+    calculation_date: String,
+    source: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLaneReliabilityMetric {
+    metric_id: String,
+    carrier: String,
+    lane: String,
+    customer: String,
+    terminal: String,
+    exception_type: String,
+    on_time_percent: i32,
+    exception_percent: i32,
+    service_score: i32,
+    calculation_date: String,
+    source_metrics: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 struct LtlVolumeQuoteRequestInput {
     order_id: String,
@@ -726,6 +762,62 @@ struct LtlCarrierSelectionDraft {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerRoutingConstraints {
+    customer: String,
+    required_carriers: Vec<String>,
+    required_service_levels: Vec<String>,
+    required_accounts: Vec<String>,
+    required_label_formats: Vec<String>,
+    required_documents: Vec<String>,
+    override_allowed: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerRoutingSelection {
+    carrier: String,
+    service_level: String,
+    account: String,
+    label_format: String,
+    documents: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCustomerRoutingConstraintResult {
+    customer: String,
+    compatible: bool,
+    override_required: bool,
+    override_permitted: bool,
+    blocked_reasons: Vec<String>,
+    required_documents: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierCredentialInput {
+    order_id: String,
+    carrier: String,
+    account_number: String,
+    scac: String,
+    api_credentials_present: bool,
+    billing_account: String,
+    tender_capable: bool,
+    last_validated_at: String,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCarrierCredentialHealth {
+    order_id: String,
+    carrier: String,
+    account_number: String,
+    scac: String,
+    billing_account: String,
+    health_state: String,
+    last_validated_at: String,
+    tender_allowed: bool,
+    blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlCommodityRestrictionProfile {
     commodity: String,
     hazmat: bool,
@@ -818,6 +910,46 @@ struct LtlGeneratedDocument {
     references: Vec<String>,
     generated_at: String,
     actor: String,
+    generation_count: u32,
+    regenerated_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLabelFormatDefinition {
+    code: String,
+    label: String,
+    document_type: String,
+    carrier_template_required: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlLabelFormatRequest {
+    order_id: String,
+    carrier: String,
+    pro_number: String,
+    format: String,
+    label_scope: String,
+    piece_id: Option<String>,
+    carrier_template_id: Option<String>,
+    generated_document_link: String,
+    actor: String,
+    generated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlGeneratedLabel {
+    label_id: String,
+    order_id: String,
+    carrier: String,
+    pro_number: String,
+    format: String,
+    label_scope: String,
+    piece_id: Option<String>,
+    carrier_template_id: Option<String>,
+    generated_document_link: String,
+    metadata: Vec<String>,
+    actor: String,
+    generated_at: String,
     generation_count: u32,
     regenerated_from: Option<String>,
 }
@@ -2243,6 +2375,38 @@ fn ltl_order_guaranteed_service_failure_route(order_id: &str) -> String {
     format!("{}/failure", ltl_order_guaranteed_service_route(order_id))
 }
 
+fn ltl_order_lane_reliability_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_LANE_RELIABILITY_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_lane_reliability_refresh_route(order_id: &str) -> String {
+    format!("{}/refresh", ltl_order_lane_reliability_route(order_id))
+}
+
+fn ltl_order_routing_constraints_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ROUTING_CONSTRAINTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_carrier_credentials_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CARRIER_CREDENTIALS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_carrier_credentials_validation_route(order_id: &str) -> String {
+    format!("{}/validate", ltl_order_carrier_credentials_route(order_id))
+}
+
 fn ltl_order_appointments_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -2334,6 +2498,22 @@ fn ltl_order_document_scan_route(order_id: &str, document_id: &str) -> String {
         "{}/{}/scan",
         ltl_order_documents_route(order_id),
         document_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_labels_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_LABELS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_label_regeneration_route(order_id: &str, label_id: &str) -> String {
+    format!(
+        "{}/{}/regenerate",
+        ltl_order_labels_route(order_id),
+        label_id.trim_matches('/')
     )
 }
 
@@ -2819,6 +2999,10 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "linear_feet",
         "volume_quote",
         "guaranteed_service",
+        "lane_reliability",
+        "customer_routing_constraints",
+        "carrier_credentials",
+        "label_format",
         "appointment_management",
         "tendering",
         "exception",
@@ -2985,6 +3169,56 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,service_level,requested_delivery_date,delivery_window,delivered_at,actor",
             response_fields: "service_failure_eligible,failure_rule,credit_state,claim_deadline",
             stable_errors: "ltl_guaranteed_failure_not_eligible,ltl_guaranteed_failure_delivery_required,ltl_guaranteed_failure_actor_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "lane_reliability",
+            route: "/api/ltl/orders/:order_id/lane-reliability",
+            methods: &["GET"],
+            permission: "ltl.orders.rate,ltl.orders.view",
+            request_fields: "order_id,carrier,origin,destination,customer,terminal,exception_type,calculation_date",
+            response_fields: "lane_reliability,metric_id,carrier,lane,customer,terminal,exception_type,on_time_percent,exception_percent,service_score,calculation_date,source_metrics",
+            stable_errors: "ltl_lane_reliability_order_required,ltl_lane_reliability_carrier_required,ltl_lane_reliability_lane_required,ltl_lane_reliability_shipments_required,ltl_lane_reliability_metric_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "lane_reliability",
+            route: "/api/ltl/orders/:order_id/lane-reliability/refresh",
+            methods: &["POST"],
+            permission: "ltl.orders.rate",
+            request_fields: "order_id,carrier,origin,destination,customer,terminal,exception_type,total_shipments,on_time_shipments,exception_shipments,damage_shipments,shortage_shipments,calculation_date,source",
+            response_fields: "lane_reliability,service_score,source_metrics,calculation_date,rate_comparison_reliability_score",
+            stable_errors: "ltl_lane_reliability_order_required,ltl_lane_reliability_source_required,ltl_lane_reliability_shipments_required,ltl_lane_reliability_metric_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_routing_constraints",
+            route: "/api/ltl/orders/:order_id/routing-constraints",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.routing_constraints,ltl.orders.select_carrier,ltl.orders.override",
+            request_fields: "order_id,customer,required_carriers,required_service_levels,required_accounts,required_label_formats,required_documents,override_allowed,carrier,service_level,account,label_format,documents,override_reason",
+            response_fields: "routing_constraints,customer,compatible,override_required,override_permitted,blocked_reasons,required_documents,audit_state",
+            stable_errors: "ltl_routing_constraints_order_required,ltl_routing_constraints_customer_required,ltl_routing_constraints_carrier_required,ltl_routing_constraints_service_level_required,ltl_routing_constraints_account_required,ltl_routing_constraints_label_required,ltl_routing_constraints_document_required,ltl_routing_constraints_override_required,ltl_routing_constraints_override_not_permitted",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_credentials",
+            route: "/api/ltl/orders/:order_id/carrier-credentials",
+            methods: &["GET"],
+            permission: "ltl.orders.tender,ltl.orders.view",
+            request_fields: "order_id,carrier,account_number,scac,billing_account,last_validated_at",
+            response_fields: "carrier_credentials,carrier,account_number,scac,billing_account,health_state,last_validated_at,tender_allowed,blockers",
+            stable_errors: "ltl_carrier_credentials_order_required,ltl_carrier_credentials_carrier_required,ltl_carrier_credentials_account_required,ltl_carrier_credentials_scac_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_credentials",
+            route: "/api/ltl/orders/:order_id/carrier-credentials/validate",
+            methods: &["POST"],
+            permission: "ltl.orders.tender",
+            request_fields: "order_id,carrier,account_number,scac,api_credentials_present,billing_account,tender_capable,last_validated_at,actor",
+            response_fields: "carrier_credentials,health_state,last_validated_at,tender_allowed,blockers,audit_state",
+            stable_errors: "ltl_carrier_credentials_order_required,ltl_carrier_credentials_carrier_required,ltl_carrier_credentials_account_required,ltl_carrier_credentials_invalid,ltl_carrier_credentials_tender_blocked",
             audit_required: true,
         },
         LtlRouteContract {
@@ -3345,6 +3579,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,tender_id,document_types,actor,idempotency_key,csrf_token",
             response_fields: "documents,pro_number,bol_number,labels",
             stable_errors: "ltl_document_generation_not_permitted,ltl_document_generation_requires_accepted_tender,ltl_document_generation_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "label_format",
+            route: "/api/ltl/orders/:order_id/labels",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.documents,search.documents",
+            request_fields: "order_id,carrier,pro_number,format,label_scope,piece_id,carrier_template_id,generated_document_link,actor,generated_at",
+            response_fields: "labels,label_id,format,label_scope,piece_id,carrier_template_id,generated_document_link,metadata,generation_count",
+            stable_errors: "ltl_label_order_required,ltl_label_carrier_required,ltl_label_pro_required,ltl_label_format_invalid,ltl_label_carrier_template_required,ltl_label_document_link_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "label_format",
+            route: "/api/ltl/orders/:order_id/labels/:label_id/regenerate",
+            methods: &["POST"],
+            permission: "ltl.orders.documents,search.documents",
+            request_fields: "order_id,label_id,format,label_scope,piece_id,carrier_template_id,actor,generated_at",
+            response_fields: "label,label_id,regenerated_from,generation_count,generated_document_link,metadata",
+            stable_errors: "ltl_label_order_required,ltl_label_id_required,ltl_label_format_invalid,ltl_label_regeneration_failed",
             audit_required: true,
         },
     ]
@@ -4054,6 +4308,108 @@ fn ltl_lowest_cost_rate_id(rows: &[LtlRateComparisonRow]) -> Option<&str> {
         .map(|row| row.rate_id.as_str())
 }
 
+fn ltl_percentage(numerator: i32, denominator: i32) -> i32 {
+    if denominator <= 0 {
+        0
+    } else {
+        (numerator * 100 + denominator / 2) / denominator
+    }
+}
+
+fn ltl_calculate_lane_reliability_metric(
+    input: &LtlLaneReliabilityMetricInput,
+) -> Result<LtlLaneReliabilityMetric, &'static str> {
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_lane_reliability_carrier_required");
+    }
+    let origin = input.origin.trim();
+    let destination = input.destination.trim();
+    if origin.is_empty() || destination.is_empty() {
+        return Err("ltl_lane_reliability_lane_required");
+    }
+    if input.total_shipments <= 0 {
+        return Err("ltl_lane_reliability_shipments_required");
+    }
+    if input.on_time_shipments < 0
+        || input.exception_shipments < 0
+        || input.damage_shipments < 0
+        || input.shortage_shipments < 0
+        || input.on_time_shipments > input.total_shipments
+        || input.exception_shipments > input.total_shipments
+        || input.damage_shipments > input.total_shipments
+        || input.shortage_shipments > input.total_shipments
+    {
+        return Err("ltl_lane_reliability_metric_invalid");
+    }
+    let calculation_date = input.calculation_date.trim();
+    if calculation_date.is_empty() || ltl_parse_date_parts(calculation_date).is_none() {
+        return Err("ltl_lane_reliability_calculation_date_required");
+    }
+    let source = input.source.trim();
+    if source.is_empty() {
+        return Err("ltl_lane_reliability_source_required");
+    }
+
+    let on_time_percent = ltl_percentage(input.on_time_shipments, input.total_shipments);
+    let exception_percent = ltl_percentage(input.exception_shipments, input.total_shipments);
+    let service_score = (on_time_percent
+        - input.exception_shipments
+        - input.damage_shipments
+        - input.shortage_shipments)
+        .clamp(0, 100);
+    let lane = format!("{origin} -> {destination}");
+
+    Ok(LtlLaneReliabilityMetric {
+        metric_id: format!("{carrier}-{origin}-{destination}-reliability"),
+        carrier: carrier.to_string(),
+        lane,
+        customer: input.customer.trim().to_string(),
+        terminal: input.terminal.trim().to_string(),
+        exception_type: input.exception_type.trim().to_string(),
+        on_time_percent,
+        exception_percent,
+        service_score,
+        calculation_date: calculation_date.to_string(),
+        source_metrics: vec![
+            format!("total_shipments={}", input.total_shipments),
+            format!("on_time_shipments={}", input.on_time_shipments),
+            format!("exception_shipments={}", input.exception_shipments),
+            format!("damage_shipments={}", input.damage_shipments),
+            format!("shortage_shipments={}", input.shortage_shipments),
+            format!("source={source}"),
+        ],
+    })
+}
+
+fn ltl_apply_lane_reliability_to_rate_rows(
+    rows: &mut [LtlRateComparisonRow],
+    metrics: &[LtlLaneReliabilityMetric],
+) {
+    for row in rows {
+        if let Some(metric) = metrics.iter().find(|metric| metric.carrier == row.carrier) {
+            row.reliability_score = metric.service_score;
+        }
+    }
+}
+
+fn ltl_lane_reliability_audit_event(
+    metric: &LtlLaneReliabilityMetric,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_lane_reliability_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        metric.metric_id,
+        metric.carrier,
+        metric.lane,
+        metric.service_score,
+        metric.calculation_date,
+        actor.trim()
+    )
+}
+
 fn ltl_commodity_is_prohibited(commodity: &str, prohibited_commodities: &[String]) -> bool {
     let commodity = commodity.trim().to_ascii_lowercase();
     prohibited_commodities
@@ -4317,6 +4673,182 @@ fn ltl_carrier_selection_audit_event(selection: &LtlCarrierSelectionDraft) -> St
     )
 }
 
+fn ltl_validate_carrier_credentials(
+    input: &LtlCarrierCredentialInput,
+) -> Result<LtlCarrierCredentialHealth, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_carrier_credentials_order_required");
+    }
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_carrier_credentials_carrier_required");
+    }
+    let account_number = input.account_number.trim();
+    if account_number.is_empty() {
+        return Err("ltl_carrier_credentials_account_required");
+    }
+
+    let scac = input.scac.trim();
+    let billing_account = input.billing_account.trim();
+    let mut blockers = Vec::new();
+    if scac.is_empty() {
+        blockers.push("scac_missing".to_string());
+    }
+    if !input.api_credentials_present {
+        blockers.push("api_credentials_missing".to_string());
+    }
+    if billing_account.is_empty() {
+        blockers.push("billing_account_missing".to_string());
+    }
+    if !input.tender_capable {
+        blockers.push("tender_capability_missing".to_string());
+    }
+
+    let tender_allowed = blockers.is_empty();
+    Ok(LtlCarrierCredentialHealth {
+        order_id: order_id.to_string(),
+        carrier: carrier.to_string(),
+        account_number: account_number.to_string(),
+        scac: scac.to_string(),
+        billing_account: billing_account.to_string(),
+        health_state: if tender_allowed { "valid" } else { "invalid" }.to_string(),
+        last_validated_at: input.last_validated_at.trim().to_string(),
+        tender_allowed,
+        blockers,
+    })
+}
+
+fn ltl_carrier_credential_tender_gate(
+    health: &LtlCarrierCredentialHealth,
+) -> Result<(), &'static str> {
+    if health.tender_allowed && health.health_state == "valid" {
+        Ok(())
+    } else {
+        Err("ltl_carrier_credentials_invalid")
+    }
+}
+
+fn ltl_carrier_credential_audit_event(
+    health: &LtlCarrierCredentialHealth,
+    operation: &str,
+    actor: &str,
+) -> String {
+    format!(
+        "ltl_carrier_credentials_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        health.order_id,
+        health.carrier,
+        health.health_state,
+        health.blockers.len(),
+        health.last_validated_at,
+        actor.trim()
+    )
+}
+
+fn ltl_list_contains_case_insensitive(values: &[String], selected: &str) -> bool {
+    values
+        .iter()
+        .any(|value| value.trim().eq_ignore_ascii_case(selected.trim()))
+}
+
+fn ltl_missing_required_values(required: &[String], present: &[String]) -> Vec<String> {
+    required
+        .iter()
+        .filter_map(|required_value| {
+            let required_value = required_value.trim();
+            if required_value.is_empty()
+                || present
+                    .iter()
+                    .any(|value| value.trim().eq_ignore_ascii_case(required_value))
+            {
+                None
+            } else {
+                Some(required_value.to_string())
+            }
+        })
+        .collect()
+}
+
+fn ltl_evaluate_customer_routing_constraints(
+    constraints: &LtlCustomerRoutingConstraints,
+    selection: &LtlCustomerRoutingSelection,
+    has_override_permission: bool,
+    override_reason: &str,
+) -> LtlCustomerRoutingConstraintResult {
+    let mut blocked_reasons = Vec::new();
+
+    if !constraints.required_carriers.is_empty()
+        && !ltl_list_contains_case_insensitive(&constraints.required_carriers, &selection.carrier)
+    {
+        blocked_reasons.push("carrier_not_allowed".to_string());
+    }
+    if !constraints.required_service_levels.is_empty()
+        && !ltl_list_contains_case_insensitive(
+            &constraints.required_service_levels,
+            &selection.service_level,
+        )
+    {
+        blocked_reasons.push("service_level_not_allowed".to_string());
+    }
+    if !constraints.required_accounts.is_empty()
+        && !ltl_list_contains_case_insensitive(&constraints.required_accounts, &selection.account)
+    {
+        blocked_reasons.push("account_not_allowed".to_string());
+    }
+    if !constraints.required_label_formats.is_empty()
+        && !ltl_list_contains_case_insensitive(
+            &constraints.required_label_formats,
+            &selection.label_format,
+        )
+    {
+        blocked_reasons.push("label_format_not_allowed".to_string());
+    }
+
+    let required_documents =
+        ltl_missing_required_values(&constraints.required_documents, &selection.documents);
+    if !required_documents.is_empty() {
+        blocked_reasons.push("required_document_missing".to_string());
+    }
+
+    let override_required = !blocked_reasons.is_empty();
+    let override_permitted = override_required
+        && constraints.override_allowed
+        && has_override_permission
+        && !override_reason.trim().is_empty();
+
+    LtlCustomerRoutingConstraintResult {
+        customer: constraints.customer.trim().to_string(),
+        compatible: !override_required || override_permitted,
+        override_required,
+        override_permitted,
+        blocked_reasons,
+        required_documents,
+    }
+}
+
+fn ltl_customer_routing_constraint_audit_event(
+    result: &LtlCustomerRoutingConstraintResult,
+    actor: &str,
+) -> String {
+    let state = if result.compatible {
+        if result.override_required {
+            "override"
+        } else {
+            "compliant"
+        }
+    } else {
+        "blocked"
+    };
+    format!(
+        "ltl_routing_constraints:{}:{}:{}:{}",
+        result.customer,
+        state,
+        result.blocked_reasons.join("|"),
+        actor.trim()
+    )
+}
+
 fn ltl_prepare_carrier_tender(
     selection: &LtlCarrierSelectionDraft,
     actor: &str,
@@ -4515,6 +5047,145 @@ fn ltl_regenerate_order_document(
     regenerated.actor = actor.trim().to_string();
     regenerated.generated_at = generated_at.trim().to_string();
     regenerated
+}
+
+fn ltl_supported_label_formats() -> Vec<LtlLabelFormatDefinition> {
+    vec![
+        LtlLabelFormatDefinition {
+            code: "4x6".to_string(),
+            label: "4x6 Shipping Label".to_string(),
+            document_type: "shipping_label".to_string(),
+            carrier_template_required: false,
+        },
+        LtlLabelFormatDefinition {
+            code: "8.5x11".to_string(),
+            label: "8.5x11 Shipping Label".to_string(),
+            document_type: "shipping_label".to_string(),
+            carrier_template_required: false,
+        },
+        LtlLabelFormatDefinition {
+            code: "pallet".to_string(),
+            label: "Pallet Label".to_string(),
+            document_type: "pallet_label".to_string(),
+            carrier_template_required: false,
+        },
+        LtlLabelFormatDefinition {
+            code: "carton".to_string(),
+            label: "Carton Label".to_string(),
+            document_type: "carton_label".to_string(),
+            carrier_template_required: false,
+        },
+        LtlLabelFormatDefinition {
+            code: "carrier_specific".to_string(),
+            label: "Carrier-Specific Label".to_string(),
+            document_type: "carrier_label".to_string(),
+            carrier_template_required: true,
+        },
+    ]
+}
+
+fn ltl_label_format_definition(format: &str) -> Option<LtlLabelFormatDefinition> {
+    ltl_supported_label_formats()
+        .into_iter()
+        .find(|definition| definition.code.eq_ignore_ascii_case(format.trim()))
+}
+
+fn ltl_generate_label_with_format(
+    request: &LtlLabelFormatRequest,
+) -> Result<LtlGeneratedLabel, &'static str> {
+    let order_id = request.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_label_order_required");
+    }
+    let carrier = request.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_label_carrier_required");
+    }
+    let pro_number = request.pro_number.trim();
+    if pro_number.is_empty() {
+        return Err("ltl_label_pro_required");
+    }
+    let definition =
+        ltl_label_format_definition(&request.format).ok_or("ltl_label_format_invalid")?;
+    let template_id = request
+        .carrier_template_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if definition.carrier_template_required && template_id.is_none() {
+        return Err("ltl_label_carrier_template_required");
+    }
+    let label_scope = request.label_scope.trim();
+    if label_scope.is_empty() {
+        return Err("ltl_label_scope_required");
+    }
+    let generated_document_link = request.generated_document_link.trim();
+    if generated_document_link.is_empty() {
+        return Err("ltl_label_document_link_required");
+    }
+    let piece_token = request
+        .piece_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(label_scope);
+
+    Ok(LtlGeneratedLabel {
+        label_id: format!("{order_id}-label-{}-{piece_token}-1", definition.code),
+        order_id: order_id.to_string(),
+        carrier: carrier.to_string(),
+        pro_number: pro_number.to_string(),
+        format: definition.code.to_string(),
+        label_scope: label_scope.to_string(),
+        piece_id: request
+            .piece_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        carrier_template_id: template_id.map(str::to_string),
+        generated_document_link: generated_document_link.to_string(),
+        metadata: vec![format!("carrier={carrier}"), format!("pro={pro_number}")],
+        actor: request.actor.trim().to_string(),
+        generated_at: request.generated_at.trim().to_string(),
+        generation_count: 1,
+        regenerated_from: None,
+    })
+}
+
+fn ltl_regenerate_label_format(
+    label: &LtlGeneratedLabel,
+    actor: &str,
+    generated_at: &str,
+) -> LtlGeneratedLabel {
+    let mut regenerated = label.clone();
+    regenerated.regenerated_from = Some(label.label_id.clone());
+    regenerated.generation_count = label.generation_count + 1;
+    regenerated.label_id = format!(
+        "{}-label-{}-{}-{}",
+        label.order_id,
+        label.format,
+        label
+            .piece_id
+            .as_deref()
+            .unwrap_or(label.label_scope.as_str()),
+        regenerated.generation_count
+    );
+    regenerated.actor = actor.trim().to_string();
+    regenerated.generated_at = generated_at.trim().to_string();
+    regenerated
+}
+
+fn ltl_label_format_audit_event(label: &LtlGeneratedLabel, operation: &str, actor: &str) -> String {
+    format!(
+        "ltl_label_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        label.order_id,
+        label.label_id,
+        label.format,
+        label.label_scope,
+        actor.trim()
+    )
 }
 
 fn ltl_document_generation_audit_event(generation: &LtlDocumentGenerationDraft) -> String {
@@ -10502,6 +11173,115 @@ mod tests {
     }
 
     #[test]
+    fn ltl_lane_service_reliability_analytics_surface_in_rate_comparison_with_source_metrics() {
+        assert_eq!(
+            ltl_order_lane_reliability_route(":order_id"),
+            "/api/ltl/orders/:order_id/lane-reliability"
+        );
+        assert_eq!(
+            ltl_order_lane_reliability_refresh_route(":order_id"),
+            "/api/ltl/orders/:order_id/lane-reliability/refresh"
+        );
+
+        let metric = LtlLaneReliabilityMetricInput {
+            carrier: "Carrier A".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Chicago, IL".to_string(),
+            customer: "Acme Foods".to_string(),
+            terminal: "Memphis Breakbulk".to_string(),
+            exception_type: "damage".to_string(),
+            total_shipments: 40,
+            on_time_shipments: 34,
+            exception_shipments: 3,
+            damage_shipments: 1,
+            shortage_shipments: 2,
+            calculation_date: "2026-06-01".to_string(),
+            source: "carrier_scorecard".to_string(),
+        };
+        let analytics = ltl_calculate_lane_reliability_metric(&metric).expect("metric validates");
+        assert_eq!(
+            analytics.metric_id,
+            "Carrier A-Dallas, TX-Chicago, IL-reliability"
+        );
+        assert_eq!(analytics.lane, "Dallas, TX -> Chicago, IL");
+        assert_eq!(analytics.customer, "Acme Foods");
+        assert_eq!(analytics.terminal, "Memphis Breakbulk");
+        assert_eq!(analytics.exception_type, "damage");
+        assert_eq!(analytics.on_time_percent, 85);
+        assert_eq!(analytics.exception_percent, 8);
+        assert_eq!(analytics.service_score, 79);
+        assert_eq!(analytics.calculation_date, "2026-06-01");
+        assert_eq!(
+            analytics.source_metrics,
+            vec![
+                "total_shipments=40",
+                "on_time_shipments=34",
+                "exception_shipments=3",
+                "damage_shipments=1",
+                "shortage_shipments=2",
+                "source=carrier_scorecard"
+            ]
+        );
+
+        let mut rows = vec![
+            LtlRateComparisonRow {
+                carrier: "Carrier A".to_string(),
+                service_level: "Standard".to_string(),
+                transit_days: 3,
+                cost_cents: 100_000,
+                fuel_cents: 12_000,
+                accessorial_cents: 3_000,
+                total_cents: 115_000,
+                liability_limit_cents: 750_000,
+                reliability_score: 0,
+                quote_id: "quote-a".to_string(),
+                rate_id: "rate-a".to_string(),
+                expires_at: "2026-06-05T12:00:00Z".to_string(),
+                selection_state: "selectable".to_string(),
+            },
+            LtlRateComparisonRow {
+                carrier: "Carrier B".to_string(),
+                service_level: "Economy".to_string(),
+                transit_days: 4,
+                cost_cents: 90_000,
+                fuel_cents: 11_000,
+                accessorial_cents: 2_000,
+                total_cents: 103_000,
+                liability_limit_cents: 500_000,
+                reliability_score: 0,
+                quote_id: "quote-b".to_string(),
+                rate_id: "rate-b".to_string(),
+                expires_at: "2026-06-05T12:00:00Z".to_string(),
+                selection_state: "selectable".to_string(),
+            },
+        ];
+        ltl_apply_lane_reliability_to_rate_rows(&mut rows, &[analytics.clone()]);
+        assert_eq!(rows[0].reliability_score, 79);
+        assert_eq!(rows[1].reliability_score, 0);
+        assert_eq!(
+            ltl_lane_reliability_audit_event(&analytics, "refresh", "ops@saber.example"),
+            "ltl_lane_reliability_refresh:Carrier A-Dallas, TX-Chicago, IL-reliability:Carrier A:Dallas, TX -> Chicago, IL:79:2026-06-01:ops@saber.example"
+        );
+
+        let invalid = LtlLaneReliabilityMetricInput {
+            total_shipments: 0,
+            ..metric.clone()
+        };
+        assert_eq!(
+            ltl_calculate_lane_reliability_metric(&invalid),
+            Err("ltl_lane_reliability_shipments_required")
+        );
+        let impossible = LtlLaneReliabilityMetricInput {
+            on_time_shipments: 41,
+            ..metric
+        };
+        assert_eq!(
+            ltl_calculate_lane_reliability_metric(&impossible),
+            Err("ltl_lane_reliability_metric_invalid")
+        );
+    }
+
+    #[test]
     fn ltl_carrier_selection_requires_valid_rate_override_permission_reason_and_audit() {
         assert_eq!(
             ltl_order_carrier_selection_route(":order_id"),
@@ -10627,6 +11407,172 @@ mod tests {
         assert_eq!(
             ltl_carrier_selection_audit_event(&selection),
             "carrier_selected:Carrier A:quote-a:rate-a:override"
+        );
+    }
+
+    #[test]
+    fn ltl_customer_routing_constraints_block_incompatible_tenders_and_audit_overrides() {
+        assert_eq!(
+            ltl_order_routing_constraints_route(":order_id"),
+            "/api/ltl/orders/:order_id/routing-constraints"
+        );
+
+        let constraints = LtlCustomerRoutingConstraints {
+            customer: "Acme Foods".to_string(),
+            required_carriers: vec!["Carrier A".to_string(), "Carrier C".to_string()],
+            required_service_levels: vec!["Priority".to_string()],
+            required_accounts: vec!["ACME-LTL-01".to_string()],
+            required_label_formats: vec!["4x6".to_string()],
+            required_documents: vec!["bol".to_string(), "pallet_label".to_string()],
+            override_allowed: true,
+        };
+        let compliant_selection = LtlCustomerRoutingSelection {
+            carrier: "Carrier A".to_string(),
+            service_level: "Priority".to_string(),
+            account: "ACME-LTL-01".to_string(),
+            label_format: "4x6".to_string(),
+            documents: vec!["bol".to_string(), "pallet_label".to_string()],
+        };
+        let compliant = ltl_evaluate_customer_routing_constraints(
+            &constraints,
+            &compliant_selection,
+            false,
+            "",
+        );
+        assert!(compliant.compatible);
+        assert!(!compliant.override_required);
+        assert_eq!(compliant.blocked_reasons, Vec::<String>::new());
+        assert_eq!(
+            ltl_customer_routing_constraint_audit_event(&compliant, "ops@saber.example"),
+            "ltl_routing_constraints:Acme Foods:compliant::ops@saber.example"
+        );
+
+        let incompatible_selection = LtlCustomerRoutingSelection {
+            carrier: "Carrier B".to_string(),
+            service_level: "Economy".to_string(),
+            account: "WRONG-ACCOUNT".to_string(),
+            label_format: "8.5x11".to_string(),
+            documents: vec!["bol".to_string()],
+        };
+        let blocked = ltl_evaluate_customer_routing_constraints(
+            &constraints,
+            &incompatible_selection,
+            false,
+            "",
+        );
+        assert!(!blocked.compatible);
+        assert!(blocked.override_required);
+        assert!(!blocked.override_permitted);
+        assert_eq!(
+            blocked.blocked_reasons,
+            vec![
+                "carrier_not_allowed",
+                "service_level_not_allowed",
+                "account_not_allowed",
+                "label_format_not_allowed",
+                "required_document_missing"
+            ]
+        );
+        assert_eq!(blocked.required_documents, vec!["pallet_label"]);
+
+        let overridden = ltl_evaluate_customer_routing_constraints(
+            &constraints,
+            &incompatible_selection,
+            true,
+            "Customer approved alternate carrier for rescue pickup",
+        );
+        assert!(overridden.compatible);
+        assert!(overridden.override_required);
+        assert!(overridden.override_permitted);
+        assert_eq!(
+            ltl_customer_routing_constraint_audit_event(&overridden, "manager@saber.example"),
+            "ltl_routing_constraints:Acme Foods:override:carrier_not_allowed|service_level_not_allowed|account_not_allowed|label_format_not_allowed|required_document_missing:manager@saber.example"
+        );
+
+        let locked_constraints = LtlCustomerRoutingConstraints {
+            override_allowed: false,
+            ..constraints
+        };
+        let locked = ltl_evaluate_customer_routing_constraints(
+            &locked_constraints,
+            &incompatible_selection,
+            true,
+            "Manager request",
+        );
+        assert!(!locked.compatible);
+        assert!(locked.override_required);
+        assert!(!locked.override_permitted);
+    }
+
+    #[test]
+    fn ltl_carrier_credentials_validate_accounts_scac_api_and_tender_capability() {
+        assert_eq!(
+            ltl_order_carrier_credentials_route(":order_id"),
+            "/api/ltl/orders/:order_id/carrier-credentials"
+        );
+        assert_eq!(
+            ltl_order_carrier_credentials_validation_route(":order_id"),
+            "/api/ltl/orders/:order_id/carrier-credentials/validate"
+        );
+
+        let credentials = LtlCarrierCredentialInput {
+            order_id: "ltl-101".to_string(),
+            carrier: "Carrier A".to_string(),
+            account_number: "ACME-LTL-01".to_string(),
+            scac: "CARA".to_string(),
+            api_credentials_present: true,
+            billing_account: "ACME-100".to_string(),
+            tender_capable: true,
+            last_validated_at: "2026-06-01T12:00:00Z".to_string(),
+            actor: "ops@saber.example".to_string(),
+        };
+        let health =
+            ltl_validate_carrier_credentials(&credentials).expect("credentials should validate");
+        assert_eq!(health.carrier, "Carrier A");
+        assert_eq!(health.account_number, "ACME-LTL-01");
+        assert_eq!(health.scac, "CARA");
+        assert_eq!(health.billing_account, "ACME-100");
+        assert_eq!(health.health_state, "valid");
+        assert_eq!(health.last_validated_at, "2026-06-01T12:00:00Z");
+        assert!(health.tender_allowed);
+        assert_eq!(health.blockers, Vec::<String>::new());
+        assert_eq!(
+            ltl_carrier_credential_audit_event(&health, "validate", "ops@saber.example"),
+            "ltl_carrier_credentials_validate:ltl-101:Carrier A:valid:0:2026-06-01T12:00:00Z:ops@saber.example"
+        );
+
+        let missing_account = LtlCarrierCredentialInput {
+            account_number: " ".to_string(),
+            ..credentials.clone()
+        };
+        assert_eq!(
+            ltl_validate_carrier_credentials(&missing_account),
+            Err("ltl_carrier_credentials_account_required")
+        );
+
+        let invalid = LtlCarrierCredentialInput {
+            scac: " ".to_string(),
+            api_credentials_present: false,
+            billing_account: " ".to_string(),
+            tender_capable: false,
+            ..credentials
+        };
+        let blocked =
+            ltl_validate_carrier_credentials(&invalid).expect("invalid health should be returned");
+        assert_eq!(blocked.health_state, "invalid");
+        assert!(!blocked.tender_allowed);
+        assert_eq!(
+            blocked.blockers,
+            vec![
+                "scac_missing",
+                "api_credentials_missing",
+                "billing_account_missing",
+                "tender_capability_missing"
+            ]
+        );
+        assert_eq!(
+            ltl_carrier_credential_tender_gate(&blocked),
+            Err("ltl_carrier_credentials_invalid")
         );
     }
 
@@ -11005,6 +11951,86 @@ mod tests {
             )
             .unwrap_err(),
             "ltl_document_generation_requires_accepted_tender"
+        );
+    }
+
+    #[test]
+    fn ltl_label_format_support_preserves_metadata_generated_links_and_regeneration() {
+        assert_eq!(
+            ltl_order_labels_route(":order_id"),
+            "/api/ltl/orders/:order_id/labels"
+        );
+        assert_eq!(
+            ltl_order_label_regeneration_route(":order_id", ":label_id"),
+            "/api/ltl/orders/:order_id/labels/:label_id/regenerate"
+        );
+        assert_eq!(
+            ltl_supported_label_formats()
+                .iter()
+                .map(|format| format.code.as_str())
+                .collect::<Vec<_>>(),
+            vec!["4x6", "8.5x11", "pallet", "carton", "carrier_specific"]
+        );
+
+        let request = LtlLabelFormatRequest {
+            order_id: "ltl-100".to_string(),
+            carrier: "Carrier A".to_string(),
+            pro_number: "PRO-CONF-123".to_string(),
+            format: "carrier_specific".to_string(),
+            label_scope: "carton".to_string(),
+            piece_id: Some("CTN-01".to_string()),
+            carrier_template_id: Some("CARA-ZPL-4X6".to_string()),
+            generated_document_link: "/api/ltl/orders/ltl-100/documents/label-1".to_string(),
+            actor: "docs@saber.example".to_string(),
+            generated_at: "2026-06-01T15:00:00Z".to_string(),
+        };
+        let label = ltl_generate_label_with_format(&request).expect("label format validates");
+        assert_eq!(label.label_id, "ltl-100-label-carrier_specific-CTN-01-1");
+        assert_eq!(label.format, "carrier_specific");
+        assert_eq!(label.label_scope, "carton");
+        assert_eq!(label.piece_id.as_deref(), Some("CTN-01"));
+        assert_eq!(label.carrier_template_id.as_deref(), Some("CARA-ZPL-4X6"));
+        assert_eq!(
+            label.generated_document_link,
+            "/api/ltl/orders/ltl-100/documents/label-1"
+        );
+        assert_eq!(
+            label.metadata,
+            vec!["carrier=Carrier A", "pro=PRO-CONF-123"]
+        );
+        assert_eq!(
+            ltl_label_format_audit_event(&label, "generate", "docs@saber.example"),
+            "ltl_label_generate:ltl-100:ltl-100-label-carrier_specific-CTN-01-1:carrier_specific:carton:docs@saber.example"
+        );
+
+        let regenerated =
+            ltl_regenerate_label_format(&label, "docs@saber.example", "2026-06-01T16:00:00Z");
+        assert_eq!(regenerated.generation_count, 2);
+        assert_eq!(
+            regenerated.regenerated_from.as_deref(),
+            Some(label.label_id.as_str())
+        );
+        assert_eq!(
+            regenerated.generated_document_link,
+            "/api/ltl/orders/ltl-100/documents/label-1"
+        );
+
+        let invalid_format = LtlLabelFormatRequest {
+            format: "thermal_magic".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_generate_label_with_format(&invalid_format),
+            Err("ltl_label_format_invalid")
+        );
+
+        let missing_template = LtlLabelFormatRequest {
+            carrier_template_id: None,
+            ..request
+        };
+        assert_eq!(
+            ltl_generate_label_with_format(&missing_template),
+            Err("ltl_label_carrier_template_required")
         );
     }
 
@@ -13391,6 +14417,10 @@ mod tests {
                 "linear_feet",
                 "volume_quote",
                 "guaranteed_service",
+                "lane_reliability",
+                "customer_routing_constraints",
+                "carrier_credentials",
+                "label_format",
                 "appointment_management",
                 "tendering",
                 "exception",
@@ -13434,6 +14464,13 @@ mod tests {
             "/api/ltl/orders/:order_id/volume-quotes/:volume_quote_id/decision",
             "/api/ltl/orders/:order_id/guaranteed-service",
             "/api/ltl/orders/:order_id/guaranteed-service/failure",
+            "/api/ltl/orders/:order_id/lane-reliability",
+            "/api/ltl/orders/:order_id/lane-reliability/refresh",
+            "/api/ltl/orders/:order_id/routing-constraints",
+            "/api/ltl/orders/:order_id/carrier-credentials",
+            "/api/ltl/orders/:order_id/carrier-credentials/validate",
+            "/api/ltl/orders/:order_id/labels",
+            "/api/ltl/orders/:order_id/labels/:label_id/regenerate",
             "/api/ltl/orders/:order_id/appointments",
             "/api/ltl/orders/:order_id/appointments/:appointment_id",
             "/api/ltl/orders/:order_id/appointments/:appointment_id/confirm",

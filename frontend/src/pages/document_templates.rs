@@ -58,6 +58,14 @@ const DOCUMENT_TEMPLATE_EDITOR_CONTROLS: [&str; 7] = [
     "Page",
     "Terms",
 ];
+const DOCUMENT_TEMPLATE_PREVIEW_RECIPIENT_MODES: [(&str, &str); 6] = [
+    ("internal", "Internal"),
+    ("customer", "Customer"),
+    ("carrier", "Carrier"),
+    ("driver", "Driver"),
+    ("accounting", "Accounting"),
+    ("compliance", "Compliance"),
+];
 const DOCUMENT_TEMPLATE_MERGE_FIELDS: [(&str, &str, &str); 30] = [
     ("Load", "load.number", "Load Number"),
     ("Load", "load.status", "Load Status"),
@@ -296,6 +304,8 @@ struct DocumentTemplatePreviewRequest {
     generation_context: Option<String>,
     #[serde(default)]
     internal_only: bool,
+    #[serde(default)]
+    sample_data: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipient_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,6 +356,10 @@ struct DocumentTemplatePreviewPageSettings {
 struct DocumentTemplatePreviewResponse {
     rendered_body: String,
     missing_fields: Vec<DocumentTemplatePreviewMissingField>,
+    #[serde(default)]
+    sample_preview: bool,
+    #[serde(default)]
+    sample_notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -893,6 +907,10 @@ fn document_template_preview_missing_message(label: &str) -> String {
     format!("{label} is missing for the selected load.")
 }
 
+fn document_template_preview_recipient_modes() -> Vec<(&'static str, &'static str)> {
+    DOCUMENT_TEMPLATE_PREVIEW_RECIPIENT_MODES.to_vec()
+}
+
 fn document_template_preview_request(
     template_id: &str,
     load_id: &str,
@@ -907,6 +925,7 @@ fn document_template_preview_request(
             template_status: None,
             generation_context: None,
             internal_only: false,
+            sample_data: false,
             recipient_mode: None,
             recipient_controls: None,
             draft: DocumentTemplatePreviewDraft {
@@ -932,6 +951,73 @@ fn document_template_preview_request(
             },
         },
     )
+}
+
+fn document_template_preview_request_for_recipient(
+    template_id: &str,
+    load_id: &str,
+    draft: &DocumentTemplateEditorDraft,
+    recipient_mode: &str,
+) -> (String, DocumentTemplatePreviewRequest) {
+    let (route, mut request) = document_template_preview_request(template_id, load_id, draft);
+    request.recipient_mode = Some(recipient_mode.trim().to_ascii_lowercase().replace(' ', "_"));
+    (route, request)
+}
+
+fn document_template_preview_blocked_messages(rendered_text: &str) -> Vec<String> {
+    let mut messages = Vec::new();
+    let mut rest = rendered_text;
+    while let Some(start) = rest.find("[Redacted: ") {
+        let after_start = &rest[start + "[Redacted: ".len()..];
+        let Some(end) = after_start.find(']') else {
+            break;
+        };
+        let label = after_start[..end].trim();
+        if !label.is_empty() {
+            let message = format!("{label} is blocked for the selected recipient.");
+            if !messages.contains(&message) {
+                messages.push(message);
+            }
+        }
+        rest = &after_start[end + 1..];
+    }
+    messages
+}
+
+fn document_template_sample_preview_notice() -> &'static str {
+    "Sample preview only. Not valid for generation, send, or audit."
+}
+
+fn document_template_sample_preview_request(
+    template_id: &str,
+    draft: &DocumentTemplateEditorDraft,
+) -> (String, DocumentTemplatePreviewRequest) {
+    let (route, mut request) =
+        document_template_preview_request(template_id, "sample-design-preview", draft);
+    request.generation_context = Some("sample".to_string());
+    request.sample_data = true;
+    (route, request)
+}
+
+fn document_template_preview_sample_messages(
+    response: &DocumentTemplatePreviewResponse,
+) -> Vec<String> {
+    response
+        .sample_preview
+        .then(|| {
+            response
+                .sample_notice
+                .clone()
+                .unwrap_or_else(|| document_template_sample_preview_notice().to_string())
+        })
+        .into_iter()
+        .collect()
+}
+
+fn document_template_generation_allowed_for_preview(
+    response: &DocumentTemplatePreviewResponse,
+) -> bool {
+    !response.sample_preview
 }
 
 fn document_template_pdf_generation_request(
@@ -2002,6 +2088,7 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
     let active_template_id = create_rw_signal("new".to_string());
     let editor_draft = create_rw_signal(load_document_template_editor_draft("new"));
     let preview_load_id = create_rw_signal(String::new());
+    let preview_recipient_mode = create_rw_signal("internal".to_string());
     let preview_body = create_rw_signal(None::<String>);
     let preview_missing_messages = create_rw_signal(Vec::<String>::new());
     let preview_error = create_rw_signal(None::<String>);
@@ -2526,6 +2613,18 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                     on:input=move |event| preview_load_id.set(event_target_value(&event))
                                 />
                             </label>
+                            <label>
+                                <span>"Recipient"</span>
+                                <select
+                                    aria-label="Preview recipient"
+                                    prop:value=move || preview_recipient_mode.get()
+                                    on:change=move |event| preview_recipient_mode.set(event_target_value(&event))
+                                >
+                                    {DOCUMENT_TEMPLATE_PREVIEW_RECIPIENT_MODES.iter().map(|(value, label)| view! {
+                                        <option value=*value>{*label}</option>
+                                    }).collect_view()}
+                                </select>
+                            </label>
                             <button
                                 type="button"
                                 on:click=move |_| {
@@ -2539,7 +2638,8 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
 
                                     let template_id = active_template_id.get();
                                     let draft = editor_draft.get();
-                                    let (route, request) = document_template_preview_request(&template_id, &load_id, &draft);
+                                    let recipient_mode = preview_recipient_mode.get();
+                                    let (route, request) = document_template_preview_request_for_recipient(&template_id, &load_id, &draft, &recipient_mode);
                                     preview_error.set(None);
 
                                     spawn_local(async move {
@@ -2555,13 +2655,16 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                             Ok(response) if response.ok() => {
                                                 match response.json::<DocumentTemplatePreviewResponse>().await {
                                                     Ok(body) => {
-                                                        preview_body.set(Some(body.rendered_body));
-                                                        preview_missing_messages.set(
-                                                            body.missing_fields
+                                                        let sample_messages = document_template_preview_sample_messages(&body);
+                                                        let rendered_body = body.rendered_body;
+                                                        let mut messages = body.missing_fields
                                                                 .into_iter()
                                                                 .map(|field| field.message)
-                                                                .collect(),
-                                                        );
+                                                                .collect::<Vec<_>>();
+                                                        messages.extend(document_template_preview_blocked_messages(&rendered_body));
+                                                        messages.extend(sample_messages);
+                                                        preview_body.set(Some(rendered_body));
+                                                        preview_missing_messages.set(messages);
                                                     }
                                                     Err(_) => preview_error.set(Some("Preview unavailable".to_string())),
                                                 }
@@ -2586,7 +2689,16 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
 
                                     let template_id = active_template_id.get();
                                     let draft = editor_draft.get();
-                                    let (route, request) = document_template_pdf_generation_request(&template_id, &load_id, &draft);
+                                    let recipient_mode = preview_recipient_mode.get();
+                                    let (route, request) = document_template_pdf_generation_request_with_watermarks(
+                                        &template_id,
+                                        &load_id,
+                                        &draft,
+                                        None,
+                                        None,
+                                        false,
+                                        Some(&recipient_mode),
+                                    );
                                     pdf_error.set(None);
 
                                     spawn_local(async move {
@@ -2630,7 +2742,9 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
 
                                     let template_id = active_template_id.get();
                                     let draft = editor_draft.get();
-                                    let (route, request) = document_template_docx_export_request(&template_id, &load_id, &draft);
+                                    let recipient_mode = preview_recipient_mode.get();
+                                    let (route, mut request) = document_template_docx_export_request(&template_id, &load_id, &draft);
+                                    request.recipient_mode = Some(recipient_mode);
                                     docx_error.set(None);
 
                                     spawn_local(async move {
@@ -3025,7 +3139,9 @@ mod tests {
         assert_eq!(inspector.title, "Select a template");
         assert_eq!(
             inspector.empty_message.as_deref(),
-            Some("Choose a template from the library to inspect its versions, dependencies, assignments, usage, approvals, audit, and available actions.")
+            Some(
+                "Choose a template from the library to inspect its versions, dependencies, assignments, usage, approvals, audit, and available actions."
+            )
         );
         assert!(inspector.sections.is_empty());
         assert!(inspector.actions.is_empty());
@@ -3359,6 +3475,57 @@ mod tests {
     }
 
     #[test]
+    fn document_template_preview_recipient_modes_cover_supported_recipients() {
+        assert_eq!(
+            document_template_preview_recipient_modes(),
+            vec![
+                ("internal", "Internal"),
+                ("customer", "Customer"),
+                ("carrier", "Carrier"),
+                ("driver", "Driver"),
+                ("accounting", "Accounting"),
+                ("compliance", "Compliance"),
+            ]
+        );
+    }
+
+    #[test]
+    fn document_template_preview_request_includes_selected_recipient_mode() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: "invoice".to_string(),
+            template_body: "Load {{load.number}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+
+        let (_, request) = document_template_preview_request_for_recipient(
+            "tmpl-invoice",
+            "load-1",
+            &draft,
+            " customer ",
+        );
+
+        assert_eq!(request.recipient_mode.as_deref(), Some("customer"));
+    }
+
+    #[test]
+    fn document_template_preview_blocked_messages_hide_field_tokens() {
+        let messages = document_template_preview_blocked_messages(
+            "Total [Redacted: Internal Cost] and [Redacted: Credential]",
+        );
+
+        assert_eq!(
+            messages,
+            vec![
+                "Internal Cost is blocked for the selected recipient.".to_string(),
+                "Credential is blocked for the selected recipient.".to_string(),
+            ]
+        );
+        assert!(!messages
+            .iter()
+            .any(|message| message.contains("accounting.")));
+    }
+
+    #[test]
     fn document_template_preview_missing_data_message_is_operator_safe() {
         let message = document_template_preview_missing_message("Driver Phone");
 
@@ -3474,6 +3641,42 @@ mod tests {
             ]),
             "DRAFT, INTERNAL ONLY, SAMPLE. External send blocked."
         );
+    }
+
+    #[test]
+    fn document_template_sample_preview_request_marks_design_only_sample_data() {
+        let draft = DocumentTemplateEditorDraft {
+            template_type: "custom".to_string(),
+            template_body: "Preview {{load.number}}".to_string(),
+            ..DocumentTemplateEditorDraft::default()
+        };
+        let (_, request) = document_template_sample_preview_request("tmpl-sample", &draft);
+
+        assert_eq!(request.load_id, "sample-design-preview");
+        assert_eq!(request.generation_context.as_deref(), Some("sample"));
+        assert!(request.sample_data);
+        assert_eq!(
+            document_template_sample_preview_notice(),
+            "Sample preview only. Not valid for generation, send, or audit."
+        );
+    }
+
+    #[test]
+    fn document_template_sample_preview_response_surfaces_notice_and_blocks_actions() {
+        let response = DocumentTemplatePreviewResponse {
+            rendered_body: "Preview SAMPLE-LOAD".to_string(),
+            missing_fields: Vec::new(),
+            sample_preview: true,
+            sample_notice: Some(
+                "Sample preview only. Not valid for generation, send, or audit.".to_string(),
+            ),
+        };
+
+        assert_eq!(
+            document_template_preview_sample_messages(&response),
+            vec!["Sample preview only. Not valid for generation, send, or audit.".to_string()]
+        );
+        assert!(!document_template_generation_allowed_for_preview(&response));
     }
 
     #[test]

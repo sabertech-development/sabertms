@@ -36,6 +36,16 @@ pub fn document_routes() -> Router<AppState> {
             "/packages/:package_id/download",
             post(download_document_package),
         )
+        .route("/requests", post(create_document_request))
+        .route("/requests/:request_id", get(get_document_request))
+        .route(
+            "/requests/:request_id/reminders",
+            post(send_document_request_reminder),
+        )
+        .route(
+            "/requests/:request_id/documents",
+            post(link_document_request_documents),
+        )
         .route("/merge", post(merge_documents))
         .route(
             "/:id/notes",
@@ -58,6 +68,14 @@ pub fn document_routes() -> Router<AppState> {
         .route(
             "/:id/quality",
             get(get_document_quality).put(update_document_quality),
+        )
+        .route(
+            "/:id/review-assignment",
+            get(get_document_review_assignment).put(update_document_review_assignment),
+        )
+        .route(
+            "/:id/visibility",
+            get(get_document_visibility).put(update_document_visibility),
         )
         .route("/:id/duplicates/mark", post(mark_document_duplicate))
         .route("/:id/archive", post(archive_document))
@@ -244,6 +262,31 @@ pub struct DocumentShareRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentRequestCreateRequest {
+    pub recipient_type: String,
+    pub recipient: String,
+    pub channel: Option<String>,
+    pub linked_record_type: String,
+    pub linked_record_id: Option<Uuid>,
+    pub requested_document_types: Vec<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentRequestLinkRequest {
+    pub document_ids: Vec<Uuid>,
+    pub response_state: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentRequestReminderRequest {
+    pub document_types: Vec<String>,
+    pub channel: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentPackageRequest {
     pub package_name: String,
     pub package_type: String,
@@ -334,6 +377,21 @@ pub struct DocumentQualityCheckRequest {
     pub ocr_confidence: Option<f64>,
     pub quality_score: Option<i32>,
     pub failure_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentReviewAssignmentRequest {
+    pub owner_user_id: Option<Uuid>,
+    pub due_at: Option<String>,
+    pub queue: Option<String>,
+    pub priority: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentVisibilityRequest {
+    pub visibility: String,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -517,6 +575,35 @@ struct NormalizedDocumentShare {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentRequestCreate {
+    recipient_type: String,
+    recipient: String,
+    channel: String,
+    linked_record_type: String,
+    linked_record_id: Uuid,
+    requested_document_types: Vec<String>,
+    message: Option<String>,
+    response_state: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentRequestLink {
+    document_ids: Vec<Uuid>,
+    response_state: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentRequestReminder {
+    document_types: Vec<String>,
+    channel: String,
+    note: Option<String>,
+    delivery_state: String,
+    reminder_count: i32,
+    rate_limited_until: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct NormalizedDocumentPackage {
     package_name: String,
     package_type: String,
@@ -604,6 +691,25 @@ struct NormalizedDocumentQualityCheck {
     review_state: String,
     failure_codes: Vec<String>,
     failure_reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentReviewAssignment {
+    owner_user_id: Uuid,
+    due_at: DateTime<Utc>,
+    queue: String,
+    priority: String,
+    sla_state: String,
+    escalated: bool,
+    escalated_at: Option<DateTime<Utc>>,
+    escalated_queue: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDocumentVisibility {
+    visibility: String,
+    reason: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -810,6 +916,7 @@ pub struct DocumentPreviewResponse {
     pub signed_url: Option<DocumentSignedUrl>,
     pub redaction: DocumentRedactionSummary,
     pub watermark: DocumentWatermarkSummary,
+    pub visibility: DocumentVisibilitySummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -821,6 +928,7 @@ pub struct DocumentDownloadResponse {
     pub signed_url: DocumentSignedUrl,
     pub redaction: DocumentRedactionSummary,
     pub watermark: DocumentWatermarkSummary,
+    pub visibility: DocumentVisibilitySummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -836,6 +944,52 @@ pub struct DocumentShareResponse {
     pub message_id: String,
     pub redaction: DocumentRedactionSummary,
     pub watermark: DocumentWatermarkSummary,
+    pub visibility: DocumentVisibilitySummary,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentRequestRecord {
+    pub id: Uuid,
+    pub recipient_type: String,
+    pub recipient: String,
+    pub channel: String,
+    pub linked_record_type: String,
+    pub linked_record_id: Uuid,
+    pub requested_document_types: Vec<String>,
+    pub message: Option<String>,
+    pub response_state: String,
+    pub requested_by_email: String,
+    pub requested_at: DateTime<Utc>,
+    pub responded_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRequestResponse {
+    pub request: DocumentRequestRecord,
+    pub linked_document_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentRequestReminderRecord {
+    pub id: Uuid,
+    pub request_id: Uuid,
+    pub recipient_type: String,
+    pub recipient: String,
+    pub channel: String,
+    pub document_types: Vec<String>,
+    pub delivery_state: String,
+    pub reminder_count: i32,
+    pub rate_limited_until: Option<DateTime<Utc>>,
+    pub note: Option<String>,
+    pub sent_by_email: String,
+    pub sent_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRequestReminderResponse {
+    pub request: DocumentRequestRecord,
+    pub reminder: DocumentRequestReminderRecord,
 }
 
 #[derive(Debug, Serialize)]
@@ -1089,6 +1243,60 @@ pub struct DocumentQualityCheckRecord {
 pub struct DocumentQualityCheckResponse {
     pub quality: DocumentQualityCheckRecord,
     pub route_to_review: bool,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct DocumentReviewAssignmentRecord {
+    pub document_id: Uuid,
+    pub owner_user_id: Uuid,
+    pub due_at: DateTime<Utc>,
+    pub queue: String,
+    pub priority: String,
+    pub sla_state: String,
+    pub escalated: bool,
+    pub escalated_at: Option<DateTime<Utc>>,
+    pub escalated_queue: Option<String>,
+    pub note: Option<String>,
+    pub assigned_by_email: String,
+    pub assigned_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentReviewAssignmentResponse {
+    pub assignment: DocumentReviewAssignmentRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentVisibilitySummary {
+    pub visibility: String,
+    pub customer_visible: bool,
+    pub carrier_visible: bool,
+    pub driver_visible: bool,
+    pub accounting_only: bool,
+    pub compliance_only: bool,
+    pub blocks_external_share: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+pub struct DocumentVisibilityRecord {
+    pub document_id: Uuid,
+    pub visibility: String,
+    pub customer_visible: bool,
+    pub carrier_visible: bool,
+    pub driver_visible: bool,
+    pub accounting_only: bool,
+    pub compliance_only: bool,
+    pub blocks_external_share: bool,
+    pub reason: Option<String>,
+    pub updated_by_email: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentVisibilityResponse {
+    pub visibility: DocumentVisibilityRecord,
+    pub summary: DocumentVisibilitySummary,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -4324,6 +4532,217 @@ async fn update_document_quality(
     Json(response).into_response()
 }
 
+async fn get_document_review_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_review_assignment(db, company_name, id).await {
+        Ok(Some(assignment)) => {
+            Json(DocumentReviewAssignmentResponse { assignment }).into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_review_assignment_query_failed",
+        ),
+    }
+}
+
+async fn update_document_review_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentReviewAssignmentRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let now = Utc::now();
+    let assignment = match validate_document_review_assignment_request(&request, now) {
+        Ok(assignment) => assignment,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_review_assignment_query_failed",
+            )
+        }
+    };
+    match document_bulk_owner_exists(db, company_name, assignment.owner_user_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "document_review_assignment_owner_not_found",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_review_assignment_owner_lookup_failed",
+            )
+        }
+    }
+    let response = document_review_assignment_response(&document, &assignment, &user, now);
+    if upsert_document_review_assignment(db, company_name, &response.assignment)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_review_assignment_update_failed",
+        );
+    }
+    if route_document_review_assignment_to_review(db, company_name, id)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_review_assignment_route_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_review_assignment_audit_event(
+        &user,
+        company_name,
+        &response.assignment,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_review_assignment_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn get_document_visibility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match document_exists(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_visibility_query_failed",
+            )
+        }
+    }
+    match fetch_document_visibility(db, company_name, id).await {
+        Ok(Some(visibility)) => Json(DocumentVisibilityResponse {
+            summary: document_visibility_summary(&visibility.visibility),
+            visibility,
+        })
+        .into_response(),
+        Ok(None) => Json(DocumentVisibilityResponse {
+            visibility: document_default_visibility_record(id),
+            summary: document_visibility_summary("internal"),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_visibility_query_failed",
+        ),
+    }
+}
+
+async fn update_document_visibility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DocumentVisibilityRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Admin).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let visibility = match validate_document_visibility_request(&request) {
+        Ok(visibility) => visibility,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let document = match fetch_document_record(db, company_name, id).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_visibility_query_failed",
+            )
+        }
+    };
+    let response = document_visibility_response(&document, &visibility, &user, Utc::now());
+    if upsert_document_visibility(db, company_name, &response.visibility)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_visibility_update_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_visibility_audit_event(
+        &user,
+        company_name,
+        &response.visibility,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_visibility_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
 async fn archive_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4541,7 +4960,17 @@ async fn preview_document(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_preview_failed"),
     };
 
-    let response = document_preview_response_for_user(&record, company_name, &user, Utc::now());
+    let visibility = match fetch_document_visibility(db, company_name, id).await {
+        Ok(visibility) => visibility,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_preview_failed"),
+    };
+    let mut response = document_preview_response_for_user(&record, company_name, &user, Utc::now());
+    response.visibility = document_visibility_summary(
+        visibility
+            .as_ref()
+            .map(|visibility| visibility.visibility.as_str())
+            .unwrap_or("internal"),
+    );
     let correlation_id = correlation_id_from_headers(&headers);
     let audit = document_preview_audit_event(
         &user,
@@ -4608,7 +5037,22 @@ async fn download_document(
         }
     };
 
-    let response = match document_download_response(&record, company_name, &user, Utc::now()) {
+    let visibility = match fetch_document_visibility(db, company_name, id).await {
+        Ok(visibility) => visibility,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_download_failed",
+            )
+        }
+    };
+    let response = match document_download_response_with_visibility(
+        &record,
+        company_name,
+        &user,
+        Utc::now(),
+        visibility.as_ref(),
+    ) {
         Ok(response) => response,
         Err(error) => return api_error(StatusCode::CONFLICT, error),
     };
@@ -4681,8 +5125,19 @@ async fn share_document(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_share_failed"),
     };
 
+    let visibility = match fetch_document_visibility(db, company_name, id).await {
+        Ok(visibility) => visibility,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "document_share_failed"),
+    };
     let share_id = Uuid::new_v4();
-    let response = match document_share_response(&record, &share, &user, share_id, Utc::now()) {
+    let response = match document_share_response_with_visibility(
+        &record,
+        &share,
+        &user,
+        share_id,
+        Utc::now(),
+        visibility.as_ref(),
+    ) {
         Ok(response) => response,
         Err(error) => return api_error(StatusCode::CONFLICT, error),
     };
@@ -4711,6 +5166,258 @@ async fn share_document(
     }
 
     Json(response).into_response()
+}
+
+async fn create_document_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentRequestCreateRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let request = match validate_document_request_create_request(&request) {
+        Ok(request) => request,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match linked_record_exists(
+        db,
+        company_name,
+        &request.linked_record_type,
+        request.linked_record_id,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_request_record_lookup_failed",
+            )
+        }
+    }
+    let request_id = Uuid::new_v4();
+    let response = document_request_response(request_id, &request, &user, Utc::now());
+    if insert_document_request(db, company_name, &response.request)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_create_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_request_audit_event(
+        &user,
+        company_name,
+        &response.request,
+        "document_request_created",
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn get_document_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(request_id): Path<Uuid>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_document_request_response(db, company_name, request_id).await {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_query_failed",
+        ),
+    }
+}
+
+async fn link_document_request_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(request_id): Path<Uuid>,
+    Json(request): Json<DocumentRequestLinkRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let link = match validate_document_request_link_request(&request) {
+        Ok(link) => link,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let Some(existing) = (match fetch_document_request_response(db, company_name, request_id).await
+    {
+        Ok(response) => response,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_request_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    match document_ids_exist(db, company_name, &link.document_ids).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return api_error(StatusCode::NOT_FOUND, "document_request_document_not_found")
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_request_document_lookup_failed",
+            )
+        }
+    }
+    if link_document_request_rows(db, company_name, request_id, &link, &user)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_document_link_failed",
+        );
+    }
+    let response = document_request_link_response(&existing.request, &link, &user, Utc::now());
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_request_link_audit_event(
+        &user,
+        company_name,
+        &response.request,
+        &response.linked_document_ids,
+        link.note.as_deref(),
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn send_document_request_reminder(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(request_id): Path<Uuid>,
+    Json(request): Json<DocumentRequestReminderRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let Some(existing) = (match fetch_document_request_response(db, company_name, request_id).await
+    {
+        Ok(response) => response,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "document_request_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let now = Utc::now();
+    let last_sent_at =
+        match fetch_last_document_request_reminder_at(db, company_name, request_id).await {
+            Ok(sent_at) => sent_at,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "document_request_reminder_lookup_failed",
+                )
+            }
+        };
+    let reminder = match validate_document_request_reminder_request(
+        &request,
+        &existing.request,
+        last_sent_at,
+        now,
+    ) {
+        Ok(reminder) => reminder,
+        Err(error) => {
+            let status = if error == "document_request_reminder_rate_limited" {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return api_error(status, error);
+        }
+    };
+    let response = document_request_reminder_response(
+        Uuid::new_v4(),
+        &existing.request,
+        &reminder,
+        &user,
+        now,
+    );
+    if insert_document_request_reminder(db, company_name, &response.reminder)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_reminder_create_failed",
+        );
+    }
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_request_reminder_audit_event(
+        &user,
+        company_name,
+        &response.reminder,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_request_reminder_audit_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
 }
 
 async fn link_document(
@@ -5427,6 +6134,48 @@ async fn fetch_document_quality(
                quality_state, review_state, failure_codes, failure_reason,
                checked_by_email, checked_at, updated_at
         from document_quality_checks
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_document_review_assignment(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentReviewAssignmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentReviewAssignmentRecord>(
+        r#"
+        select document_id, owner_user_id, due_at, queue, priority, sla_state,
+               escalated, escalated_at, escalated_queue, note, assigned_by_email,
+               assigned_at, updated_at
+        from document_review_assignments
+        where company_name = $1
+          and document_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_document_visibility(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<Option<DocumentVisibilityRecord>, sqlx::Error> {
+    sqlx::query_as::<_, DocumentVisibilityRecord>(
+        r#"
+        select document_id, visibility, customer_visible, carrier_visible,
+               driver_visible, accounting_only, compliance_only, blocks_external_share,
+               reason, updated_by_email, updated_at
+        from document_visibility_policies
         where company_name = $1
           and document_id = $2
         "#,
@@ -6591,6 +7340,16 @@ fn document_download_response(
     user: &AuthUser,
     now: DateTime<Utc>,
 ) -> Result<DocumentDownloadResponse, &'static str> {
+    document_download_response_with_visibility(record, company_name, user, now, None)
+}
+
+fn document_download_response_with_visibility(
+    record: &DocumentRecord,
+    company_name: &str,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+    visibility: Option<&DocumentVisibilityRecord>,
+) -> Result<DocumentDownloadResponse, &'static str> {
     match document_download_block_reason(record) {
         Some(reason) => Err(reason),
         None => Ok(DocumentDownloadResponse {
@@ -6608,6 +7367,11 @@ fn document_download_response(
             ),
             redaction: document_redaction_summary(record, DocumentRedactionSurface::Download),
             watermark: document_watermark_summary(record, DocumentWatermarkRecipient::Internal),
+            visibility: document_visibility_summary(
+                visibility
+                    .map(|visibility| visibility.visibility.as_str())
+                    .unwrap_or("internal"),
+            ),
         }),
     }
 }
@@ -6995,6 +7759,187 @@ fn document_quality_audit_event(
     .with_route("/api/documents/:id/quality")
     .with_operation("document_quality_checked")
     .with_record(Some("document"), Some(&quality.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_review_assignment_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    assignment: &DocumentReviewAssignmentRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("review_assignment"),
+        "documents",
+        json!({
+            "action": "review_assignment",
+            "document_id": assignment.document_id,
+            "owner_user_id": assignment.owner_user_id.to_string(),
+            "due_at": assignment.due_at.to_rfc3339(),
+            "queue": assignment.queue,
+            "priority": assignment.priority,
+            "sla_state": assignment.sla_state,
+            "escalated": assignment.escalated,
+            "escalated_at": assignment.escalated_at.map(|value| value.to_rfc3339()),
+            "escalated_queue": assignment.escalated_queue,
+            "note": assignment.note.as_deref().map(redact_document_sensitive_text),
+            "assigned_by": assignment.assigned_by_email,
+            "assigned_at": assignment.assigned_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "review_assignment", "documents", assignment.queue.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/review-assignment")
+    .with_operation("document_review_assignment_updated")
+    .with_record(Some("document"), Some(&assignment.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_visibility_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    visibility: &DocumentVisibilityRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("visibility"),
+        "documents",
+        json!({
+            "action": "visibility_updated",
+            "document_id": visibility.document_id,
+            "visibility": visibility.visibility,
+            "customer_visible": visibility.customer_visible,
+            "carrier_visible": visibility.carrier_visible,
+            "driver_visible": visibility.driver_visible,
+            "accounting_only": visibility.accounting_only,
+            "compliance_only": visibility.compliance_only,
+            "blocks_external_share": visibility.blocks_external_share,
+            "reason": visibility.reason.as_deref().map(redact_document_sensitive_text),
+            "updated_by": visibility.updated_by_email,
+            "updated_at": visibility.updated_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "visibility_update", "documents", visibility.visibility.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/:id/visibility")
+    .with_operation("document_visibility_updated")
+    .with_record(Some("document"), Some(&visibility.document_id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_request_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    request: &DocumentRequestRecord,
+    operation: &'static str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_request"),
+        "documents",
+        json!({
+            "action": "document_request",
+            "request_id": request.id,
+            "recipient_type": request.recipient_type,
+            "recipient": redact_document_sensitive_text(&request.recipient),
+            "channel": request.channel,
+            "linked_record_type": request.linked_record_type,
+            "linked_record_id": request.linked_record_id,
+            "requested_document_types": request.requested_document_types,
+            "response_state": request.response_state,
+            "message": request.message.as_deref().map(redact_document_sensitive_text),
+            "requested_by": request.requested_by_email,
+            "requested_at": request.requested_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "document_request", "documents", request.recipient_type.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/requests")
+    .with_operation(operation)
+    .with_record(Some("document_request"), Some(&request.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_request_link_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    request: &DocumentRequestRecord,
+    linked_document_ids: &[Uuid],
+    note: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_request_link"),
+        "documents",
+        json!({
+            "action": "document_request_documents_linked",
+            "request_id": request.id,
+            "linked_document_ids": linked_document_ids,
+            "linked_count": linked_document_ids.len(),
+            "response_state": request.response_state,
+            "note": note.map(redact_document_sensitive_text),
+            "linked_by": user.email,
+            "linked_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "document_request_link", "documents", request.response_state.as_str()),
+        }),
+        linked_document_ids.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/requests/:request_id/documents")
+    .with_operation("document_request_documents_linked")
+    .with_record(Some("document_request"), Some(&request.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn document_request_reminder_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    reminder: &DocumentRequestReminderRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("document_request_reminder"),
+        "documents",
+        json!({
+            "action": "document_request_reminder_sent",
+            "request_id": reminder.request_id,
+            "reminder_id": reminder.id,
+            "recipient_type": reminder.recipient_type,
+            "recipient": reminder.recipient,
+            "channel": reminder.channel,
+            "document_types": reminder.document_types,
+            "delivery_state": reminder.delivery_state,
+            "reminder_count": reminder.reminder_count,
+            "rate_limited_until": reminder.rate_limited_until.map(|value| value.to_rfc3339()),
+            "note": reminder.note.as_deref().map(redact_document_sensitive_text),
+            "sent_by": reminder.sent_by_email,
+            "sent_at": reminder.sent_at.to_rfc3339(),
+            "custody": document_custody_evidence(user, "document_request_reminder", "documents", reminder.delivery_state.as_str()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/requests/:request_id/reminders")
+    .with_operation("document_request_reminder_sent")
+    .with_record(Some("document_request"), Some(&reminder.request_id.to_string()))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -7721,6 +8666,17 @@ fn document_share_response(
     share_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<DocumentShareResponse, &'static str> {
+    document_share_response_with_visibility(record, share, user, share_id, now, None)
+}
+
+fn document_share_response_with_visibility(
+    record: &DocumentRecord,
+    share: &NormalizedDocumentShare,
+    user: &AuthUser,
+    share_id: Uuid,
+    now: DateTime<Utc>,
+    visibility: Option<&DocumentVisibilityRecord>,
+) -> Result<DocumentShareResponse, &'static str> {
     if !document_scan_allows_external_action(&record.virus_scan_status) {
         return Err("document_share_scan_not_clean");
     }
@@ -7728,6 +8684,16 @@ fn document_share_response(
     let watermark = document_watermark_summary(record, DocumentWatermarkRecipient::Customer);
     if watermark.blocks_external_share {
         return Err("document_share_watermark_blocked");
+    }
+    let visibility_summary = document_visibility_summary(
+        visibility
+            .map(|visibility| visibility.visibility.as_str())
+            .unwrap_or("customer_visible"),
+    );
+    if visibility.is_some()
+        && !document_visibility_allows_recipient(&visibility_summary, &share.recipient_type)
+    {
+        return Err("document_visibility_recipient_blocked");
     }
 
     Ok(DocumentShareResponse {
@@ -7745,7 +8711,76 @@ fn document_share_response(
             .unwrap_or_else(|| format!("document-share-{share_id}")),
         redaction: document_redaction_summary(record, DocumentRedactionSurface::ExternalShare),
         watermark,
+        visibility: visibility_summary,
     })
+}
+
+fn document_request_response(
+    request_id: Uuid,
+    request: &NormalizedDocumentRequestCreate,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentRequestResponse {
+    DocumentRequestResponse {
+        request: DocumentRequestRecord {
+            id: request_id,
+            recipient_type: request.recipient_type.clone(),
+            recipient: request.recipient.clone(),
+            channel: request.channel.clone(),
+            linked_record_type: request.linked_record_type.clone(),
+            linked_record_id: request.linked_record_id,
+            requested_document_types: request.requested_document_types.clone(),
+            message: request.message.clone(),
+            response_state: request.response_state.clone(),
+            requested_by_email: user.email.clone(),
+            requested_at: now,
+            responded_at: None,
+            updated_at: now,
+        },
+        linked_document_ids: Vec::new(),
+    }
+}
+
+fn document_request_link_response(
+    request: &DocumentRequestRecord,
+    link: &NormalizedDocumentRequestLink,
+    _user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentRequestResponse {
+    let mut request = request.clone();
+    request.response_state = link.response_state.clone();
+    request.responded_at = Some(now);
+    request.updated_at = now;
+    DocumentRequestResponse {
+        request,
+        linked_document_ids: link.document_ids.clone(),
+    }
+}
+
+fn document_request_reminder_response(
+    reminder_id: Uuid,
+    request: &DocumentRequestRecord,
+    reminder: &NormalizedDocumentRequestReminder,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentRequestReminderResponse {
+    DocumentRequestReminderResponse {
+        request: request.clone(),
+        reminder: DocumentRequestReminderRecord {
+            id: reminder_id,
+            request_id: request.id,
+            recipient_type: request.recipient_type.clone(),
+            recipient: redact_document_sensitive_text(&request.recipient),
+            channel: reminder.channel.clone(),
+            document_types: reminder.document_types.clone(),
+            delivery_state: reminder.delivery_state.clone(),
+            reminder_count: reminder.reminder_count,
+            rate_limited_until: reminder.rate_limited_until,
+            note: reminder.note.clone(),
+            sent_by_email: user.email.clone(),
+            sent_at: now,
+        },
+    }
 }
 
 fn document_package_response(
@@ -7976,6 +9011,87 @@ fn document_quality_response(
     }
 }
 
+fn document_review_assignment_response(
+    document: &DocumentRecord,
+    assignment: &NormalizedDocumentReviewAssignment,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentReviewAssignmentResponse {
+    DocumentReviewAssignmentResponse {
+        assignment: DocumentReviewAssignmentRecord {
+            document_id: document.id,
+            owner_user_id: assignment.owner_user_id,
+            due_at: assignment.due_at,
+            queue: assignment.queue.clone(),
+            priority: assignment.priority.clone(),
+            sla_state: assignment.sla_state.clone(),
+            escalated: assignment.escalated,
+            escalated_at: assignment.escalated_at,
+            escalated_queue: assignment.escalated_queue.clone(),
+            note: assignment.note.clone(),
+            assigned_by_email: user.email.clone(),
+            assigned_at: now,
+            updated_at: now,
+        },
+    }
+}
+
+fn document_visibility_response(
+    document: &DocumentRecord,
+    visibility: &NormalizedDocumentVisibility,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> DocumentVisibilityResponse {
+    let summary = document_visibility_summary(&visibility.visibility);
+    DocumentVisibilityResponse {
+        visibility: DocumentVisibilityRecord {
+            document_id: document.id,
+            visibility: summary.visibility.clone(),
+            customer_visible: summary.customer_visible,
+            carrier_visible: summary.carrier_visible,
+            driver_visible: summary.driver_visible,
+            accounting_only: summary.accounting_only,
+            compliance_only: summary.compliance_only,
+            blocks_external_share: summary.blocks_external_share,
+            reason: visibility.reason.clone(),
+            updated_by_email: user.email.clone(),
+            updated_at: now,
+        },
+        summary,
+    }
+}
+
+fn document_default_visibility_record(document_id: Uuid) -> DocumentVisibilityRecord {
+    let summary = document_visibility_summary("internal");
+    DocumentVisibilityRecord {
+        document_id,
+        visibility: summary.visibility,
+        customer_visible: summary.customer_visible,
+        carrier_visible: summary.carrier_visible,
+        driver_visible: summary.driver_visible,
+        accounting_only: summary.accounting_only,
+        compliance_only: summary.compliance_only,
+        blocks_external_share: summary.blocks_external_share,
+        reason: None,
+        updated_by_email: "system".to_string(),
+        updated_at: Utc::now(),
+    }
+}
+
+fn document_visibility_summary(visibility: &str) -> DocumentVisibilitySummary {
+    let visibility =
+        normalize_document_visibility_value(visibility).unwrap_or_else(|| "internal".to_string());
+    DocumentVisibilitySummary {
+        customer_visible: visibility == "customer_visible",
+        carrier_visible: visibility == "carrier_visible",
+        driver_visible: visibility == "driver_visible",
+        accounting_only: visibility == "accounting_only",
+        compliance_only: visibility == "compliance_only",
+        blocks_external_share: visibility == "internal",
+        visibility,
+    }
+}
+
 fn document_is_photo_or_image(document: &DocumentRecord) -> bool {
     normalize_document_token(&document.document_type) == "photo"
         || document_preview_kind(&document_preview_content_type(&document.file_name)) == "image"
@@ -8013,7 +9129,14 @@ fn document_file_extension(file_name: &str) -> String {
 }
 
 fn document_preview_response(record: &DocumentRecord) -> DocumentPreviewResponse {
-    document_preview_response_inner(record, None)
+    document_preview_response_with_visibility(record, None)
+}
+
+fn document_preview_response_with_visibility(
+    record: &DocumentRecord,
+    visibility: Option<&DocumentVisibilityRecord>,
+) -> DocumentPreviewResponse {
+    document_preview_response_inner(record, None, visibility)
 }
 
 fn document_preview_response_for_user(
@@ -8032,12 +9155,14 @@ fn document_preview_response_for_user(
             &document_signed_url_object_key(company_name, record.id),
             now,
         )),
+        None,
     )
 }
 
 fn document_preview_response_inner(
     record: &DocumentRecord,
     signed_url: Option<DocumentSignedUrl>,
+    visibility: Option<&DocumentVisibilityRecord>,
 ) -> DocumentPreviewResponse {
     let content_type = document_preview_content_type(&record.file_name);
     let preview_kind = document_preview_kind(&content_type);
@@ -8061,6 +9186,11 @@ fn document_preview_response_inner(
         signed_url: available.then_some(()).and(signed_url),
         redaction: document_redaction_summary(record, DocumentRedactionSurface::Preview),
         watermark: document_watermark_summary(record, DocumentWatermarkRecipient::Internal),
+        visibility: document_visibility_summary(
+            visibility
+                .map(|visibility| visibility.visibility.as_str())
+                .unwrap_or("internal"),
+        ),
     }
 }
 
@@ -9073,6 +10203,311 @@ fn document_quality_score_from_failures(
     (100 - penalty - ocr_penalty).clamp(0, 100)
 }
 
+fn validate_document_review_assignment_request(
+    request: &DocumentReviewAssignmentRequest,
+    now: DateTime<Utc>,
+) -> Result<NormalizedDocumentReviewAssignment, &'static str> {
+    let owner_user_id = request
+        .owner_user_id
+        .ok_or("document_review_assignment_owner_required")?;
+    let due_at = match request.due_at.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => DateTime::parse_from_rfc3339(value)
+            .map(|value| value.with_timezone(&Utc))
+            .map_err(|_| "invalid_document_review_assignment_due_at")?,
+        _ => return Err("document_review_assignment_due_at_required"),
+    };
+    let queue = normalize_document_review_assignment_queue(request.queue.as_deref())?;
+    let priority = normalize_document_review_assignment_priority(request.priority.as_deref())?;
+    let sla_state = document_review_assignment_sla_state(due_at, now).to_string();
+    let escalated = sla_state == "overdue";
+    let priority = if escalated && priority != "critical" {
+        "critical".to_string()
+    } else {
+        priority
+    };
+    let escalated_at = escalated.then_some(now);
+    let escalated_queue = escalated.then(|| "document_review_escalations".to_string());
+    let note = request
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentReviewAssignment {
+        owner_user_id,
+        due_at,
+        queue,
+        priority,
+        sla_state,
+        escalated,
+        escalated_at,
+        escalated_queue,
+        note,
+    })
+}
+
+fn normalize_document_review_assignment_queue(value: Option<&str>) -> Result<String, &'static str> {
+    let queue = value
+        .map(normalize_document_token)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "document_review".to_string());
+    if queue.len() > 80 {
+        return Err("invalid_document_review_assignment_queue");
+    }
+    Ok(queue)
+}
+
+fn normalize_document_review_assignment_priority(
+    value: Option<&str>,
+) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("normal") => Ok("normal".to_string()),
+        Some("low") => Ok("low".to_string()),
+        Some("high") => Ok("high".to_string()),
+        Some("urgent") => Ok("urgent".to_string()),
+        Some("critical") => Ok("critical".to_string()),
+        _ => Err("invalid_document_review_assignment_priority"),
+    }
+}
+
+fn document_review_assignment_sla_state(due_at: DateTime<Utc>, now: DateTime<Utc>) -> &'static str {
+    if due_at <= now {
+        "overdue"
+    } else if due_at <= now + Duration::hours(24) {
+        "due_soon"
+    } else {
+        "on_track"
+    }
+}
+
+fn validate_document_visibility_request(
+    request: &DocumentVisibilityRequest,
+) -> Result<NormalizedDocumentVisibility, &'static str> {
+    let visibility = normalize_document_visibility_value(&request.visibility)
+        .ok_or("invalid_document_visibility")?;
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    Ok(NormalizedDocumentVisibility { visibility, reason })
+}
+
+fn validate_document_request_create_request(
+    request: &DocumentRequestCreateRequest,
+) -> Result<NormalizedDocumentRequestCreate, &'static str> {
+    let recipient_type = normalize_document_request_recipient_type(&request.recipient_type)
+        .ok_or("invalid_document_request_recipient_type")?;
+    let channel = normalize_document_request_channel(request.channel.as_deref())?;
+    let recipient = request.recipient.trim().to_ascii_lowercase();
+    if !document_request_recipient_is_valid(&recipient, &channel) {
+        return Err("invalid_document_request_recipient");
+    }
+    let linked_record_type = normalize_linked_record_type(&request.linked_record_type)
+        .ok_or("invalid_document_request_record_type")?;
+    let linked_record_id = request
+        .linked_record_id
+        .ok_or("document_request_record_required")?;
+    if request.requested_document_types.is_empty() {
+        return Err("document_request_type_required");
+    }
+    if request.requested_document_types.len() > 25 {
+        return Err("document_request_type_limit_exceeded");
+    }
+    let requested_document_types = request
+        .requested_document_types
+        .iter()
+        .map(|document_type| normalize_document_classification(document_type))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen_types = HashSet::new();
+    let requested_document_types = requested_document_types
+        .into_iter()
+        .filter(|document_type| seen_types.insert(document_type.clone()))
+        .collect::<Vec<_>>();
+    let message = request
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+
+    Ok(NormalizedDocumentRequestCreate {
+        recipient_type,
+        recipient,
+        channel,
+        linked_record_type,
+        linked_record_id,
+        requested_document_types,
+        message,
+        response_state: "pending".to_string(),
+    })
+}
+
+fn validate_document_request_link_request(
+    request: &DocumentRequestLinkRequest,
+) -> Result<NormalizedDocumentRequestLink, &'static str> {
+    if request.document_ids.is_empty() {
+        return Err("document_request_document_required");
+    }
+    if request.document_ids.len() > 50 {
+        return Err("document_request_document_limit_exceeded");
+    }
+    let mut document_ids = request.document_ids.clone();
+    document_ids.sort();
+    document_ids.dedup();
+    let response_state =
+        normalize_document_request_response_state(request.response_state.as_deref())?;
+    let note = request
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    Ok(NormalizedDocumentRequestLink {
+        document_ids,
+        response_state,
+        note,
+    })
+}
+
+fn validate_document_request_reminder_request(
+    request: &DocumentRequestReminderRequest,
+    document_request: &DocumentRequestRecord,
+    last_sent_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<NormalizedDocumentRequestReminder, &'static str> {
+    if !matches!(
+        document_request.response_state.as_str(),
+        "pending" | "requested"
+    ) {
+        return Err("document_request_reminder_not_pending");
+    }
+    if request.document_types.is_empty() {
+        return Err("document_request_reminder_type_required");
+    }
+    if request.document_types.len() > 25 {
+        return Err("document_request_reminder_type_limit_exceeded");
+    }
+    if let Some(last_sent_at) = last_sent_at {
+        if now - last_sent_at < Duration::hours(2) {
+            return Err("document_request_reminder_rate_limited");
+        }
+    }
+    let requested_types = document_request
+        .requested_document_types
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>();
+    let mut seen_types = HashSet::new();
+    let mut document_types = Vec::new();
+    for document_type in &request.document_types {
+        let normalized = normalize_document_classification(document_type)?;
+        if !document_request_reminder_type_is_supported(&normalized) {
+            return Err("document_request_reminder_type_not_supported");
+        }
+        if !requested_types.contains(&normalized) {
+            return Err("document_request_reminder_type_not_requested");
+        }
+        if seen_types.insert(normalized.clone()) {
+            document_types.push(normalized);
+        }
+    }
+    if document_types.is_empty() {
+        return Err("document_request_reminder_type_required");
+    }
+    let channel = normalize_document_request_channel(request.channel.as_deref())?;
+    let note = request
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    Ok(NormalizedDocumentRequestReminder {
+        document_types,
+        channel,
+        note,
+        delivery_state: "sent".to_string(),
+        reminder_count: 1,
+        rate_limited_until: None,
+    })
+}
+
+fn document_request_reminder_type_is_supported(document_type: &str) -> bool {
+    matches!(
+        document_type,
+        "pod" | "invoice" | "claim_document" | "insurance" | "w_9" | "carrier_packet"
+    )
+}
+
+fn normalize_document_request_recipient_type(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "carrier" | "customer" | "driver" => Some(normalize_document_token(value)),
+        "internal" | "internal_user" | "user" => Some("internal_user".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_document_request_channel(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("email") => Ok("email".to_string()),
+        Some("portal") | Some("sms") | Some("task") | Some("api") => {
+            Ok(normalize_document_token(value.unwrap_or_default()))
+        }
+        _ => Err("invalid_document_request_channel"),
+    }
+}
+
+fn normalize_document_request_response_state(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("received") => Ok("received".to_string()),
+        Some("pending") | Some("requested") | Some("cancelled") | Some("expired") => {
+            Ok(normalize_document_token(value.unwrap_or_default()))
+        }
+        _ => Err("invalid_document_request_response_state"),
+    }
+}
+
+fn document_request_recipient_is_valid(recipient: &str, channel: &str) -> bool {
+    if channel == "email" {
+        document_share_recipient_is_valid(recipient, channel)
+    } else {
+        !recipient.is_empty()
+            && recipient.len() <= 320
+            && recipient.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '@' | '.' | '-' | '_' | '+' | ':' | '#')
+            })
+    }
+}
+
+fn normalize_document_visibility_value(value: &str) -> Option<String> {
+    match normalize_document_token(value).as_str() {
+        "internal" | "internal_only" => Some("internal".to_string()),
+        "customer_visible" | "customer" => Some("customer_visible".to_string()),
+        "carrier_visible" | "carrier" => Some("carrier_visible".to_string()),
+        "driver_visible" | "driver" => Some("driver_visible".to_string()),
+        "accounting_only" | "accounting" => Some("accounting_only".to_string()),
+        "compliance_only" | "compliance" => Some("compliance_only".to_string()),
+        _ => None,
+    }
+}
+
+fn document_visibility_allows_recipient(
+    visibility: &DocumentVisibilitySummary,
+    recipient_type: &str,
+) -> bool {
+    match normalize_document_share_recipient_type(recipient_type).as_deref() {
+        Some("customer") => visibility.customer_visible,
+        Some("carrier") => visibility.carrier_visible,
+        Some("driver") => visibility.driver_visible,
+        Some("accounting") => visibility.accounting_only,
+        Some("compliance") => visibility.compliance_only,
+        Some("claims") => visibility.customer_visible || visibility.carrier_visible,
+        _ => false,
+    }
+}
+
 fn validate_document_photo_evidence_request(
     request: &DocumentPhotoEvidenceRequest,
 ) -> Result<NormalizedDocumentPhotoEvidence, &'static str> {
@@ -9860,6 +11295,311 @@ async fn route_document_quality_failure_to_review(
     .execute(db)
     .await
     .map(|_| ())
+}
+
+async fn upsert_document_review_assignment(
+    db: &PgPool,
+    company_name: &str,
+    assignment: &DocumentReviewAssignmentRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_review_assignments (
+            company_name, document_id, owner_user_id, due_at, queue, priority,
+            sla_state, escalated, escalated_at, escalated_queue, note,
+            assigned_by_email, assigned_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        on conflict (company_name, document_id) do update set
+            owner_user_id = excluded.owner_user_id,
+            due_at = excluded.due_at,
+            queue = excluded.queue,
+            priority = excluded.priority,
+            sla_state = excluded.sla_state,
+            escalated = excluded.escalated,
+            escalated_at = excluded.escalated_at,
+            escalated_queue = excluded.escalated_queue,
+            note = excluded.note,
+            assigned_by_email = excluded.assigned_by_email,
+            assigned_at = excluded.assigned_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(assignment.document_id)
+    .bind(assignment.owner_user_id)
+    .bind(assignment.due_at)
+    .bind(&assignment.queue)
+    .bind(&assignment.priority)
+    .bind(&assignment.sla_state)
+    .bind(assignment.escalated)
+    .bind(assignment.escalated_at)
+    .bind(&assignment.escalated_queue)
+    .bind(assignment.note.as_deref())
+    .bind(&assignment.assigned_by_email)
+    .bind(assignment.assigned_at)
+    .bind(assignment.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn route_document_review_assignment_to_review(
+    db: &PgPool,
+    company_name: &str,
+    document_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update documents
+        set status = 'needs_review',
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+          and status not in ('archived', 'deleted', 'purged', 'legal_hold')
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn upsert_document_visibility(
+    db: &PgPool,
+    company_name: &str,
+    visibility: &DocumentVisibilityRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_visibility_policies (
+            company_name, document_id, visibility, customer_visible, carrier_visible,
+            driver_visible, accounting_only, compliance_only, blocks_external_share,
+            reason, updated_by_email, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        on conflict (company_name, document_id) do update set
+            visibility = excluded.visibility,
+            customer_visible = excluded.customer_visible,
+            carrier_visible = excluded.carrier_visible,
+            driver_visible = excluded.driver_visible,
+            accounting_only = excluded.accounting_only,
+            compliance_only = excluded.compliance_only,
+            blocks_external_share = excluded.blocks_external_share,
+            reason = excluded.reason,
+            updated_by_email = excluded.updated_by_email,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(visibility.document_id)
+    .bind(&visibility.visibility)
+    .bind(visibility.customer_visible)
+    .bind(visibility.carrier_visible)
+    .bind(visibility.driver_visible)
+    .bind(visibility.accounting_only)
+    .bind(visibility.compliance_only)
+    .bind(visibility.blocks_external_share)
+    .bind(visibility.reason.as_deref())
+    .bind(&visibility.updated_by_email)
+    .bind(visibility.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_document_request(
+    db: &PgPool,
+    company_name: &str,
+    request: &DocumentRequestRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_requests (
+            id, company_name, recipient_type, recipient, channel, linked_record_type,
+            linked_record_id, requested_document_types, message, response_state,
+            requested_by_email, requested_at, responded_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        "#,
+    )
+    .bind(request.id)
+    .bind(company_name)
+    .bind(&request.recipient_type)
+    .bind(&request.recipient)
+    .bind(&request.channel)
+    .bind(&request.linked_record_type)
+    .bind(request.linked_record_id)
+    .bind(&request.requested_document_types)
+    .bind(request.message.as_deref())
+    .bind(&request.response_state)
+    .bind(&request.requested_by_email)
+    .bind(request.requested_at)
+    .bind(request.responded_at)
+    .bind(request.updated_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_document_request_response(
+    db: &PgPool,
+    company_name: &str,
+    request_id: Uuid,
+) -> Result<Option<DocumentRequestResponse>, sqlx::Error> {
+    let Some(request) = sqlx::query_as::<_, DocumentRequestRecord>(
+        r#"
+        select id, recipient_type, recipient, channel, linked_record_type, linked_record_id,
+               requested_document_types, message, response_state, requested_by_email,
+               requested_at, responded_at, updated_at
+        from document_requests
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(request_id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let linked_document_ids = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select document_id
+        from document_request_documents
+        where company_name = $1
+          and request_id = $2
+        order by linked_at asc, document_id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(request_id)
+    .fetch_all(db)
+    .await?;
+    Ok(Some(DocumentRequestResponse {
+        request,
+        linked_document_ids,
+    }))
+}
+
+async fn link_document_request_rows(
+    db: &PgPool,
+    company_name: &str,
+    request_id: Uuid,
+    link: &NormalizedDocumentRequestLink,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    for document_id in &link.document_ids {
+        sqlx::query(
+            r#"
+            insert into document_request_documents (
+                company_name, request_id, document_id, linked_by_email
+            )
+            values ($1, $2, $3, $4)
+            on conflict (company_name, request_id, document_id) do update set
+                linked_by_email = excluded.linked_by_email,
+                linked_at = now()
+            "#,
+        )
+        .bind(company_name)
+        .bind(request_id)
+        .bind(document_id)
+        .bind(&user.email)
+        .execute(db)
+        .await?;
+    }
+    sqlx::query(
+        r#"
+        update document_requests
+        set response_state = $3,
+            responded_at = now(),
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(request_id)
+    .bind(&link.response_state)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_last_document_request_reminder_at(
+    db: &PgPool,
+    company_name: &str,
+    request_id: Uuid,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar::<_, DateTime<Utc>>(
+        r#"
+        select sent_at
+        from document_request_reminders
+        where company_name = $1
+          and request_id = $2
+        order by sent_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(request_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_document_request_reminder(
+    db: &PgPool,
+    company_name: &str,
+    reminder: &DocumentRequestReminderRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into document_request_reminders (
+            id, company_name, request_id, recipient_type, recipient, channel,
+            document_types, delivery_state, reminder_count, rate_limited_until,
+            note, sent_by_email, sent_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(reminder.id)
+    .bind(company_name)
+    .bind(reminder.request_id)
+    .bind(&reminder.recipient_type)
+    .bind(&reminder.recipient)
+    .bind(&reminder.channel)
+    .bind(&reminder.document_types)
+    .bind(&reminder.delivery_state)
+    .bind(reminder.reminder_count)
+    .bind(reminder.rate_limited_until)
+    .bind(reminder.note.as_deref())
+    .bind(&reminder.sent_by_email)
+    .bind(reminder.sent_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn document_ids_exist(
+    db: &PgPool,
+    company_name: &str,
+    document_ids: &[Uuid],
+) -> Result<bool, sqlx::Error> {
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from documents
+        where company_name = $1
+          and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_ids)
+    .fetch_one(db)
+    .await?;
+    Ok(count == document_ids.len() as i64)
 }
 
 fn document_expiration_status(
@@ -11619,6 +13359,366 @@ mod tests {
     }
 
     #[test]
+    fn document_visibility_controls_gate_external_surfaces_and_api_metadata() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(20),
+            email: "visibility@saber.example".to_string(),
+            display_name: "Visibility Admin".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: Uuid::from_u128(56),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "approved".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+
+        let visibility = validate_document_visibility_request(&DocumentVisibilityRequest {
+            visibility: "customer visible".to_string(),
+            reason: Some("Release POD to customer portal".to_string()),
+        })
+        .expect("valid visibility");
+        assert_eq!(visibility.visibility, "customer_visible");
+        assert_eq!(
+            visibility.reason.as_deref(),
+            Some("Release POD to customer portal")
+        );
+
+        assert_eq!(
+            validate_document_visibility_request(&DocumentVisibilityRequest {
+                visibility: "public".to_string(),
+                reason: None,
+            })
+            .unwrap_err(),
+            "invalid_document_visibility"
+        );
+
+        let response = document_visibility_response(
+            &document,
+            &visibility,
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 18, 0, 0).unwrap(),
+        );
+        assert_eq!(response.visibility.visibility, "customer_visible");
+        assert!(response.visibility.customer_visible);
+        assert!(!response.visibility.carrier_visible);
+        assert_eq!(response.summary.visibility, "customer_visible");
+
+        let share = validate_document_share_request(&DocumentShareRequest {
+            recipient_type: "customer".to_string(),
+            recipient: "ap@example.com".to_string(),
+            channel: Some("email".to_string()),
+            message_id: Some("MSG-VIS".to_string()),
+            note: None,
+        })
+        .expect("valid share");
+        let allowed = document_share_response_with_visibility(
+            &document,
+            &share,
+            &actor,
+            Uuid::from_u128(57),
+            Utc.with_ymd_and_hms(2026, 5, 31, 18, 0, 0).unwrap(),
+            Some(&response.visibility),
+        )
+        .expect("customer-visible document share");
+        assert_eq!(allowed.visibility.visibility, "customer_visible");
+
+        let carrier_share = validate_document_share_request(&DocumentShareRequest {
+            recipient_type: "carrier".to_string(),
+            recipient: "carrier@example.com".to_string(),
+            channel: Some("email".to_string()),
+            message_id: None,
+            note: None,
+        })
+        .expect("valid carrier share");
+        assert_eq!(
+            document_share_response_with_visibility(
+                &document,
+                &carrier_share,
+                &actor,
+                Uuid::from_u128(58),
+                Utc.with_ymd_and_hms(2026, 5, 31, 18, 0, 0).unwrap(),
+                Some(&response.visibility),
+            )
+            .unwrap_err(),
+            "document_visibility_recipient_blocked"
+        );
+
+        let preview =
+            document_preview_response_with_visibility(&document, Some(&response.visibility));
+        assert_eq!(preview.visibility.visibility, "customer_visible");
+        let download = document_download_response_with_visibility(
+            &document,
+            "Saber Logistics",
+            &actor,
+            Utc.with_ymd_and_hms(2026, 5, 31, 18, 0, 0).unwrap(),
+            Some(&response.visibility),
+        )
+        .expect("operator download");
+        assert_eq!(download.visibility.visibility, "customer_visible");
+
+        let audit = document_visibility_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.visibility,
+            Some("corr-visibility"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/visibility");
+        assert_eq!(audit.operation, "document_visibility_updated");
+        assert_eq!(audit.filters["visibility"], "customer_visible");
+        assert_eq!(audit.filters["customer_visible"], true);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-visibility"));
+    }
+
+    #[test]
+    fn document_request_workflow_tracks_recipient_response_and_links_documents() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(21),
+            email: "requests@saber.example".to_string(),
+            display_name: "Document Requester".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let request_id = Uuid::from_u128(590);
+        let load_id = Uuid::from_u128(591);
+        let first_document_id = Uuid::from_u128(592);
+        let second_document_id = Uuid::from_u128(593);
+        let now = Utc.with_ymd_and_hms(2026, 5, 31, 19, 0, 0).unwrap();
+
+        let request = validate_document_request_create_request(&DocumentRequestCreateRequest {
+            recipient_type: "carrier".to_string(),
+            recipient: "carrier@example.com".to_string(),
+            channel: Some("email".to_string()),
+            linked_record_type: "load".to_string(),
+            linked_record_id: Some(load_id),
+            requested_document_types: vec!["pod".to_string(), "lumper receipt".to_string()],
+            message: Some("Please upload POD and lumper receipt".to_string()),
+        })
+        .expect("valid document request");
+        assert_eq!(request.recipient_type, "carrier");
+        assert_eq!(request.recipient, "carrier@example.com");
+        assert_eq!(request.channel, "email");
+        assert_eq!(request.linked_record_type, "load");
+        assert_eq!(
+            request.requested_document_types,
+            vec!["pod", "lumper_receipt"]
+        );
+        assert_eq!(request.response_state, "pending");
+
+        assert_eq!(
+            validate_document_request_create_request(&DocumentRequestCreateRequest {
+                recipient_type: "vendor".to_string(),
+                recipient: "vendor@example.com".to_string(),
+                channel: Some("email".to_string()),
+                linked_record_type: "load".to_string(),
+                linked_record_id: Some(load_id),
+                requested_document_types: vec!["pod".to_string()],
+                message: None,
+            })
+            .unwrap_err(),
+            "invalid_document_request_recipient_type"
+        );
+        assert_eq!(
+            validate_document_request_create_request(&DocumentRequestCreateRequest {
+                recipient_type: "customer".to_string(),
+                recipient: "ap@example.com".to_string(),
+                channel: Some("email".to_string()),
+                linked_record_type: "load".to_string(),
+                linked_record_id: None,
+                requested_document_types: vec!["pod".to_string()],
+                message: None,
+            })
+            .unwrap_err(),
+            "document_request_record_required"
+        );
+
+        let response = document_request_response(request_id, &request, &actor, now);
+        assert_eq!(response.request.id, request_id);
+        assert_eq!(response.request.response_state, "pending");
+        assert_eq!(response.linked_document_ids.len(), 0);
+        assert_eq!(response.request.requested_by_email, actor.email);
+
+        let link = validate_document_request_link_request(&DocumentRequestLinkRequest {
+            document_ids: vec![second_document_id, first_document_id, second_document_id],
+            response_state: Some("received".to_string()),
+            note: Some("Carrier uploaded both requested documents".to_string()),
+        })
+        .expect("valid request link");
+        assert_eq!(
+            link.document_ids,
+            vec![first_document_id, second_document_id]
+        );
+        assert_eq!(link.response_state, "received");
+
+        assert_eq!(
+            validate_document_request_link_request(&DocumentRequestLinkRequest {
+                document_ids: vec![],
+                response_state: None,
+                note: None,
+            })
+            .unwrap_err(),
+            "document_request_document_required"
+        );
+
+        let linked = document_request_link_response(&response.request, &link, &actor, now);
+        assert_eq!(linked.request.response_state, "received");
+        assert_eq!(
+            linked.linked_document_ids,
+            vec![first_document_id, second_document_id]
+        );
+
+        let create_audit = document_request_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.request,
+            "document_request_created",
+            Some("corr-request"),
+        );
+        assert_eq!(create_audit.route, "/api/documents/requests");
+        assert_eq!(create_audit.operation, "document_request_created");
+        assert_eq!(create_audit.filters["recipient_type"], "carrier");
+        assert_eq!(create_audit.filters["recipient"], "[redacted-email]");
+        assert_eq!(create_audit.correlation_id.as_deref(), Some("corr-request"));
+
+        let link_audit = document_request_link_audit_event(
+            &actor,
+            "Saber Logistics",
+            &linked.request,
+            &linked.linked_document_ids,
+            link.note.as_deref(),
+            Some("corr-link"),
+        );
+        assert_eq!(
+            link_audit.route,
+            "/api/documents/requests/:request_id/documents"
+        );
+        assert_eq!(link_audit.operation, "document_request_documents_linked");
+        assert_eq!(link_audit.filters["response_state"], "received");
+        assert_eq!(
+            link_audit.filters["linked_document_ids"][0],
+            first_document_id.to_string()
+        );
+        assert_eq!(link_audit.correlation_id.as_deref(), Some("corr-link"));
+    }
+
+    #[test]
+    fn document_request_reminders_validate_rate_limit_and_audit_delivery() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(22),
+            email: "reminders@saber.example".to_string(),
+            display_name: "Document Reminder".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let request_id = Uuid::from_u128(610);
+        let load_id = Uuid::from_u128(611);
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
+        let request = DocumentRequestRecord {
+            id: request_id,
+            recipient_type: "carrier".to_string(),
+            recipient: "carrier@example.com".to_string(),
+            channel: "email".to_string(),
+            linked_record_type: "load".to_string(),
+            linked_record_id: load_id,
+            requested_document_types: vec![
+                "pod".to_string(),
+                "invoice".to_string(),
+                "claim_document".to_string(),
+            ],
+            message: Some("Need the remaining packet documents".to_string()),
+            response_state: "pending".to_string(),
+            requested_by_email: "requests@saber.example".to_string(),
+            requested_at: now - Duration::hours(6),
+            responded_at: None,
+            updated_at: now - Duration::hours(6),
+        };
+
+        let reminder = validate_document_request_reminder_request(
+            &DocumentRequestReminderRequest {
+                document_types: vec!["POD".to_string(), "invoice".to_string()],
+                channel: Some("email".to_string()),
+                note: Some("Second request for missing billing docs".to_string()),
+            },
+            &request,
+            None,
+            now,
+        )
+        .expect("valid reminder");
+        assert_eq!(reminder.document_types, vec!["pod", "invoice"]);
+        assert_eq!(reminder.channel, "email");
+        assert_eq!(reminder.delivery_state, "sent");
+        assert_eq!(reminder.reminder_count, 1);
+        assert_eq!(reminder.rate_limited_until, None);
+
+        assert_eq!(
+            validate_document_request_reminder_request(
+                &DocumentRequestReminderRequest {
+                    document_types: vec!["insurance".to_string()],
+                    channel: Some("email".to_string()),
+                    note: None,
+                },
+                &request,
+                None,
+                now,
+            )
+            .unwrap_err(),
+            "document_request_reminder_type_not_requested"
+        );
+
+        assert_eq!(
+            validate_document_request_reminder_request(
+                &DocumentRequestReminderRequest {
+                    document_types: vec!["pod".to_string()],
+                    channel: Some("email".to_string()),
+                    note: None,
+                },
+                &request,
+                Some(now - Duration::minutes(30)),
+                now,
+            )
+            .unwrap_err(),
+            "document_request_reminder_rate_limited"
+        );
+
+        let response = document_request_reminder_response(
+            Uuid::from_u128(612),
+            &request,
+            &reminder,
+            &actor,
+            now,
+        );
+        assert_eq!(response.reminder.request_id, request_id);
+        assert_eq!(response.reminder.recipient_type, "carrier");
+        assert_eq!(response.reminder.recipient, "[redacted-email]");
+        assert_eq!(response.reminder.document_types, vec!["pod", "invoice"]);
+        assert_eq!(response.reminder.delivery_state, "sent");
+        assert_eq!(response.reminder.reminder_count, 1);
+        assert_eq!(response.request.response_state, "pending");
+
+        let audit = document_request_reminder_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.reminder,
+            Some("corr-reminder"),
+        );
+        assert_eq!(audit.route, "/api/documents/requests/:request_id/reminders");
+        assert_eq!(audit.operation, "document_request_reminder_sent");
+        assert_eq!(audit.filters["document_types"][0], "pod");
+        assert_eq!(audit.filters["recipient"], "[redacted-email]");
+        assert_eq!(audit.filters["delivery_state"], "sent");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-reminder"));
+    }
+
+    #[test]
     fn document_external_share_validates_recipient_policy_and_audit_contract() {
         let document_id = Uuid::from_u128(51);
         let actor = AuthUser {
@@ -12365,6 +14465,102 @@ mod tests {
         assert_eq!(audit.filters["route_to_review"], true);
         assert_eq!(audit.filters["failure_codes"][0], "unreadable_scan");
         assert_eq!(audit.correlation_id.as_deref(), Some("corr-quality"));
+    }
+
+    #[test]
+    fn document_review_assignment_tracks_owner_sla_and_escalation() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(19),
+            email: "assignment@saber.example".to_string(),
+            display_name: "Review Assignment".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_DOCUMENTS.to_string()],
+        };
+        let document = DocumentRecord {
+            id: Uuid::from_u128(84),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(2)),
+            file_name: "review-pod.pdf".to_string(),
+            document_type: "pod".to_string(),
+            status: "needs_review".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "upload".to_string(),
+            external_source_id: None,
+            received_at: Utc.with_ymd_and_hms(2026, 5, 31, 9, 0, 0).unwrap(),
+            created_at: Utc.with_ymd_and_hms(2026, 5, 31, 9, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 5, 31, 9, 0, 0).unwrap(),
+        };
+        let now = Utc.with_ymd_and_hms(2026, 5, 31, 17, 0, 0).unwrap();
+        let owner_user_id = Uuid::from_u128(930);
+        let assignment = validate_document_review_assignment_request(
+            &DocumentReviewAssignmentRequest {
+                owner_user_id: Some(owner_user_id),
+                due_at: Some("2026-05-31T16:30:00Z".to_string()),
+                queue: Some("claims review".to_string()),
+                priority: Some("high".to_string()),
+                note: Some("Needs human POD review".to_string()),
+            },
+            now,
+        )
+        .expect("valid overdue assignment");
+        assert_eq!(assignment.owner_user_id, owner_user_id);
+        assert_eq!(assignment.queue, "claims_review");
+        assert_eq!(assignment.priority, "critical");
+        assert_eq!(assignment.sla_state, "overdue");
+        assert!(assignment.escalated);
+        assert_eq!(
+            assignment.escalated_queue.as_deref(),
+            Some("document_review_escalations")
+        );
+
+        assert_eq!(
+            validate_document_review_assignment_request(
+                &DocumentReviewAssignmentRequest {
+                    owner_user_id: None,
+                    due_at: Some("2026-06-01T16:30:00Z".to_string()),
+                    queue: Some("review".to_string()),
+                    priority: Some("normal".to_string()),
+                    note: None,
+                },
+                now,
+            )
+            .unwrap_err(),
+            "document_review_assignment_owner_required"
+        );
+        assert_eq!(
+            validate_document_review_assignment_request(
+                &DocumentReviewAssignmentRequest {
+                    owner_user_id: Some(owner_user_id),
+                    due_at: Some("not-a-date".to_string()),
+                    queue: Some("review".to_string()),
+                    priority: Some("normal".to_string()),
+                    note: None,
+                },
+                now,
+            )
+            .unwrap_err(),
+            "invalid_document_review_assignment_due_at"
+        );
+
+        let response = document_review_assignment_response(&document, &assignment, &actor, now);
+        assert_eq!(response.assignment.document_id, document.id);
+        assert_eq!(response.assignment.owner_user_id, owner_user_id);
+        assert_eq!(response.assignment.sla_state, "overdue");
+        assert_eq!(response.assignment.priority, "critical");
+        assert!(response.assignment.escalated);
+
+        let audit = document_review_assignment_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response.assignment,
+            Some("corr-assignment"),
+        );
+        assert_eq!(audit.route, "/api/documents/:id/review-assignment");
+        assert_eq!(audit.operation, "document_review_assignment_updated");
+        assert_eq!(audit.filters["owner_user_id"], owner_user_id.to_string());
+        assert_eq!(audit.filters["sla_state"], "overdue");
+        assert_eq!(audit.filters["escalated"], true);
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-assignment"));
     }
 
     #[test]
