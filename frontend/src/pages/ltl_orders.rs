@@ -11,6 +11,12 @@ const LTL_ORDER_TENDER_ROUTE_SUFFIX: &str = "tenders";
 const LTL_ORDER_ACCESSORIAL_EVIDENCE_ROUTE_SUFFIX: &str = "accessorial-evidence";
 const LTL_ORDER_DOCUMENT_GENERATE_ROUTE_SUFFIX: &str = "documents/generate";
 const LTL_ORDER_PICKUP_SCHEDULE_ROUTE_SUFFIX: &str = "pickup-schedule";
+const LTL_ORDER_PICKUP_MANIFESTS_ROUTE_SUFFIX: &str = "pickup-manifests";
+const LTL_ORDER_PICKUP_SIGNOFFS_ROUTE_SUFFIX: &str = "pickup-signoffs";
+const LTL_ORDER_DOCK_EVENTS_ROUTE_SUFFIX: &str = "dock-events";
+const LTL_ORDER_CROSSDOCK_POOL_ROUTE_SUFFIX: &str = "crossdock-pool";
+const LTL_ORDER_FINAL_MILE_HANDOFFS_ROUTE_SUFFIX: &str = "final-mile-handoffs";
+const LTL_ORDER_PARTIAL_DELIVERIES_ROUTE_SUFFIX: &str = "partial-deliveries";
 const LTL_ORDER_CONSOLIDATION_CANDIDATES_ROUTE_SUFFIX: &str = "consolidation-candidates";
 const LTL_ORDER_CONSOLIDATION_DECISIONS_ROUTE_SUFFIX: &str = "consolidation-decisions";
 const LTL_ORDER_ROUTING_GUIDE_ROUTE_SUFFIX: &str = "routing-guide";
@@ -22,6 +28,7 @@ const LTL_ORDER_DOCUMENTS_ROUTE_SUFFIX: &str = "documents";
 const LTL_ORDER_LABELS_ROUTE_SUFFIX: &str = "labels";
 const LTL_ORDER_FREIGHT_HIERARCHY_ROUTE_SUFFIX: &str = "freight-hierarchy";
 const LTL_ORDER_HAZMAT_DOCUMENTS_ROUTE_SUFFIX: &str = "hazmat-documents";
+const LTL_ORDER_TEMPERATURE_PROTECTION_ROUTE_SUFFIX: &str = "temperature-protection";
 const LTL_ORDER_PROVIDER_EDI_ROUTE_SUFFIX: &str = "providers/edi";
 const LTL_ORDER_PROVIDER_API_ROUTE_SUFFIX: &str = "providers/api";
 const LTL_ORDER_CUSTOMER_QUOTE_EXPIRATION_ROUTE_SUFFIX: &str = "customer-quote-expiration";
@@ -62,6 +69,7 @@ const LTL_ORDER_CARRIER_INVOICE_AUDIT_ROUTE_SUFFIX: &str = "carrier-invoice-audi
 const LTL_ORDER_OVERCHARGE_DISPUTES_ROUTE_SUFFIX: &str = "overcharge-disputes";
 const LTL_ORDER_CUSTOMER_REBILLS_ROUTE_SUFFIX: &str = "customer-rebills";
 const LTL_ORDER_INSURANCE_LIABILITY_ROUTE_SUFFIX: &str = "insurance-liability";
+const LTL_ORDER_HIGH_VALUE_CONTROLS_ROUTE_SUFFIX: &str = "high-value-controls";
 const LTL_ORDER_DELIVERY_RECEIPTS_ROUTE_SUFFIX: &str = "delivery-receipts";
 const LTL_ORDER_OSD_DETAILS_ROUTE_SUFFIX: &str = "osd-details";
 const LTL_BILLING_TERMS: &[&str] = &["prepaid", "collect", "third_party"];
@@ -1191,6 +1199,44 @@ struct LtlInsuranceLiabilityReview {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlHighValueControlInput {
+    order_id: String,
+    declared_value_cents: i64,
+    high_value_threshold_cents: i64,
+    approval_state: String,
+    approved_by: String,
+    insurance_review: Option<LtlInsuranceLiabilityReview>,
+    carrier: String,
+    carrier_supports_high_value: bool,
+    required_document_ids: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlHighValueControlState {
+    order_id: String,
+    declared_value_cents: i64,
+    high_value_threshold_cents: i64,
+    high_value: bool,
+    approval_state: String,
+    approved_by: Option<String>,
+    approval_complete: bool,
+    insurance_review_id: Option<String>,
+    insurance_review_complete: bool,
+    liability_exposure_cents: i64,
+    carrier: String,
+    carrier_eligible: bool,
+    required_document_ids: Vec<String>,
+    documentation_complete: bool,
+    can_tender: bool,
+    release_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlTenderDraft {
     tender_id: Option<String>,
     carrier: String,
@@ -1330,6 +1376,48 @@ struct LtlHazmatDocumentationState {
     documentation_complete: bool,
     carrier: String,
     carrier_compatible: bool,
+    validation_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTemperatureProtectionInput {
+    order_id: String,
+    pickup_date: String,
+    delivery_date: String,
+    freeze_protection: bool,
+    protect_from_heat: bool,
+    reefer_required: bool,
+    controlled_temperature_required: bool,
+    min_temp_f: Option<i64>,
+    max_temp_f: Option<i64>,
+    seasonal_rule: String,
+    carrier: String,
+    carrier_supports_temperature_control: bool,
+    freight_lines: Vec<LtlFreightLineItem>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlTemperatureProtectionState {
+    order_id: String,
+    pickup_date: String,
+    delivery_date: String,
+    freeze_protection: bool,
+    protect_from_heat: bool,
+    reefer_required: bool,
+    controlled_temperature_required: bool,
+    min_temp_f: Option<i64>,
+    max_temp_f: Option<i64>,
+    seasonal_rule: String,
+    applied_rules: Vec<String>,
+    temperature_required: bool,
+    rating_state: String,
+    carrier: String,
+    carrier_eligible: bool,
     validation_state: String,
     blockers: Vec<String>,
     actor: String,
@@ -1803,6 +1891,226 @@ struct LtlPickupScheduleDraft {
     actor: String,
     scheduled_at: String,
     history: Vec<LtlPickupScheduleHistoryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPickupManifestOrder {
+    order_id: String,
+    pro_number: String,
+    bol_number: String,
+    pieces: i64,
+    weight_lbs: i64,
+    shipper: String,
+    consignee: String,
+    pickup_instructions: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPickupManifestInput {
+    manifest_id: String,
+    carrier: String,
+    pickup_date: String,
+    pickup_window: String,
+    actor: String,
+    generated_at: String,
+    orders: Vec<LtlPickupManifestOrder>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPickupManifest {
+    manifest_id: String,
+    carrier: String,
+    pickup_date: String,
+    pickup_window: String,
+    actor: String,
+    generated_at: String,
+    released_by: Option<String>,
+    release_state: String,
+    order_count: usize,
+    total_pieces: i64,
+    total_weight_lbs: i64,
+    orders: Vec<LtlPickupManifestOrder>,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDriverPickupSignoffInput {
+    order_id: String,
+    signoff_id: String,
+    manifest_id: String,
+    driver_name: String,
+    signature_document_id: String,
+    signature_image_id: String,
+    signed_at: String,
+    expected_piece_count: i64,
+    picked_up_piece_count: i64,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDriverPickupSignoff {
+    order_id: String,
+    signoff_id: String,
+    manifest_id: String,
+    driver_name: String,
+    signature_document_id: Option<String>,
+    signature_image_id: Option<String>,
+    signed_at: String,
+    expected_piece_count: i64,
+    picked_up_piece_count: i64,
+    piece_count_discrepancy: bool,
+    signoff_state: String,
+    release_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDockWarehouseEventInput {
+    order_id: String,
+    event_id: String,
+    dock_state: String,
+    dock_location: String,
+    handler: String,
+    occurred_at: String,
+    exception_reason: Option<String>,
+    pickup_signoff_id: Option<String>,
+    document_ids: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlDockWarehouseEvent {
+    order_id: String,
+    event_id: String,
+    dock_state: String,
+    dock_location: String,
+    handler: String,
+    occurred_at: String,
+    exception_reason: Option<String>,
+    pickup_signoff_id: Option<String>,
+    document_ids: Vec<String>,
+    linked_to_pickup: bool,
+    linked_document_count: usize,
+    release_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCrossdockPoolDistributionInput {
+    order_id: String,
+    pool_event_id: String,
+    pool_state: String,
+    pool_point: String,
+    crossdock_scan_id: String,
+    scan_event_ids: Vec<String>,
+    scanned_at: String,
+    outbound_carrier: String,
+    final_mile_provider: String,
+    final_mile_reference: String,
+    handoff_document_ids: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlCrossdockPoolDistribution {
+    order_id: String,
+    pool_event_id: String,
+    pool_state: String,
+    pool_point: String,
+    crossdock_scan_id: String,
+    scan_event_ids: Vec<String>,
+    scanned_at: String,
+    outbound_carrier: String,
+    final_mile_provider: Option<String>,
+    final_mile_reference: Option<String>,
+    handoff_document_ids: Vec<String>,
+    scan_event_count: usize,
+    handoff_document_count: usize,
+    linked_final_mile: bool,
+    release_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlFinalMileHandoffInput {
+    order_id: String,
+    handoff_id: String,
+    linehaul_carrier: String,
+    final_mile_provider: String,
+    provider_reference: String,
+    handoff_status: String,
+    handoff_at: String,
+    proof_document_id: String,
+    tracking_event_ids: Vec<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlFinalMileHandoff {
+    order_id: String,
+    handoff_id: String,
+    linehaul_carrier: String,
+    final_mile_provider: String,
+    provider_reference: String,
+    handoff_status: String,
+    handoff_at: String,
+    proof_document_id: Option<String>,
+    tracking_event_ids: Vec<String>,
+    tracking_event_count: usize,
+    show_in_inspector: bool,
+    release_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPartialDeliveryInput {
+    order_id: String,
+    partial_id: String,
+    delivered_pieces: i64,
+    total_pieces: i64,
+    reason: String,
+    followup_tracking_event_id: String,
+    osd_id: Option<String>,
+    claim_id: Option<String>,
+    notify_customer: bool,
+    customer_notification_id: Option<String>,
+    actor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlPartialDelivery {
+    order_id: String,
+    partial_id: String,
+    delivery_state: String,
+    delivered_pieces: i64,
+    total_pieces: i64,
+    remaining_pieces: i64,
+    reason: String,
+    followup_tracking_event_id: Option<String>,
+    osd_id: Option<String>,
+    claim_id: Option<String>,
+    linked_to_osd: bool,
+    linked_to_claim: bool,
+    customer_notification_required: bool,
+    customer_notification_id: Option<String>,
+    release_state: String,
+    blockers: Vec<String>,
+    actor: String,
+    route: String,
+    audit_state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -2967,6 +3275,21 @@ fn ltl_order_hazmat_validation_route(order_id: &str) -> String {
     format!("{}/validate", ltl_order_hazmat_documents_route(order_id))
 }
 
+fn ltl_order_temperature_protection_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_TEMPERATURE_PROTECTION_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_temperature_protection_validation_route(order_id: &str) -> String {
+    format!(
+        "{}/validate",
+        ltl_order_temperature_protection_route(order_id)
+    )
+}
+
 fn ltl_order_provider_edi_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -3173,6 +3496,18 @@ fn ltl_order_insurance_liability_route(order_id: &str) -> String {
 
 fn ltl_order_insurance_liability_approval_route(order_id: &str) -> String {
     format!("{}/approval", ltl_order_insurance_liability_route(order_id))
+}
+
+fn ltl_order_high_value_controls_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_HIGH_VALUE_CONTROLS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_high_value_controls_approval_route(order_id: &str) -> String {
+    format!("{}/approval", ltl_order_high_value_controls_route(order_id))
 }
 
 fn ltl_order_delivery_receipts_route(order_id: &str) -> String {
@@ -3384,6 +3719,102 @@ fn ltl_order_pickup_schedule_route(order_id: &str) -> String {
         "/api/ltl/orders/{}/{}",
         order_id.trim_matches('/'),
         LTL_ORDER_PICKUP_SCHEDULE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_pickup_manifests_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PICKUP_MANIFESTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_pickup_manifest_release_route(order_id: &str, manifest_id: &str) -> String {
+    format!(
+        "{}/{}/release",
+        ltl_order_pickup_manifests_route(order_id),
+        manifest_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_pickup_signoffs_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PICKUP_SIGNOFFS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_pickup_signoff_discrepancy_route(order_id: &str, signoff_id: &str) -> String {
+    format!(
+        "{}/{}/discrepancy",
+        ltl_order_pickup_signoffs_route(order_id),
+        signoff_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_dock_events_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DOCK_EVENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_dock_event_exception_route(order_id: &str, event_id: &str) -> String {
+    format!(
+        "{}/{}/exception",
+        ltl_order_dock_events_route(order_id),
+        event_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_crossdock_pool_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CROSSDOCK_POOL_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_crossdock_pool_handoff_route(order_id: &str, pool_event_id: &str) -> String {
+    format!(
+        "{}/{}/handoff",
+        ltl_order_crossdock_pool_route(order_id),
+        pool_event_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_final_mile_handoffs_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_FINAL_MILE_HANDOFFS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_final_mile_handoff_status_route(order_id: &str, handoff_id: &str) -> String {
+    format!(
+        "{}/{}/status",
+        ltl_order_final_mile_handoffs_route(order_id),
+        handoff_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_partial_deliveries_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PARTIAL_DELIVERIES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_partial_delivery_followup_route(order_id: &str, partial_id: &str) -> String {
+    format!(
+        "{}/{}/follow-up",
+        ltl_order_partial_deliveries_route(order_id),
+        partial_id.trim_matches('/')
     )
 }
 
@@ -3978,6 +4409,7 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "label_format",
         "freight_hierarchy",
         "hazmat_documentation",
+        "temperature_protection",
         "provider_integrations",
         "customer_quote_expiration",
         "quote_conversion",
@@ -3992,6 +4424,12 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "nmfc",
         "accessorials",
         "pickup_scheduling",
+        "pickup_manifest",
+        "driver_pickup_signoff",
+        "dock_warehouse",
+        "crossdock_pool",
+        "final_mile_handoff",
+        "partial_delivery",
         "service_calendar",
         "tracking",
         "terminal_hold",
@@ -4001,6 +4439,7 @@ fn ltl_order_test_coverage_domains() -> Vec<&'static str> {
         "overcharge_dispute",
         "customer_rebill",
         "insurance_liability",
+        "high_value_controls",
         "delivery_receipt",
         "osd_detail",
         "reweigh",
@@ -4382,6 +4821,126 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             audit_required: true,
         },
         LtlRouteContract {
+            domain: "pickup_manifest",
+            route: "/api/ltl/orders/:order_id/pickup-manifests",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.documents",
+            request_fields: "manifest_id,carrier,pickup_date,pickup_window,orders,order_id,pro_number,bol_number,pieces,weight_lbs,shipper,consignee,pickup_instructions,actor,generated_at,idempotency_key,csrf_token",
+            response_fields: "pickup_manifest,manifest_id,carrier,pickup_date,pickup_window,order_count,total_pieces,total_weight_lbs,orders,release_state,audit_state",
+            stable_errors: "ltl_pickup_manifest_id_required,ltl_pickup_manifest_carrier_required,ltl_pickup_manifest_date_required,ltl_pickup_manifest_window_invalid,ltl_pickup_manifest_order_required,ltl_pickup_manifest_pro_required,ltl_pickup_manifest_bol_required,ltl_pickup_manifest_pieces_invalid,ltl_pickup_manifest_weight_invalid,ltl_pickup_manifest_party_required,ltl_pickup_manifest_actor_required,ltl_pickup_manifest_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "pickup_manifest",
+            route: "/api/ltl/orders/:order_id/pickup-manifests/:manifest_id/release",
+            methods: &["POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.documents",
+            request_fields: "order_id,manifest_id,released_by,idempotency_key,csrf_token",
+            response_fields: "pickup_manifest,manifest_id,release_state,released_by,audit_state",
+            stable_errors: "ltl_pickup_manifest_id_required,ltl_pickup_manifest_release_actor_required,ltl_pickup_manifest_release_failed,ltl_pickup_manifest_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "driver_pickup_signoff",
+            route: "/api/ltl/orders/:order_id/pickup-signoffs",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.documents",
+            request_fields: "order_id,signoff_id,manifest_id,driver_name,signature_document_id,signature_image_id,signed_at,expected_piece_count,picked_up_piece_count,actor,idempotency_key,csrf_token",
+            response_fields: "pickup_signoff,signoff_id,driver_name,signature_document_id,signature_image_id,signed_at,expected_piece_count,picked_up_piece_count,piece_count_discrepancy,release_state,blockers,audit_state",
+            stable_errors: "ltl_pickup_signoff_order_required,ltl_pickup_signoff_id_required,ltl_pickup_signoff_driver_required,ltl_pickup_signoff_signature_required,ltl_pickup_signoff_time_required,ltl_pickup_signoff_piece_count_invalid,ltl_pickup_signoff_actor_required,ltl_pickup_signoff_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "driver_pickup_signoff",
+            route: "/api/ltl/orders/:order_id/pickup-signoffs/:signoff_id/discrepancy",
+            methods: &["POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.exceptions",
+            request_fields: "order_id,signoff_id,expected_piece_count,picked_up_piece_count,discrepancy_note,actor,idempotency_key,csrf_token",
+            response_fields: "pickup_signoff,signoff_id,piece_count_discrepancy,release_state,blockers,audit_state",
+            stable_errors: "ltl_pickup_signoff_id_required,ltl_pickup_signoff_discrepancy_required,ltl_pickup_signoff_actor_required,ltl_pickup_signoff_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "dock_warehouse",
+            route: "/api/ltl/orders/:order_id/dock-events",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.pickup_schedule,ltl.orders.exceptions,ltl.orders.documents",
+            request_fields: "order_id,event_id,dock_state,dock_location,handler,occurred_at,exception_reason,pickup_signoff_id,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "dock_events,dock_event,event_id,dock_state,dock_location,handler,occurred_at,exception_reason,pickup_signoff_id,document_ids,linked_to_pickup,linked_document_count,release_state,blockers,audit_state",
+            stable_errors: "ltl_dock_order_required,ltl_dock_event_required,ltl_dock_state_invalid,ltl_dock_location_required,ltl_dock_handler_required,ltl_dock_time_required,ltl_dock_exception_reason_required,ltl_dock_actor_required,ltl_dock_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "dock_warehouse",
+            route: "/api/ltl/orders/:order_id/dock-events/:event_id/exception",
+            methods: &["POST"],
+            permission: "ltl.orders.exceptions,ltl.orders.pickup_schedule",
+            request_fields: "order_id,event_id,dock_state,exception_reason,handler,occurred_at,actor,idempotency_key,csrf_token",
+            response_fields: "dock_event,event_id,dock_state,exception_reason,release_state,blockers,audit_state",
+            stable_errors: "ltl_dock_event_required,ltl_dock_exception_reason_required,ltl_dock_actor_required,ltl_dock_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "crossdock_pool",
+            route: "/api/ltl/orders/:order_id/crossdock-pool",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.consolidation,ltl.orders.tracking,ltl.orders.documents",
+            request_fields: "order_id,pool_event_id,pool_state,pool_point,crossdock_scan_id,scan_event_ids,scanned_at,outbound_carrier,final_mile_provider,final_mile_reference,handoff_document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "crossdock_pool,crossdock_pool_event,pool_event_id,pool_state,pool_point,crossdock_scan_id,scan_event_ids,scan_event_count,scanned_at,outbound_carrier,final_mile_provider,final_mile_reference,handoff_document_ids,handoff_document_count,linked_final_mile,release_state,blockers,audit_state",
+            stable_errors: "ltl_crossdock_order_required,ltl_crossdock_event_required,ltl_crossdock_state_invalid,ltl_crossdock_pool_point_required,ltl_crossdock_scan_required,ltl_crossdock_scan_time_required,ltl_crossdock_outbound_carrier_required,ltl_crossdock_final_mile_provider_required,ltl_crossdock_final_mile_reference_required,ltl_crossdock_handoff_document_required,ltl_crossdock_actor_required,ltl_crossdock_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "crossdock_pool",
+            route: "/api/ltl/orders/:order_id/crossdock-pool/:pool_event_id/handoff",
+            methods: &["POST"],
+            permission: "ltl.orders.consolidation,ltl.orders.documents,ltl.orders.tracking",
+            request_fields: "order_id,pool_event_id,pool_state,pool_point,crossdock_scan_id,scanned_at,outbound_carrier,final_mile_provider,final_mile_reference,handoff_document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "crossdock_pool_event,pool_event_id,pool_state,pool_point,outbound_carrier,final_mile_provider,final_mile_reference,handoff_document_ids,handoff_document_count,release_state,blockers,audit_state",
+            stable_errors: "ltl_crossdock_event_required,ltl_crossdock_final_mile_provider_required,ltl_crossdock_final_mile_reference_required,ltl_crossdock_handoff_document_required,ltl_crossdock_actor_required,ltl_crossdock_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "final_mile_handoff",
+            route: "/api/ltl/orders/:order_id/final-mile-handoffs",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.tracking,ltl.orders.documents,ltl.orders.exceptions",
+            request_fields: "order_id,handoff_id,linehaul_carrier,final_mile_provider,provider_reference,handoff_status,handoff_at,proof_document_id,tracking_event_ids,actor,idempotency_key,csrf_token",
+            response_fields: "final_mile_handoffs,final_mile_handoff,handoff_id,linehaul_carrier,final_mile_provider,provider_reference,handoff_status,handoff_at,proof_document_id,tracking_event_ids,tracking_event_count,show_in_inspector,release_state,blockers,audit_state",
+            stable_errors: "ltl_final_mile_order_required,ltl_final_mile_handoff_required,ltl_final_mile_linehaul_carrier_required,ltl_final_mile_provider_required,ltl_final_mile_provider_must_differ,ltl_final_mile_reference_required,ltl_final_mile_status_invalid,ltl_final_mile_time_required,ltl_final_mile_proof_required,ltl_final_mile_actor_required,ltl_final_mile_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "final_mile_handoff",
+            route: "/api/ltl/orders/:order_id/final-mile-handoffs/:handoff_id/status",
+            methods: &["POST"],
+            permission: "ltl.orders.tracking,ltl.orders.documents,ltl.orders.exceptions",
+            request_fields: "order_id,handoff_id,handoff_status,handoff_at,proof_document_id,tracking_event_ids,actor,idempotency_key,csrf_token",
+            response_fields: "final_mile_handoff,handoff_id,handoff_status,handoff_at,proof_document_id,tracking_event_ids,tracking_event_count,show_in_inspector,release_state,blockers,audit_state",
+            stable_errors: "ltl_final_mile_handoff_required,ltl_final_mile_status_invalid,ltl_final_mile_time_required,ltl_final_mile_proof_required,ltl_final_mile_actor_required,ltl_final_mile_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "partial_delivery",
+            route: "/api/ltl/orders/:order_id/partial-deliveries",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.tracking,ltl.orders.claims,ltl.orders.exceptions",
+            request_fields: "order_id,partial_id,delivered_pieces,total_pieces,reason,followup_tracking_event_id,osd_id,claim_id,notify_customer,customer_notification_id,actor,idempotency_key,csrf_token",
+            response_fields: "partial_deliveries,partial_delivery,partial_id,delivery_state,delivered_pieces,total_pieces,remaining_pieces,reason,followup_tracking_event_id,osd_id,claim_id,linked_to_osd,linked_to_claim,customer_notification_required,customer_notification_id,release_state,blockers,audit_state",
+            stable_errors: "ltl_partial_delivery_order_required,ltl_partial_delivery_id_required,ltl_partial_delivery_piece_count_invalid,ltl_partial_delivery_reason_required,ltl_partial_delivery_followup_required,ltl_partial_delivery_notification_required,ltl_partial_delivery_actor_required,ltl_partial_delivery_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "partial_delivery",
+            route: "/api/ltl/orders/:order_id/partial-deliveries/:partial_id/follow-up",
+            methods: &["POST"],
+            permission: "ltl.orders.tracking,ltl.orders.claims,ltl.orders.exceptions",
+            request_fields: "order_id,partial_id,followup_tracking_event_id,osd_id,claim_id,notify_customer,customer_notification_id,actor,idempotency_key,csrf_token",
+            response_fields: "partial_delivery,partial_id,followup_tracking_event_id,osd_id,claim_id,linked_to_osd,linked_to_claim,customer_notification_required,customer_notification_id,release_state,blockers,audit_state",
+            stable_errors: "ltl_partial_delivery_id_required,ltl_partial_delivery_followup_required,ltl_partial_delivery_notification_required,ltl_partial_delivery_actor_required,ltl_partial_delivery_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
             domain: "service_calendar",
             route: "/api/ltl/orders/:order_id/service-calendar",
             methods: &["GET", "POST"],
@@ -4542,6 +5101,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             audit_required: true,
         },
         LtlRouteContract {
+            domain: "high_value_controls",
+            route: "/api/ltl/orders/:order_id/high-value-controls",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.claims,ltl.orders.tender,ltl.orders.documents",
+            request_fields: "order_id,declared_value_cents,high_value_threshold_cents,approval_state,approved_by,insurance_review,carrier,carrier_supports_high_value,required_document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "high_value_controls,declared_value_cents,liability_exposure_cents,high_value,approval_complete,insurance_review_complete,carrier_eligible,documentation_complete,can_tender,release_state,blockers,audit_state",
+            stable_errors: "ltl_high_value_order_required,ltl_high_value_amount_invalid,ltl_high_value_approval_required,ltl_high_value_insurance_review_required,ltl_high_value_carrier_ineligible,ltl_high_value_documentation_required,ltl_high_value_actor_required,ltl_high_value_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "high_value_controls",
+            route: "/api/ltl/orders/:order_id/high-value-controls/approval",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,ltl.orders.tender,ltl.orders.admin",
+            request_fields: "order_id,approval_state,approved_by,decision_note,idempotency_key,csrf_token",
+            response_fields: "high_value_controls,approval_state,approved_by,release_state,can_tender,blockers,audit_state",
+            stable_errors: "ltl_high_value_approval_required,ltl_high_value_approver_required,ltl_high_value_decision_note_required,ltl_high_value_idempotency_required,ltl_high_value_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
             domain: "delivery_receipt",
             route: "/api/ltl/orders/:order_id/delivery-receipts",
             methods: &["GET", "POST"],
@@ -4689,6 +5268,26 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             request_fields: "order_id,un_number,packing_group,hazard_class,emergency_contact,sds_document_id,hazmat_document_ids,freight_lines,carrier,carrier_supports_hazmat,actor,idempotency_key,csrf_token",
             response_fields: "hazmat_documentation,hazmat_required,documentation_complete,carrier_compatible,required_documents,validation_state,blockers,audit_state",
             stable_errors: "ltl_hazmat_order_required,ltl_hazmat_un_number_required,ltl_hazmat_packing_group_required,ltl_hazmat_hazard_class_required,ltl_hazmat_emergency_contact_required,ltl_hazmat_sds_required,ltl_hazmat_document_required,ltl_hazmat_carrier_incompatible,ltl_hazmat_actor_required,ltl_hazmat_validation_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "temperature_protection",
+            route: "/api/ltl/orders/:order_id/temperature-protection",
+            methods: &["GET", "PUT"],
+            permission: "ltl.orders.edit,ltl.orders.rate,ltl.orders.tender",
+            request_fields: "order_id,pickup_date,delivery_date,freeze_protection,protect_from_heat,reefer_required,controlled_temperature_required,min_temp_f,max_temp_f,seasonal_rule,carrier,carrier_supports_temperature_control,freight_lines,actor,idempotency_key,csrf_token",
+            response_fields: "temperature_protection,temperature_required,rating_state,carrier_eligible,applied_rules,validation_state,blockers,audit_state",
+            stable_errors: "ltl_temperature_order_required,ltl_temperature_pickup_required,ltl_temperature_delivery_required,ltl_temperature_range_required,ltl_temperature_range_invalid,ltl_temperature_seasonal_rule_invalid,ltl_temperature_carrier_incompatible,ltl_temperature_actor_required,ltl_temperature_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "temperature_protection",
+            route: "/api/ltl/orders/:order_id/temperature-protection/validate",
+            methods: &["POST"],
+            permission: "ltl.orders.rate,ltl.orders.tender,ltl.orders.admin",
+            request_fields: "order_id,pickup_date,delivery_date,freeze_protection,protect_from_heat,reefer_required,controlled_temperature_required,min_temp_f,max_temp_f,seasonal_rule,carrier,carrier_supports_temperature_control,freight_lines,actor,idempotency_key,csrf_token",
+            response_fields: "temperature_protection,temperature_required,rating_state,carrier_eligible,applied_rules,validation_state,blockers,audit_state",
+            stable_errors: "ltl_temperature_order_required,ltl_temperature_pickup_required,ltl_temperature_delivery_required,ltl_temperature_range_required,ltl_temperature_range_invalid,ltl_temperature_seasonal_rule_invalid,ltl_temperature_carrier_incompatible,ltl_temperature_actor_required,ltl_temperature_validation_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6689,6 +7288,116 @@ fn ltl_insurance_liability_audit_event(
     )
 }
 
+fn ltl_evaluate_high_value_controls(
+    input: &LtlHighValueControlInput,
+) -> Result<LtlHighValueControlState, &'static str> {
+    let order_id = input.order_id.trim();
+    if order_id.is_empty() {
+        return Err("ltl_high_value_order_required");
+    }
+    if input.declared_value_cents < 0 || input.high_value_threshold_cents < 0 {
+        return Err("ltl_high_value_amount_invalid");
+    }
+    let actor = input.actor.trim();
+    if actor.is_empty() {
+        return Err("ltl_high_value_actor_required");
+    }
+
+    let high_value = input.high_value_threshold_cents > 0
+        && input.declared_value_cents >= input.high_value_threshold_cents;
+    let approved_by = if input.approved_by.trim().is_empty() {
+        None
+    } else {
+        Some(input.approved_by.trim().to_string())
+    };
+    let approval_complete =
+        !high_value || (input.approval_state.trim() == "approved" && approved_by.is_some());
+    let insurance_review_complete = input
+        .insurance_review
+        .as_ref()
+        .map(|review| {
+            review.order_id == order_id
+                && review.high_value == high_value
+                && review.release_state == "insurance_clear"
+        })
+        .unwrap_or(!high_value);
+    let liability_exposure_cents = input
+        .insurance_review
+        .as_ref()
+        .map(|review| review.claim_exposure_cents)
+        .unwrap_or(input.declared_value_cents);
+    let carrier_eligible = !high_value || input.carrier_supports_high_value;
+    let required_document_ids = input
+        .required_document_ids
+        .iter()
+        .map(|document_id| document_id.trim().to_string())
+        .filter(|document_id| !document_id.is_empty())
+        .collect::<Vec<_>>();
+    let documentation_complete = !high_value || !required_document_ids.is_empty();
+
+    let mut blockers = Vec::new();
+    if !approval_complete {
+        blockers.push("high_value_approval_required".to_string());
+    }
+    if !insurance_review_complete {
+        blockers.push("high_value_insurance_review_required".to_string());
+    }
+    if !carrier_eligible {
+        blockers.push("high_value_carrier_ineligible".to_string());
+    }
+    if !documentation_complete {
+        blockers.push("high_value_documentation_required".to_string());
+    }
+    let can_tender = blockers.is_empty();
+    let release_state = if can_tender {
+        "high_value_clear"
+    } else {
+        "high_value_blocked"
+    }
+    .to_string();
+
+    Ok(LtlHighValueControlState {
+        order_id: order_id.to_string(),
+        declared_value_cents: input.declared_value_cents,
+        high_value_threshold_cents: input.high_value_threshold_cents,
+        high_value,
+        approval_state: input.approval_state.trim().to_string(),
+        approved_by,
+        approval_complete,
+        insurance_review_id: input
+            .insurance_review
+            .as_ref()
+            .map(|review| review.review_id.clone()),
+        insurance_review_complete,
+        liability_exposure_cents,
+        carrier: input.carrier.trim().to_string(),
+        carrier_eligible,
+        required_document_ids,
+        documentation_complete,
+        can_tender,
+        release_state,
+        blockers,
+        actor: actor.to_string(),
+        route: ltl_order_high_value_controls_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_high_value_controls_audit_event(
+    state: &LtlHighValueControlState,
+    operation: &str,
+) -> String {
+    format!(
+        "ltl_high_value_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.declared_value_cents,
+        state.liability_exposure_cents,
+        state.release_state,
+        state.actor
+    )
+}
+
 fn ltl_select_carrier_from_rate(
     rows: &[LtlRateComparisonRow],
     rate_id: &str,
@@ -7609,6 +8318,115 @@ fn ltl_hazmat_documentation_audit_event(
         state.un_number,
         state.hazard_class,
         state.packing_group,
+        state.validation_state,
+        state.actor
+    )
+}
+
+fn ltl_temperature_seasonal_rule_valid(rule: &str) -> bool {
+    matches!(
+        rule.trim(),
+        "" | "none"
+            | "winter_freeze"
+            | "summer_heat"
+            | "reefer_required"
+            | "controlled_temperature"
+    )
+}
+
+fn ltl_validate_temperature_protection(
+    input: &LtlTemperatureProtectionInput,
+) -> Result<LtlTemperatureProtectionState, &'static str> {
+    let order_id = input.order_id.trim();
+    let pickup_date = input.pickup_date.trim();
+    let delivery_date = input.delivery_date.trim();
+    let seasonal_rule = input.seasonal_rule.trim();
+    let actor = input.actor.trim();
+    if order_id.is_empty() {
+        return Err("ltl_temperature_order_required");
+    }
+    if pickup_date.is_empty() {
+        return Err("ltl_temperature_pickup_required");
+    }
+    if delivery_date.is_empty() {
+        return Err("ltl_temperature_delivery_required");
+    }
+    if actor.is_empty() {
+        return Err("ltl_temperature_actor_required");
+    }
+    if !ltl_temperature_seasonal_rule_valid(seasonal_rule) {
+        return Err("ltl_temperature_seasonal_rule_invalid");
+    }
+    if let (Some(min_temp), Some(max_temp)) = (input.min_temp_f, input.max_temp_f) {
+        if min_temp > max_temp {
+            return Err("ltl_temperature_range_invalid");
+        }
+    }
+
+    let temperature_required = input.freeze_protection
+        || input.protect_from_heat
+        || input.reefer_required
+        || input.controlled_temperature_required
+        || input.freight_lines.iter().any(|line| line.temperature);
+    let mut blockers = Vec::new();
+    if temperature_required && (input.min_temp_f.is_none() || input.max_temp_f.is_none()) {
+        blockers.push("temperature_range_required".to_string());
+    }
+    if temperature_required && !input.carrier_supports_temperature_control {
+        blockers.push("temperature_carrier_incompatible".to_string());
+    }
+
+    let mut applied_rules = Vec::new();
+    if temperature_required && !seasonal_rule.is_empty() && seasonal_rule != "none" {
+        applied_rules.push(seasonal_rule.to_string());
+    }
+    let rating_state = if temperature_required {
+        "temperature_protected"
+    } else {
+        "standard"
+    }
+    .to_string();
+    let validation_state = if blockers.is_empty() {
+        "valid"
+    } else {
+        "blocked"
+    }
+    .to_string();
+
+    Ok(LtlTemperatureProtectionState {
+        order_id: order_id.to_string(),
+        pickup_date: pickup_date.to_string(),
+        delivery_date: delivery_date.to_string(),
+        freeze_protection: input.freeze_protection,
+        protect_from_heat: input.protect_from_heat,
+        reefer_required: input.reefer_required,
+        controlled_temperature_required: input.controlled_temperature_required,
+        min_temp_f: input.min_temp_f,
+        max_temp_f: input.max_temp_f,
+        seasonal_rule: seasonal_rule.to_string(),
+        applied_rules,
+        temperature_required,
+        rating_state,
+        carrier: input.carrier.trim().to_string(),
+        carrier_eligible: !temperature_required || input.carrier_supports_temperature_control,
+        validation_state,
+        blockers,
+        actor: actor.to_string(),
+        route: ltl_order_temperature_protection_validation_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_temperature_protection_audit_event(
+    state: &LtlTemperatureProtectionState,
+    operation: &str,
+) -> String {
+    format!(
+        "ltl_temperature_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        state.order_id,
+        state.seasonal_rule,
+        state.rating_state,
         state.validation_state,
         state.actor
     )
@@ -9334,6 +10152,630 @@ fn ltl_pickup_schedule_audit_event(schedule: &LtlPickupScheduleDraft) -> String 
         schedule.pickup_date,
         schedule.pickup_window,
         schedule.actor
+    )
+}
+
+fn ltl_validate_pickup_manifest_order(
+    order: &LtlPickupManifestOrder,
+) -> Result<LtlPickupManifestOrder, &'static str> {
+    if order.order_id.trim().is_empty() {
+        return Err("ltl_pickup_manifest_order_required");
+    }
+    if order.pro_number.trim().is_empty() {
+        return Err("ltl_pickup_manifest_pro_required");
+    }
+    if order.bol_number.trim().is_empty() {
+        return Err("ltl_pickup_manifest_bol_required");
+    }
+    if order.pieces <= 0 {
+        return Err("ltl_pickup_manifest_pieces_invalid");
+    }
+    if order.weight_lbs <= 0 {
+        return Err("ltl_pickup_manifest_weight_invalid");
+    }
+    if order.shipper.trim().is_empty() || order.consignee.trim().is_empty() {
+        return Err("ltl_pickup_manifest_party_required");
+    }
+
+    Ok(LtlPickupManifestOrder {
+        order_id: order.order_id.trim().to_string(),
+        pro_number: order.pro_number.trim().to_string(),
+        bol_number: order.bol_number.trim().to_string(),
+        pieces: order.pieces,
+        weight_lbs: order.weight_lbs,
+        shipper: order.shipper.trim().to_string(),
+        consignee: order.consignee.trim().to_string(),
+        pickup_instructions: order.pickup_instructions.trim().to_string(),
+    })
+}
+
+fn ltl_build_pickup_manifest(
+    input: &LtlPickupManifestInput,
+) -> Result<LtlPickupManifest, &'static str> {
+    let manifest_id = input.manifest_id.trim();
+    if manifest_id.is_empty() {
+        return Err("ltl_pickup_manifest_id_required");
+    }
+    let carrier = input.carrier.trim();
+    if carrier.is_empty() {
+        return Err("ltl_pickup_manifest_carrier_required");
+    }
+    let pickup_date = input.pickup_date.trim();
+    if pickup_date.is_empty() {
+        return Err("ltl_pickup_manifest_date_required");
+    }
+    if !ltl_valid_pickup_window(&input.pickup_window) {
+        return Err("ltl_pickup_manifest_window_invalid");
+    }
+    if input.actor.trim().is_empty() {
+        return Err("ltl_pickup_manifest_actor_required");
+    }
+    if input.orders.is_empty() {
+        return Err("ltl_pickup_manifest_order_required");
+    }
+
+    let orders = input
+        .orders
+        .iter()
+        .map(ltl_validate_pickup_manifest_order)
+        .collect::<Result<Vec<_>, _>>()?;
+    let total_pieces = orders.iter().map(|order| order.pieces).sum();
+    let total_weight_lbs = orders.iter().map(|order| order.weight_lbs).sum();
+    Ok(LtlPickupManifest {
+        manifest_id: manifest_id.to_string(),
+        carrier: carrier.to_string(),
+        pickup_date: pickup_date.to_string(),
+        pickup_window: input.pickup_window.trim().to_string(),
+        actor: input.actor.trim().to_string(),
+        generated_at: input.generated_at.trim().to_string(),
+        released_by: None,
+        release_state: "generated".to_string(),
+        order_count: orders.len(),
+        total_pieces,
+        total_weight_lbs,
+        orders,
+        route: ltl_order_pickup_manifests_route(":order_id"),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_release_pickup_manifest(
+    manifest: &LtlPickupManifest,
+    released_by: &str,
+) -> Result<LtlPickupManifest, &'static str> {
+    let released_by = released_by.trim();
+    if released_by.is_empty() {
+        return Err("ltl_pickup_manifest_release_actor_required");
+    }
+    let mut released = manifest.clone();
+    released.released_by = Some(released_by.to_string());
+    released.actor = released_by.to_string();
+    released.release_state = "released".to_string();
+    Ok(released)
+}
+
+fn ltl_pickup_manifest_audit_event(manifest: &LtlPickupManifest, operation: &str) -> String {
+    format!(
+        "ltl_pickup_manifest_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        manifest.manifest_id,
+        manifest.carrier,
+        manifest.order_count,
+        manifest.total_pieces,
+        manifest.total_weight_lbs,
+        manifest.actor
+    )
+}
+
+fn ltl_record_driver_pickup_signoff(
+    input: &LtlDriverPickupSignoffInput,
+) -> Result<LtlDriverPickupSignoff, &'static str> {
+    let order_id = input.order_id.trim();
+    let signoff_id = input.signoff_id.trim();
+    let driver_name = input.driver_name.trim();
+    let signed_at = input.signed_at.trim();
+    let actor = input.actor.trim();
+    if order_id.is_empty() {
+        return Err("ltl_pickup_signoff_order_required");
+    }
+    if signoff_id.is_empty() {
+        return Err("ltl_pickup_signoff_id_required");
+    }
+    if driver_name.is_empty() {
+        return Err("ltl_pickup_signoff_driver_required");
+    }
+    let signature_document_id = input.signature_document_id.trim();
+    let signature_image_id = input.signature_image_id.trim();
+    if signature_document_id.is_empty() && signature_image_id.is_empty() {
+        return Err("ltl_pickup_signoff_signature_required");
+    }
+    if signed_at.is_empty() {
+        return Err("ltl_pickup_signoff_time_required");
+    }
+    if input.expected_piece_count < 0 || input.picked_up_piece_count < 0 {
+        return Err("ltl_pickup_signoff_piece_count_invalid");
+    }
+    if actor.is_empty() {
+        return Err("ltl_pickup_signoff_actor_required");
+    }
+
+    let piece_count_discrepancy = input.expected_piece_count != input.picked_up_piece_count;
+    let blockers = if piece_count_discrepancy {
+        vec!["pickup_piece_count_discrepancy".to_string()]
+    } else {
+        Vec::new()
+    };
+    let release_state = if piece_count_discrepancy {
+        "discrepancy_flagged"
+    } else {
+        "pickup_signed"
+    }
+    .to_string();
+
+    Ok(LtlDriverPickupSignoff {
+        order_id: order_id.to_string(),
+        signoff_id: signoff_id.to_string(),
+        manifest_id: input.manifest_id.trim().to_string(),
+        driver_name: driver_name.to_string(),
+        signature_document_id: (!signature_document_id.is_empty())
+            .then(|| signature_document_id.to_string()),
+        signature_image_id: (!signature_image_id.is_empty())
+            .then(|| signature_image_id.to_string()),
+        signed_at: signed_at.to_string(),
+        expected_piece_count: input.expected_piece_count,
+        picked_up_piece_count: input.picked_up_piece_count,
+        piece_count_discrepancy,
+        signoff_state: "signed".to_string(),
+        release_state,
+        blockers,
+        actor: actor.to_string(),
+        route: ltl_order_pickup_signoffs_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_driver_pickup_signoff_audit_event(
+    signoff: &LtlDriverPickupSignoff,
+    operation: &str,
+) -> String {
+    format!(
+        "ltl_pickup_signoff_{}:{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        signoff.signoff_id,
+        signoff.order_id,
+        signoff.driver_name,
+        signoff.expected_piece_count,
+        signoff.picked_up_piece_count,
+        signoff.release_state,
+        signoff.actor
+    )
+}
+
+fn ltl_dock_state_valid(state: &str) -> bool {
+    matches!(
+        state.trim(),
+        "staged" | "ready_for_pickup" | "loaded" | "short_loaded" | "refused_at_dock"
+    )
+}
+
+fn ltl_dock_state_requires_exception(state: &str) -> bool {
+    matches!(state.trim(), "short_loaded" | "refused_at_dock")
+}
+
+fn ltl_record_dock_warehouse_event(
+    input: &LtlDockWarehouseEventInput,
+) -> Result<LtlDockWarehouseEvent, &'static str> {
+    let order_id = input.order_id.trim();
+    let event_id = input.event_id.trim();
+    let dock_state = input.dock_state.trim();
+    let dock_location = input.dock_location.trim();
+    let handler = input.handler.trim();
+    let occurred_at = input.occurred_at.trim();
+    let actor = input.actor.trim();
+    if order_id.is_empty() {
+        return Err("ltl_dock_order_required");
+    }
+    if event_id.is_empty() {
+        return Err("ltl_dock_event_required");
+    }
+    if !ltl_dock_state_valid(dock_state) {
+        return Err("ltl_dock_state_invalid");
+    }
+    if dock_location.is_empty() {
+        return Err("ltl_dock_location_required");
+    }
+    if handler.is_empty() {
+        return Err("ltl_dock_handler_required");
+    }
+    if occurred_at.is_empty() {
+        return Err("ltl_dock_time_required");
+    }
+    if actor.is_empty() {
+        return Err("ltl_dock_actor_required");
+    }
+
+    let exception_reason = input
+        .exception_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_string);
+    if ltl_dock_state_requires_exception(dock_state) && exception_reason.is_none() {
+        return Err("ltl_dock_exception_reason_required");
+    }
+    let document_ids = input
+        .document_ids
+        .iter()
+        .map(|document_id| document_id.trim().to_string())
+        .filter(|document_id| !document_id.is_empty())
+        .collect::<Vec<_>>();
+    let pickup_signoff_id = input
+        .pickup_signoff_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|signoff_id| !signoff_id.is_empty())
+        .map(str::to_string);
+    let exceptional = ltl_dock_state_requires_exception(dock_state);
+    let blockers = if exceptional {
+        vec!["dock_exception_followup_required".to_string()]
+    } else {
+        Vec::new()
+    };
+    let release_state = match dock_state {
+        "staged" => "dock_staged",
+        "ready_for_pickup" => "dock_ready",
+        "loaded" => "dock_loaded",
+        _ => "dock_exception",
+    }
+    .to_string();
+
+    Ok(LtlDockWarehouseEvent {
+        order_id: order_id.to_string(),
+        event_id: event_id.to_string(),
+        dock_state: dock_state.to_string(),
+        dock_location: dock_location.to_string(),
+        handler: handler.to_string(),
+        occurred_at: occurred_at.to_string(),
+        exception_reason,
+        linked_to_pickup: pickup_signoff_id.is_some(),
+        pickup_signoff_id,
+        linked_document_count: document_ids.len(),
+        document_ids,
+        release_state,
+        blockers,
+        actor: actor.to_string(),
+        route: ltl_order_dock_events_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_dock_warehouse_audit_event(event: &LtlDockWarehouseEvent, operation: &str) -> String {
+    format!(
+        "ltl_dock_event_{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        event.event_id,
+        event.order_id,
+        event.dock_state,
+        event.dock_location,
+        event.actor
+    )
+}
+
+fn ltl_crossdock_pool_state_valid(state: &str) -> bool {
+    matches!(
+        state.trim(),
+        "pool_received" | "crossdock_scanned" | "outbound_loaded" | "final_mile_handoff"
+    )
+}
+
+fn ltl_record_crossdock_pool_distribution(
+    input: &LtlCrossdockPoolDistributionInput,
+) -> Result<LtlCrossdockPoolDistribution, &'static str> {
+    let order_id = input.order_id.trim();
+    let pool_event_id = input.pool_event_id.trim();
+    let pool_state = input.pool_state.trim();
+    let pool_point = input.pool_point.trim();
+    let crossdock_scan_id = input.crossdock_scan_id.trim();
+    let scanned_at = input.scanned_at.trim();
+    let outbound_carrier = input.outbound_carrier.trim();
+    let actor = input.actor.trim();
+
+    if order_id.is_empty() {
+        return Err("ltl_crossdock_order_required");
+    }
+    if pool_event_id.is_empty() {
+        return Err("ltl_crossdock_event_required");
+    }
+    if !ltl_crossdock_pool_state_valid(pool_state) {
+        return Err("ltl_crossdock_state_invalid");
+    }
+    if pool_point.is_empty() {
+        return Err("ltl_crossdock_pool_point_required");
+    }
+    if crossdock_scan_id.is_empty() {
+        return Err("ltl_crossdock_scan_required");
+    }
+    if scanned_at.is_empty() {
+        return Err("ltl_crossdock_scan_time_required");
+    }
+    if outbound_carrier.is_empty() {
+        return Err("ltl_crossdock_outbound_carrier_required");
+    }
+    if actor.is_empty() {
+        return Err("ltl_crossdock_actor_required");
+    }
+
+    let scan_event_ids = input
+        .scan_event_ids
+        .iter()
+        .map(|scan_event_id| scan_event_id.trim().to_string())
+        .filter(|scan_event_id| !scan_event_id.is_empty())
+        .collect::<Vec<_>>();
+    let final_mile_provider = input.final_mile_provider.trim();
+    let final_mile_reference = input.final_mile_reference.trim();
+    let handoff_document_ids = input
+        .handoff_document_ids
+        .iter()
+        .map(|document_id| document_id.trim().to_string())
+        .filter(|document_id| !document_id.is_empty())
+        .collect::<Vec<_>>();
+
+    let linked_final_mile = pool_state == "final_mile_handoff";
+    if linked_final_mile && final_mile_provider.is_empty() {
+        return Err("ltl_crossdock_final_mile_provider_required");
+    }
+    if linked_final_mile && final_mile_reference.is_empty() {
+        return Err("ltl_crossdock_final_mile_reference_required");
+    }
+    if linked_final_mile && handoff_document_ids.is_empty() {
+        return Err("ltl_crossdock_handoff_document_required");
+    }
+
+    let release_state = match pool_state {
+        "pool_received" => "pool_received",
+        "crossdock_scanned" => "pool_crossdock_scanned",
+        "outbound_loaded" => "pool_outbound_loaded",
+        _ => "pool_final_mile_handoff_ready",
+    }
+    .to_string();
+
+    Ok(LtlCrossdockPoolDistribution {
+        order_id: order_id.to_string(),
+        pool_event_id: pool_event_id.to_string(),
+        pool_state: pool_state.to_string(),
+        pool_point: pool_point.to_string(),
+        crossdock_scan_id: crossdock_scan_id.to_string(),
+        scan_event_count: scan_event_ids.len(),
+        scan_event_ids,
+        scanned_at: scanned_at.to_string(),
+        outbound_carrier: outbound_carrier.to_string(),
+        final_mile_provider: (!final_mile_provider.is_empty())
+            .then(|| final_mile_provider.to_string()),
+        final_mile_reference: (!final_mile_reference.is_empty())
+            .then(|| final_mile_reference.to_string()),
+        handoff_document_count: handoff_document_ids.len(),
+        handoff_document_ids,
+        linked_final_mile,
+        release_state,
+        blockers: Vec::new(),
+        actor: actor.to_string(),
+        route: ltl_order_crossdock_pool_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_crossdock_pool_audit_event(
+    distribution: &LtlCrossdockPoolDistribution,
+    operation: &str,
+) -> String {
+    format!(
+        "ltl_crossdock_pool_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        distribution.pool_event_id,
+        distribution.order_id,
+        distribution.pool_state,
+        distribution.pool_point,
+        distribution.outbound_carrier,
+        distribution.actor
+    )
+}
+
+fn ltl_final_mile_status_valid(status: &str) -> bool {
+    matches!(
+        status.trim(),
+        "scheduled" | "handed_off" | "in_transit" | "out_for_delivery" | "delivered" | "exception"
+    )
+}
+
+fn ltl_record_final_mile_handoff(
+    input: &LtlFinalMileHandoffInput,
+) -> Result<LtlFinalMileHandoff, &'static str> {
+    let order_id = input.order_id.trim();
+    let handoff_id = input.handoff_id.trim();
+    let linehaul_carrier = input.linehaul_carrier.trim();
+    let final_mile_provider = input.final_mile_provider.trim();
+    let provider_reference = input.provider_reference.trim();
+    let handoff_status = input.handoff_status.trim();
+    let handoff_at = input.handoff_at.trim();
+    let proof_document_id = input.proof_document_id.trim();
+    let actor = input.actor.trim();
+
+    if order_id.is_empty() {
+        return Err("ltl_final_mile_order_required");
+    }
+    if handoff_id.is_empty() {
+        return Err("ltl_final_mile_handoff_required");
+    }
+    if linehaul_carrier.is_empty() {
+        return Err("ltl_final_mile_linehaul_carrier_required");
+    }
+    if final_mile_provider.is_empty() {
+        return Err("ltl_final_mile_provider_required");
+    }
+    if final_mile_provider.eq_ignore_ascii_case(linehaul_carrier) {
+        return Err("ltl_final_mile_provider_must_differ");
+    }
+    if provider_reference.is_empty() {
+        return Err("ltl_final_mile_reference_required");
+    }
+    if !ltl_final_mile_status_valid(handoff_status) {
+        return Err("ltl_final_mile_status_invalid");
+    }
+    if handoff_at.is_empty() {
+        return Err("ltl_final_mile_time_required");
+    }
+    if proof_document_id.is_empty() {
+        return Err("ltl_final_mile_proof_required");
+    }
+    if actor.is_empty() {
+        return Err("ltl_final_mile_actor_required");
+    }
+
+    let tracking_event_ids = input
+        .tracking_event_ids
+        .iter()
+        .map(|tracking_event_id| tracking_event_id.trim().to_string())
+        .filter(|tracking_event_id| !tracking_event_id.is_empty())
+        .collect::<Vec<_>>();
+    let release_state = match handoff_status {
+        "delivered" => "final_mile_delivered",
+        "exception" => "final_mile_exception",
+        _ => "final_mile_active",
+    }
+    .to_string();
+    let blockers = if handoff_status == "exception" {
+        vec!["final_mile_exception_followup_required".to_string()]
+    } else {
+        Vec::new()
+    };
+
+    Ok(LtlFinalMileHandoff {
+        order_id: order_id.to_string(),
+        handoff_id: handoff_id.to_string(),
+        linehaul_carrier: linehaul_carrier.to_string(),
+        final_mile_provider: final_mile_provider.to_string(),
+        provider_reference: provider_reference.to_string(),
+        handoff_status: handoff_status.to_string(),
+        handoff_at: handoff_at.to_string(),
+        proof_document_id: Some(proof_document_id.to_string()),
+        tracking_event_count: tracking_event_ids.len(),
+        tracking_event_ids,
+        show_in_inspector: true,
+        release_state,
+        blockers,
+        actor: actor.to_string(),
+        route: ltl_order_final_mile_handoffs_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_final_mile_handoff_audit_event(handoff: &LtlFinalMileHandoff, operation: &str) -> String {
+    format!(
+        "ltl_final_mile_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        handoff.handoff_id,
+        handoff.order_id,
+        handoff.final_mile_provider,
+        handoff.provider_reference,
+        handoff.handoff_status,
+        handoff.actor
+    )
+}
+
+fn ltl_record_partial_delivery(
+    input: &LtlPartialDeliveryInput,
+) -> Result<LtlPartialDelivery, &'static str> {
+    let order_id = input.order_id.trim();
+    let partial_id = input.partial_id.trim();
+    let reason = input.reason.trim();
+    let followup_tracking_event_id = input.followup_tracking_event_id.trim();
+    let actor = input.actor.trim();
+
+    if order_id.is_empty() {
+        return Err("ltl_partial_delivery_order_required");
+    }
+    if partial_id.is_empty() {
+        return Err("ltl_partial_delivery_id_required");
+    }
+    if input.total_pieces <= 0
+        || input.delivered_pieces <= 0
+        || input.delivered_pieces >= input.total_pieces
+    {
+        return Err("ltl_partial_delivery_piece_count_invalid");
+    }
+    if reason.is_empty() {
+        return Err("ltl_partial_delivery_reason_required");
+    }
+    if followup_tracking_event_id.is_empty() {
+        return Err("ltl_partial_delivery_followup_required");
+    }
+    if input.notify_customer
+        && input
+            .customer_notification_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|notification_id| !notification_id.is_empty())
+            .is_none()
+    {
+        return Err("ltl_partial_delivery_notification_required");
+    }
+    if actor.is_empty() {
+        return Err("ltl_partial_delivery_actor_required");
+    }
+
+    let osd_id = input
+        .osd_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|osd_id| !osd_id.is_empty())
+        .map(str::to_string);
+    let claim_id = input
+        .claim_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|claim_id| !claim_id.is_empty())
+        .map(str::to_string);
+    let customer_notification_id = input
+        .customer_notification_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|notification_id| !notification_id.is_empty())
+        .map(str::to_string);
+    let remaining_pieces = input.total_pieces - input.delivered_pieces;
+
+    Ok(LtlPartialDelivery {
+        order_id: order_id.to_string(),
+        partial_id: partial_id.to_string(),
+        delivery_state: "partial_delivered".to_string(),
+        delivered_pieces: input.delivered_pieces,
+        total_pieces: input.total_pieces,
+        remaining_pieces,
+        reason: reason.to_string(),
+        followup_tracking_event_id: Some(followup_tracking_event_id.to_string()),
+        linked_to_osd: osd_id.is_some(),
+        linked_to_claim: claim_id.is_some(),
+        osd_id,
+        claim_id,
+        customer_notification_required: input.notify_customer,
+        customer_notification_id,
+        release_state: "partial_delivery_followup_required".to_string(),
+        blockers: vec!["partial_delivery_remaining_pieces_open".to_string()],
+        actor: actor.to_string(),
+        route: ltl_order_partial_deliveries_route(order_id),
+        audit_state: "audit_required".to_string(),
+    })
+}
+
+fn ltl_partial_delivery_audit_event(partial: &LtlPartialDelivery, operation: &str) -> String {
+    format!(
+        "ltl_partial_delivery_{}:{}:{}:{}:{}:{}:{}",
+        operation.trim(),
+        partial.partial_id,
+        partial.order_id,
+        partial.delivered_pieces,
+        partial.total_pieces,
+        partial.remaining_pieces,
+        partial.actor
     )
 }
 
@@ -14838,6 +16280,105 @@ mod tests {
     }
 
     #[test]
+    fn ltl_high_value_controls_gate_tender_with_approval_insurance_carrier_and_documents() {
+        assert_eq!(
+            ltl_order_high_value_controls_route(":order_id"),
+            "/api/ltl/orders/:order_id/high-value-controls"
+        );
+        assert_eq!(
+            ltl_order_high_value_controls_approval_route(":order_id"),
+            "/api/ltl/orders/:order_id/high-value-controls/approval"
+        );
+
+        let insurance = ltl_create_insurance_liability_review(&LtlInsuranceLiabilityInput {
+            order_id: "ltl-400".to_string(),
+            declared_value_cents: 2_000_000,
+            carrier_liability_cents: 1_000_000,
+            excess_insurance_cents: 1_000_000,
+            high_value_threshold_cents: 1_000_000,
+            approval_state: "approved".to_string(),
+            approved_by: "risk-manager@saber.example".to_string(),
+            decision_note: "Approved high-value coverage and release".to_string(),
+            actor: "risk@saber.example".to_string(),
+        })
+        .expect("insurance review validates");
+        let request = LtlHighValueControlInput {
+            order_id: "ltl-400".to_string(),
+            declared_value_cents: 2_000_000,
+            high_value_threshold_cents: 1_000_000,
+            approval_state: "approved".to_string(),
+            approved_by: "risk-manager@saber.example".to_string(),
+            insurance_review: Some(insurance.clone()),
+            carrier: "Secure Carrier".to_string(),
+            carrier_supports_high_value: true,
+            required_document_ids: vec![
+                "doc-insurance-cert".to_string(),
+                "doc-customer-approval".to_string(),
+            ],
+            actor: "ops@saber.example".to_string(),
+        };
+
+        let state =
+            ltl_evaluate_high_value_controls(&request).expect("high-value controls validate");
+        assert!(state.high_value);
+        assert!(state.approval_complete);
+        assert!(state.insurance_review_complete);
+        assert!(state.carrier_eligible);
+        assert!(state.documentation_complete);
+        assert!(state.can_tender);
+        assert_eq!(state.release_state, "high_value_clear");
+        assert!(state.blockers.is_empty());
+        assert_eq!(state.liability_exposure_cents, 0);
+        assert_eq!(
+            ltl_high_value_controls_audit_event(&state, "evaluate"),
+            "ltl_high_value_evaluate:ltl-400:2000000:0:high_value_clear:ops@saber.example"
+        );
+
+        let pending_approval = LtlHighValueControlInput {
+            approval_state: "pending".to_string(),
+            approved_by: "".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_evaluate_high_value_controls(&pending_approval)
+                .expect("missing approval returns blocked state")
+                .blockers,
+            vec!["high_value_approval_required"]
+        );
+
+        let missing_docs = LtlHighValueControlInput {
+            required_document_ids: Vec::new(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_evaluate_high_value_controls(&missing_docs)
+                .expect("missing docs returns blocked state")
+                .blockers,
+            vec!["high_value_documentation_required"]
+        );
+
+        let incompatible_carrier = LtlHighValueControlInput {
+            carrier_supports_high_value: false,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_evaluate_high_value_controls(&incompatible_carrier)
+                .expect("carrier incompatibility returns blocked state")
+                .blockers,
+            vec!["high_value_carrier_ineligible"]
+        );
+
+        let invalid_value = LtlHighValueControlInput {
+            declared_value_cents: -1,
+            ..request
+        };
+        assert_eq!(
+            ltl_evaluate_high_value_controls(&invalid_value),
+            Err("ltl_high_value_amount_invalid")
+        );
+    }
+
+    #[test]
     fn ltl_tender_workflow_records_status_confirmation_actor_response_and_retry_rules() {
         assert_eq!(
             ltl_order_tender_route(":order_id"),
@@ -15418,6 +16959,93 @@ mod tests {
     }
 
     #[test]
+    fn ltl_temperature_protection_applies_seasonal_rules_and_carrier_eligibility() {
+        assert_eq!(
+            ltl_order_temperature_protection_route(":order_id"),
+            "/api/ltl/orders/:order_id/temperature-protection"
+        );
+        assert_eq!(
+            ltl_order_temperature_protection_validation_route(":order_id"),
+            "/api/ltl/orders/:order_id/temperature-protection/validate"
+        );
+
+        let request = LtlTemperatureProtectionInput {
+            order_id: "ltl-300".to_string(),
+            pickup_date: "2026-01-15".to_string(),
+            delivery_date: "2026-01-17".to_string(),
+            freeze_protection: true,
+            protect_from_heat: false,
+            reefer_required: false,
+            controlled_temperature_required: true,
+            min_temp_f: Some(35),
+            max_temp_f: Some(45),
+            seasonal_rule: "winter_freeze".to_string(),
+            carrier: "Temp Safe Carrier".to_string(),
+            carrier_supports_temperature_control: true,
+            freight_lines: vec![LtlFreightLineItem {
+                pieces: "3".to_string(),
+                package_type: "pallet".to_string(),
+                weight: "900".to_string(),
+                length: "48".to_string(),
+                width: "40".to_string(),
+                height: "48".to_string(),
+                nmfc: "234567".to_string(),
+                freight_class: "70".to_string(),
+                commodity: "Latex paint".to_string(),
+                stackable: false,
+                hazardous: false,
+                temperature: true,
+            }],
+            actor: "ops@saber.example".to_string(),
+        };
+
+        let state = ltl_validate_temperature_protection(&request)
+            .expect("temperature protection validates");
+        assert!(state.temperature_required);
+        assert_eq!(state.rating_state, "temperature_protected");
+        assert!(state.carrier_eligible);
+        assert_eq!(state.validation_state, "valid");
+        assert!(state.blockers.is_empty());
+        assert_eq!(state.applied_rules, vec!["winter_freeze"]);
+        assert_eq!(
+            ltl_temperature_protection_audit_event(&state, "validate"),
+            "ltl_temperature_validate:ltl-300:winter_freeze:temperature_protected:valid:ops@saber.example"
+        );
+
+        let incompatible_carrier = LtlTemperatureProtectionInput {
+            carrier_supports_temperature_control: false,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_validate_temperature_protection(&incompatible_carrier)
+                .expect("carrier incompatibility returns blocked state")
+                .blockers,
+            vec!["temperature_carrier_incompatible"]
+        );
+
+        let missing_range = LtlTemperatureProtectionInput {
+            min_temp_f: None,
+            max_temp_f: None,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_validate_temperature_protection(&missing_range)
+                .expect("missing range returns blocked state")
+                .blockers,
+            vec!["temperature_range_required"]
+        );
+
+        let invalid_rule = LtlTemperatureProtectionInput {
+            seasonal_rule: "monsoon".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_validate_temperature_protection(&invalid_rule),
+            Err("ltl_temperature_seasonal_rule_invalid")
+        );
+    }
+
+    #[test]
     fn ltl_edi_api_provider_integration_contracts_cover_transactions_and_api_flows() {
         assert_eq!(
             ltl_order_provider_edi_route(":order_id"),
@@ -15611,6 +17239,534 @@ mod tests {
         assert_eq!(schedule.instructions, "Dock 7");
         assert_eq!(schedule.history.len(), 2);
         assert_eq!(schedule.history[1].operation, "rescheduled");
+    }
+
+    #[test]
+    fn ltl_pickup_manifest_builds_multi_order_carrier_manifest_and_release_audit() {
+        assert_eq!(
+            ltl_order_pickup_manifests_route(":order_id"),
+            "/api/ltl/orders/:order_id/pickup-manifests"
+        );
+        assert_eq!(
+            ltl_order_pickup_manifest_release_route(":order_id", ":manifest_id"),
+            "/api/ltl/orders/:order_id/pickup-manifests/:manifest_id/release"
+        );
+
+        let request = LtlPickupManifestInput {
+            manifest_id: "manifest-2026-06-02-carrier-a".to_string(),
+            carrier: "Carrier A".to_string(),
+            pickup_date: "2026-06-02".to_string(),
+            pickup_window: "13:00-17:00".to_string(),
+            actor: "dock@saber.example".to_string(),
+            generated_at: "2026-06-01T18:00:00Z".to_string(),
+            orders: vec![
+                LtlPickupManifestOrder {
+                    order_id: "ltl-100".to_string(),
+                    pro_number: "PRO-100".to_string(),
+                    bol_number: "BOL-100".to_string(),
+                    pieces: 4,
+                    weight_lbs: 800,
+                    shipper: "Acme DC".to_string(),
+                    consignee: "Retail Store 10".to_string(),
+                    pickup_instructions: "Dock 4".to_string(),
+                },
+                LtlPickupManifestOrder {
+                    order_id: "ltl-101".to_string(),
+                    pro_number: "PRO-101".to_string(),
+                    bol_number: "BOL-101".to_string(),
+                    pieces: 2,
+                    weight_lbs: 300,
+                    shipper: "Acme DC".to_string(),
+                    consignee: "Retail Store 11".to_string(),
+                    pickup_instructions: "Call 30 minutes ahead".to_string(),
+                },
+            ],
+        };
+
+        let manifest = ltl_build_pickup_manifest(&request).expect("pickup manifest validates");
+        assert_eq!(manifest.order_count, 2);
+        assert_eq!(manifest.total_pieces, 6);
+        assert_eq!(manifest.total_weight_lbs, 1100);
+        assert_eq!(manifest.release_state, "generated");
+        assert_eq!(
+            manifest
+                .orders
+                .iter()
+                .map(|order| (
+                    order.order_id.as_str(),
+                    order.pro_number.as_str(),
+                    order.bol_number.as_str(),
+                    order.pieces,
+                    order.weight_lbs,
+                    order.pickup_instructions.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ltl-100", "PRO-100", "BOL-100", 4, 800, "Dock 4"),
+                (
+                    "ltl-101",
+                    "PRO-101",
+                    "BOL-101",
+                    2,
+                    300,
+                    "Call 30 minutes ahead"
+                ),
+            ]
+        );
+        assert_eq!(
+            ltl_pickup_manifest_audit_event(&manifest, "generate"),
+            "ltl_pickup_manifest_generate:manifest-2026-06-02-carrier-a:Carrier A:2:6:1100:dock@saber.example"
+        );
+
+        let released = ltl_release_pickup_manifest(&manifest, "dock-lead@saber.example")
+            .expect("manifest release validates");
+        assert_eq!(released.release_state, "released");
+        assert_eq!(
+            released.released_by.as_deref(),
+            Some("dock-lead@saber.example")
+        );
+        assert_eq!(
+            ltl_pickup_manifest_audit_event(&released, "release"),
+            "ltl_pickup_manifest_release:manifest-2026-06-02-carrier-a:Carrier A:2:6:1100:dock-lead@saber.example"
+        );
+
+        let missing_bol = LtlPickupManifestInput {
+            orders: vec![LtlPickupManifestOrder {
+                bol_number: " ".to_string(),
+                ..request.orders[0].clone()
+            }],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_build_pickup_manifest(&missing_bol),
+            Err("ltl_pickup_manifest_bol_required")
+        );
+
+        let empty_orders = LtlPickupManifestInput {
+            orders: Vec::new(),
+            ..request
+        };
+        assert_eq!(
+            ltl_build_pickup_manifest(&empty_orders),
+            Err("ltl_pickup_manifest_order_required")
+        );
+    }
+
+    #[test]
+    fn ltl_driver_pickup_signoff_captures_signature_piece_count_and_discrepancies() {
+        assert_eq!(
+            ltl_order_pickup_signoffs_route(":order_id"),
+            "/api/ltl/orders/:order_id/pickup-signoffs"
+        );
+        assert_eq!(
+            ltl_order_pickup_signoff_discrepancy_route(":order_id", ":signoff_id"),
+            "/api/ltl/orders/:order_id/pickup-signoffs/:signoff_id/discrepancy"
+        );
+
+        let request = LtlDriverPickupSignoffInput {
+            order_id: "ltl-500".to_string(),
+            signoff_id: "signoff-ltl-500".to_string(),
+            manifest_id: "manifest-2026-06-02-carrier-a".to_string(),
+            driver_name: "Dana Driver".to_string(),
+            signature_document_id: "doc-driver-signature".to_string(),
+            signature_image_id: "".to_string(),
+            signed_at: "2026-06-02T17:05:00Z".to_string(),
+            expected_piece_count: 6,
+            picked_up_piece_count: 6,
+            actor: "dock@saber.example".to_string(),
+        };
+
+        let signoff =
+            ltl_record_driver_pickup_signoff(&request).expect("driver pickup signoff validates");
+        assert_eq!(signoff.signoff_state, "signed");
+        assert_eq!(signoff.release_state, "pickup_signed");
+        assert!(!signoff.piece_count_discrepancy);
+        assert!(signoff.blockers.is_empty());
+        assert_eq!(signoff.driver_name, "Dana Driver");
+        assert_eq!(
+            signoff.signature_document_id.as_deref(),
+            Some("doc-driver-signature")
+        );
+        assert_eq!(
+            ltl_driver_pickup_signoff_audit_event(&signoff, "record"),
+            "ltl_pickup_signoff_record:signoff-ltl-500:ltl-500:Dana Driver:6:6:pickup_signed:dock@saber.example"
+        );
+
+        let mismatch = LtlDriverPickupSignoffInput {
+            picked_up_piece_count: 5,
+            ..request.clone()
+        };
+        let discrepancy = ltl_record_driver_pickup_signoff(&mismatch)
+            .expect("piece discrepancy returns flagged signoff");
+        assert!(discrepancy.piece_count_discrepancy);
+        assert_eq!(discrepancy.release_state, "discrepancy_flagged");
+        assert_eq!(discrepancy.blockers, vec!["pickup_piece_count_discrepancy"]);
+
+        let missing_signature = LtlDriverPickupSignoffInput {
+            signature_document_id: " ".to_string(),
+            signature_image_id: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_driver_pickup_signoff(&missing_signature),
+            Err("ltl_pickup_signoff_signature_required")
+        );
+
+        let missing_driver = LtlDriverPickupSignoffInput {
+            driver_name: " ".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_record_driver_pickup_signoff(&missing_driver),
+            Err("ltl_pickup_signoff_driver_required")
+        );
+    }
+
+    #[test]
+    fn ltl_dock_warehouse_workflow_tracks_states_locations_handlers_and_links() {
+        assert_eq!(
+            ltl_order_dock_events_route(":order_id"),
+            "/api/ltl/orders/:order_id/dock-events"
+        );
+        assert_eq!(
+            ltl_order_dock_event_exception_route(":order_id", ":event_id"),
+            "/api/ltl/orders/:order_id/dock-events/:event_id/exception"
+        );
+
+        let ready = LtlDockWarehouseEventInput {
+            order_id: "ltl-600".to_string(),
+            event_id: "dock-event-1".to_string(),
+            dock_state: "ready_for_pickup".to_string(),
+            dock_location: "Dock 4 / Door 2".to_string(),
+            handler: "warehouse@saber.example".to_string(),
+            occurred_at: "2026-06-02T16:45:00Z".to_string(),
+            exception_reason: None,
+            pickup_signoff_id: Some("signoff-ltl-600".to_string()),
+            document_ids: vec!["doc-bol-600".to_string(), "doc-photo-600".to_string()],
+            actor: "warehouse@saber.example".to_string(),
+        };
+
+        let event = ltl_record_dock_warehouse_event(&ready).expect("dock event validates");
+        assert_eq!(event.dock_state, "ready_for_pickup");
+        assert_eq!(event.dock_location, "Dock 4 / Door 2");
+        assert!(event.linked_to_pickup);
+        assert_eq!(event.linked_document_count, 2);
+        assert_eq!(event.release_state, "dock_ready");
+        assert!(event.blockers.is_empty());
+        assert_eq!(
+            ltl_dock_warehouse_audit_event(&event, "record"),
+            "ltl_dock_event_record:dock-event-1:ltl-600:ready_for_pickup:Dock 4 / Door 2:warehouse@saber.example"
+        );
+
+        let short_loaded = LtlDockWarehouseEventInput {
+            event_id: "dock-event-2".to_string(),
+            dock_state: "short_loaded".to_string(),
+            exception_reason: Some("Missing two cartons at loadout".to_string()),
+            ..ready.clone()
+        };
+        let short =
+            ltl_record_dock_warehouse_event(&short_loaded).expect("short loaded event validates");
+        assert_eq!(short.release_state, "dock_exception");
+        assert_eq!(short.blockers, vec!["dock_exception_followup_required"]);
+        assert_eq!(
+            short.exception_reason.as_deref(),
+            Some("Missing two cartons at loadout")
+        );
+
+        let refused = LtlDockWarehouseEventInput {
+            dock_state: "refused_at_dock".to_string(),
+            exception_reason: Some("Carrier refused damaged pallet".to_string()),
+            ..ready.clone()
+        };
+        assert_eq!(
+            ltl_record_dock_warehouse_event(&refused)
+                .expect("refused event validates")
+                .release_state,
+            "dock_exception"
+        );
+
+        let missing_reason = LtlDockWarehouseEventInput {
+            dock_state: "short_loaded".to_string(),
+            exception_reason: Some(" ".to_string()),
+            ..ready.clone()
+        };
+        assert_eq!(
+            ltl_record_dock_warehouse_event(&missing_reason),
+            Err("ltl_dock_exception_reason_required")
+        );
+
+        let invalid_state = LtlDockWarehouseEventInput {
+            dock_state: "in_yard".to_string(),
+            ..ready
+        };
+        assert_eq!(
+            ltl_record_dock_warehouse_event(&invalid_state),
+            Err("ltl_dock_state_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_crossdock_pool_distribution_preserves_scans_handoffs_documents_and_audit() {
+        assert_eq!(
+            ltl_order_crossdock_pool_route(":order_id"),
+            "/api/ltl/orders/:order_id/crossdock-pool"
+        );
+        assert_eq!(
+            ltl_order_crossdock_pool_handoff_route(":order_id", ":pool_event_id"),
+            "/api/ltl/orders/:order_id/crossdock-pool/:pool_event_id/handoff"
+        );
+
+        let request = LtlCrossdockPoolDistributionInput {
+            order_id: "ltl-700".to_string(),
+            pool_event_id: "pool-event-1".to_string(),
+            pool_state: "final_mile_handoff".to_string(),
+            pool_point: "Dallas Pool DC".to_string(),
+            crossdock_scan_id: "scan-dal-7788".to_string(),
+            scan_event_ids: vec![
+                "scan-inbound-door-3".to_string(),
+                "scan-outbound-door-8".to_string(),
+            ],
+            scanned_at: "2026-06-03T09:15:00Z".to_string(),
+            outbound_carrier: "Southwest LTL".to_string(),
+            final_mile_provider: "Metro Final Mile".to_string(),
+            final_mile_reference: "MFM-4481".to_string(),
+            handoff_document_ids: vec![
+                "doc-crossdock-photo".to_string(),
+                "doc-handoff".to_string(),
+            ],
+            actor: "pool@saber.example".to_string(),
+        };
+
+        let distribution = ltl_record_crossdock_pool_distribution(&request)
+            .expect("crossdock pool distribution validates");
+        assert_eq!(distribution.pool_point, "Dallas Pool DC");
+        assert_eq!(distribution.crossdock_scan_id, "scan-dal-7788");
+        assert_eq!(distribution.scan_event_count, 2);
+        assert_eq!(distribution.outbound_carrier, "Southwest LTL");
+        assert!(distribution.linked_final_mile);
+        assert_eq!(
+            distribution.final_mile_provider,
+            Some("Metro Final Mile".to_string())
+        );
+        assert_eq!(distribution.handoff_document_count, 2);
+        assert_eq!(distribution.release_state, "pool_final_mile_handoff_ready");
+        assert!(distribution.blockers.is_empty());
+        assert_eq!(
+            ltl_crossdock_pool_audit_event(&distribution, "record"),
+            "ltl_crossdock_pool_record:pool-event-1:ltl-700:final_mile_handoff:Dallas Pool DC:Southwest LTL:pool@saber.example"
+        );
+
+        let outbound_loaded = LtlCrossdockPoolDistributionInput {
+            pool_state: "outbound_loaded".to_string(),
+            final_mile_provider: " ".to_string(),
+            final_mile_reference: " ".to_string(),
+            handoff_document_ids: Vec::new(),
+            ..request.clone()
+        };
+        let loaded = ltl_record_crossdock_pool_distribution(&outbound_loaded)
+            .expect("outbound loaded pool event validates without final-mile handoff");
+        assert_eq!(loaded.release_state, "pool_outbound_loaded");
+        assert!(!loaded.linked_final_mile);
+        assert_eq!(loaded.handoff_document_count, 0);
+
+        let missing_handoff_docs = LtlCrossdockPoolDistributionInput {
+            handoff_document_ids: Vec::new(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_crossdock_pool_distribution(&missing_handoff_docs),
+            Err("ltl_crossdock_handoff_document_required")
+        );
+
+        let missing_scan = LtlCrossdockPoolDistributionInput {
+            crossdock_scan_id: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_crossdock_pool_distribution(&missing_scan),
+            Err("ltl_crossdock_scan_required")
+        );
+
+        let invalid_state = LtlCrossdockPoolDistributionInput {
+            pool_state: "sorted".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_record_crossdock_pool_distribution(&invalid_state),
+            Err("ltl_crossdock_state_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_final_mile_handoff_tracks_provider_reference_status_proof_and_inspector_tracking() {
+        assert_eq!(
+            ltl_order_final_mile_handoffs_route(":order_id"),
+            "/api/ltl/orders/:order_id/final-mile-handoffs"
+        );
+        assert_eq!(
+            ltl_order_final_mile_handoff_status_route(":order_id", ":handoff_id"),
+            "/api/ltl/orders/:order_id/final-mile-handoffs/:handoff_id/status"
+        );
+
+        let request = LtlFinalMileHandoffInput {
+            order_id: "ltl-800".to_string(),
+            handoff_id: "fmh-800".to_string(),
+            linehaul_carrier: "National LTL".to_string(),
+            final_mile_provider: "Metro Final Mile".to_string(),
+            provider_reference: "MFM-800-1".to_string(),
+            handoff_status: "in_transit".to_string(),
+            handoff_at: "2026-06-04T10:30:00Z".to_string(),
+            proof_document_id: "doc-final-mile-proof".to_string(),
+            tracking_event_ids: vec!["fm-pickup".to_string(), "fm-in-transit".to_string()],
+            actor: "lastmile@saber.example".to_string(),
+        };
+
+        let handoff =
+            ltl_record_final_mile_handoff(&request).expect("final-mile handoff validates");
+        assert_eq!(handoff.final_mile_provider, "Metro Final Mile");
+        assert_eq!(handoff.provider_reference, "MFM-800-1");
+        assert_eq!(handoff.handoff_status, "in_transit");
+        assert_eq!(
+            handoff.proof_document_id.as_deref(),
+            Some("doc-final-mile-proof")
+        );
+        assert_eq!(handoff.tracking_event_count, 2);
+        assert!(handoff.show_in_inspector);
+        assert_eq!(handoff.release_state, "final_mile_active");
+        assert!(handoff.blockers.is_empty());
+        assert_eq!(
+            ltl_final_mile_handoff_audit_event(&handoff, "record"),
+            "ltl_final_mile_record:fmh-800:ltl-800:Metro Final Mile:MFM-800-1:in_transit:lastmile@saber.example"
+        );
+
+        let delivered = LtlFinalMileHandoffInput {
+            handoff_status: "delivered".to_string(),
+            tracking_event_ids: vec!["fm-delivered".to_string()],
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_final_mile_handoff(&delivered)
+                .expect("delivered final-mile handoff validates")
+                .release_state,
+            "final_mile_delivered"
+        );
+
+        let same_carrier = LtlFinalMileHandoffInput {
+            final_mile_provider: "National LTL".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_final_mile_handoff(&same_carrier),
+            Err("ltl_final_mile_provider_must_differ")
+        );
+
+        let missing_proof = LtlFinalMileHandoffInput {
+            proof_document_id: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_final_mile_handoff(&missing_proof),
+            Err("ltl_final_mile_proof_required")
+        );
+
+        let invalid_status = LtlFinalMileHandoffInput {
+            handoff_status: "floating".to_string(),
+            ..request
+        };
+        assert_eq!(
+            ltl_record_final_mile_handoff(&invalid_status),
+            Err("ltl_final_mile_status_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_partial_delivery_tracks_remaining_pieces_reason_followup_osd_claims_and_notifications() {
+        assert_eq!(
+            ltl_order_partial_deliveries_route(":order_id"),
+            "/api/ltl/orders/:order_id/partial-deliveries"
+        );
+        assert_eq!(
+            ltl_order_partial_delivery_followup_route(":order_id", ":partial_id"),
+            "/api/ltl/orders/:order_id/partial-deliveries/:partial_id/follow-up"
+        );
+
+        let request = LtlPartialDeliveryInput {
+            order_id: "ltl-900".to_string(),
+            partial_id: "partial-900".to_string(),
+            delivered_pieces: 7,
+            total_pieces: 10,
+            reason: "Three cartons left at terminal".to_string(),
+            followup_tracking_event_id: "tracking-followup-900".to_string(),
+            osd_id: Some("osd-short-900".to_string()),
+            claim_id: Some("claim-900".to_string()),
+            notify_customer: true,
+            customer_notification_id: Some("notice-900".to_string()),
+            actor: "delivery@saber.example".to_string(),
+        };
+
+        let partial = ltl_record_partial_delivery(&request).expect("partial delivery validates");
+        assert_eq!(partial.delivery_state, "partial_delivered");
+        assert_eq!(partial.remaining_pieces, 3);
+        assert_eq!(partial.reason, "Three cartons left at terminal");
+        assert_eq!(
+            partial.followup_tracking_event_id.as_deref(),
+            Some("tracking-followup-900")
+        );
+        assert!(partial.linked_to_osd);
+        assert!(partial.linked_to_claim);
+        assert!(partial.customer_notification_required);
+        assert_eq!(
+            partial.customer_notification_id.as_deref(),
+            Some("notice-900")
+        );
+        assert_eq!(partial.release_state, "partial_delivery_followup_required");
+        assert_eq!(
+            partial.blockers,
+            vec!["partial_delivery_remaining_pieces_open"]
+        );
+        assert_eq!(
+            ltl_partial_delivery_audit_event(&partial, "record"),
+            "ltl_partial_delivery_record:partial-900:ltl-900:7:10:3:delivery@saber.example"
+        );
+
+        let no_notification = LtlPartialDeliveryInput {
+            notify_customer: false,
+            customer_notification_id: None,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_partial_delivery(&no_notification)
+                .expect("partial delivery without notification validates")
+                .customer_notification_required,
+            false
+        );
+
+        let missing_reason = LtlPartialDeliveryInput {
+            reason: " ".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_partial_delivery(&missing_reason),
+            Err("ltl_partial_delivery_reason_required")
+        );
+
+        let invalid_piece_count = LtlPartialDeliveryInput {
+            delivered_pieces: 10,
+            ..request.clone()
+        };
+        assert_eq!(
+            ltl_record_partial_delivery(&invalid_piece_count),
+            Err("ltl_partial_delivery_piece_count_invalid")
+        );
+
+        let missing_notification = LtlPartialDeliveryInput {
+            customer_notification_id: None,
+            ..request
+        };
+        assert_eq!(
+            ltl_record_partial_delivery(&missing_notification),
+            Err("ltl_partial_delivery_notification_required")
+        );
     }
 
     #[test]
@@ -18179,6 +20335,7 @@ mod tests {
                 "label_format",
                 "freight_hierarchy",
                 "hazmat_documentation",
+                "temperature_protection",
                 "provider_integrations",
                 "customer_quote_expiration",
                 "quote_conversion",
@@ -18193,6 +20350,12 @@ mod tests {
                 "nmfc",
                 "accessorials",
                 "pickup_scheduling",
+                "pickup_manifest",
+                "driver_pickup_signoff",
+                "dock_warehouse",
+                "crossdock_pool",
+                "final_mile_handoff",
+                "partial_delivery",
                 "service_calendar",
                 "tracking",
                 "terminal_hold",
@@ -18202,6 +20365,7 @@ mod tests {
                 "overcharge_dispute",
                 "customer_rebill",
                 "insurance_liability",
+                "high_value_controls",
                 "delivery_receipt",
                 "osd_detail",
                 "reweigh",
@@ -18262,6 +20426,18 @@ mod tests {
             "/api/ltl/orders/:order_id/tenders",
             "/api/ltl/orders/:order_id/documents/generate",
             "/api/ltl/orders/:order_id/pickup-schedule",
+            "/api/ltl/orders/:order_id/pickup-manifests",
+            "/api/ltl/orders/:order_id/pickup-manifests/:manifest_id/release",
+            "/api/ltl/orders/:order_id/pickup-signoffs",
+            "/api/ltl/orders/:order_id/pickup-signoffs/:signoff_id/discrepancy",
+            "/api/ltl/orders/:order_id/dock-events",
+            "/api/ltl/orders/:order_id/dock-events/:event_id/exception",
+            "/api/ltl/orders/:order_id/crossdock-pool",
+            "/api/ltl/orders/:order_id/crossdock-pool/:pool_event_id/handoff",
+            "/api/ltl/orders/:order_id/final-mile-handoffs",
+            "/api/ltl/orders/:order_id/final-mile-handoffs/:handoff_id/status",
+            "/api/ltl/orders/:order_id/partial-deliveries",
+            "/api/ltl/orders/:order_id/partial-deliveries/:partial_id/follow-up",
             "/api/ltl/orders/:order_id/service-calendar",
             "/api/ltl/orders/:order_id/service-calendar/validate",
             "/api/ltl/orders/:order_id/tracking-events",
@@ -18278,6 +20454,8 @@ mod tests {
             "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval",
             "/api/ltl/orders/:order_id/insurance-liability",
             "/api/ltl/orders/:order_id/insurance-liability/approval",
+            "/api/ltl/orders/:order_id/high-value-controls",
+            "/api/ltl/orders/:order_id/high-value-controls/approval",
             "/api/ltl/orders/:order_id/delivery-receipts",
             "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
             "/api/ltl/orders/:order_id/osd-details",
