@@ -10828,6 +10828,336 @@ mod tests {
     }
 
     #[test]
+    fn operations_incident_response_runbook_has_required_coverage() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let runbook = include_str!("../../../docs/operations-incident-response-runbook.md");
+        let script = include_str!("../../../scripts/operations-incident-runbook-check.ps1");
+        let runbook_lower = runbook.to_ascii_lowercase();
+
+        for required in [
+            "Operations Incident Response Runbook",
+            "diagnosis",
+            "owner escalation",
+            "rollback",
+            "smoke tests",
+            "customer-safe status language",
+            "Code Engine",
+            "database",
+            "STLoads",
+            "EDI",
+            "tracking",
+            "document",
+            "auth",
+            "/operations",
+            "/dashboard",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "GET /api/operations/audit",
+            "GET /api/operations/activity",
+            "GET /api/operations/retention-policy",
+            "POST /api/operations/legal-holds",
+            "do not expose credentials",
+            "next update",
+            "incident record template",
+        ] {
+            assert!(
+                runbook.contains(required)
+                    || runbook_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations incident runbook coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "$RequiredFragments",
+            "$RequiredRouteDocs",
+            "operations-incident-response-runbook.md",
+            "apiroutes.md",
+            "Operations incident response runbook check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations incident script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-incident-response-runbook.md",
+            "scripts/operations-incident-runbook-check.ps1",
+            "operations_incident_response_runbook_has_required_coverage",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "GET /api/operations/audit",
+            "GET /api/operations/activity",
+            "GET /api/operations/retention-policy",
+            "POST /api/operations/legal-holds",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations incident route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_production_smoke_tests_have_repeatable_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let smoke = include_str!("../../../docs/operations-production-smoke-tests.md");
+        let script = include_str!("../../../scripts/operations-production-smoke-check.ps1");
+        let smoke_lower = smoke.to_ascii_lowercase();
+
+        for required in [
+            "Operations Production Smoke Tests",
+            "GET /api/auth/session",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/document-templates",
+            "/customers",
+            "/carriers",
+            "/shippers",
+            "/locations",
+            "/assets",
+            "normal accounts",
+            "info@xyzxpressltd.com",
+            "demo pack isolation",
+            "no placeholder data",
+            "no browser-invented records",
+            "authentication_required",
+            "company scoped",
+            "release blocked",
+        ] {
+            assert!(
+                smoke.contains(required) || smoke_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations production smoke coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "$RequiredSmokeDocs",
+            "$RequiredRouteDocs",
+            "operations-production-smoke-tests.md",
+            "apiroutes.md",
+            "GET /api/auth/session",
+            "info@xyzxpressltd.com",
+            "Operations production smoke check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations production smoke script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-production-smoke-tests.md",
+            "scripts/operations-production-smoke-check.ps1",
+            "operations_production_smoke_tests_have_repeatable_gate",
+            "GET /api/auth/session",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/document-templates",
+            "/customers",
+            "/carriers",
+            "/shippers",
+            "/locations",
+            "/assets",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations production smoke route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_browser_accessibility_gates_cover_supported_matrix_and_workflows() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let gates = include_str!("../../../docs/operations-browser-accessibility-gates.md");
+        let script = include_str!("../../../scripts/operations-browser-accessibility-check.ps1");
+        let gates_lower = gates.to_ascii_lowercase();
+
+        for required in [
+            "Operations Browser Support And Accessibility Gates",
+            "Chrome",
+            "Edge",
+            "Firefox",
+            "Safari",
+            "iPadOS Safari",
+            "Android Chrome",
+            "WCAG 2.2 AA",
+            "keyboard access",
+            "focus visibility",
+            "contrast",
+            "reduced motion",
+            "screen-reader labels",
+            "dense operations tables",
+            "narrow screens",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/document-templates",
+            "/customers",
+            "/carriers",
+            "/shippers",
+            "/locations",
+            "/assets",
+            "manual QA",
+            "release blocked",
+            "no placeholder data",
+            "no browser-invented records",
+        ] {
+            assert!(
+                gates.contains(required) || gates_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations browser/accessibility gate coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "$RequiredGateDocs",
+            "$RequiredRouteDocs",
+            "operations-browser-accessibility-gates.md",
+            "apiroutes.md",
+            "WCAG 2.2 AA",
+            "Operations browser accessibility check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations browser/accessibility script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-browser-accessibility-gates.md",
+            "scripts/operations-browser-accessibility-check.ps1",
+            "operations_browser_accessibility_gates_cover_supported_matrix_and_workflows",
+            "Chrome",
+            "Edge",
+            "Firefox",
+            "Safari",
+            "WCAG 2.2 AA",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/document-templates",
+            "/customers",
+            "/carriers",
+            "/shippers",
+            "/locations",
+            "/assets",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations browser/accessibility route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_performance_budgets_cover_latency_volume_and_regression_gates() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let budgets = include_str!("../../../docs/operations-performance-budgets.md");
+        let script = include_str!("../../../scripts/operations-performance-budget-check.ps1");
+        let budgets_lower = budgets.to_ascii_lowercase();
+
+        for required in [
+            "Operations Performance Budgets",
+            "API latency",
+            "initial render",
+            "refresh",
+            "export",
+            "search",
+            "bulk-action",
+            "row-count targets",
+            "regression thresholds",
+            "load-test",
+            "production volumes",
+            "p50",
+            "p95",
+            "p99",
+            "max latency",
+            "error rate",
+            "timeout count",
+            "Code Engine CPU",
+            "database CPU",
+            "GET /api/operations/command-center",
+            "GET /api/operations/exceptions",
+            "POST /api/operations/bulk-review",
+            "POST /api/operations/exports",
+            "GET /api/operations/observability",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "release blocked",
+            "no placeholder data",
+            "no browser-invented records",
+        ] {
+            assert!(
+                budgets.contains(required)
+                    || budgets_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations performance budget coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "$RequiredBudgetDocs",
+            "$RequiredRouteDocs",
+            "operations-performance-budgets.md",
+            "apiroutes.md",
+            "p95",
+            "Operations performance budget check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations performance budget script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-performance-budgets.md",
+            "scripts/operations-performance-budget-check.ps1",
+            "operations_performance_budgets_cover_latency_volume_and_regression_gates",
+            "GET /api/operations/command-center",
+            "GET /api/operations/exceptions",
+            "POST /api/operations/bulk-review",
+            "POST /api/operations/exports",
+            "GET /api/operations/observability",
+            "API latency",
+            "initial render",
+            "row-count targets",
+            "regression thresholds",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations performance budget route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
     fn command_center_orders_critical_blockers_before_normal_work() {
         let normal = OperationsCommandCenterItem {
             id: "2".to_string(),
