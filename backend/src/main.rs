@@ -26,8 +26,11 @@ async fn main() {
         .init();
 
     let config = AppConfig::from_env();
-    if let Err(errors) = config.validate_dashboard_startup() {
-        tracing::error!("{}", AppConfig::dashboard_startup_error_message(&errors));
+    if let Err(errors) = config.validate_operations_production_startup() {
+        tracing::error!(
+            "{}",
+            AppConfig::operations_production_error_message(&errors)
+        );
         std::process::exit(78);
     }
 

@@ -4844,6 +4844,30 @@ tr:focus-visible td {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.feature-layout.search-stack {
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 320px);
+}
+
+.feature-layout.search-stack .work-area {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.feature-layout.search-stack .inspector {
+  position: sticky;
+  z-index: 0;
+  min-width: 0;
+  max-width: 320px;
+}
+
+.feature-layout.search-stack .grid-header,
+.feature-layout.search-stack .grid-tools,
+.feature-layout.search-stack .table-wrap {
+  position: relative;
+  min-width: 0;
+}
+
 .filter-count {
   display: inline-grid;
   min-height: 28px;

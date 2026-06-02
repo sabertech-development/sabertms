@@ -2602,40 +2602,57 @@ mod tests {
     }
 
     #[test]
-    fn xyz_demo_pack_migration_is_account_scoped_and_covers_operations_tabs() {
+    fn xyz_demo_pack_migration_is_noop_and_cleanup_removes_operations_seed_rows() {
         let migration = include_str!("../migrations/0137_xyz_xpress_operations_demo_pack.sql")
+            .to_ascii_lowercase();
+        let cleanup = include_str!("../migrations/0152_remove_xyz_xpress_operations_demo_pack.sql")
             .to_ascii_lowercase();
 
         for required in [
-            "info@xyzxpressltd.com",
-            "xyz xpress ltd",
-            "company_name = 'xyz xpress ltd'",
-            "demo_pack",
-            "insert into customers",
-            "insert into carriers",
-            "insert into locations",
-            "insert into loads",
-            "insert into load_events",
-            "insert into tasks",
-            "insert into documents",
-            "insert into messages",
-            "insert into invoices",
-            "insert into document_template_seed_templates",
-            "customer_tender_received",
-            "tracking_check_call",
-            "stloads_push",
-            "ltl_demo",
-            "on conflict",
+            "production no-op",
+            "fresh databases must",
+            "not receive demo loads",
+            "0152_remove_xyz_xpress_operations_demo_pack.sql",
         ] {
             assert!(
                 migration.contains(required),
-                "missing scoped XYZ demo pack requirement {required}"
+                "missing production no-op demo migration requirement {required}"
             );
         }
 
         assert!(
-            !migration.contains("__base__"),
-            "demo pack must not write global/base demo data"
+            !migration.contains("insert into"),
+            "old demo migration must not seed production panels"
+        );
+
+        for required in [
+            "delete from dashboard_preferences",
+            "delete from document_template_seed_templates",
+            "delete from customer_tenders",
+            "delete from invoices",
+            "delete from messages",
+            "delete from documents",
+            "delete from tasks",
+            "delete from load_events",
+            "delete from loads",
+            "delete from locations",
+            "delete from carriers",
+            "delete from customers",
+            "xyz xpress ltd",
+            "xyz-demo-1001",
+            "xyz-ltl-2001",
+            "demo_pack",
+            "ltl_demo",
+        ] {
+            assert!(
+                cleanup.contains(required),
+                "missing XYZ demo cleanup requirement {required}"
+            );
+        }
+
+        assert!(
+            !cleanup.contains("delete from users"),
+            "cleanup must not delete signed-up demo users"
         );
     }
 }

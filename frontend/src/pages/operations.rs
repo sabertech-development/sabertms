@@ -928,4 +928,75 @@ mod tests {
         assert!(route_docs.contains("No new backend route"));
         assert!(route_docs.contains("compact horizontal KPI strip"));
     }
+
+    #[test]
+    fn operations_permission_regression_matrix_aligns_ui_surfaces() {
+        let source = include_str!("operations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let matrix = include_str!("../../../docs/operations-permission-regression-matrix.md");
+
+        for required in [
+            "Operations Permission Regression Matrix",
+            "tables",
+            "inspectors",
+            "exports",
+            "notifications",
+            "audit fields",
+            "private notes",
+            "contact details",
+            "precise coordinates",
+            "margin",
+            "cost",
+            "override details",
+            "destructive actions",
+            "operator-safe errors",
+            "cross-company isolation",
+            "allowlist",
+            "denylist",
+        ] {
+            assert!(
+                matrix
+                    .to_ascii_lowercase()
+                    .contains(&required.to_ascii_lowercase()),
+                "missing Operations permission regression matrix UI term {required}"
+            );
+        }
+
+        for required_role in [
+            "admin",
+            "dispatcher",
+            "tracking",
+            "billing",
+            "document owner",
+            "manager",
+            "customer-visible",
+            "carrier-visible",
+            "restricted",
+        ] {
+            assert!(
+                matrix.contains(required_role),
+                "missing Operations permission regression role {required_role}"
+            );
+        }
+
+        for ui_contract in [
+            "CommandCenterItem",
+            "revenue_impact",
+            "selected_item",
+            "operations-inspector",
+            "operations-table-scroll",
+            "command-center-table",
+            "Command center unavailable",
+            "No selection",
+        ] {
+            assert!(
+                source.contains(ui_contract),
+                "missing Operations UI permission contract point {ui_contract}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations permission regression matrix"));
+        assert!(route_docs.contains("docs/operations-permission-regression-matrix.md"));
+        assert!(route_docs.contains("GET /api/operations/visibility-contract"));
+    }
 }

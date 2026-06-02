@@ -10903,6 +10903,358 @@ mod tests {
     }
 
     #[test]
+    fn operations_disaster_recovery_validation_has_executable_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let recovery = include_str!("../../../docs/operations-disaster-recovery-validation.md");
+        let script = include_str!("../../../scripts/operations-disaster-recovery-check.ps1");
+        let recovery_lower = recovery.to_ascii_lowercase();
+
+        for required in [
+            "Operations Disaster Recovery Validation",
+            "backup validation",
+            "restore validation",
+            "RTO",
+            "RPO",
+            "migration rollback",
+            "smoke verification",
+            "audit history",
+            "exception history",
+            "manual recovery steps",
+            "Code Engine",
+            "PostgreSQL",
+            "STLoads",
+            "GET /api/operations/command-center",
+            "GET /api/operations/audit",
+            "GET /api/operations/exceptions",
+            "GET /api/auth/session",
+            "powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1",
+            "release blocked",
+        ] {
+            assert!(
+                recovery.contains(required)
+                    || recovery_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations disaster recovery coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "$RequiredRecoveryDocs",
+            "$RequiredRouteDocs",
+            "operations-disaster-recovery-validation.md",
+            "apiroutes.md",
+            "Operations disaster recovery validation check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations disaster recovery script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-disaster-recovery-validation.md",
+            "scripts/operations-disaster-recovery-check.ps1",
+            "operations_disaster_recovery_validation_has_executable_gate",
+            "GET /api/operations/command-center",
+            "GET /api/operations/audit",
+            "GET /api/operations/exceptions",
+            "GET /api/auth/session",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations disaster recovery route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_recovery_drill_evidence_has_external_evidence_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let drill =
+            std::fs::read_to_string(repo_root.join("docs/operations-recovery-drill-evidence.md"))
+                .expect("docs/operations-recovery-drill-evidence.md must exist");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/operations-recovery-drill-check.ps1"))
+                .expect("scripts/operations-recovery-drill-check.ps1 must exist");
+
+        for required in [
+            "Operations Recovery Drill Evidence",
+            "quarterly restore drill",
+            "timestamped evidence",
+            "backup artifact",
+            "restore target",
+            "migration version",
+            "Code Engine revision",
+            "smoke results",
+            "RTO",
+            "RPO",
+            "skipped checks",
+            "blockers",
+            "signoff",
+            "outside the application database",
+            "never contains credentials",
+            "restricted payloads",
+            "release blocked",
+        ] {
+            assert!(
+                drill.contains(required),
+                "missing Operations recovery drill evidence term {required}"
+            );
+        }
+
+        for forbidden in [
+            "password",
+            "secret=",
+            "token=",
+            "authorization:",
+            "connection string",
+            "raw provider payload",
+            "private note",
+            "margin",
+        ] {
+            assert!(
+                !drill.to_ascii_lowercase().contains(forbidden),
+                "Operations recovery drill evidence doc contains forbidden evidence term {forbidden}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-recovery-drill-evidence.md",
+            "apiroutes.md",
+            "Operations recovery drill evidence check passed.",
+            "timestamped evidence",
+            "backup artifact",
+            "restore target",
+            "Code Engine revision",
+            "outside the application database",
+            "never contains credentials",
+            "restricted payloads",
+            "operations_recovery_drill_evidence_has_external_evidence_gate",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations recovery drill script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-recovery-drill-evidence.md",
+            "scripts/operations-recovery-drill-check.ps1",
+            "operations_recovery_drill_evidence_has_external_evidence_gate",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "GET /api/operations/audit",
+            "GET /api/operations/exceptions",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tracking",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations recovery drill route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_production_configuration_validation_has_startup_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let config_source = include_str!("../../../backend/src/config.rs");
+        let main_source = include_str!("../../../backend/src/main.rs");
+        let config_doc =
+            include_str!("../../../docs/operations-production-configuration-validation.md");
+        let script = include_str!("../../../scripts/operations-production-configuration-check.ps1");
+
+        for required in [
+            "Operations Production Configuration Validation",
+            "AppConfig::validate_operations_production_startup",
+            "AppConfig::operations_production_error_message",
+            "DATABASE_URL",
+            "DATABASE_SCHEMA",
+            "RUN_MIGRATIONS=true",
+            "COOKIE_SECURE=true",
+            "PUBLIC_BASE_URL",
+            "LOADBOARD_BASE_URL",
+            "DATABASE_SECRET_REF",
+            "SESSION_SECRET_REF",
+            "STLOADS_SECRET_REF",
+            "STLOADS_PROVIDER_ENABLED",
+            "CODE_ENGINE_APP_NAME",
+            "CODE_ENGINE_PROJECT",
+            "CODE_ENGINE_REGION",
+            "x-sabertms-csrf: dashboard.v1",
+            "x-sabertms-csrf: loads.v1",
+            "x-sabertms-csrf: tasks.v1",
+            "release is blocked",
+        ] {
+            assert!(
+                config_doc.contains(required),
+                "missing Operations production config doc term {required}"
+            );
+        }
+
+        for required in [
+            "validate_operations_production_startup",
+            "operations_production_error_message",
+            "PUBLIC_BASE_URL",
+            "DATABASE_SECRET_REF",
+            "SESSION_SECRET_REF",
+            "STLOADS_SECRET_REF",
+            "STLOADS_PROVIDER_ENABLED",
+            "CODE_ENGINE_APP_NAME",
+            "CODE_ENGINE_PROJECT",
+            "CODE_ENGINE_REGION",
+            "production public URL must be HTTPS",
+            "production secret reference is required",
+            "Code Engine runtime setting is required",
+        ] {
+            assert!(
+                config_source.contains(required),
+                "missing Operations production config source term {required}"
+            );
+        }
+
+        for required in [
+            "validate_operations_production_startup",
+            "operations_production_error_message",
+            "std::process::exit(78)",
+        ] {
+            assert!(
+                main_source.contains(required),
+                "missing Operations production startup source term {required}"
+            );
+        }
+
+        for required in [
+            "docs/operations-production-configuration-validation.md",
+            "scripts/operations-production-configuration-check.ps1",
+            "operations_production_configuration_validation_has_startup_gate",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "validate_operations_production_startup",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Operations production config route doc {required}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-production-configuration-validation.md",
+            "backend/src/config.rs",
+            "backend/src/main.rs",
+            "operations_production_configuration_validation_has_startup_gate",
+            "validate_operations_production_startup",
+            "Operations production configuration check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations production config script term {required_script_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_code_engine_rollback_runbook_has_command_coverage() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let runbook = include_str!("../../../docs/operations-code-engine-rollback-runbook.md");
+        let script = include_str!("../../../scripts/operations-code-engine-rollback-check.ps1");
+        let runbook_lower = runbook.to_ascii_lowercase();
+
+        for required in [
+            "Operations Code Engine Rollback Runbook",
+            "previous image",
+            "previous revision",
+            "traffic",
+            "100%",
+            "health checks",
+            "logs",
+            "rollback verification",
+            "rollback blockers",
+            "escalate instead of rolling back",
+            "ibmcloud ce application get --name",
+            "ibmcloud ce revision list --application",
+            "ibmcloud ce revision get --name",
+            "ibmcloud ce revision logs --revision",
+            "ibmcloud ce revision events --revision",
+            "ibmcloud ce application update",
+            "--image",
+            "--wait",
+            "Invoke-WebRequest",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "/operations",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/document-templates",
+            "database compatibility",
+            "STLoads provider status",
+            "customer-safe status language",
+        ] {
+            assert!(
+                runbook.contains(required)
+                    || runbook_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations Code Engine rollback runbook term {required}"
+            );
+        }
+
+        for forbidden in [
+            "password=",
+            "secret=",
+            "token=",
+            "authorization:",
+            "postgres://actual",
+        ] {
+            assert!(
+                !runbook_lower.contains(forbidden),
+                "Operations Code Engine rollback runbook contains forbidden evidence term {forbidden}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-code-engine-rollback-runbook.md",
+            "apiroutes.md",
+            "Operations Code Engine rollback runbook check passed.",
+            "operations_code_engine_rollback_runbook_has_command_coverage",
+            "ibmcloud ce application get --name",
+            "ibmcloud ce revision list --application",
+            "ibmcloud ce application update",
+            "100%",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations Code Engine rollback script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-code-engine-rollback-runbook.md",
+            "scripts/operations-code-engine-rollback-check.ps1",
+            "operations_code_engine_rollback_runbook_has_command_coverage",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "GET /api/operations/audit",
+            "GET /api/operations/activity",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tracking",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations Code Engine rollback route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
     fn operations_production_smoke_tests_have_repeatable_gate() {
         let route_docs = include_str!("../../../apiroutes.md");
         let smoke = include_str!("../../../docs/operations-production-smoke-tests.md");
@@ -10977,6 +11329,189 @@ mod tests {
             assert!(
                 route_docs.contains(required_route_doc),
                 "missing Operations production smoke route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_post_deploy_browser_smoke_has_repeatable_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let smoke =
+            std::fs::read_to_string(repo_root.join("docs/operations-post-deploy-browser-smoke.md"))
+                .expect("docs/operations-post-deploy-browser-smoke.md must exist");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/operations-post-deploy-browser-smoke-check.ps1"),
+        )
+        .expect("scripts/operations-post-deploy-browser-smoke-check.ps1 must exist");
+        let smoke_lower = smoke.to_ascii_lowercase();
+
+        for required in [
+            "Operations Post-Deploy Browser Smoke",
+            "authenticated post-deploy",
+            "public health check",
+            "database health verification",
+            "GET /api/health",
+            "GET /api/dashboard/health",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "/operations",
+            "/loads",
+            "/tasks",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/load-boards",
+            "/customers",
+            "/shippers",
+            "/assets",
+            "/carriers",
+            "/locations",
+            "placeholder rows",
+            "demo leakage",
+            "unreachable buttons",
+            "WASM panics",
+            "403 loops",
+            "500 responses",
+            "layout-breaking panels",
+            "release blocked",
+        ] {
+            assert!(
+                smoke.contains(required) || smoke_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations post-deploy browser smoke coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-post-deploy-browser-smoke.md",
+            "apiroutes.md",
+            "PUBLIC_BASE_URL",
+            "SMOKE_EMAIL",
+            "GET /api/health",
+            "GET /api/dashboard/health",
+            "Operations post-deploy browser smoke check passed.",
+            "operations_post_deploy_browser_smoke_has_repeatable_gate",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations post-deploy smoke script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-post-deploy-browser-smoke.md",
+            "scripts/operations-post-deploy-browser-smoke-check.ps1",
+            "operations_post_deploy_browser_smoke_has_repeatable_gate",
+            "GET /api/health",
+            "GET /api/dashboard/health",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "/operations",
+            "/loads",
+            "/tasks",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/load-boards",
+            "/customers",
+            "/shippers",
+            "/assets",
+            "/carriers",
+            "/locations",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations post-deploy smoke route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_permission_regression_matrix_has_executable_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let matrix = std::fs::read_to_string(
+            repo_root.join("docs/operations-permission-regression-matrix.md"),
+        )
+        .expect("docs/operations-permission-regression-matrix.md must exist");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/operations-permission-regression-check.ps1"),
+        )
+        .expect("scripts/operations-permission-regression-check.ps1 must exist");
+        let matrix_lower = matrix.to_ascii_lowercase();
+
+        for required in [
+            "Operations Permission Regression Matrix",
+            "GET /api/operations/visibility-contract",
+            "GET /api/operations/command-center",
+            "admin",
+            "dispatcher",
+            "tracking",
+            "billing",
+            "document owner",
+            "manager",
+            "customer-visible",
+            "carrier-visible",
+            "restricted",
+            "tables",
+            "inspectors",
+            "exports",
+            "notifications",
+            "audit fields",
+            "private notes",
+            "contact details",
+            "precise coordinates",
+            "margin",
+            "cost",
+            "override details",
+            "destructive actions",
+            "operator-safe errors",
+            "cross-company isolation",
+            "allowlist",
+            "denylist",
+            "release blocked",
+        ] {
+            assert!(
+                matrix.contains(required) || matrix_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations permission matrix coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-permission-regression-matrix.md",
+            "apiroutes.md",
+            "GET /api/operations/visibility-contract",
+            "GET /api/operations/command-center",
+            "operations_permission_regression_matrix_has_executable_gate",
+            "Operations permission regression matrix check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations permission matrix script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-permission-regression-matrix.md",
+            "scripts/operations-permission-regression-check.ps1",
+            "operations_permission_regression_matrix_has_executable_gate",
+            "GET /api/operations/visibility-contract",
+            "GET /api/operations/command-center",
+            "admin",
+            "dispatcher",
+            "tracking",
+            "billing",
+            "document owner",
+            "manager",
+            "customer-visible",
+            "carrier-visible",
+            "restricted",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations permission matrix route doc {required_route_doc}"
             );
         }
     }
